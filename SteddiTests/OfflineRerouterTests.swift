@@ -228,6 +228,44 @@ struct WayBackTests {
         let farthest = try #require(found.polyline.map(\.longitude).max())
         #expect(farthest > 0.006 && farthest < 0.008)
     }
+
+    @Test("A stopped car still hears its first turn", arguments: [0.0, 0.2, 1.0, 11.0])
+    func firstTurnIsKept(speed: Double) throws {
+        let graph = RoadGraphBuilder.buildGraph(from: OverpassGraphResponse(elements: [
+            node(1, 0, 0), node(2, 0, 0.004), node(3, 0, 0.008), node(4, 0.01, 0.004),
+            way(10, [1, 2]), way(11, [2, 3]), way(12, [2, 4])
+        ]))
+        let found = try #require(WayBackSearch.find(WayBackRequest(
+            coordinate: at(0, 0.006), speedMPS: speed, courseDegrees: 90,
+            spot: RoadSpot(wayID: 11, fromNode: 2, toNode: 3, fraction: 0.5),
+            route: [at(0, 0), at(0, 0.004), at(0.01, 0.004)], distanceAlongRoute: 445, expectedTravelTime: nil
+        ), in: everywhere(graph)))
+        let guided = GuidanceRoute(polyline: found.polyline, steps: found.steps, expectedTravelTime: nil)
+        #expect(guided.maneuvers.dropFirst().first?.kind == .uturn)
+    }
+
+    @Test("A turn at the car is moved a few meters on, and the ones after it stay put")
+    func turnAtTheCar() throws {
+        let line = [at(0, 0), at(0, 0.002), at(0.002, 0.002)]
+        let block = RouteGeometry.haversineDistance(from: line[0], to: line[1])
+        let steps = [
+            NavStep(instruction: "Head east", distance: 0, coordinate: line[0], maneuverSymbol: "location.fill", kind: .depart),
+            NavStep(
+                instruction: "Turn right", distance: 0.3, coordinate: line[0],
+                maneuverSymbol: "arrow.turn.up.right", kind: .turn, side: .right
+            ),
+            NavStep(
+                instruction: "Turn left", distance: block - 0.3, coordinate: line[1],
+                maneuverSymbol: "arrow.turn.up.left", kind: .turn, side: .left
+            ),
+        ]
+        let kept = GuidanceRoute(
+            polyline: line, steps: WayBackSearch.clearOfStart(steps, on: line), expectedTravelTime: nil
+        ).maneuvers
+        #expect(kept.map(\.kind) == [.depart, .turn, .turn, .arrive])
+        #expect(abs(kept[1].along - 5) < 0.5)
+        #expect(abs(kept[2].along - block) < 1)
+    }
 }
 
 // MARK: - Roads that run out

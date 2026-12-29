@@ -35,6 +35,13 @@ struct NavStep {
         self.roadAfter = roadAfter
     }
 
+    func moved(to coordinate: CLLocationCoordinate2D) -> NavStep {
+        NavStep(
+            instruction: instruction, distance: distance, coordinate: coordinate, maneuverSymbol: maneuverSymbol,
+            duration: duration, kind: kind, side: side, roadAfter: roadAfter
+        )
+    }
+
     func lengthened(by meters: Double) -> NavStep {
         NavStep(
             instruction: instruction, distance: distance + meters, coordinate: coordinate,

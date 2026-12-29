@@ -49,6 +49,16 @@ struct EmergencyActionsTests {
         #expect(EmergencyActions.nearbyURL("hospital", coordinate: nil)?.absoluteString == "maps://?q=hospital")
     }
 
+    @Test("Nearby search opens the Maps app around the car")
+    func nearbyAroundTheCar() throws {
+        let url = try #require(EmergencyActions.nearbyURL("rest area", coordinate: place))
+        #expect(url.scheme == "maps")
+        let items = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+        #expect(items == [
+            URLQueryItem(name: "q", value: "rest area"), URLQueryItem(name: "sll", value: "40.12345,-100.50000")
+        ])
+    }
+
     @Test("The text goes to the contact with the whole message in it")
     func textToContact() throws {
         let message = EmergencyActions.helpMessage(coordinate: place, measuredAt: nil)

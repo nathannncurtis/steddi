@@ -398,7 +398,8 @@ struct WayBackSearch {
         if turnsBackMidBlock, let first = steps.first {
             let instruction = "Make a U-turn"
             steps[0] = NavStep(
-                instruction: instruction, distance: first.distance, coordinate: first.coordinate,
+                instruction: instruction, distance: RouteGeometry.cumulativeDistances(leadLine).last ?? 0,
+                coordinate: first.coordinate,
                 maneuverSymbol: ManeuverText.symbol(kind: .uturn, side: .none),
                 kind: .uturn, side: ManeuverSide.none, roadAfter: first.roadAfter
             )
@@ -407,7 +408,7 @@ struct WayBackSearch {
         return WayBack(
             reach: reach,
             polyline: polyline,
-            steps: steps,
+            steps: Self.clearOfStart(steps, on: polyline),
             expectedTravelTime: leadSeconds + synthesis.freeFlowSeconds + LegSearch.delaySeconds([full], in: graph),
             distanceMeters: RouteGeometry.cumulativeDistances(polyline).last ?? 0,
             beginsWithUTurn: turnsBackMidBlock || steps.prefix(2).contains { $0.instruction == "Make a U-turn" }
@@ -415,4 +416,28 @@ struct WayBackSearch {
     }
 
     private static let uTurnDelaySeconds: Double = 45
+    private static let firstTurnMeters: Double = 5
+
+    /// Guidance drops a turn on top of the route's start, which is where a stopped car's first one
+    /// can be, so that turn is placed a few meters along.
+    static func clearOfStart(_ steps: [NavStep], on line: [CLLocationCoordinate2D]) -> [NavStep] {
+        func kind(_ step: NavStep) -> ManeuverKind {
+            step.kind ?? ManeuverText.kind(of: step.instruction, symbol: step.maneuverSymbol)
+        }
+        guard let index = steps.firstIndex(where: { kind($0) != .depart }), kind(steps[index]) != .arrive else {
+            return steps
+        }
+        let cumulative = RouteGeometry.cumulativeDistances(line)
+        let along = steps[...index].reduce(0) { $0 + $1.distance }
+        let isLast = index + 1 == steps.count
+        let next = isLast ? cumulative.last ?? 0 : along + steps[index + 1].distance
+        let target = min(firstTurnMeters, (along + next) / 2)
+        guard target > along,
+              let coordinate = RouteGeometry.coordinate(atDistance: target, polyline: line, cumulative: cumulative)
+        else { return steps }
+        var moved = steps
+        moved[index] = steps[index].lengthened(by: target - along).moved(to: coordinate)
+        if !isLast { moved[index + 1] = steps[index + 1].lengthened(by: along - target) }
+        return moved
+    }
 }

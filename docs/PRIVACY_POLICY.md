@@ -13,7 +13,8 @@ Navigation does need outside services. To find routes, speed limits, cameras and
 - Saved places, commutes, trips, routes and no-go zones
 - Drive history, including the GPS trace of each drive
 - Road and camera reports you add. They are not sent to anyone.
-- Your settings, and an emergency contact number if you add one
+- Your settings
+- An emergency contact number if you add one, encrypted in the iPhone's Keychain
 - Road, speed limit and camera data downloaded for your routes. Steddi keeps the roads along a whole route, not only the part you are driving, so directions work without signal. Up to 200 MB of road map is kept. It is refreshed after 30 days, and older roads are still used when there is no signal.
 
 If you back up your device, this data may be part of that backup.
@@ -43,9 +44,10 @@ These requests identify the app as Steddi. They do not identify you. We do not c
 
 ## When you choose to open or share something
 
-- Review and map links open Yelp (`www.yelp.com`), Google Maps (`www.google.com`) or Apple Maps (`maps.apple.com`) with the place's name and location.
+- Review and map links open Yelp (`www.yelp.com`) or Google Maps (`www.google.com`) with the place's name and address. If you saved the place without an address, Steddi first asks Apple for the address at its location.
+- "View in Apple Maps" opens Apple Maps with the place's name and location.
 - Emergency services search opens Apple Maps with your location.
-- "Share My Location" gives your location, as an Apple Maps link, to the person or app you pick.
+- "Text My Location" and "Share Another Way" give your location, as coordinates and an Apple Maps link, to the person or app you pick.
 - Data credit links open `www.openstreetmap.org` and `developer.apple.com`.
 - Tips are paid through Apple. Steddi never sees your payment details.
 
@@ -65,7 +67,9 @@ These requests identify the app as Steddi. They do not identify you. We do not c
 
 ## Deleting your data
 
-**Settings > Delete All Data** deletes your places, commutes, trips, routes, drives, no-go zones, reports and statistics. Your settings, your emergency contact number and downloaded route and map data stay until you delete the app, which removes everything Steddi stored on the device.
+**Settings > Delete All Data** deletes your places, commutes, trips, routes, drives, no-go zones, reports, statistics, downloaded route and map data, and your emergency contact number. Your settings stay until you delete the app.
+
+Deleting the app removes everything Steddi stored on the device except the emergency contact number, because iOS can keep Keychain items after an app is deleted. To remove the number, use **Delete All Data** or **Settings > Emergency contact > Remove Contact** before you delete the app.
 
 ## Contact
 

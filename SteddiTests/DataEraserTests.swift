@@ -14,6 +14,7 @@ struct DataEraserTests {
         let container: ModelContainer
         let defaults: UserDefaults
         let widgetDefaults: UserDefaults
+        let vault = MemoryVault()
 
         var downloads: URL { directory.appending(path: "DownloadedRoutes") }
 
@@ -31,7 +32,8 @@ struct DataEraserTests {
         func eraser(files: [URL] = []) -> DataEraser {
             DataEraser(
                 context: container.mainContext, folders: [downloads], files: files,
-                defaults: defaults, widgetDefaults: widgetDefaults, clearLiveState: {}
+                defaults: defaults, widgetDefaults: widgetDefaults,
+                emergencyContact: EmergencyContactStore(vault: vault, defaults: defaults), clearLiveState: {}
             )
         }
     }
@@ -92,6 +94,16 @@ struct DataEraserTests {
         }
     }
 
+    @Test("An emergency contact that can't be deleted is reported")
+    func reportsContactLeftBehind() async throws {
+        let fixture = try Fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.directory) }
+        fixture.vault.value = "555-010-0199"
+        fixture.vault.refusesChanges = true
+        let failures = await fixture.eraser().eraseAll()
+        #expect(failures == [.emergencyContact])
+    }
+
     @Test("Downloads, the emergency contact and learned numbers go; settings stay")
     func deletesWhatIsOutsideTheStore() async throws {
         let fixture = try Fixture()
@@ -103,11 +115,11 @@ struct DataEraserTests {
         try Data("old".utf8).write(to: oldStore)
 
         let personal = [
-            EmergencyActions.contactKey,
             CommuteNotificationCenter.cooldownKey(commuteId: commute.id),
             CommuteETABaseline.key(commuteId: commute.id, direction: .originToDestination)
         ]
         personal.forEach { fixture.defaults.set("value", forKey: $0) }
+        fixture.vault.value = "555-010-0199"
         fixture.defaults.set("kilometers", forKey: "steddi.units")
         fixture.widgetDefaults.set("Work", forKey: NavigationStateManager.kCommuteName)
 
@@ -116,6 +128,7 @@ struct DataEraserTests {
         #expect(failures.isEmpty)
         let left = try FileManager.default.contentsOfDirectory(atPath: fixture.downloads.path)
         #expect(left.isEmpty)
+        #expect(fixture.vault.value == nil)
         #expect(!FileManager.default.fileExists(atPath: oldStore.path))
         for key in personal { #expect(fixture.defaults.object(forKey: key) == nil, "\(key) is still stored") }
         #expect(fixture.widgetDefaults.object(forKey: NavigationStateManager.kCommuteName) == nil)

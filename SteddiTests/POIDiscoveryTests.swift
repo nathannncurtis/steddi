@@ -6,142 +6,81 @@ import CoreLocation
 // MARK: - ReviewURLs
 
 @Suite("ReviewURLs")
+@MainActor
 struct ReviewURLsTests {
+    private let pier = CLLocationCoordinate2D(latitude: 37.808, longitude: -122.409)
 
-    @Test("Yelp URL encodes name and embeds coordinate")
-    func yelpBasic() throws {
-        let url = try #require(ReviewURLs.yelpSearchURL(name: "Blue Bottle", latitude: 37.123456, longitude: -122.654321))
-        let s = url.absoluteString
-        #expect(s.hasPrefix("https://www.yelp.com/search?"))
-        #expect(s.contains("find_desc=Blue%20Bottle"))
-        // Coordinate joined with an encoded comma at fixed precision.
-        #expect(s.contains("find_loc=37.123456%2C-122.654321"))
+    private func query(_ url: URL) throws -> [String: String] {
+        let items = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+        return Dictionary(uniqueKeysWithValues: items.map { ($0.name, $0.value ?? "") })
     }
 
-    @Test("Yelp URL percent-encodes structural characters in the name")
-    func yelpSpecialChars() throws {
-        let url = try #require(ReviewURLs.yelpSearchURL(name: "Tom & Jerry's #1 Café?", latitude: 0, longitude: 0))
-        let s = url.absoluteString
-        // The raw ampersand/hash/question mark must not appear unescaped in the
-        // query value — otherwise they'd split the URL.
-        #expect(!s.contains("& Jerry"))
-        #expect(!s.contains("#1"))
-        #expect(s.contains("%26")) // &
-        #expect(s.contains("%23")) // #
-        #expect(s.contains("%3F")) // ?
-        // Still a valid, parseable URL.
-        #expect(URL(string: s) != nil)
+    @Test("Yelp searches for the name at the address")
+    func yelp() throws {
+        let url = try #require(ReviewURLs.yelpSearchURL(name: "Pier 39", address: "Beach St, San Francisco, CA"))
+        #expect(url.scheme == "https")
+        #expect(url.host() == "www.yelp.com")
+        #expect(try query(url) == ["find_desc": "Pier 39", "find_loc": "Beach St, San Francisco, CA"])
     }
 
-    @Test("Google Maps URL uses api=1 and encodes the query")
-    func googleBasic() throws {
-        let url = try #require(ReviewURLs.googleMapsURL(name: "Joe's Diner", latitude: 40.0, longitude: -73.5))
-        let s = url.absoluteString
-        #expect(s.hasPrefix("https://www.google.com/maps/search/?api=1&query="))
-        // Apostrophe is a legal query character and stays literal; space is %20.
-        #expect(s.contains("Joe's%20Diner"))
-        #expect(s.contains("40.000000"))
+    @Test("Google Maps searches for the name and address together")
+    func google() throws {
+        let url = try #require(ReviewURLs.googleMapsURL(name: "Pier 39", address: "Beach St, San Francisco, CA"))
+        #expect(url.scheme == "https")
+        #expect(url.host() == "www.google.com")
+        #expect(try query(url) == ["api": "1", "query": "Pier 39, Beach St, San Francisco, CA"])
     }
 
-    @Test("Apple Maps URL carries q and ll")
-    func appleBasic() throws {
-        let url = try #require(ReviewURLs.appleMapsURL(name: "Pier 39", latitude: 37.808, longitude: -122.409))
-        let s = url.absoluteString
-        #expect(s.hasPrefix("https://maps.apple.com/?q="))
-        #expect(s.contains("q=Pier%2039"))
-        #expect(s.contains("ll=37.808000%2C-122.409000"))
+    @Test("A place without a name is found by its address")
+    func noName() throws {
+        let url = try #require(ReviewURLs.googleMapsURL(name: "", address: "Beach St"))
+        #expect(try query(url)["query"] == "Beach St")
     }
 
-    @Test("Coordinate overloads match the scalar builders")
-    func coordinateOverloads() throws {
-        let coord = CLLocationCoordinate2D(latitude: 12.5, longitude: -34.25)
-        let a = try #require(ReviewURLs.yelpSearchURL(name: "X", coordinate: coord))
-        let b = try #require(ReviewURLs.yelpSearchURL(name: "X", latitude: 12.5, longitude: -34.25))
-        #expect(a.absoluteString == b.absoluteString)
+    @Test("Any name and address survive the link", arguments: [
+        "Tom & Jerry's #1 Café?", "Rock+Roll A/B", "a=b%20c", "Café 北京 🍕"
+    ])
+    func specialCharacters(text: String) throws {
+        let yelp = try #require(ReviewURLs.yelpSearchURL(name: text, address: text))
+        #expect(try query(yelp) == ["find_desc": text, "find_loc": text])
+        #expect(!yelp.absoluteString.contains("+"))
+        let google = try #require(ReviewURLs.googleMapsURL(name: text, address: text))
+        #expect(try query(google)["query"] == "\(text), \(text)")
     }
 
-    @Test("Spaces in name become %20, not +")
-    func spacesEncoding() throws {
-        let url = try #require(ReviewURLs.yelpSearchURL(name: "a b c", latitude: 1, longitude: 2))
-        #expect(url.absoluteString.contains("a%20b%20c"))
-        #expect(!url.absoluteString.contains("a+b+c"))
+    @Test("Apple Maps gets a named pin at the exact position")
+    func apple() {
+        let item = ReviewURLs.appleMapsItem(name: "Pier 39", coordinate: pier)
+        #expect(item.name == "Pier 39")
+        #expect(item.location.coordinate.latitude == pier.latitude)
+        #expect(item.location.coordinate.longitude == pier.longitude)
     }
 
-    @Test("Literal + and / in a name are escaped, not passed through")
-    func plusAndSlashEscaped() throws {
-        let url = try #require(ReviewURLs.yelpSearchURL(name: "Rock+Roll A/B", latitude: 0, longitude: 0))
-        let s = url.absoluteString
-        #expect(s.contains("%2B"))  // +
-        #expect(s.contains("%2F"))  // /
-        #expect(!s.contains("Rock+Roll"))
-        #expect(!s.contains("A/B"))
-        #expect(URL(string: s) != nil)
-    }
-
-    @Test("Negative coordinates keep their sign and fixed precision")
-    func negativeCoordinates() throws {
-        let url = try #require(ReviewURLs.yelpSearchURL(name: "X", latitude: -33.868820, longitude: 151.209290))
-        let s = url.absoluteString
-        #expect(s.contains("-33.868820"))
-        #expect(s.contains("151.209290"))
-    }
-
-    @Test("Coordinates are rounded to six decimal places")
-    func coordinateRounding() throws {
-        // 0.1234567 rounds to 0.123457 at %.6f.
-        let url = try #require(ReviewURLs.appleMapsURL(name: "X", latitude: 0.1234567, longitude: -0.9999995))
-        let s = url.absoluteString
-        #expect(s.contains("0.123457"))
-        #expect(s.contains("-1.000000"))  // -0.9999995 rounds to -1.000000
-    }
-
-    @Test("Zero coordinates format as 0.000000")
-    func zeroCoordinates() throws {
-        let url = try #require(ReviewURLs.appleMapsURL(name: "Null Island", latitude: 0, longitude: 0))
-        let s = url.absoluteString
-        #expect(s.contains("ll=0.000000%2C0.000000"))
-    }
-
-    @Test("Unicode place names are percent-encoded and stay parseable")
-    func unicodeName() throws {
-        let url = try #require(ReviewURLs.googleMapsURL(name: "Café 北京 🍕", latitude: 1, longitude: 2))
-        let s = url.absoluteString
-        #expect(URL(string: s) != nil)
-        // No raw multibyte scalars leak into the URL string.
-        #expect(!s.contains("北京"))
-        #expect(!s.contains("🍕"))
-        #expect(s.contains("%"))
-    }
-
-    @Test("Empty name still yields a valid URL with empty query value")
-    func emptyName() throws {
-        let url = try #require(ReviewURLs.yelpSearchURL(name: "", latitude: 1, longitude: 2))
-        let s = url.absoluteString
-        #expect(s.contains("find_desc=&") || s.hasSuffix("find_desc="))
-        #expect(s.contains("find_loc=1.000000%2C2.000000"))
-    }
-
-    @Test("Google and Apple builders also escape structural characters")
-    func googleAppleSpecialChars() throws {
-        let google = try #require(ReviewURLs.googleMapsURL(name: "A&B?C#D", latitude: 0, longitude: 0))
-        let apple = try #require(ReviewURLs.appleMapsURL(name: "A&B?C#D", latitude: 0, longitude: 0))
-        for s in [google.absoluteString, apple.absoluteString] {
-            #expect(s.contains("%26"))  // &
-            #expect(s.contains("%3F"))  // ?
-            #expect(s.contains("%23"))  // #
-            #expect(URL(string: s) != nil)
+    @Test("A saved address is used as it is")
+    func savedAddress() async {
+        let address = await ReviewURLs.address(saved: "Beach St", name: "Pier 39", coordinate: pier) { _ in
+            Issue.record("A saved address needs no lookup")
+            return nil
         }
+        #expect(address == "Beach St")
     }
 
-    @Test("All three builders agree on their coordinate overloads")
-    func allOverloadsConsistent() throws {
-        let c = CLLocationCoordinate2D(latitude: -1.5, longitude: 100.25)
-        let g1 = try #require(ReviewURLs.googleMapsURL(name: "P", coordinate: c))
-        let g2 = try #require(ReviewURLs.googleMapsURL(name: "P", latitude: -1.5, longitude: 100.25))
-        #expect(g1.absoluteString == g2.absoluteString)
-        let a1 = try #require(ReviewURLs.appleMapsURL(name: "P", coordinate: c))
-        let a2 = try #require(ReviewURLs.appleMapsURL(name: "P", latitude: -1.5, longitude: 100.25))
-        #expect(a1.absoluteString == a2.absoluteString)
+    @Test("Without a usable address, the place's own position is looked up", arguments: [nil, "", "Pier 39"] as [String?])
+    func missingAddress(saved: String?) async {
+        var asked: [CLLocationCoordinate2D] = []
+        let address = await ReviewURLs.address(saved: saved, name: "Pier 39", coordinate: pier) {
+            asked.append($0)
+            return "Beach St, San Francisco, CA"
+        }
+        #expect(address == "Beach St, San Francisco, CA")
+        #expect(asked.map(\.latitude) == [pier.latitude])
+        #expect(asked.map(\.longitude) == [pier.longitude])
+    }
+
+    @Test("No address anywhere means no link, not a link to somewhere else", arguments: [nil, ""] as [String?])
+    func noAddress(found: String?) async {
+        let address = await ReviewURLs.address(saved: nil, name: "Pier 39", coordinate: pier) { _ in found }
+        #expect(address == nil)
     }
 }
 

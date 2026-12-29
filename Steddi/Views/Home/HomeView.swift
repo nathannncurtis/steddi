@@ -1209,31 +1209,24 @@ struct HomeView: View {
         }
     }
 
-    /// Overflow menu for a pinned place card: review link-outs (Yelp, Google,
-    /// Apple Maps) plus delete. All review actions open URLs in the browser /
-    /// Maps app — no embed, no API.
     @ViewBuilder
     private func placeCardMenu(_ location: PinnedLocation) -> some View {
-        if let url = ReviewURLs.yelpSearchURL(name: location.name, coordinate: location.coordinate) {
-            Button {
-                openReviewURL(url, target: "Yelp")
-            } label: {
-                Label("View Reviews (Yelp)", systemImage: "star.fill")
-            }
+        Button {
+            openReviewURL(for: location, target: "Yelp", link: ReviewURLs.yelpSearchURL)
+        } label: {
+            Label("View Reviews (Yelp)", systemImage: "star.fill")
         }
-        if let url = ReviewURLs.googleMapsURL(name: location.name, coordinate: location.coordinate) {
-            Button {
-                openReviewURL(url, target: "Google Maps")
-            } label: {
-                Label("View on Google Maps", systemImage: "map.fill")
-            }
+        Button {
+            openReviewURL(for: location, target: "Google Maps", link: ReviewURLs.googleMapsURL)
+        } label: {
+            Label("View on Google Maps", systemImage: "map.fill")
         }
-        if let url = ReviewURLs.appleMapsURL(name: location.name, coordinate: location.coordinate) {
-            Button {
-                openReviewURL(url, target: "Apple Maps")
-            } label: {
-                Label("View in Apple Maps", systemImage: "map")
+        Button {
+            if !ReviewURLs.appleMapsItem(name: location.name, coordinate: location.coordinate).openInMaps() {
+                placeLinkErrorMessage = "Couldn’t open Apple Maps. Make sure the app is installed and try again."
             }
+        } label: {
+            Label("View in Apple Maps", systemImage: "map")
         }
         Divider()
         Button(role: .destructive) {
@@ -1247,14 +1240,24 @@ struct HomeView: View {
         }
     }
 
-    /// Opens a review link-out and surfaces an alert if the system can't handle
-    /// the URL (e.g. the target app isn't installed). `target` names the
-    /// destination for the failure message.
-    private func openReviewURL(_ url: URL, target: String) {
-        UIApplication.shared.open(url) { success in
-            if !success {
+    private func openReviewURL(
+        for place: PinnedLocation, target: String, link: @escaping (String, String) -> URL?
+    ) {
+        let name = place.name
+        let saved = place.address
+        let coordinate = place.coordinate
+        Task {
+            guard let address = await ReviewURLs.address(saved: saved, name: name, coordinate: coordinate),
+                  let url = link(name, address) else {
                 placeLinkErrorMessage =
-                    "Couldn’t open \(target). Make sure the app is installed and try again."
+                    "Steddi couldn’t find an address for \(name) to look up in \(target). View in Apple Maps works without one."
+                return
+            }
+            UIApplication.shared.open(url) { success in
+                if !success {
+                    placeLinkErrorMessage =
+                        "Couldn’t open \(target). Make sure the app is installed and try again."
+                }
             }
         }
     }
