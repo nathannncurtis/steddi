@@ -81,6 +81,51 @@ struct RoutePlannerModelTests {
         await wait { !model.isCalculating }
     }
 
+    @Test("A missing place asks for that place instead of offering another try, and picking it plans the route")
+    func missingPlaceIsPicked() async throws {
+        let context = try inMemoryContext()
+        let commute = roadCommute(in: context)
+        let work = try #require(commute.destination)
+        commute.destination = nil
+        let route = answer(road.line)
+        let model = RoutePlannerModel(commute: commute, router: { _ in route })
+        model.calculate()
+        #expect(model.remedy == .pick(.destination))
+
+        let home = try #require(commute.origin)
+        model.pick(PickedPlace(home), for: .destination, in: context)
+        #expect(commute.destination == nil)
+        #expect(model.remedy == .pick(.destination))
+
+        model.pick(PickedPlace(work), for: .destination, in: context)
+        await wait { !model.isCalculating }
+        #expect(model.canSave)
+        #expect(model.message == nil)
+        #expect(model.remedy == nil)
+    }
+
+    @Test("Only a failed request offers another try; a place no road reaches asks for a new place")
+    func remedyFitsTheProblem() async throws {
+        let context = try inMemoryContext()
+        let commute = roadCommute(in: context)
+        let failing = RoutePlannerModel(commute: commute, router: { _ in throw DirectionsError.noRoute })
+        failing.calculate()
+        await wait { !failing.isCalculating }
+        #expect(failing.remedy == .retry)
+
+        let half = answer(road.slice(0, 5000))
+        let short = RoutePlannerModel(commute: commute, router: { _ in half })
+        short.calculate()
+        await wait { !short.isCalculating }
+        #expect(short.remedy == .pick(.destination))
+
+        let back = answer(road.slice(0, 5000).reversed())
+        let shortBack = RoutePlannerModel(commute: commute, router: { _ in back })
+        shortBack.flipDirection()
+        await wait { !shortBack.isCalculating }
+        #expect(shortBack.remedy == .pick(.destination))
+    }
+
     @Test("The commute's own toll and highway settings reach the router")
     func usesCommutePreferences() async throws {
         let context = try inMemoryContext()

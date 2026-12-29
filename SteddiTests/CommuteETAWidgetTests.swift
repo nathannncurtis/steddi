@@ -178,4 +178,36 @@ struct CommuteETAWidgetWordingTests {
         #expect(entries.map { $0.date.timeIntervalSince(now) } == [0, 300, 600, 601])
         #expect(entries.map(\.isStale) == [false, false, false, true])
     }
+
+    @Test("The widget words a drive time as the driving screen does", arguments: [1, 59, 60, 95, 120, 605])
+    func sameDuration(minutes: Int) {
+        #expect(entry(minutes: minutes).durationText == NavigationAttributes.ContentState.duration(minutes: minutes))
+    }
+
+    @Test("A drive to a searched place is not called a commute, and its name goes when the drive ends")
+    func searchedPlace() {
+        func place(minutes: Int?, isNavigating: Bool) -> CommuteETAEntry {
+            CommuteETAEntry(
+                date: now, commuteName: "", etaMinutes: minutes, destinationName: "Museum",
+                isNavigating: isNavigating, etaUpdatedAt: isNavigating ? now : nil
+            )
+        }
+        #expect(place(minutes: 12, isNavigating: true).title == "Navigating")
+        #expect(place(minutes: 12, isNavigating: true).shownDestination == "Museum")
+        #expect(place(minutes: nil, isNavigating: false).title == "Commute")
+        #expect(place(minutes: nil, isNavigating: false).shownDestination == nil)
+    }
+
+    @Test("Yesterday's drive time is not shown under a clock time that reads as today's")
+    func anotherDay() {
+        #expect(entry(age: 25 * 3600).durationText == nil)
+        #expect(entry(age: 25 * 3600).shownDestination == nil)
+    }
+
+    @Test("A live drive is read again before the widget settles on it being over")
+    func liveRefresh() {
+        #expect(entry(isNavigating: true, age: 60).nextRefresh == now.addingTimeInterval(121))
+        #expect(entry(isNavigating: true, age: 600).nextRefresh == now.addingTimeInterval(900))
+        #expect(entry().nextRefresh == now.addingTimeInterval(900))
+    }
 }

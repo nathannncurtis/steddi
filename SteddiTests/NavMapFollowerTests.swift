@@ -287,3 +287,44 @@ struct CarPlayMapControllerTests {
         #expect(CarPlayMapController.mapStyle(mode: .light, carStyle: .dark) == .light)
     }
 }
+
+@MainActor
+@Suite("Phone map")
+struct PhoneMapTests {
+    @Test("The phone map draws only while someone can see it")
+    func seen() {
+        let inFront: Bool = SteddiMapContainer.isSeen(sceneState: .foregroundActive, isCarPlayActive: false)
+        let underTurnList: Bool = SteddiMapContainer.isSeen(sceneState: .foregroundActive, isCarPlayActive: true)
+        let inBackground: Bool = SteddiMapContainer.isSeen(sceneState: .background, isCarPlayActive: false)
+        let withoutScene: Bool = SteddiMapContainer.isSeen(sceneState: nil, isCarPlayActive: false)
+        #expect(inFront)
+        #expect(!underTurnList)
+        #expect(!inBackground)
+        #expect(!withoutScene)
+    }
+
+    @Test("The way back shows once the map is moved on Home, and never during a drive")
+    func away() {
+        let home = HomeMapState()
+        #expect(!home.isAway)
+        home.trackingChanged(to: .none, isDriving: false)
+        #expect(home.isAway)
+        home.trackingChanged(to: .follow, isDriving: false)
+        #expect(!home.isAway)
+        home.trackingChanged(to: .none, isDriving: true)
+        #expect(!home.isAway)
+    }
+
+    @Test("The Home map reports being moved to its controls")
+    func delegateReports() throws {
+        let container = SteddiMapContainer()
+        let home = HomeMapState()
+        container.home = home
+        container.loadViewIfNeeded()
+        let map = try #require(container.view.subviews.compactMap { $0 as? MKMapView }.first)
+        container.mapView(map, didChange: .none, animated: false)
+        #expect(home.isAway)
+        container.mapView(map, didChange: .follow, animated: false)
+        #expect(!home.isAway)
+    }
+}

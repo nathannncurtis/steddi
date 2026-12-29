@@ -206,7 +206,10 @@ struct SwiftDataDriveStoreTests {
         try context.save()
         let store = makeStore(container)
 
-        let first = store.beginTrip(id: trip.id, now: now)
+        let first = store.nextTripLeg(id: trip.id)
+        #expect(!trip.isInProgress)
+        store.tripLegStarted(id: trip.id, now: now)
+        #expect(trip.isInProgress)
         #expect(first?.context.destinationName == "Bakery")
         #expect(first?.context.leg == TripLegInfo(tripName: "Errands", legIndex: 1, totalLegs: 2))
         #expect(first?.isContinuous == false)

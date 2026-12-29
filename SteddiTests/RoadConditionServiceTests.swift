@@ -151,6 +151,36 @@ struct RoadConditionServiceLifecycleTests {
         #expect(service.fetchConditionsOnRoute(route).isEmpty)
     }
 
+    @Test("After a drive, only the old conditions it really passed are asked about")
+    func onlyPassedConditions() throws {
+        let now = Date()
+        let service = RoadConditionService(now: { now })
+        service.configure(container: try inMemoryContainer())
+        let context = try #require(service.testContext)
+        let route = Route(rank: 0, encodedPolyline: "abc")
+        context.insert(route)
+        func add(_ coordinate: CLLocationCoordinate2D, daysOld: Double) throws -> UUID {
+            let condition = try #require(service.createCondition(kind: .pothole, coordinate: coordinate, route: route))
+            condition.lastConfirmedAt = now.addingTimeInterval(-daysOld * day)
+            return condition.id
+        }
+        let passed = try add(north(of: downtown, meters: 315), daysOld: 20)
+        _ = try add(north(of: downtown, meters: 400), daysOld: 2)
+        _ = try add(north(of: downtown, meters: 1_500), daysOld: 20)
+        _ = try add(east(of: north(of: downtown, meters: 500), meters: 50), daysOld: 20)
+
+        let drive = DriveRecord()
+        drive.rawGPSPoints = stride(from: 0.0, through: 1_000, by: 30).map { meters in
+            let spot = north(of: downtown, meters: meters)
+            return GPSPoint(
+                latitude: spot.latitude, longitude: spot.longitude, altitude: 0, horizontalAccuracy: 5,
+                timestamp: now, speed: 15
+            )
+        }
+        #expect(service.staleConditions(on: route, passedBy: drive).map(\.id) == [passed])
+        #expect(service.staleConditions(on: route, passedBy: DriveRecord()).isEmpty)
+    }
+
     @Test("staleConditionsOnRoute returns only conditions past the 14-day window, oldest first")
     func staleOrdering() throws {
         let now = Date()
@@ -279,7 +309,38 @@ struct RoadConditionAdversarialTests {
     }
 }
 
-// MARK: - Mid-drive deletion safety (Finding 1)
+// MARK: - Wording
+
+@Suite("Road condition wording")
+struct RoadConditionWordingTests {
+
+    @Test("The still-there question reads as a sentence for every kind", arguments: [
+        (RoadConditionKind.pothole, "a pothole"), (.construction, "construction"),
+        (.roughSurface, "a rough surface"), (.debris, "debris"), (.other, "a road problem")
+    ])
+    func stillThere(kind: RoadConditionKind, phrase: String) {
+        #expect(kind.stillTherePrompt(routeName: nil) == "You passed \(phrase) — still there?")
+        #expect(kind.stillTherePrompt(routeName: "  ") == "You passed \(phrase) — still there?")
+        #expect(kind.stillTherePrompt(routeName: "Mine") == "You passed \(phrase) on “Mine” — still there?")
+    }
+
+    @Test("The map callout names the condition and says when it was reported")
+    func callout() {
+        func annotation(_ kind: RoadConditionKind, daysAgo: Double, note: String? = nil) -> RoadConditionAnnotation {
+            RoadConditionAnnotation(
+                id: UUID(), coordinate: downtown, kind: kind,
+                createdAt: Date().addingTimeInterval(-(daysAgo + 0.5) * day), note: note
+            )
+        }
+        #expect(annotation(.other, daysAgo: 0).title == "Road condition")
+        #expect(annotation(.roughSurface, daysAgo: 0).title == "Rough road")
+        #expect(annotation(.pothole, daysAgo: 0).subtitle == "Reported today")
+        #expect(annotation(.pothole, daysAgo: 1).subtitle == "Reported 1 day ago")
+        #expect(annotation(.pothole, daysAgo: 3, note: "Left lane").subtitle == "Reported 3 days ago · Left lane")
+    }
+}
+
+// MARK: - Mid-drive deletion safety
 
 /// The navigation engine's `roadConditionProvider` is retained for the WHOLE
 /// drive and invoked every GPS fix. It used to capture the @Model
@@ -449,6 +510,45 @@ struct RoadConditionLookaheadTests {
         #expect(lookahead.conditions(ahead: north(of: downtown, meters: 510), speedMPS: 1).map(\.id) == [pothole.id])
         #expect(RoadConditionLookahead(snapshots: [], along: route)
             .conditions(ahead: north(of: downtown, meters: 510), speedMPS: 13).isEmpty)
+    }
+
+    @Test("A pothole pinned on the way back is not announced on the way out one street over")
+    func parallelStreetStaysSilent() throws {
+        let loop = TestGeometry.path(legs: [(bearing: 0, meters: 1_000), (bearing: 90, meters: 50), (bearing: 180, meters: 1_000)])
+        let wayOut = RouteGeometry.offsetCoordinate(TestGeometry.origin, distanceMeters: 500, bearingDegrees: 0)
+        let pinned = RouteGeometry.offsetCoordinate(wayOut, distanceMeters: 50, bearingDegrees: 90)
+        let lookahead = RoadConditionLookahead(snapshots: [makeSnapshot(at: pinned)], along: loop)
+        let before = RouteGeometry.offsetCoordinate(wayOut, distanceMeters: 60, bearingDegrees: 180)
+        #expect(lookahead.conditions(ahead: before, speedMPS: 13).isEmpty)
+
+        let returning = RoadConditionLookahead(snapshots: [makeSnapshot(at: pinned)], along: loop)
+        let approach = RouteGeometry.offsetCoordinate(pinned, distanceMeters: 60, bearingDegrees: 0)
+        #expect(returning.conditions(ahead: approach, speedMPS: 13).count == 1)
+    }
+
+    @Test("A tap beside the line is pinned on it, and the warning fires there")
+    func tapBesideLineWarns() throws {
+        let tap = east(of: north(of: downtown, meters: 1_050), meters: 400)
+        #expect(RoadConditionLookahead(snapshots: [makeSnapshot(at: tap)], along: route)
+            .conditions(ahead: north(of: downtown, meters: 1_000), speedMPS: 13).isEmpty)
+
+        let pin = try #require(RoadConditionPin.place(tap, on: route))
+        #expect(RouteGeometry.haversineDistance(from: pin, to: north(of: downtown, meters: 1_050)) < 5)
+        let heard = announcements(of: [makeSnapshot(at: pin)], speed: 13, step: 10)
+        let first = try #require(heard.first)
+        #expect(1_050 - first.at > 110 && 1_050 - first.at <= 135)
+    }
+
+    @Test("A tap between two streets of the route goes to the nearer one, and no line means no pin")
+    func tapPicksNearerStreet() throws {
+        let loop = TestGeometry.path(legs: [(bearing: 0, meters: 1_000), (bearing: 90, meters: 300), (bearing: 180, meters: 1_000)])
+        let wayOut = RouteGeometry.offsetCoordinate(TestGeometry.origin, distanceMeters: 500, bearingDegrees: 0)
+        let wayBack = RouteGeometry.offsetCoordinate(wayOut, distanceMeters: 300, bearingDegrees: 90)
+        let tap = RouteGeometry.offsetCoordinate(wayOut, distanceMeters: 200, bearingDegrees: 90)
+        let pin = try #require(RoadConditionPin.place(tap, on: loop))
+        #expect(RouteGeometry.haversineDistance(from: pin, to: wayBack) < 5)
+        #expect(RoadConditionPin.place(tap, on: []) == nil)
+        #expect(RoadConditionPin.place(tap, on: [wayOut]) == nil)
     }
 
     @Test("Two conditions on the same spot are both announced")

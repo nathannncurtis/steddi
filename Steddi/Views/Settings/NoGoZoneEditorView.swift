@@ -35,10 +35,9 @@ struct NoGoZoneEditorView: View {
     @State private var hasChosenPlace = false
     @State private var showSearch = false
     @State private var searchQuery = ""
-    @State private var searchResults: [GeocodingResult] = []
-    @State private var searchTask: Task<Void, Never>?
+    @State private var search = PlaceSearch()
 
-    private let geocodingService = GeocodingService()
+    private var searchResults: [GeocodingResult] { search.results }
     private let drawingService = ZoneDrawingService()
 
     var body: some View {
@@ -68,6 +67,7 @@ struct NoGoZoneEditorView: View {
             }
         }
         .preferredColorScheme(resolvedColorScheme)
+        .interactiveDismissDisabled(draft.keepsEditorOpen)
         .onAppear { startCoordinate = locationService.currentLocation?.coordinate }
         .onDisappear { snapTask?.cancel() }
     }
@@ -206,7 +206,7 @@ struct NoGoZoneEditorView: View {
 
     private var namedRoadInputs: some View {
         VStack(spacing: 10) {
-            TextField("Road name (e.g. 'I-91')", text: $roadName)
+            TextField("Road name (e.g. 'I-87')", text: $roadName)
                 .font(SteddiTheme.body(15))
                 .padding(10)
                 .background(SteddiTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 10))
@@ -215,7 +215,7 @@ struct NoGoZoneEditorView: View {
                     .font(SteddiTheme.body(14))
                     .padding(10)
                     .background(SteddiTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 10))
-                TextField("To (e.g. 'Route 15')", text: $roadEnd)
+                TextField("To (e.g. 'Route 17')", text: $roadEnd)
                     .font(SteddiTheme.body(14))
                     .padding(10)
                     .background(SteddiTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 10))
@@ -318,10 +318,14 @@ struct NoGoZoneEditorView: View {
                     .font(SteddiTheme.body(15))
                     .foregroundStyle(SteddiTheme.textPrimary)
                     .autocorrectionDisabled()
-                    .onChange(of: searchQuery) { _, newValue in debounceSearch(newValue) }
+                    .onChange(of: searchQuery) { _, newValue in
+                        search.search(newValue, near: locationService.currentLocation?.coordinate) {
+                            PlaceSearch.kept(in: modelContext)
+                        }
+                    }
                 if !searchQuery.isEmpty {
                     Button {
-                        searchQuery = ""; searchResults = []
+                        searchQuery = ""; search.clear()
                     } label: {
                         Image(systemName: "xmark.circle.fill")
                             .foregroundStyle(SteddiTheme.textMuted)
@@ -336,9 +340,24 @@ struct NoGoZoneEditorView: View {
             .padding(.horizontal, 16)
             .padding(.top, 8)
 
+            if searchResults.isEmpty, search.status == .searching {
+                ProgressView().padding(.top, 8)
+            } else if searchResults.isEmpty, let message = search.message {
+                Text(message)
+                    .font(.callout)
+                    .foregroundStyle(SteddiTheme.textPrimary)
+                    .padding(.horizontal, 16).padding(.vertical, 10)
+                    .mapGlassScrim(in: RoundedRectangle(cornerRadius: 12))
+                    .steddiGlass(in: RoundedRectangle(cornerRadius: 12))
+                    .padding(.horizontal, 16)
+                    .padding(.top, 4)
+            }
             if !searchResults.isEmpty {
                 ScrollView {
                     VStack(spacing: 0) {
+                        if let message = search.message {
+                            Text(message).font(.caption).foregroundStyle(SteddiTheme.textSecondary).padding(.top, 10)
+                        }
                         ForEach(searchResults) { result in
                             Button { selectSearchResult(result) } label: {
                                 HStack {
@@ -473,28 +492,12 @@ struct NoGoZoneEditorView: View {
         hasChosenPlace = true
         showSearch = false
         searchQuery = ""
-        searchResults = []
+        search.clear()
         if draft.mode == .circlePin {
             _ = draft.tap(result.coordinate)
         }
         if let mv = mapViewRef {
             mv.setRegion(MKCoordinateRegion(center: result.coordinate, latitudinalMeters: 2000, longitudinalMeters: 2000), animated: true)
-        }
-    }
-
-    private func debounceSearch(_ query: String) {
-        searchTask?.cancel()
-        guard !query.isEmpty else { searchResults = []; return }
-        searchTask = Task {
-            try? await Task.sleep(for: .milliseconds(150))
-            guard !Task.isCancelled else { return }
-            do {
-                let results = try await geocodingService.search(
-                    query: query,
-                    proximity: locationService.currentLocation?.coordinate
-                )
-                if !Task.isCancelled { searchResults = results }
-            } catch {}
         }
     }
 

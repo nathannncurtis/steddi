@@ -38,15 +38,6 @@ struct RoutePreferences {
     /// True when any avoidance preference is shaping the route — drives whether
     /// to surface an active indicator at all.
     var isActive: Bool { avoidsTolls || avoidsHighways }
-
-    /// Human-facing labels for each active avoidance, in a stable order
-    /// (tolls before highways). Empty when nothing is being avoided.
-    var activeLabels: [String] {
-        var labels: [String] = []
-        if avoidsTolls { labels.append("Avoiding tolls") }
-        if avoidsHighways { labels.append("Avoiding highways") }
-        return labels
-    }
 }
 
 /// Routes from Apple, drive times with live traffic from Apple, and OSRM for a road line through

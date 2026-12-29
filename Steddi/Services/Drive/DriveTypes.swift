@@ -141,8 +141,29 @@ struct DriveDirectionQuestion: Identifiable, Equatable {
 
 enum DriveStartFailure: Equatable {
     case noLocation
-    case noRoute
+    /// Neither Apple nor the roads on the phone had one.
+    case noRoute(PhoneRouteGap, to: String)
     case notFound
+
+    /// The same words on the phone, in the car and spoken.
+    @MainActor
+    var message: String {
+        switch self {
+        case .noLocation: return LocationProblem.current().message
+        case .noRoute(let gap, let name): return gap.message(to: name)
+        case .notFound: return "That destination is no longer available."
+        }
+    }
+}
+
+/// A start that failed, kept until the driver has seen why.
+struct FailedStart {
+    let failure: DriveStartFailure
+    /// Nil for a trip's next leg, which has its own way to try again.
+    var request: DriveStartRequest?
+    var preview = DrivePreviewPolicy.never
+    /// Siri, a notification, a link or a trip carrying on: no list or button is waiting for the answer.
+    var isUnattended = false
 }
 
 enum DriveStartOutcome {
@@ -240,6 +261,8 @@ struct DriveSnapshot: Codable {
     var destinationName: String
     var destinationLatitude: Double?
     var destinationLongitude: Double?
+    /// The time in it has no live traffic. Missing from snapshots saved by older versions.
+    var lacksLiveTraffic: Bool?
 }
 
 @MainActor
@@ -267,6 +290,8 @@ protocol DriveLocationSource: AnyObject {
         maxAge: TimeInterval, maxAccuracy: CLLocationAccuracy, timeout: TimeInterval
     ) async -> CLLocation?
     func health(now: Date) -> LocationHealth
+    /// iOS shows its question only once.
+    var wasNeverAsked: Bool { get }
     func requestPermission()
     func startUpdating()
     func enableNavigationMode()
@@ -321,7 +346,10 @@ protocol DriveDataStore: AnyObject {
     func needsRoadTurns(routeID: UUID) -> Bool
     func saveRoadTurns(_ turns: [Maneuver], routeID: UUID)
     func preferences(commuteID: UUID?) -> RoutePreferences
-    func beginTrip(id: UUID, now: Date) -> TripLeg?
+    /// The leg a trip would start or carry on with. Changes nothing.
+    func nextTripLeg(id: UUID) -> TripLeg?
+    /// The drive of a trip's leg has begun, so the trip counts as under way.
+    func tripLegStarted(id: UUID, now: Date)
     func currentTripLeg(id: UUID) -> TripLeg?
     func arriveAtTripStop(tripID: UUID, now: Date) -> TripArrivalResult
     func pauseTrip(id: UUID, now: Date)
@@ -360,6 +388,8 @@ enum DriveRouteChoice {
         var isDetour = false
         /// Set when even the best route runs through a no-go zone.
         var warning: String?
+        /// Set for a route found on the phone: what the driver should know about it.
+        var phoneNotice: String?
     }
 
     @MainActor

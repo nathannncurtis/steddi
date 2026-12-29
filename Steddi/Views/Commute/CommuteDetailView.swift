@@ -14,25 +14,22 @@ struct CommuteDetailView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(OfflineCacheService.self) private var offlineCacheService
     @Environment(CommuteNotificationService.self) private var notificationService: CommuteNotificationService?
+    @Environment(DriveSession.self) private var session: DriveSession?
+    @Environment(\.openURL) private var openURL
 
-    @State private var showDeleteConfirmation = false
+    @State private var commuteDeletion: DeletionRequest?
+    @State private var routeDeletion: DeletionRequest?
     @State private var showAddRoute = false
-    @State private var editingPlace: Endpoint?
+    @State private var editingPlace: CommuteEnd?
     @State private var pickedPlace: PlaceChange?
     @State private var placeChange: PlaceChange?
     @State private var problem: String?
     /// Reading a commute after its delete is saved crashes, so the page stops drawing it first.
     @State private var isDeleted = false
 
-    private enum Endpoint: String, Identifiable {
-        case origin, destination
-        var id: String { rawValue }
-        var title: String { self == .origin ? "Pick Origin" : "Pick Destination" }
-    }
-
     private struct PlaceChange {
-        let endpoint: Endpoint
-        let place: PinnedLocation
+        let endpoint: CommuteEnd
+        let place: PickedPlace
     }
 
     var body: some View {
@@ -63,7 +60,9 @@ struct CommuteDetailView: View {
 
             Section {
                 Button("Delete Commute", role: .destructive) {
-                    showDeleteConfirmation = true
+                    commuteDeletion = CommuteEditing.deletionRequest(
+                        for: commute, isDriving: session?.drive?.context.commuteID == commute.id
+                    )
                 }
                 .frame(maxWidth: .infinity)
             }
@@ -71,10 +70,13 @@ struct CommuteDetailView: View {
         .navigationTitle(commute.name)
         .navigationBarTitleDisplayMode(.inline)
         .onDisappear(perform: saveAndRearmAlerts)
-        .confirmationDialog("Delete this commute?", isPresented: $showDeleteConfirmation, titleVisibility: .visible) {
-            Button("Delete", role: .destructive, action: deleteCommute)
-        } message: {
-            Text("Its saved routes are deleted too. Past drives stay in Analytics.")
+        .task { await notificationService?.refreshAuthorizationStatus() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            Task { await notificationService?.refreshAuthorizationStatus() }
+        }
+        .confirmsDeletion(of: $commuteDeletion) { _ in deleteCommute() }
+        .confirmsDeletion(of: $routeDeletion) { id in
+            CommuteEditing.deleteRoute(id, from: commute, context: modelContext, downloads: offlineCacheService)
         }
         .confirmationDialog(
             "Your saved routes don't go to the new place",
@@ -101,7 +103,7 @@ struct CommuteDetailView: View {
             RoutePlannerView(commute: commute)
         }
         .sheet(item: $editingPlace, onDismiss: reviewPickedPlace) { endpoint in
-            LocationPickerView(title: endpoint.title) { place in
+            LocationPickerView(title: endpoint.pickerTitle) { place in
                 pickedPlace = PlaceChange(endpoint: endpoint, place: place)
             }
         }
@@ -121,7 +123,7 @@ struct CommuteDetailView: View {
         }
     }
 
-    private func placeRow(_ title: String, place: PinnedLocation?, endpoint: Endpoint) -> some View {
+    private func placeRow(_ title: String, place: PinnedLocation?, endpoint: CommuteEnd) -> some View {
         Button {
             editingPlace = endpoint
         } label: {
@@ -142,8 +144,12 @@ struct CommuteDetailView: View {
     private func reviewPickedPlace() {
         guard let change = pickedPlace else { return }
         pickedPlace = nil
-        let current = change.endpoint == .origin ? commute.origin : commute.destination
-        if CommuteEditing.routesLeftBehind(by: change.place, replacing: current, in: commute).isEmpty {
+        if let other = commute.place(at: change.endpoint.other), change.place.isSameSpot(as: other.coordinate) {
+            problem = "\(change.place.name) is already the other end of this commute. Pick a different place."
+            return
+        }
+        let current = commute.place(at: change.endpoint)
+        if CommuteEditing.routesLeftBehind(by: change.place.coordinate, replacing: current, in: commute).isEmpty {
             apply(change, deletingRoutes: false)
         } else {
             placeChange = change
@@ -152,14 +158,11 @@ struct CommuteDetailView: View {
 
     private func apply(_ change: PlaceChange, deletingRoutes: Bool) {
         if deletingRoutes {
-            let routes = commute.orderedRoutes
-            routes.forEach { offlineCacheService.deleteDownloadedRoute($0) }
-            CommuteEditing.remove(routes, from: commute, context: modelContext)
+            CommuteEditing.remove(
+                commute.orderedRoutes, from: commute, context: modelContext, downloads: offlineCacheService
+            )
         }
-        switch change.endpoint {
-        case .origin: commute.origin = change.place
-        case .destination: commute.destination = change.place
-        }
+        commute.setPlace(change.place.savedPlace(in: modelContext), at: change.endpoint)
     }
 
     private func placeName(for direction: CommuteDirection) -> String {
@@ -181,13 +184,17 @@ struct CommuteDetailView: View {
             }
             ForEach(Array(routes.enumerated()), id: \.element.id) { index, route in
                 routeRow(route, position: index)
+                    .swipeActions(allowsFullSwipe: false) {
+                        Button("Delete") {
+                            routeDeletion = CommuteEditing.deletionRequest(
+                                for: route, isDriving: session?.drive?.plan.savedRouteID == route.id
+                            )
+                        }
+                        .tint(.red)
+                    }
             }
             .onMove { source, destination in
                 CommuteEditing.moveRoutes(in: commute, direction: direction, from: source, to: destination)
-            }
-            .onDelete { offsets in
-                offsets.forEach { offlineCacheService.deleteDownloadedRoute(routes[$0]) }
-                CommuteEditing.deleteRoutes(in: commute, direction: direction, at: offsets, context: modelContext)
             }
         } header: {
             Text("Routes to \(placeName(for: direction))")
@@ -239,7 +246,7 @@ struct CommuteDetailView: View {
                         badge("Offline", text: SteddiTheme.onAccent, fill: SteddiTheme.accentBrand)
                     }
                     if let duration = route.typicalDurationSeconds {
-                        Text("Usually \(Int((duration / 60).rounded())) min")
+                        Text("Usually \(NavigationAttributes.ContentState.duration(minutes: NavigationAttributes.ContentState.minutes(seconds: duration)))")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -360,6 +367,9 @@ struct CommuteDetailView: View {
     private var scheduleSection: some View {
         Section {
             Toggle("Use a schedule", isOn: usesSchedule.animation())
+                .onChange(of: usesSchedule.wrappedValue) { _, isOn in
+                    if isOn { askForAlertsIfNeeded() }
+                }
             if usesSchedule.wrappedValue {
                 scheduleRule(
                     .originToDestination,
@@ -434,6 +444,17 @@ struct CommuteDetailView: View {
     private var alertsSection: some View {
         Section {
             Toggle("Leave-early alerts", isOn: $commute.notificationsEnabled)
+                .onChange(of: commute.notificationsEnabled) { _, isOn in
+                    if isOn { askForAlertsIfNeeded() }
+                }
+
+            if needsAlertPermission {
+                Button("Allow Notifications", action: askForAlertsIfNeeded)
+            } else if commute.notificationsEnabled, notificationService?.authorizationStatus == .denied {
+                Button("Open iOS Settings") {
+                    if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+                }
+            }
 
             if commute.notificationsEnabled {
                 LabeledContent("Next departure", value: nextDepartureText ?? "Not known yet")
@@ -457,20 +478,26 @@ struct CommuteDetailView: View {
         }
     }
 
+    private var needsAlertPermission: Bool {
+        CommuteEditing.shouldAskPermission(
+            alertsOn: commute.notificationsEnabled,
+            onInSettings: alertsEnabledInSettings,
+            permission: notificationService?.authorizationStatus
+        )
+    }
+
+    private func askForAlertsIfNeeded() {
+        guard needsAlertPermission else { return }
+        Task { await notificationService?.requestAuthorization() }
+    }
+
     private var alertsFooter: String {
-        if !commute.notificationsEnabled {
-            return "Steddi won't tell you when this commute is slower than usual."
-        }
-        if !alertsEnabledInSettings {
-            return "Commute alerts are off in Settings, so this commute gets none."
-        }
-        if notificationService?.authorizationStatus == .denied {
-            return "Notifications are off for Steddi in iOS Settings, so no alerts can arrive."
-        }
-        if nextDepartureText == nil {
-            return "Alerts start once Steddi knows when you leave. Set a schedule above, or drive this commute about five times."
-        }
-        return "Steddi checks traffic and weather before you leave and tells you how much earlier to go. No alerts arrive during quiet hours."
+        CommuteEditing.alertsFooter(
+            alertsOn: commute.notificationsEnabled,
+            onInSettings: alertsEnabledInSettings,
+            permission: notificationService?.authorizationStatus,
+            knowsDeparture: nextDepartureText != nil
+        )
     }
 
     private var nextDepartureText: String? {
@@ -496,6 +523,9 @@ struct CommuteDetailView: View {
     // MARK: - Saving
 
     private func saveAndRearmAlerts() {
+        if !isDeleted, commute.name.trimmingCharacters(in: .whitespaces).isEmpty {
+            commute.name = CommuteEditing.defaultName(from: commute.origin?.name, to: commute.destination?.name)
+        }
         do {
             try modelContext.save()
         } catch {
@@ -505,10 +535,11 @@ struct CommuteDetailView: View {
     }
 
     private func deleteCommute() {
-        commute.orderedRoutes.forEach { offlineCacheService.deleteDownloadedRoute($0) }
         isDeleted = true
         do {
-            try CommuteEditing.delete(commute, context: modelContext)
+            try CommuteEditing.delete(
+                commute, context: modelContext, downloads: offlineCacheService, session: session
+            )
             dismiss()
         } catch {
             isDeleted = false

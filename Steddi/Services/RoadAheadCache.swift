@@ -76,8 +76,10 @@ final class RoadAheadCache: RoadLookup {
     typealias RouteFinder = @Sendable (CLLocationCoordinate2D, CLLocationCoordinate2D) async -> [CLLocationCoordinate2D]?
 
     static let shared = RoadAheadCache()
+    /// Everything saved about roads for a drive is in here, and is erased with it.
+    nonisolated static let folder = URL.cachesDirectory.appending(path: "RoadAhead", directoryHint: .isDirectory)
 
-    static let pieceMeters = 6_000.0
+    nonisolated static let pieceMeters = 6_000.0
     static let behindMeters = 1_500.0
     static let aheadShare = 0.3
     static let aheadMinMeters = 8_000.0
@@ -95,13 +97,10 @@ final class RoadAheadCache: RoadLookup {
         let tiles: Set<RoadTile>
     }
 
-    private struct Saved: Codable {
-        let tile: RoadTile
-        let at: Date
-    }
-
     private(set) var graph: RoadGraph?
     private(set) var loadedTiles: Set<RoadTile> = []
+    /// Requests to the public map servers, which are asked only for what the hosted road files lack.
+    private(set) var serverRequests = 0
 
     private let sources: [any RoadTileSource]
     private let store: RoadDataCache
@@ -139,9 +138,7 @@ final class RoadAheadCache: RoadLookup {
         // Steddi's own road files answer first when the app was built with their address.
         let files: [any RoadTileSource] = RoadFiles.shared.map { [$0] } ?? []
         self.sources = sources ?? files + [servers]
-        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
-        store = RoadDataCache(directory: directory ?? caches.appendingPathComponent("RoadAhead", isDirectory: true))
+        store = RoadDataCache(directory: directory ?? Self.folder, maxFiles: nil)
         self.now = now
         self.routeFinder = routeFinder ?? { start, end in
             guard let route = try? await DirectionsService().fetchRoute(from: start, to: end) else { return nil }
@@ -262,6 +259,13 @@ final class RoadAheadCache: RoadLookup {
         return built.graph
     }
 
+    /// Saves roads for a trip that is not being driven. False when some of them did not come.
+    func keep(_ tiles: Set<RoadTile>) async -> Bool {
+        await loadIndex()
+        let missing = tiles.filter { !isFresh($0) }
+        return missing.isEmpty ? true : await fetch(missing)
+    }
+
     private static func pieces(of line: [CLLocationCoordinate2D], cumulative: [Double]) -> [Piece] {
         guard line.count >= 2, let total = cumulative.last, total > 0 else { return [] }
         let count = max(1, Int((total / pieceMeters).rounded(.up)))
@@ -351,6 +355,7 @@ final class RoadAheadCache: RoadLookup {
         let asked = erases
         var remaining = tiles
         for source in sources where !remaining.isEmpty {
+            if source is OverpassRoadSource { serverRequests += 1 }
             guard let data = await source.roads(for: remaining), !data.tiles.isDisjoint(with: remaining) else { continue }
             guard asked == erases else { return false }
             let time = now()
@@ -365,7 +370,7 @@ final class RoadAheadCache: RoadLookup {
             for tile in data.tiles { saved?[tile] = time }
             remaining.subtract(data.tiles)
         }
-        if remaining.count < tiles.count { await saveIndex() }
+        if remaining.count < tiles.count { await trim(to: Self.maxDiskBytes, givingUp: .savedRoutes) }
         guard asked == erases else {
             await removeFiles()
             return false
@@ -384,37 +389,27 @@ final class RoadAheadCache: RoadLookup {
         }.value
     }
 
-    private var indexURL: URL { store.directory.appendingPathComponent("tiles.json") }
-
     private func loadIndex() async {
         guard saved == nil else { return }
-        let url = indexURL
-        let entries = await Task.detached(priority: .utility) { () -> [Saved] in
-            guard let data = try? Data(contentsOf: url) else { return [] }
-            return (try? JSONDecoder().decode([Saved].self, from: data)) ?? []
-        }.value
-        if saved == nil { saved = Dictionary(entries.map { ($0.tile, $0.at) }, uniquingKeysWith: { max($0, $1) }) }
+        let store = self.store
+        let found = await Task.detached(priority: .userInitiated) { RoadShelf.newestCopies(in: store.savedFiles()) }.value
+        if saved == nil { saved = found }
     }
 
-    private func saveIndex() async {
-        let url = indexURL
-        let directory = store.directory
-        let limit = Self.maxDiskBytes
-        let entries = (saved ?? [:]).map { Saved(tile: $0.key, at: $0.value) }
-        await Task.detached(priority: .utility) {
-            let keys: Set<URLResourceKey> = [.contentModificationDateKey, .fileSizeKey]
-            let files = ((try? FileManager.default.contentsOfDirectory(
-                at: directory, includingPropertiesForKeys: Array(keys)
-            )) ?? []).filter { $0.pathExtension == "roads" }.map { file -> (url: URL, date: Date, bytes: Int) in
-                let values = try? file.resourceValues(forKeys: keys)
-                return (file, values?.contentModificationDate ?? .distantPast, values?.fileSize ?? 0)
-            }.sorted { $0.date > $1.date }
-            var total = 0
-            for file in files {
-                total += file.bytes
-                if total > limit { try? FileManager.default.removeItem(at: file.url) }
-            }
-            if let data = try? JSONEncoder().encode(entries) { try? data.write(to: url, options: .atomic) }
+    /// Gives up roads nobody planned for. False when what is left still reaches the limit.
+    func makeRoom(under limit: Int) async -> Bool {
+        await trim(to: limit, givingUp: .unplanned) < limit
+    }
+
+    @discardableResult
+    private func trim(to limit: Int, givingUp most: RoadShelf.Need) async -> Int {
+        let store = self.store
+        let driving = pieces.reduce(into: stray) { $0.formUnion($1.tiles) }
+        let (removed, bytes) = await Task.detached(priority: .utility) { () -> (Set<RoadTile>, Int) in
+            let removed = RoadShelf.trim(store, to: limit, driving: driving, givingUp: most)
+            return (removed, store.savedFiles().reduce(0) { $0 + $1.bytes })
         }.value
+        for tile in removed { saved?[tile] = nil }
+        return bytes
     }
 }

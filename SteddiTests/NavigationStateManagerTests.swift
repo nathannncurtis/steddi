@@ -256,12 +256,12 @@ struct SFSymbolFromInstructionTests {
 
     @Test("Slight left returns arrow.up.left")
     func slightLeft() {
-        #expect(NavigationEngine.sfSymbolFromInstruction("Slight left onto I-10") == "arrow.up.left")
+        #expect(NavigationEngine.sfSymbolFromInstruction("Slight left onto I-90") == "arrow.up.left")
     }
 
     @Test("Bear right returns arrow.up.right")
     func bearRight() {
-        #expect(NavigationEngine.sfSymbolFromInstruction("Bear right onto US-60") == "arrow.up.right")
+        #expect(NavigationEngine.sfSymbolFromInstruction("Bear right onto US-20") == "arrow.up.right")
     }
 
     @Test("U-turn returns arrow.uturn.down")
@@ -271,7 +271,7 @@ struct SFSymbolFromInstructionTests {
 
     @Test("Merge returns arrow.merge")
     func merge() {
-        #expect(NavigationEngine.sfSymbolFromInstruction("Merge onto I-15") == "arrow.merge")
+        #expect(NavigationEngine.sfSymbolFromInstruction("Merge onto I-80") == "arrow.merge")
     }
 
     @Test("Ramp left returns arrow.up.left")
@@ -659,6 +659,22 @@ struct NavigationStateManagerWidgetSyncTests {
         #expect(defaults.integer(forKey: "widget.etaMinutes") == 31)
         #expect(defaults.double(forKey: "widget.etaUpdatedAt") == stamp)
         #expect(defaults.bool(forKey: "widget.isNavigating") == false)
+    }
+
+    @Test("Closing the app during a drive takes the drive off the widget")
+    func closingClearsTheLiveDrive() throws {
+        let defaults = try #require(UserDefaults(suiteName: Self.widgetSuite))
+        defaults.set(true, forKey: "widget.isNavigating")
+        defaults.set(12, forKey: "widget.etaMinutes")
+        defaults.set(Date().timeIntervalSince1970, forKey: "widget.etaUpdatedAt")
+
+        let manager = NavigationStateManager()
+        manager.isNavigating = true
+        manager.clearLiveWidget()
+
+        #expect(!defaults.bool(forKey: "widget.isNavigating"))
+        #expect(defaults.integer(forKey: "widget.etaMinutes") == 0)
+        manager.isNavigating = false
     }
 
     /// Must not clobber a genuinely live session (e.g. a CarPlay-first relaunch
@@ -1313,6 +1329,25 @@ struct NavigationStateManagerRerouteDismissTests {
         #expect(manager.isRerouteSuppressed(routeID: routeID, savingsSeconds: 5 * 60) == false)
     }
 
+    @Test("The card counts down to the moment the suggestion itself ends, however late it is first seen")
+    func cardSharesTheDeadline() throws {
+        let manager = NavigationStateManager()
+        let before = Date()
+        manager.rerouteSuggestion = NavigationStateManager.RerouteSuggestionSnapshot(
+            routeID: UUID(), routeName: "Faster", savingsMinutes: 5, savingsPercentage: 0.2)
+        let after = Date()
+
+        let deadline = try #require(manager.suggestionExpiresAt)
+        #expect(deadline >= before.addingTimeInterval(RerouteCardView.displaySeconds))
+        #expect(deadline <= after.addingTimeInterval(RerouteCardView.displaySeconds))
+        let suggestion = try #require(manager.rerouteSuggestion)
+        let card = RerouteCardView(suggestion: suggestion, navState: manager, onSwitch: nil)
+        #expect(card.expiresAt == deadline)
+
+        manager.expireRerouteSuggestion()
+        #expect(manager.suggestionExpiresAt == nil)
+    }
+
     @Test("Deliberate Stay clears the suggestion AND arms the 10-minute suppression")
     func deliberateStaySuppresses() throws {
         let context = try makeContext()
@@ -1345,66 +1380,6 @@ struct NavigationStateManagerRerouteDismissTests {
             routeID: route.id, routeName: route.name, savingsMinutes: 5, savingsPercentage: 0.2)
         manager.dismissRerouteSuggestion()
         #expect(manager.isRerouteSuppressed(routeID: route.id, savingsSeconds: 5 * 60) == true)
-    }
-}
-
-// MARK: - Active Trip Teardown Tests
-
-@Suite("NavigationStateManager active trip teardown")
-@MainActor
-struct NavigationStateManagerTripTeardownTests {
-
-    private func startedEngine() -> NavigationEngine {
-        let engine = NavigationEngine()
-        let polyline = (0...10).map { CLLocationCoordinate2D(latitude: 33.0 + Double($0) * 0.001, longitude: -117.0) }
-        let steps = [
-            NavStep(instruction: "", distance: 1000, coordinate: polyline[0], maneuverSymbol: "arrow.up"),
-            NavStep(instruction: "", distance: 0, coordinate: polyline[10], maneuverSymbol: "flag.fill"),
-        ]
-        engine.startNavigation(polyline: polyline, steps: steps)
-        return engine
-    }
-
-    /// Deleting the actively-navigated trip routes through endActiveTripSession.
-    /// It must stop the engine, end the session (isNavigating -> false, the edge
-    /// HomeView observes to tear down its own overlay/@State), and clear
-    /// activeTrip so nothing is left pointing at the deleted model.
-    @Test("endActiveTripSession stops the engine and clears the session")
-    func endActiveTripSessionTearsDown() {
-        let manager = NavigationStateManager()
-        let engine = startedEngine()
-        let trip = Trip(name: "Errands")
-
-        manager.startObserving(engine: engine, trip: trip)
-        #expect(manager.isNavigating == true)
-        #expect(manager.activeTrip != nil)
-        #expect(engine.isNavigating == true)
-
-        manager.endActiveTripSession()
-
-        // Engine stopped so no further ticks fire on the deleted trip.
-        #expect(engine.isNavigating == false)
-        // isNavigating flipped false — the edge HomeView's onChange observes to
-        // drive its own teardown (overlay dismissal, GPS mode, Live Activity).
-        #expect(manager.isNavigating == false)
-        // Nothing left pointing at the model that's about to be deleted.
-        #expect(manager.activeTrip == nil)
-        #expect(manager.activeEngine == nil)
-    }
-
-    /// endActiveTripSession is the teardown HomeView keys off, so it must be
-    /// safe to call when no session is active (e.g. a stale call) without
-    /// crashing or leaving partial state.
-    @Test("endActiveTripSession is safe with no active session")
-    func endActiveTripSessionIdempotent() {
-        let manager = NavigationStateManager()
-
-        manager.endActiveTripSession()
-        manager.endActiveTripSession()
-
-        #expect(manager.isNavigating == false)
-        #expect(manager.activeTrip == nil)
-        #expect(manager.activeEngine == nil)
     }
 }
 

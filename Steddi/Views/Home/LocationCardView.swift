@@ -64,7 +64,7 @@ struct LocationCardView<Menu: View>: View {
 
                     if let eta = etaMinutes {
                         HStack(spacing: 6) {
-                            Text("\(eta) min")
+                            Text(NavigationAttributes.ContentState.duration(minutes: eta))
                                 .font(SteddiTheme.mono(13))
                                 .foregroundStyle(trafficStatus.textColor)
 

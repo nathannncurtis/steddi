@@ -2,6 +2,10 @@ import SwiftUI
 
 /// Reusable value/unit/label stat card for analytics surfaces.
 struct StatCard: View {
+    static let valueSize: CGFloat = 24
+    static let smallestScale: CGFloat = 0.55
+    static let padding: CGFloat = 14
+
     let value: String
     let label: String
     var unit: String? = nil
@@ -17,10 +21,10 @@ struct StatCard: View {
             }
             HStack(alignment: .firstTextBaseline, spacing: 3) {
                 Text(value)
-                    .font(.system(size: 24, weight: .bold, design: .monospaced))
+                    .font(.system(size: Self.valueSize, weight: .bold, design: .monospaced))
                     .foregroundStyle(tint)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.6)
+                    .minimumScaleFactor(Self.smallestScale)
                 if let unit {
                     Text(unit)
                         .font(SteddiTheme.mono(12))
@@ -34,7 +38,7 @@ struct StatCard: View {
                 .kerning(0.5)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14)
+        .padding(Self.padding)
         .background {
             RoundedRectangle(cornerRadius: SteddiTheme.radiusCard)
                 .fill(SteddiTheme.surfaceSecondary)
@@ -51,23 +55,14 @@ struct StatCard: View {
 /// Formatting helpers shared across analytics views.
 enum AnalyticsFormat {
 
-    /// "42 min" below an hour, "1h 12m" above.
+    /// A finished drive is rounded to the nearest minute; only time left counts up.
     static func duration(seconds: Double) -> String {
-        let totalMinutes = Int((seconds / 60).rounded())
-        if totalMinutes < 60 {
-            return "\(totalMinutes) min"
-        }
-        return "\(totalMinutes / 60)h \(String(format: "%02d", totalMinutes % 60))m"
+        NavigationAttributes.ContentState.duration(minutes: Int((seconds / 60).rounded()))
     }
 
     /// Compact minutes value without unit, e.g. "42".
     static func minutesValue(seconds: Double) -> String {
         "\(Int((seconds / 60).rounded()))"
-    }
-
-    /// Hours with one decimal, e.g. "3.5".
-    static func hoursValue(seconds: Double) -> String {
-        String(format: "%.1f", seconds / 3600)
     }
 
     /// Speed in the user's units (mph or km/h), rounded.
@@ -90,8 +85,8 @@ enum AnalyticsFormat {
     ZStack {
         SteddiTheme.surfacePrimary.ignoresSafeArea()
         HStack(spacing: 12) {
-            StatCard(value: "42", label: "Duration", unit: "min", icon: "clock")
-            StatCard(value: "8", label: "In traffic", unit: "min", icon: "car.rear.waves.up", tint: SteddiTheme.warmRedText)
+            StatCard(value: "1 hr 35 min", label: "Duration", icon: "clock")
+            StatCard(value: "8 min", label: "In traffic", icon: "car.rear.waves.up", tint: SteddiTheme.warmRedText)
         }
         .padding()
     }

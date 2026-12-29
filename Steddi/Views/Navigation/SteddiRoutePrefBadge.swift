@@ -1,4 +1,5 @@
 import SwiftUI
+import MapKit
 
 extension RoutePreferences {
     /// What is true of one route. "Avoiding" needs the route to be known clear; pass nil when unknown.
@@ -16,9 +17,15 @@ extension RoutePreferences {
         }
         return labels
     }
+
+    /// Only Apple's own routes say whether they have tolls or highways.
+    func labels(for plan: RoutePlan?, lacksLiveTraffic: Bool) -> [String] {
+        (lacksLiveTraffic ? [SteddiRoutePrefBadge.noTraffic] : [])
+            + labels(hasTolls: plan?.mkRoute?.hasTolls, hasHighways: plan?.mkRoute?.hasHighways)
+    }
 }
 
-/// Toll and highway facts about the route being driven.
+/// Traffic, toll and highway facts about the route being driven.
 struct SteddiRoutePrefBadge: View {
     let labels: [String]
     var textScale: Double = 1
@@ -64,8 +71,11 @@ struct SteddiRoutePrefBadge: View {
         )
     }
 
+    static let noTraffic = "No live traffic"
+
     static func symbol(for label: String) -> String {
         switch label {
+        case noTraffic: return "wifi.slash"
         case "Tolls": return "dollarsign.circle.fill"
         case "Highways": return "road.lanes"
         default: return "checkmark.shield.fill"

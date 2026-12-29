@@ -70,10 +70,12 @@ struct CarPlayDriveCoordinatorTests {
         return h
     }
 
-    private func coordinator(_ h: DriveHarness) -> CarPlayDriveCoordinator {
+    private func coordinator(
+        _ h: DriveHarness, locationProblem: @escaping () -> LocationProblem? = { nil }
+    ) -> CarPlayDriveCoordinator {
         let clock = h.clock
         return CarPlayDriveCoordinator(
-            session: h.session, mirror: h.mirror, surface: surface,
+            session: h.session, mirror: h.mirror, surface: surface, locationProblem: locationProblem,
             unit: { .miles }, now: { clock.now }, sleep: { _ in }
         )
     }
@@ -177,6 +179,44 @@ struct CarPlayDriveCoordinatorTests {
         #expect(surface.pauses.contains(.rerouting))
         #expect(surface.pauses.last == .offRoute)
         #expect(!surface.log.contains("resume"))
+    }
+
+    // MARK: - No access to the position
+
+    private final class Access {
+        var problem: LocationProblem?
+    }
+
+    @Test("A saved commute started with location off: the car says so, and guides again once it is on")
+    func locationOffMidDrive() async {
+        let h = await started()
+        let access = Access()
+        access.problem = .off
+        let car = coordinator(h, locationProblem: { access.problem })
+        car.start()
+        #expect(surface.pauses == [.noPosition(.off)])
+        #expect(CarPlayDashboardDelegate.buttons(for: h.session, accent: "sage", locationProblem: .off).kind == .driving(
+            instruction: LocationProblem.off.shortMessage,
+            eta: NavigationAttributes.ContentState.duration(minutes: h.engine.etaMinutes),
+            distance: h.engine.distanceRemaining
+        ))
+
+        access.problem = nil
+        h.drive(from: 0, to: 260)
+        car.refresh()
+        #expect(surface.log.contains("resume"))
+    }
+
+    @Test("The Dashboard shows a long drive in hours and minutes")
+    func dashboardDuration() async {
+        let h = await started()
+        h.engine.etaMinutes = 95
+        let buttons = CarPlayDashboardDelegate.buttons(for: h.session, accent: "sage", locationProblem: nil)
+        guard case .driving(_, let eta, _) = buttons.kind else {
+            Issue.record("expected the driving card")
+            return
+        }
+        #expect(eta == "1 hr 35 min")
     }
 
     // MARK: - Ending

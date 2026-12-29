@@ -129,7 +129,7 @@ struct WeatherKitRefreshAvailabilityTests {
 @MainActor
 struct WeatherKitDrivesThemeTests {
 
-    /// San Diego in summer — a hot 95°F reading sits well above the local norm,
+    /// A mild coastal climate in summer: a hot 95°F reading sits well above the local norm,
     /// so temperature tinting must push the surfaces warm.
     private static let location = CLLocation(latitude: 32.7, longitude: -117.2)
     private static func summerNoon() -> Date {

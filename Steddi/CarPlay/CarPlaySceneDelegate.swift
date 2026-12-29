@@ -61,6 +61,12 @@ class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate {
         guard let app = UIApplication.shared.delegate as? AppDelegate else { return }
         if coordinator != nil { disconnect() }
         let session = app.driveSession
+        let phoneLocation = app.locationService
+        let locationProblem: () -> LocationProblem? = { [weak phoneLocation] in
+            phoneLocation.flatMap {
+                LocationProblem.access($0.authorizationStatus, isReducedAccuracy: $0.isReducedAccuracy)
+            }
+        }
 
         let map = CarPlayMapController()
         map.isOnScreen = { [weak scene] in scene?.activationState != .background }
@@ -69,12 +75,15 @@ class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate {
         map.loadViewIfNeeded()
 
         let screen = CarPlayScreen(interfaceController: interfaceController, map: map)
-        let coordinator = CarPlayDriveCoordinator(session: session, mirror: .shared, surface: screen)
+        let coordinator = CarPlayDriveCoordinator(
+            session: session, mirror: .shared, surface: screen, locationProblem: locationProblem
+        )
         let browser = CarPlayBrowser(
             interfaceController: interfaceController,
             container: app.modelContainer,
             session: session,
             location: { [weak map] in map?.currentUserLocation },
+            locationProblem: locationProblem,
             showPreview: { [weak screen] in screen?.showPreview($0) }
         )
         screen.coordinator = coordinator

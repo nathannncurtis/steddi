@@ -47,19 +47,13 @@ struct HomeView: View {
     @State private var activeRoadConditions: [RoadCondition] = []
     /// The saved route just driven, kept past the end for the reconfirm prompt.
     @State private var drivenSavedRouteID: UUID?
+    /// The recorded drive has the drive's id. Kept after the drive ends, to ask about the road it took.
+    @State private var lastDriveID: UUID?
     @State private var syncedDriveID: UUID?
     @State private var reconfirmConditions: [RoadCondition] = []
     @State private var showRoadConditionReconfirm = false
 
     @State private var preview: DrivePreview?
-    @State private var lastStart: StartAttempt?
-    @State private var startFailure: DriveStartFailure?
-
-    private struct StartAttempt {
-        let request: DriveStartRequest
-        let preview: DrivePreviewPolicy
-    }
-
     // Camera state
     @State private var is3DNav = true
 
@@ -79,31 +73,41 @@ struct HomeView: View {
     @State private var addPlaceCategory: PlaceCategory = .other
     @State private var showAddPlaceFlow = false
     @State private var isResolvingCurrentLocation = false
-    @State private var showCommuteList = false
-    @State private var showTripList = false
+    @State private var openedList: OpenedList?
+    @State private var showTripPlanner = false
+    @State private var tripDeletion: DeletionRequest?
     @State private var postArrivalDrive: DriveRecord?
-    @State private var placeToDelete: PlaceDeletion?
+    @State private var placeDeletion: DeletionRequest?
     @State private var longPressCoordinate: CLLocationCoordinate2D?
 
     @State private var dismissedResumeBanners: Set<UUID> = []
+    @State private var homeMap = HomeMapState()
+
+    @State private var emergency = DriveEmergencyScreen.shared
+    /// True from when Emergency slides in until it has slid out again.
+    @State private var emergencyIsOnScreen = false
+
+    private var isEmergencyShowing: Bool { emergency.visit != nil || emergencyIsOnScreen }
+
+    private func itemAfterEmergency<Item>(_ presented: Binding<Item?>) -> Binding<Item?> {
+        presented.waiting { isEmergencyShowing }
+    }
+
+    private func afterEmergency(_ presented: Binding<Bool>) -> Binding<Bool> {
+        presented.waiting { isEmergencyShowing }
+    }
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     private var isLandscape: Bool { verticalSizeClass == .compact }
 
-    /// Distance in miles from current location to a coordinate
-    private func distanceMiles(to coord: CLLocationCoordinate2D) -> Double? {
-        guard let loc = locationService.currentLocation else { return nil }
-        let dist = loc.distance(from: CLLocation(latitude: coord.latitude, longitude: coord.longitude))
-        return dist / 1609.34
-    }
+    @AppStorage("steddi.showNowPlayingBar") private var showNowPlayingBar = true
+    @AppStorage("steddi.units") private var units = MeasurementUnit.miles.rawValue
 
     private func formattedDistance(to coord: CLLocationCoordinate2D) -> String? {
-        guard let miles = distanceMiles(to: coord) else { return nil }
-        if miles < 10 {
-            return String(format: "%.1f mi", miles)
-        }
-        return "\(Int(miles)) mi"
+        guard let location = locationService.currentLocation else { return nil }
+        let meters = location.distance(from: CLLocation(latitude: coord.latitude, longitude: coord.longitude))
+        return (MeasurementUnit(rawValue: units) ?? .miles).formatDistance(meters: meters)
     }
 
     // Direction picker for ambiguous commutes
@@ -120,9 +124,13 @@ struct HomeView: View {
     @AppStorage("milestoneDonationDismissCount") private var milestoneDonationDismissCount: Int = 0
     @State private var showMilestoneDonation = false
 
-    // Surfaced when a review link-out (Yelp / Google / Apple Maps) fails to open
-    // — e.g. the target app isn't installed or the URL can't be handled.
-    @State private var placeLinkErrorMessage: String?
+    @State private var problem: HomeProblem?
+
+    /// Ids, not models: reading a trip after its delete is saved crashes.
+    private enum OpenedList: Identifiable, Hashable {
+        case commutes, newCommute, trips, trip(UUID)
+        var id: Self { self }
+    }
 
     /// High-contrast promotion source — the app's Accessibility mode or the
     /// system "Increase Contrast" setting. Mirrors `SteddiNavOverlay`.
@@ -165,27 +173,13 @@ struct HomeView: View {
             guard !Task.isCancelled else { return }
             withAnimation(.easeOut(duration: 0.3)) { session.dismissTripArrival() }
         }
-        .alert(
-            "Couldn’t Start Navigation",
-            isPresented: Binding(
-                get: { startFailure != nil },
-                set: { if !$0 { startFailure = nil } }
-            )
-        ) {
-            Button("Retry") {
-                startFailure = nil
-                if let lastStart { run(lastStart.request, preview: lastStart.preview) }
-            }
-            Button("Cancel", role: .cancel) { startFailure = nil }
-        } message: {
-            Text(Self.message(for: startFailure))
-        }
+        .modifier(FailedStartAlert(isHidden: { session.awaitingNextLeg || isEmergencyShowing }) { run($0, preview: $1) })
         .confirmationDialog(
             session.directionQuestion?.commuteName ?? "",
-            isPresented: Binding(
+            isPresented: afterEmergency(Binding(
                 get: { session.directionQuestion != nil },
                 set: { if !$0 { session.dismissDirectionQuestion() } }
-            ),
+            )),
             titleVisibility: .visible,
             presenting: session.directionQuestion
         ) { question in
@@ -196,10 +190,10 @@ struct HomeView: View {
             }
             Button("Cancel", role: .cancel) {}
         }
-        .fullScreenCover(isPresented: Binding(
+        .fullScreenCover(isPresented: afterEmergency(Binding(
             get: { preview != nil },
             set: { if !$0 { preview = nil } }
-        )) {
+        ))) {
             if let preview, let first = preview.routes.first?.mkRoute {
                 RoutePreviewView(
                     route: first,
@@ -215,20 +209,20 @@ struct HomeView: View {
                 )
             }
         }
-        .sheet(isPresented: $showSettings) {
+        .sheet(isPresented: afterEmergency($showSettings)) {
             SettingsView()
         }
-        .sheet(isPresented: $showMilestoneDonation, onDismiss: {
+        .sheet(isPresented: afterEmergency($showMilestoneDonation), onDismiss: {
             milestoneDonationDismissCount += 1
             lastMilestoneShown = Date().timeIntervalSince1970
         }) {
             DonationView()
         }
-        .sheet(isPresented: $showAddLocation) {
+        .sheet(isPresented: afterEmergency($showAddLocation)) {
             AddLocationSheet(coordinate: longPressCoordinate)
                 .presentationDetents([.medium])
         }
-        .sheet(isPresented: $showAddPlaceFlow) {
+        .sheet(isPresented: afterEmergency($showAddPlaceFlow)) {
             AddLocationSheet(
                 coordinate: addPlaceCoordinate,
                 prefilledAddress: addPlaceAddress,
@@ -237,20 +231,24 @@ struct HomeView: View {
             )
             .presentationDetents([.medium, .large])
         }
-        .sheet(isPresented: $showCommuteList) {
-            NavigationStack {
-                CommuteListView()
+        .sheet(item: itemAfterEmergency($openedList)) { list in
+            switch list {
+            case .commutes: NavigationStack { CommuteListView() }
+            case .newCommute: NewCommuteSheet()
+            case .trips: NavigationStack { TripListView() }
+            case .trip(let id):
+                if let trip = trips.first(where: { $0.id == id }) {
+                    NavigationStack { TripEditorView(trip: trip, showsDone: true) }
+                }
             }
         }
-        .sheet(isPresented: $showTripList) {
-            NavigationStack {
-                TripListView()
-            }
+        .fullScreenCover(isPresented: afterEmergency($showTripPlanner)) {
+            TripPlannerView()
         }
-        .sheet(isPresented: Binding(
+        .sheet(isPresented: afterEmergency(Binding(
             get: { session.awaitingNextLeg },
             set: { if !$0, session.awaitingNextLeg { _ = session.end(.tripPaused) } }
-        )) {
+        ))) {
             if let trip = activeTrip, let nextStop = trip.currentStop {
                 TripArrivalPromptSheet(
                     arrivedStopName: session.tripArrival?.arrivedStopName,
@@ -266,14 +264,22 @@ struct HomeView: View {
                     },
                     onEndTrip: {
                         _ = session.end(.userEnded)
+                        trip.endHere()
+                        do {
+                            try modelContext.save()
+                        } catch {
+                            modelContext.rollback()
+                            problem = .notEnded
+                        }
                     }
                 )
+                .modifier(FailedStartAlert(isHidden: { isEmergencyShowing }))
                 .presentationDetents([.medium, .large])
             }
         }
         .confirmationDialog(
             "Where are you headed?",
-            isPresented: $showDirectionPicker,
+            isPresented: afterEmergency($showDirectionPicker),
             titleVisibility: .visible
         ) {
             if let commute = directionPickerCommute {
@@ -286,7 +292,7 @@ struct HomeView: View {
                 Button("Cancel", role: .cancel) {}
             }
         }
-        .sheet(item: $postArrivalDrive, onDismiss: {
+        .sheet(item: itemAfterEmergency($postArrivalDrive), onDismiss: {
             session.clearRouteSaveOffer()
             presentRoadConditionReconfirmIfNeeded()
         }) { drive in
@@ -298,25 +304,36 @@ struct HomeView: View {
             })
             .presentationDetents([.large])
         }
-        .sheet(isPresented: $showRoadConditionReconfirm) {
+        .sheet(isPresented: afterEmergency($showRoadConditionReconfirm)) {
             RoadConditionReconfirmSheet(conditions: reconfirmConditions)
                 .presentationDetents([.medium])
         }
-        .fullScreenCover(isPresented: $showRoutePlanner) {
+        .fullScreenCover(isPresented: afterEmergency($showRoutePlanner)) {
             if let commute = routePlannerCommute {
                 RoutePlannerView(commute: commute)
             }
         }
         .alert(
-            "Couldn’t Open Link",
-            isPresented: Binding(
-                get: { placeLinkErrorMessage != nil },
-                set: { if !$0 { placeLinkErrorMessage = nil } }
-            )
-        ) {
-            Button("OK", role: .cancel) { placeLinkErrorMessage = nil }
-        } message: {
-            Text(placeLinkErrorMessage ?? "")
+            problem?.title ?? "",
+            isPresented: afterEmergency(Binding(
+                get: { problem != nil },
+                set: { if !$0 { problem = nil } }
+            )),
+            presenting: problem
+        ) { problem in
+            if problem.isFixedInSettings, let settings = URL(string: UIApplication.openSettingsURLString) {
+                Button("Open Settings") { UIApplication.shared.open(settings) }
+            }
+            Button("OK", role: .cancel) {}
+        } message: { problem in
+            Text(problem.message)
+        }
+        .sheet(
+            item: Binding(get: { emergency.visit }, set: { if $0 == nil { emergency.close() } }),
+            onDismiss: { emergencyIsOnScreen = false }
+        ) { _ in
+            EmergencyView()
+                .onAppear { emergencyIsOnScreen = true }
         }
     }
 
@@ -336,6 +353,7 @@ struct HomeView: View {
                 savedRoutePolyline: session.drive.flatMap { $0.plan.mkRoute == nil ? $0.plan.polyline : nil },
                 engine: session.drive?.engine,
                 roadConditions: activeRoadConditions,
+                home: homeMap,
                 onLongPress: { coord in
                     guard !session.isDriving else { return }
                     longPressCoordinate = coord
@@ -354,15 +372,6 @@ struct HomeView: View {
                     onSwitchRoute: { routeID in
                         _ = session.switchRoute(to: routeID)
                     },
-                    onReport: { type, coordinate in
-                        let report = Report(type: type, latitude: coordinate.latitude, longitude: coordinate.longitude)
-                        modelContext.insert(report)
-                        do {
-                            try modelContext.save()
-                        } catch {
-                            print("[STEDDI-NAV] failed to save in-drive Report: \(error.localizedDescription)")
-                        }
-                    },
                     onReportCameraHeading: { kind, coordinate, heading in
                         session.reportCamera(kind, at: coordinate, heading: heading)
                     },
@@ -374,13 +383,17 @@ struct HomeView: View {
             }
 
             if let notice = session.tripArrival, !session.awaitingNextLeg {
-                TripArrivalCard(
-                    stopName: notice.arrivedStopName,
-                    nextStopName: notice.nextStopName,
-                    onTap: { tripArrivalCardTapped(notice) }
-                )
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                .padding(.top, isLandscape ? 16 : 130)
+                GeometryReader { space in
+                    let screen = NavScreen.live(size: space.size)
+                    let spot = arrivalCardSpot(notice, on: screen)
+                    TripArrivalCard(
+                        stopName: notice.arrivedStopName,
+                        nextStopName: notice.nextStopName,
+                        onTap: { tripArrivalCardTapped(notice) }
+                    )
+                    .frame(width: spot.width)
+                    .offset(x: spot.leading, y: spot.top)
+                }
                 .transition(.move(edge: .top).combined(with: .opacity))
             }
 
@@ -435,14 +448,11 @@ struct HomeView: View {
     // MARK: - Navigation
 
     private func run(_ request: DriveStartRequest, preview policy: DrivePreviewPolicy) {
-        lastStart = StartAttempt(request: request, preview: policy)
         Task {
             switch await session.start(request, preview: policy) {
             case .needsPreview(let routes):
                 preview = routes
-            case .failed(let failure):
-                startFailure = failure
-            case .started, .busy, .needsDirection:
+            case .started, .busy, .needsDirection, .failed:
                 break
             }
         }
@@ -469,17 +479,6 @@ struct HomeView: View {
         session.begin(plan: chosen.adhocPlan, context: context)
     }
 
-    private static func message(for failure: DriveStartFailure?) -> String {
-        switch failure {
-        case .noLocation:
-            return "Steddi can’t find your location yet. Check that location access is on, then try again."
-        case .noRoute:
-            return "No route came back. Check your connection, then try again."
-        case .notFound, .none:
-            return "That destination is no longer available."
-        }
-    }
-
     /// Mirrors the session's drive into what only this screen shows: map
     /// badges, the camera mode and the save-route sheet.
     private func syncDrivePresentation() {
@@ -487,11 +486,17 @@ struct HomeView: View {
             syncedDriveID = nil
             activeRoadConditions = []
             is3DNav = true
-            presentRouteSave()
+            if Self.asksAboutRoad(phase: session.phase, saveSheetIsUp: presentRouteSave()) {
+                presentRoadConditionReconfirmIfNeeded()
+            }
             return
         }
         postArrivalDrive = nil
         showRoadConditionReconfirm = false
+        if lastDriveID != drive.id {
+            lastDriveID = drive.id
+            drivenSavedRouteID = nil
+        }
         guard let routeID = drive.plan.savedRouteID,
               let route = NavigationStateManager.fetchLiveRoute(id: routeID, in: modelContext) else {
             activeRoadConditions = []
@@ -506,25 +511,38 @@ struct HomeView: View {
     }
 
     /// The offer from the drive that just ended, or the one a tapped notification names.
-    private func presentRouteSave() {
-        guard session.phase == .idle || session.phase == .arrived, postArrivalDrive == nil else { return }
+    /// True while the save-route sheet is up or coming.
+    @discardableResult
+    private func presentRouteSave() -> Bool {
+        guard postArrivalDrive == nil else { return true }
+        guard session.phase == .idle || session.phase == .arrived else { return false }
         let tapped = PendingRouteSaveStore.shared.consume()
-        guard let id = tapped ?? session.routeSaveOffer?.recordID else { return }
-        postArrivalDrive = try? modelContext.fetch(
-            FetchDescriptor<DriveRecord>(predicate: #Predicate { $0.id == id })
-        ).first
+        guard let id = tapped ?? session.routeSaveOffer?.recordID, let drive = record(of: id) else { return false }
+        postArrivalDrive = drive
+        return true
     }
 
-    /// After the save-route sheet closes, offer to reconfirm any condition on
-    /// the route just driven that is past its 14-day window.
+    private func record(of id: UUID) -> DriveRecord? {
+        try? modelContext.fetch(FetchDescriptor<DriveRecord>(predicate: #Predicate { $0.id == id })).first
+    }
+
+    /// A drive on the preferred route has no save-route sheet whose closing could bring the question up.
+    static func asksAboutRoad(phase: DrivePhase, saveSheetIsUp: Bool) -> Bool {
+        (phase == .idle || phase == .arrived) && !saveSheetIsUp
+    }
+
+    /// Runs when a drive ends, after the save-route sheet if there is one.
     private func presentRoadConditionReconfirmIfNeeded() {
-        guard session.phase == .idle || session.phase == .arrived, let routeID = drivenSavedRouteID,
-              let route = NavigationStateManager.fetchLiveRoute(id: routeID, in: modelContext) else { return }
+        guard Self.asksAboutRoad(phase: session.phase, saveSheetIsUp: false),
+              let routeID = drivenSavedRouteID, let driveID = lastDriveID else { return }
         drivenSavedRouteID = nil
-        let stale = RoadConditionService.shared.staleConditionsOnRoute(route)
+        guard let route = NavigationStateManager.fetchLiveRoute(id: routeID, in: modelContext),
+              let drive = record(of: driveID) else { return }
+        let stale = RoadConditionService.shared.staleConditions(on: route, passedBy: drive)
         guard !stale.isEmpty else { return }
         reconfirmConditions = stale
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+            guard session.drive == nil else { return }
             showRoadConditionReconfirm = true
         }
     }
@@ -586,7 +604,7 @@ struct HomeView: View {
                 }
                 .accessibilityLabel("Settings")
 
-                EmergencyButton()
+                emergencyButton
                     .buttonStyle(MapCircleButtonStyle(diameter: 44, font: .body.weight(.medium)))
             }
         }
@@ -594,7 +612,23 @@ struct HomeView: View {
         .padding(.top, 8)
     }
 
-    // MARK: - Bottom Sheet
+    private var emergencyButton: some View {
+        Button { emergency.open() } label: {
+            Label("Emergency", systemImage: "sos")
+        }
+        .accessibilityHint("Share your location or call for help.")
+    }
+
+    private var showsRecenter: Bool {
+        homeMap.isAway && !showSearch && locationService.currentLocation != nil
+    }
+
+    private var recenterButton: some View {
+        Button { homeMap.recenter() } label: {
+            Label("Recenter map", systemImage: "location.fill")
+        }
+        .buttonStyle(MapCircleButtonStyle(diameter: 44, font: .body.weight(.medium), color: SteddiTheme.accent))
+    }
 
     // MARK: - Portrait Layout
 
@@ -625,6 +659,11 @@ struct HomeView: View {
             .padding(.top, isLandscape ? 0 : 54) // keep UI below status bar in portrait only
 
             VStack(spacing: 10) {
+                if showsRecenter {
+                    recenterButton
+                        .padding(.trailing, 16)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                }
                 if let trip = resumableTrip {
                     resumeTripBanner(trip)
                 }
@@ -722,7 +761,7 @@ struct HomeView: View {
                             }
                             .accessibilityLabel("Settings")
 
-                            EmergencyButton()
+                            emergencyButton
                                 .buttonStyle(MapCircleButtonStyle(diameter: 36, font: .caption))
                         }
                     }
@@ -777,8 +816,19 @@ struct HomeView: View {
                     .shadow(color: .black.opacity(0.3), radius: 12, x: 4)
             )
 
-            // Map fills the rest
-            Spacer(minLength: 0)
+            VStack(spacing: 10) {
+                Spacer(minLength: 0)
+                if showsRecenter {
+                    recenterButton
+                        .padding(.trailing, 16)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                }
+                if !showSearch, let trip = resumableTrip {
+                    resumeTripBanner(trip).frame(maxWidth: 440)
+                }
+            }
+            .padding(.trailing, NavScreen.live(size: .zero).insets.trailing)
+            .padding(.bottom, 24)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
     }
@@ -896,7 +946,7 @@ struct HomeView: View {
                         .font(SteddiTheme.body(14))
                         .foregroundStyle(SteddiTheme.textSecondary)
                     Button {
-                        showCommuteList = true
+                        openedList = .newCommute
                     } label: {
                         Label("New Commute", systemImage: "plus")
                             .font(SteddiTheme.heading(14))
@@ -926,16 +976,9 @@ struct HomeView: View {
                                 .offset(x: commuteCardsAppeared ? 0 : -24)
                                 .animation(TransitionKit.cardStagger(index: index), value: commuteCardsAppeared)
                         }
-                        Button {
-                            showCommuteList = true
-                        } label: {
-                            Label("New Commute", systemImage: "plus")
-                                .font(SteddiTheme.heading(13))
-                                .foregroundStyle(SteddiTheme.accent)
-                                // Bare text link is only ~22pt tall; expand the hit
-                                // area to the 44pt minimum without changing the type.
-                                .frame(maxWidth: .infinity, minHeight: 44)
-                                .contentShape(Rectangle())
+                        HStack(spacing: 0) {
+                            listLink("New Commute", icon: "plus") { openedList = .newCommute }
+                            listLink("All Commutes", icon: "list.bullet") { openedList = .commutes }
                         }
                         .padding(.top, 4)
                     }
@@ -958,15 +1001,23 @@ struct HomeView: View {
         }
     }
 
-    /// Resolve the raw direction result for a commute
-    private func resolveCardResult(_ commute: Commute) -> CommuteDirectionResolver.Result {
-        guard let currentLoc = locationService.currentLocation else {
-            return .confident(.originToDestination, destinationName: commute.destination?.name ?? "—")
+    private func listLink(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: icon)
+                .font(SteddiTheme.heading(13))
+                .foregroundStyle(SteddiTheme.accent)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .contentShape(Rectangle())
         }
-        return CommuteDirectionResolver.resolve(
-            commute: commute,
-            currentLocation: currentLoc
-        )
+    }
+
+    /// Which way a tap on the card goes, or that it has to ask.
+    static func cardResult(
+        _ commute: Commute, at location: CLLocation?, now: Date = Date()
+    ) -> CommuteDirectionResolver.Result {
+        CommuteDirectionResolver.resolve(commute: commute, currentLocation: location, now: now)
     }
 
     /// Routes that only change what this screen shows. Starts are the session's.
@@ -1017,7 +1068,7 @@ struct HomeView: View {
     }
 
     private func commuteCard(_ commute: Commute) -> some View {
-        let result = resolveCardResult(commute)
+        let result = Self.cardResult(commute, at: locationService.currentLocation)
         let isConfident: Bool
         let confidentDirection: CommuteDirection?
 
@@ -1151,16 +1202,7 @@ struct HomeView: View {
                 }
             }
         }
-        .alert(
-            "Delete this place?",
-            isPresented: Binding(get: { placeToDelete != nil }, set: { if !$0 { placeToDelete = nil } }),
-            presenting: placeToDelete
-        ) { deletion in
-            Button("Delete", role: .destructive) { modelContext.delete(deletion.place) }
-            Button("Cancel", role: .cancel) {}
-        } message: { deletion in
-            Text(deletion.warning)
-        }
+        .confirmsDeletion(of: $placeDeletion, delete: deletePlace)
     }
 
     /// "Add Place" entry point on the Places tab. Mirrors the Commutes tab's
@@ -1180,8 +1222,10 @@ struct HomeView: View {
                 Label("Use Current Location", systemImage: "location.fill")
             }
         } label: {
+            let title = isResolvingCurrentLocation ? "Finding your location…" : "Add Place"
+            let icon = isResolvingCurrentLocation ? "location.fill" : "plus"
             if compact {
-                Label("Add Place", systemImage: "plus")
+                Label(title, systemImage: icon)
                     .font(SteddiTheme.heading(13))
                     .foregroundStyle(SteddiTheme.accent)
                     // Bare text link is only ~22pt tall; expand the hit area to
@@ -1190,7 +1234,7 @@ struct HomeView: View {
                     .frame(minHeight: 44)
                     .contentShape(Rectangle())
             } else {
-                Label("Add Place", systemImage: "plus")
+                Label(title, systemImage: icon)
                     .font(SteddiTheme.heading(14))
                     // Legible on-fill pairing — accentBrand fill + onAccent label
                     // — matching TripCard/RoutePreview, not accent-on-accentSubtle.
@@ -1204,6 +1248,7 @@ struct HomeView: View {
                     .contentShape(Capsule())
             }
         }
+        .disabled(isResolvingCurrentLocation)
     }
 
     @ViewBuilder
@@ -1220,18 +1265,14 @@ struct HomeView: View {
         }
         Button {
             if !ReviewURLs.appleMapsItem(name: location.name, coordinate: location.coordinate).openInMaps() {
-                placeLinkErrorMessage = "Couldn’t open Apple Maps. Make sure the app is installed and try again."
+                problem = .link("Couldn’t open Apple Maps. Make sure the app is installed and try again.")
             }
         } label: {
             Label("View in Apple Maps", systemImage: "map")
         }
         Divider()
         Button(role: .destructive) {
-            if let warning = location.deletionWarning {
-                placeToDelete = PlaceDeletion(place: location, warning: warning)
-            } else {
-                modelContext.delete(location)
-            }
+            placeDeletion = location.deletionRequest
         } label: {
             Label("Delete", systemImage: "trash")
         }
@@ -1246,14 +1287,14 @@ struct HomeView: View {
         Task {
             guard let address = await ReviewURLs.address(saved: saved, name: name, coordinate: coordinate),
                   let url = link(name, address) else {
-                placeLinkErrorMessage =
+                problem = .link(
                     "Steddi couldn’t find an address for \(name) to look up in \(target). View in Apple Maps works without one."
+                )
                 return
             }
             UIApplication.shared.open(url) { success in
                 if !success {
-                    placeLinkErrorMessage =
-                        "Couldn’t open \(target). Make sure the app is installed and try again."
+                    problem = .link("Couldn’t open \(target). Make sure the app is installed and try again.")
                 }
             }
         }
@@ -1287,23 +1328,21 @@ struct HomeView: View {
                         .font(SteddiTheme.body(14))
                         .foregroundStyle(SteddiTheme.textSecondary)
                     Button {
-                        showTripList = true
+                        showTripPlanner = true
                     } label: {
                         Label("New Trip", systemImage: "plus")
                             .font(SteddiTheme.heading(14))
-                            // Legible on-fill pairing — accentBrand fill + onAccent
-                            // label — matching TripCard/RoutePreview, not
-                            // accent-on-accentSubtle.
                             .foregroundStyle(SteddiTheme.onAccent)
                             .padding(.horizontal, 16)
                             .padding(.vertical, 8)
                             .background(SteddiTheme.accentBrand, in: Capsule())
-                            // Keep the pill's visual size but expand the tappable
-                            // area to the 44pt minimum (the capsule is ~34pt tall).
                             .frame(minHeight: 44)
                             .contentShape(Capsule())
                     }
                     .padding(.top, 4)
+                    if !trips.isEmpty {
+                        listLink("Archived Trips", icon: "archivebox") { openedList = .trips }
+                    }
                 }
                 .padding(.vertical, 24)
                 .padding(.horizontal, 20)
@@ -1313,17 +1352,9 @@ struct HomeView: View {
                         ForEach(activeTrips) { trip in
                             tripCard(trip)
                         }
-                        Button {
-                            showTripList = true
-                        } label: {
-                            Label("New Trip", systemImage: "plus")
-                                .font(SteddiTheme.heading(13))
-                                .foregroundStyle(SteddiTheme.accent)
-                                // Bare text link is only ~22pt tall; expand the
-                                // hit area to the 44pt minimum without changing
-                                // the type (matches the Commutes "New Commute").
-                                .frame(maxWidth: .infinity, minHeight: 44)
-                                .contentShape(Rectangle())
+                        HStack(spacing: 0) {
+                            listLink("New Trip", icon: "plus") { showTripPlanner = true }
+                            listLink("All Trips", icon: "list.bullet") { openedList = .trips }
                         }
                         .padding(.top, 4)
                     }
@@ -1333,6 +1364,7 @@ struct HomeView: View {
                 .frame(maxHeight: isLandscape ? .infinity : 160)
             }
         }
+        .confirmsDeletion(of: $tripDeletion, delete: deleteTrip)
     }
 
     private func tripCard(_ trip: Trip) -> some View {
@@ -1340,16 +1372,32 @@ struct HomeView: View {
             trip: trip,
             distanceToNextStop: trip.currentStop.flatMap { formattedDistance(to: $0.coordinate) },
             onTap: { startTrip(trip) },
-            onEdit: { showTripList = true },
+            onEdit: { openedList = .trip(trip.id) },
             onArchive: { trip.isArchived = true },
-            onDelete: { deleteTrip(trip) }
+            onDelete: {
+                tripDeletion = TripEditing.deletionRequest(for: trip, isDriving: session.activeTripID == trip.id)
+            }
         )
     }
 
-    /// A running trip ends first; its drive must not read a deleted trip.
-    private func deleteTrip(_ trip: Trip) {
-        if session.activeTripID == trip.id { _ = session.end(.tripDeleted) }
-        modelContext.delete(trip)
+    private func deleteTrip(_ id: UUID) {
+        guard let trip = trips.first(where: { $0.id == id }) else { return }
+        do {
+            try TripEditing.delete(trip, context: modelContext, session: session)
+        } catch {
+            problem = .notDeleted("trip")
+        }
+    }
+
+    private func deletePlace(_ id: UUID) {
+        guard let place = pinnedLocations.first(where: { $0.id == id }) else { return }
+        modelContext.delete(place)
+        do {
+            try modelContext.save()
+        } catch {
+            modelContext.rollback()
+            problem = .notDeleted("place")
+        }
     }
 
     // MARK: - Trip Navigation
@@ -1362,6 +1410,21 @@ struct HomeView: View {
         } else {
             session.pauseForNextLegChoice()
         }
+    }
+
+    private func arrivalCardSpot(_ notice: TripArrivalNotice, on screen: NavScreen) -> TripArrivalCardSpot {
+        guard let drive = session.drive, !showsCompanion else { return .overHome(on: screen) }
+        let names = [notice.arrivedStopName, activeTrip?.currentStop?.name].compactMap { $0 }
+        let lines = names.map { NavDisplay.lineCount($0, perLine: screen.titleCharacters) }.max() ?? 1
+        let badges = RoutePreferences.resolve(commute: activeCommute)
+            .labels(for: drive.plan, lacksLiveTraffic: session.lacksLiveTraffic)
+        return .overDrive(
+            NavContent(
+                titleLines: min(lines, screen.titleLines), hasTrip: true, hasBadge: !badges.isEmpty,
+                hasNowPlaying: showNowPlayingBar && NowPlayingService.shared.hasNowPlaying
+            ),
+            on: screen
+        )
     }
 
     // MARK: - Trip Context (Overlay + Live Activity)
@@ -1401,12 +1464,8 @@ struct HomeView: View {
             currentLegSeconds: engine.etaSeconds,
             remainingLegs: legs
         )
-        let minutes = Int(ceil(total / 60))
-        let stopsText = "\(remaining.count) more"
-        if minutes >= 60 {
-            return "\(minutes / 60)h \(minutes % 60)m · \(stopsText)"
-        }
-        return "\(minutes) min · \(stopsText)"
+        typealias Time = NavigationAttributes.ContentState
+        return "\(Time.duration(minutes: Time.minutes(seconds: total))) · \(remaining.count) more"
     }
 
     // MARK: - Resume Trip Banner
@@ -1498,6 +1557,10 @@ struct HomeView: View {
             Text("Finding your route...")
                 .font(SteddiTheme.heading(16))
                 .foregroundStyle(SteddiTheme.textPrimary)
+            Button("Cancel") { _ = session.end(.userEnded) }
+                .font(SteddiTheme.body(16))
+                .foregroundStyle(SteddiTheme.accent)
+                .frame(minWidth: 88, minHeight: 44)
         }
         .padding(32)
         .background {
@@ -1535,22 +1598,18 @@ struct HomeView: View {
         showAddPlaceFlow = true
     }
 
-    /// "Use Current Location" flow: reverse-geocode the user's position, then
-    /// open the category + icon picker seeded with the resolved address. Falls
-    /// back to raw coordinates if geocoding fails.
     private func startCurrentLocationAddFlow() {
         guard !isResolvingCurrentLocation else { return }
         isResolvingCurrentLocation = true
         Task {
-            // Wait briefly for a fix if we don't have one yet.
-            locationService.startUpdating()
-            var location = locationService.currentLocation
-            for _ in 0..<10 where location == nil {
-                try? await Task.sleep(for: .milliseconds(300))
-                location = locationService.currentLocation
-            }
             defer { isResolvingCurrentLocation = false }
-            guard let location else { return }
+            if locationService.wasNeverAsked { locationService.requestPermission() }
+            guard let location = await locationService.freshLocation(maxAge: 60) else {
+                problem = .noPosition(LocationProblem.access(
+                    locationService.authorizationStatus, isReducedAccuracy: locationService.isReducedAccuracy
+                ) ?? .waiting)
+                return
+            }
 
             let coord = location.coordinate
             var resolvedAddress: String?
@@ -1651,13 +1710,13 @@ private struct ExpandedSearchView: View {
     let onPinResult: (GeocodingResult) -> Void
     let onDismiss: () -> Void
 
+    @Environment(\.modelContext) private var modelContext
     @State private var query = ""
-    @State private var results: [GeocodingResult] = []
-    @State private var searchTask: Task<Void, Never>?
+    @State private var search = PlaceSearch()
     @State private var selectedResult: GeocodingResult?
     @FocusState private var isSearchFocused: Bool
 
-    private let geocodingService = GeocodingService()
+    private var results: [GeocodingResult] { search.results }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -1680,13 +1739,13 @@ private struct ExpandedSearchView: View {
                     .focused($isSearchFocused)
                     .autocorrectionDisabled()
                     .onChange(of: query) { _, newValue in
-                        debounceSearch(newValue)
+                        look(for: newValue)
                     }
 
                 if !query.isEmpty {
                     Button {
                         query = ""
-                        results = []
+                        search.clear()
                     } label: {
                         Image(systemName: "xmark.circle.fill")
                             .foregroundStyle(SteddiTheme.textMuted)
@@ -1724,6 +1783,14 @@ private struct ExpandedSearchView: View {
             } else if !results.isEmpty {
                 ScrollView {
                     VStack(spacing: 2) {
+                        if let message = search.message {
+                            Text(message)
+                                .font(SteddiTheme.body(14))
+                                .foregroundStyle(SteddiTheme.textSecondary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 8)
+                        }
                         ForEach(results) { result in
                             Button {
                                 withAnimation(.easeOut(duration: 0.2)) { selectedResult = result }
@@ -1791,15 +1858,20 @@ private struct ExpandedSearchView: View {
                 .padding(.top, 6)
                 .frame(maxHeight: 360)
                 .transition(.opacity.combined(with: .scale(scale: 0.95, anchor: .top)))
-            } else if !query.isEmpty {
+            } else if search.status == .searching {
+                ProgressView()
+                    .tint(SteddiTheme.accent)
+                    .padding(.top, 24)
+            } else if let message = search.message {
                 // The empty-state string floats over the live map, so back it with
                 // the same surface the results card uses (surfacePrimary wash +
                 // hairline stroke + soft shadow) and draw it in textSecondary, which
                 // clears AA on that solid surface — textMuted alone over bare
                 // cartography washed out on bright tiles.
-                Text("No results")
+                Text(message)
                     .font(SteddiTheme.body(14))
                     .foregroundStyle(SteddiTheme.textSecondary)
+                    .multilineTextAlignment(.center)
                     .padding(.horizontal, 20)
                     .padding(.vertical, 14)
                     .background {
@@ -1818,39 +1890,21 @@ private struct ExpandedSearchView: View {
             // assignment doesn't register as a change.
             if !initialQuery.isEmpty, query.isEmpty {
                 query = initialQuery
-                debounceSearch(initialQuery)
+                look(for: initialQuery)
             }
             DispatchQueue.main.async { isSearchFocused = true }
         }
     }
 
-    private func debounceSearch(_ query: String) {
-        searchTask?.cancel()
-        guard !query.isEmpty else { results = []; return }
-        searchTask = Task {
-            try? await Task.sleep(for: .milliseconds(150))
-            guard !Task.isCancelled else { return }
-            do {
-                let r = try await geocodingService.search(query: query, proximity: currentLocation)
-                if !Task.isCancelled {
-                    withAnimation(.easeOut(duration: 0.2)) { results = r }
-                }
-            } catch {}
-        }
+    private func look(for text: String) {
+        search.search(text, near: currentLocation) { PlaceSearch.kept(in: modelContext) }
     }
 
     private func formattedDistance(to result: GeocodingResult) -> String? {
         guard let currentLocation else { return nil }
         let from = CLLocation(latitude: currentLocation.latitude, longitude: currentLocation.longitude)
         let to = CLLocation(latitude: result.coordinate.latitude, longitude: result.coordinate.longitude)
-        let meters = from.distance(from: to)
-        let miles = meters / 1609.344
-        if miles < 0.1 {
-            let feet = Int(meters * 3.28084)
-            return "\(feet) ft"
-        } else {
-            return String(format: "%.1f mi", miles)
-        }
+        return MeasurementUnit.current.formatNavDistance(meters: from.distance(from: to))
     }
 }
 
@@ -1967,22 +2021,112 @@ private struct AddLocationSheet: View {
         .environment(PendingCommuteStartStore())
 }
 
-/// The warning is kept as text: the alert still reads it while closing, after the place is gone.
-private struct PlaceDeletion {
-    let place: PinnedLocation
-    let warning: String
+extension Trip {
+    /// Ends the trip for good. `completedAt` stays empty, because the stops left were never driven to.
+    func endHere() {
+        currentStopId = nil
+        isArchived = true
+    }
+}
+
+extension PinnedLocation {
+    var deletionRequest: DeletionRequest {
+        DeletionRequest(
+            id: id, title: "Delete \u{201C}\(name)\u{201D}?",
+            message: deletionWarning ?? "No commute uses it. You can add it again from search or the map."
+        )
+    }
+}
+
+/// Where the arrival card goes so that it covers neither the turn banner nor Home's search field.
+struct TripArrivalCardSpot: Equatable {
+    var leading = 0.0
+    var top: Double
+    var width: Double
+
+    static func overHome(on screen: NavScreen) -> TripArrivalCardSpot {
+        guard screen.isLandscape else { return TripArrivalCardSpot(top: 130, width: screen.width) }
+        let sidePanel = 324.0
+        return TripArrivalCardSpot(
+            leading: sidePanel, top: 16, width: min(420, screen.width - sidePanel - Double(screen.insets.trailing))
+        )
+    }
+
+    /// Portrait: under the banner and the rows below it. Landscape: under the rows of the other column.
+    static func overDrive(_ content: NavContent, on screen: NavScreen) -> TripArrivalCardSpot {
+        var bannerOnly = content
+        bannerOnly.hasTrip = false
+        bannerOnly.hasBadge = false
+        bannerOnly.hasNowPlaying = false
+        let plan = NavLayout.plan(content, on: screen)
+        guard screen.isLandscape else {
+            let rows = plan.used - NavLayout.plan(bannerOnly, on: screen).used
+            let banner = NavLayout.bannerHeight(content, titleLines: plan.titleLines, on: screen)
+            return TripArrivalCardSpot(top: screen.top + banner + rows + 8, width: screen.width)
+        }
+        let leading = screen.leading + screen.bannerWidth + 12
+        let rows = (content.hasTrip ? screen.line(.street) + 26 : 0) + (content.hasBadge ? screen.line(.street) + 20 : 0)
+        return TripArrivalCardSpot(
+            leading: leading, top: screen.top + rows + 8, width: screen.width - screen.trailing - leading
+        )
+    }
+}
+
+/// Something asked for on Home that did not work.
+struct HomeProblem: Equatable {
+    let title: String
+    let message: String
+    var isFixedInSettings = false
+
+    static func link(_ message: String) -> HomeProblem {
+        HomeProblem(title: "Couldn’t Open Link", message: message)
+    }
+
+    static let notEnded = HomeProblem(
+        title: "The trip wasn’t ended", message: "Steddi couldn’t save the change. The trip is paused."
+    )
+
+    static func noPosition(_ cause: LocationProblem) -> HomeProblem {
+        HomeProblem(
+            title: "Couldn’t Use Your Location", message: cause.message,
+            isFixedInSettings: cause == .off || cause == .approximate
+        )
+    }
+
+    static func notDeleted(_ thing: String) -> HomeProblem {
+        HomeProblem(title: "The \(thing) wasn’t deleted", message: "Steddi couldn’t save the change. Try again.")
+    }
+}
+
+/// Something else is on screen: what is asked for now shows once that is gone, and is not taken as dismissed.
+@MainActor
+extension Binding {
+    func waiting<Item>(while isBlocked: @escaping @MainActor () -> Bool) -> Binding<Item?> where Value == Item? {
+        Binding<Item?>(
+            get: { isBlocked() ? nil : wrappedValue },
+            set: { if !isBlocked() { wrappedValue = $0 } }
+        )
+    }
+
+    func waiting(while isBlocked: @escaping @MainActor () -> Bool) -> Binding<Bool> where Value == Bool {
+        Binding<Bool>(
+            get: { !isBlocked() && wrappedValue },
+            set: { if !isBlocked() { wrappedValue = $0 } }
+        )
+    }
 }
 
 /// The round glass control beside the search field, for a button that brings its own label.
 private struct MapCircleButtonStyle: ButtonStyle {
     let diameter: CGFloat
     let font: Font
+    var color: Color?
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .labelStyle(.iconOnly)
             .font(font)
-            .foregroundStyle(SteddiTheme.warmRedText)
+            .foregroundStyle(color ?? SteddiTheme.warmRedText)
             .legibleOverMap()
             .frame(width: diameter, height: diameter)
             .mapGlassScrim(in: .circle)

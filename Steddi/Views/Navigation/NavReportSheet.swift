@@ -2,11 +2,9 @@ import SwiftUI
 import UIKit
 
 enum NavReportChoice: Identifiable, Hashable {
-    case general(String)
     case camera(CameraReportKind)
 
     static let all: [NavReportChoice] = [
-        .general("Hazard"), .general("Police"), .general("Accident"), .general("Road Closure"),
         .camera(.speedCamera), .camera(.redLightCamera), .camera(.mobileSpeedTrap)
     ]
 
@@ -14,17 +12,12 @@ enum NavReportChoice: Identifiable, Hashable {
 
     var label: String {
         switch self {
-        case .general(let label): return label
         case .camera(let kind): return kind.displayName
         }
     }
 
     var icon: String {
         switch self {
-        case .general("Police"): return "shield.fill"
-        case .general("Accident"): return "car.side.fill"
-        case .general("Road Closure"): return "road.lanes"
-        case .general: return "exclamationmark.triangle.fill"
         case .camera(let kind): return kind.icon
         }
     }
@@ -32,8 +25,6 @@ enum NavReportChoice: Identifiable, Hashable {
     @MainActor
     var color: Color {
         switch self {
-        case .general("Accident"), .general("Road Closure"): return SteddiTheme.warmRedText
-        case .general: return SteddiTheme.accent
         case .camera(let kind): return kind.listGlyphColor
         }
     }

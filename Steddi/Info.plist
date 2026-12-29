@@ -5,6 +5,7 @@
 	<key>BGTaskSchedulerPermittedIdentifiers</key>
 	<array>
 		<string>to.nathancurtis.steddi.commutecheck</string>
+		<string>to.nathancurtis.steddi.roads</string>
 	</array>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
@@ -33,10 +34,6 @@
 	</array>
 	<key>CFBundleVersion</key>
 	<string>1</string>
-	<key>LSApplicationQueriesSchemes</key>
-	<array>
-		<string>music</string>
-	</array>
 	<key>NSAppleMusicUsageDescription</key>
 	<string>Steddi shows what is playing and lets you control it while you drive.</string>
 	<key>NSLocationTemporaryUsageDescriptionDictionary</key>
@@ -94,6 +91,7 @@
 		<string>audio</string>
 		<string>location</string>
 		<string>fetch</string>
+		<string>processing</string>
 	</array>
 	<key>UILaunchScreen</key>
 	<dict/>

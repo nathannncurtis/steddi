@@ -53,7 +53,7 @@ final class LiveActivityService {
     nonisolated static let staleAfter: TimeInterval = 60
     nonisolated static let minimumTextInterval: TimeInterval = 5
     nonisolated static let staleRenewal: TimeInterval = 20
-    nonisolated static let arrivalLinger: TimeInterval = 30
+    nonisolated static let arrivalLinger: TimeInterval = 5 * 60
 
     private let client: any LiveActivityClient
     private let now: () -> Date
@@ -147,6 +147,12 @@ final class LiveActivityService {
             ?? latest?.staleDate
             ?? now().addingTimeInterval(Self.staleAfter)
         latest = (state, staleDate)
+
+        // iOS suspends the app soon after an arrival with the phone locked, so nothing could take it down later.
+        if engine.hasArrived {
+            endActivity(reason: .arrived)
+            return
+        }
 
         guard activity != nil, shouldPush(state, staleDate: staleDate) else { return }
         push(state, staleDate: staleDate)
@@ -324,7 +330,7 @@ final class LiveActivityService {
         } else {
             let seconds = engine.originalExpectedTravelTime
             if seconds > 0 {
-                state.etaMinutes = max(1, Int((seconds / 60).rounded()))
+                state.etaMinutes = NavigationAttributes.ContentState.minutes(seconds: seconds)
                 state.arrivalTime = NavigationEngine.formatArrivalTime(seconds, now: now())
             }
             if engine.totalRouteDistance > 0 {
@@ -334,14 +340,12 @@ final class LiveActivityService {
         return state
     }
 
-    /// Close-range distances in steps of 50 ft or 10 m: iOS limits how often this refreshes,
-    /// so single feet would always be out of date.
+    /// The driving screen's distance to the turn, but never closer than 50 ft or 10 m: iOS limits how
+    /// often this refreshes, so the last few feet would always be out of date.
     nonisolated static func glanceDistance(meters: Double, unit: MeasurementUnit = .current) -> String {
-        guard meters < 160 else { return unit.formatNavDistance(meters: meters) }
-        switch unit {
-        case .miles: return "\(max(50, Int((meters * 3.281 / 50).rounded()) * 50)) ft"
-        case .kilometers: return "\(max(10, Int((meters / 10).rounded()) * 10)) m"
-        }
+        let feet = meters * 3.28084
+        if unit == .miles, feet < 100 { return feet < 75 ? "50 ft" : "100 ft" }
+        return unit.formatManeuverDistance(meters: max(meters, 10))
     }
 }
 

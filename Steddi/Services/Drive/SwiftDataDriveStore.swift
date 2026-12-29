@@ -143,15 +143,16 @@ final class SwiftDataDriveStore: DriveDataStore {
 
     // MARK: - Trips
 
-    func beginTrip(id: UUID, now: Date) -> TripLeg? {
+    func nextTripLeg(id: UUID) -> TripLeg? {
         guard let trip = trip(id: id) else { return nil }
-        if trip.currentStopId == nil {
-            trip.start()
-        } else {
-            trip.lastNavigatedAt = now
-        }
+        return trip.currentStopId == nil ? trip.orderedStops.first.map { leg(of: trip, to: $0) } : leg(of: trip)
+    }
+
+    func tripLegStarted(id: UUID, now: Date) {
+        guard let trip = trip(id: id) else { return }
+        if trip.currentStopId == nil { trip.start() }
+        trip.lastNavigatedAt = now
         try? context.save()
-        return leg(of: trip)
     }
 
     func currentTripLeg(id: UUID) -> TripLeg? {
@@ -175,13 +176,16 @@ final class SwiftDataDriveStore: DriveDataStore {
     }
 
     func pauseTrip(id: UUID, now: Date) {
-        guard let trip = trip(id: id) else { return }
+        guard let trip = trip(id: id), trip.currentStopId != nil else { return }
         trip.lastNavigatedAt = now
         try? context.save()
     }
 
     private func leg(of trip: Trip) -> TripLeg? {
-        guard let stop = trip.currentStop else { return nil }
+        trip.currentStop.map { leg(of: trip, to: $0) }
+    }
+
+    private func leg(of trip: Trip, to stop: TripStop) -> TripLeg {
         let preferences = trip.routePreferences(for: stop)
         return TripLeg(
             context: DriveContext(

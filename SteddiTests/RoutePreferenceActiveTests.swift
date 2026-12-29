@@ -5,8 +5,7 @@ import MapKit
 
 /// Covers the preference-active detection that drives the nav-overlay and
 /// route-preview "Avoiding tolls / highways" indicators: resolution layering
-/// against an injected defaults store, the `isActive` gate, and the ordered,
-/// human-facing `activeLabels`.
+/// against an injected defaults store, the `isActive` gate, and what is said of one route.
 @Suite("Route preference active detection", .serialized)
 struct RoutePreferenceActiveTests {
 
@@ -37,32 +36,6 @@ struct RoutePreferenceActiveTests {
         #expect(prefs.isActive)
     }
 
-    // MARK: - activeLabels
-
-    @Test("No active labels when nothing is avoided")
-    func noLabelsWhenInactive() {
-        let prefs = RoutePreferences(avoidsTolls: false, avoidsHighways: false)
-        #expect(prefs.activeLabels.isEmpty)
-    }
-
-    @Test("Toll-only avoidance yields a single tolls label")
-    func tollsOnlyLabel() {
-        let prefs = RoutePreferences(avoidsTolls: true, avoidsHighways: false)
-        #expect(prefs.activeLabels == ["Avoiding tolls"])
-    }
-
-    @Test("Highway-only avoidance yields a single highways label")
-    func highwaysOnlyLabel() {
-        let prefs = RoutePreferences(avoidsTolls: false, avoidsHighways: true)
-        #expect(prefs.activeLabels == ["Avoiding highways"])
-    }
-
-    @Test("Both avoidances yield tolls before highways, stably")
-    func bothLabelsOrdered() {
-        let prefs = RoutePreferences(avoidsTolls: true, avoidsHighways: true)
-        #expect(prefs.activeLabels == ["Avoiding tolls", "Avoiding highways"])
-    }
-
     // MARK: - Resolution layering (injected defaults)
 
     @Test("Resolves the global defaults when no commute override is present")
@@ -74,7 +47,6 @@ struct RoutePreferenceActiveTests {
         let prefs = RoutePreferences.resolve(commute: nil, in: defaults)
         #expect(prefs.avoidsTolls)
         #expect(prefs.avoidsHighways == false)
-        #expect(prefs.activeLabels == ["Avoiding tolls"])
     }
 
     @Test("Unset global defaults resolve to no avoidance")
@@ -82,7 +54,6 @@ struct RoutePreferenceActiveTests {
         let defaults = makeDefaults()
         let prefs = RoutePreferences.resolve(commute: nil, in: defaults)
         #expect(prefs.isActive == false)
-        #expect(prefs.activeLabels.isEmpty)
     }
 
     @Test("A commute override beats the global default for tolls")
@@ -112,7 +83,6 @@ struct RoutePreferenceActiveTests {
         let prefs = RoutePreferences.resolve(commute: commute, in: defaults)
         #expect(prefs.avoidsTolls == false)
         #expect(prefs.avoidsHighways)
-        #expect(prefs.activeLabels == ["Avoiding highways"])
     }
 
     @Test("An explicit commute opt-out beats a global default that avoids")
@@ -131,7 +101,6 @@ struct RoutePreferenceActiveTests {
         #expect(prefs.avoidsTolls == false)
         #expect(prefs.avoidsHighways == false)
         #expect(prefs.isActive == false)
-        #expect(prefs.activeLabels.isEmpty)
     }
 
     @Test("A commute override beats the global default for highways")
@@ -146,18 +115,17 @@ struct RoutePreferenceActiveTests {
         let prefs = RoutePreferences.resolve(commute: commute, in: defaults)
         #expect(prefs.avoidsTolls == false)
         #expect(prefs.avoidsHighways)
-        #expect(prefs.activeLabels == ["Avoiding highways"])
     }
 
-    @Test("Both global defaults set resolves both, tolls before highways")
-    func resolvesBothGlobalDefaultsOrdered() {
+    @Test("Both global defaults set resolves both")
+    func resolvesBothGlobalDefaults() {
         let defaults = makeDefaults()
         defaults.set(true, forKey: RoutePreferenceDefaultsKey.avoidsTolls)
         defaults.set(true, forKey: RoutePreferenceDefaultsKey.avoidsHighways)
 
         let prefs = RoutePreferences.resolve(commute: nil, in: defaults)
-        #expect(prefs.isActive)
-        #expect(prefs.activeLabels == ["Avoiding tolls", "Avoiding highways"])
+        #expect(prefs.avoidsTolls)
+        #expect(prefs.avoidsHighways)
     }
 
     @Test("A nil commute argument resolves purely from the global defaults")
@@ -201,5 +169,20 @@ struct RoutePreferenceActiveTests {
         #expect(prefs.labels(hasTolls: false, hasHighways: false) == ["Avoiding tolls", "Avoiding highways"])
         #expect(prefs.labels(hasTolls: nil, hasHighways: nil).isEmpty)
         #expect(prefs.labels(hasTolls: false, hasHighways: true) == ["Avoiding tolls", "Highways"])
+    }
+
+    @Test("A saved route that may cross a toll bridge isn't called toll-free")
+    func savedRouteClaimsNothing() {
+        let saved = RoutePlan(kind: .saved(routeID: UUID()), polyline: [], steps: [], expectedTravelTime: nil, mkRoute: nil)
+        let prefs = RoutePreferences(avoidsTolls: true, avoidsHighways: true)
+        #expect(prefs.labels(for: saved, lacksLiveTraffic: false).isEmpty)
+        #expect(prefs.labels(for: nil, lacksLiveTraffic: false).isEmpty)
+    }
+
+    @Test("A route found on the phone says its time has no live traffic")
+    func phoneRouteNamesMissingTraffic() {
+        let plan = RoutePlan(kind: .adhoc, polyline: [], steps: [], expectedTravelTime: nil, mkRoute: nil)
+        let prefs = RoutePreferences(avoidsTolls: true, avoidsHighways: true)
+        #expect(prefs.labels(for: plan, lacksLiveTraffic: true) == [SteddiRoutePrefBadge.noTraffic])
     }
 }

@@ -124,6 +124,20 @@ struct DriveSessionTests {
 
     // MARK: - Start
 
+    @Test("A saved commute with its direction known asks for location too, and only when iOS never has")
+    func savedCommuteAsksForLocation() async {
+        let h = DriveHarness()
+        h.useSavedCommute()
+        #expect(await h.session.start(outbound).didStart)
+        #expect(h.location.permissionRequests == 1)
+
+        let asked = DriveHarness()
+        asked.useSavedCommute()
+        asked.location.wasNeverAsked = false
+        #expect(await asked.session.start(outbound).didStart)
+        #expect(asked.location.permissionRequests == 0)
+    }
+
     @Test("CarPlay start with no phone window: the session routes and starts on its own")
     func placeStartNeedsNoView() async {
         let h = DriveHarness()
@@ -158,7 +172,7 @@ struct DriveSessionTests {
             .place(name: "Depot", coordinate: DriveTestRoad.point(east: 5_000), address: nil)
         )
         #expect(!outcome.didStart)
-        #expect(h.session.lastStartFailure == .noLocation)
+        #expect(h.session.failedStart?.failure == .noLocation)
         #expect(h.session.phase == .idle)
         #expect(h.fetcher.calls.isEmpty)
     }
@@ -723,7 +737,7 @@ struct DriveSessionTests {
         #expect(h.store.pausedTrips == 0)
     }
 
-    @Test("The active trip is deleted from the Trips list: the session ends the drive")
+    @Test("The active trip is deleted: the drive ends and nothing is paused")
     func deletedTripEndsTheDrive() async {
         let h = DriveHarness()
         h.session.attach()
@@ -731,10 +745,26 @@ struct DriveSessionTests {
         h.store.legs = [leg("Stop 1", trip: trip, index: 1, continuous: true)]
         _ = await h.session.start(.trip(id: trip))
 
-        h.mirror.endActiveTripSession()
+        _ = h.session.end(.tripDeleted)
         #expect(h.session.phase == .idle)
         #expect(h.session.drive == nil)
         #expect(h.store.pausedTrips == 0)
+    }
+
+    @Test("After a commute on the preferred route the road question comes without a save-route sheet", arguments: [false, true])
+    func roadQuestionAfterCommute(offersSave: Bool) async {
+        let h = await startedHarness(lengthMeters: 1_000)
+        h.store.wantsRoute = offersSave
+        let driveID = h.session.drive?.id
+        h.drive(from: 0, to: 950)
+        h.arrive(lengthMeters: 1_000)
+        h.session.end(.userEnded)
+
+        #expect(h.records.map(\.id) == [driveID].compactMap { $0 })
+        #expect(HomeView.asksAboutRoad(
+            phase: h.session.phase, saveSheetIsUp: h.session.routeSaveOffer != nil
+        ) == !offersSave)
+        #expect(!HomeView.asksAboutRoad(phase: .betweenLegs, saveSheetIsUp: false))
     }
 
     // MARK: - Resume
@@ -764,6 +794,63 @@ struct DriveSessionTests {
         #expect(relaunched.records.count == 1)
         #expect(relaunched.records.first?.id == driveID)
         #expect(relaunched.records.first?.rawGPSPoints.count == 81)
+    }
+
+    @Test("App swiped away while it runs: the drive ends and is saved")
+    func swipedAwayWhileRunning() async {
+        let h = await startedHarness()
+        h.drive(from: 0, to: 780)
+        h.session.appWasClosed(.now)
+
+        #expect(h.session.phase == .idle)
+        #expect(h.records.count == 1)
+        #expect(h.archive.load() == nil)
+        #expect(h.traceFiles.isEmpty)
+    }
+
+    @Test("App swiped away after iOS stopped it: the next launch does not resume the drive, and saves it", arguments: [true, false])
+    func swipedAwayBeforeLaunch(heardFirst: Bool) async {
+        let first = await startedHarness()
+        first.drive(from: 0, to: 780)
+        let driveID = first.session.drive?.id
+
+        let relaunched = DriveHarness(relaunching: first)
+        relaunched.clock.now = first.clock.now.addingTimeInterval(120)
+        if heardFirst { relaunched.session.appWasClosed(.beforeThisLaunch) }
+        relaunched.session.resumeInterruptedDrive()
+        if !heardFirst { relaunched.session.appWasClosed(.beforeThisLaunch) }
+
+        #expect(relaunched.session.phase == .idle)
+        #expect(relaunched.records.map(\.id) == [driveID].compactMap { $0 })
+        #expect(relaunched.archive.load() == nil)
+        #expect(relaunched.traceFiles.isEmpty)
+    }
+
+    @Test("A drive started since the swipe goes on when iOS reports the swipe late")
+    func lateSwipeLeavesNewDrive() async {
+        let h = await startedHarness()
+        h.drive(from: 0, to: 390)
+        h.session.appWasClosed(.beforeThisLaunch)
+        #expect(h.session.phase == .active)
+        #expect(h.archive.load() != nil)
+    }
+
+    @Test("Only closing the last phone window counts as closing the app")
+    func phoneWindows() {
+        var windows = PhoneWindows(lastLaunch: "old")
+        #expect(windows.closed(["unknown"]) == nil)
+        #expect(windows.closed(["old"]) == .beforeThisLaunch)
+        windows.connected("a")
+        windows.connected("b")
+        #expect(windows.closed(["a"]) == nil)
+        #expect(windows.closed(["b"]) == .now)
+
+        var never = PhoneWindows(lastLaunch: nil)
+        #expect(never.closed(["old"]) == nil)
+
+        var reopened = PhoneWindows(lastLaunch: "same")
+        reopened.connected("same")
+        #expect(reopened.closed(["same"]) == .now)
     }
 
     @Test("Motion is felt from the start of a drive, through a relaunch, until arrival, and loose fixes are kept")

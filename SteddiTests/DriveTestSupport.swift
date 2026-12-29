@@ -106,6 +106,8 @@ final class FakeFetcher: RouteFetching {
 
     private(set) var calls: [Call] = []
     var fails = false
+    /// How long Apple takes to say anything, in real time.
+    var delay: Duration?
     var onCall: (() -> Void)?
     var respond: (CLLocationCoordinate2D, CLLocationCoordinate2D) -> [FetchedRoute] = { origin, destination in
         [DriveTestRoad.fetched(from: origin, to: destination)]
@@ -119,6 +121,7 @@ final class FakeFetcher: RouteFetching {
     ) async throws -> [FetchedRoute] {
         calls.append(Call(origin: origin, destination: destination, alternates: alternates, preferences: preferences))
         onCall?()
+        if let delay { try await Task.sleep(for: delay) }
         if fails { throw TestFetchError() }
         return respond(origin, destination)
     }
@@ -153,7 +156,11 @@ final class FakeLocation: DriveLocationSource {
         return fix
     }
     func health(now: Date) -> LocationHealth { state }
-    func requestPermission() { permissionRequests += 1 }
+    var wasNeverAsked = true
+    func requestPermission() {
+        permissionRequests += 1
+        wasNeverAsked = false
+    }
     func startUpdating() {}
     func enableNavigationMode() { navigationMode = true }
     func disableNavigationMode() { navigationMode = false }
@@ -217,13 +224,14 @@ final class FakeStore: DriveDataStore {
         roadTurns[routeID] = turns
         routesNeedingTurns.remove(routeID)
     }
-    func preferences(commuteID: UUID?) -> RoutePreferences {
-        RoutePreferences(avoidsTolls: false, avoidsHighways: false)
-    }
-    func beginTrip(id: UUID, now: Date) -> TripLeg? {
+    var avoids = RoutePreferences(avoidsTolls: false, avoidsHighways: false)
+    func preferences(commuteID: UUID?) -> RoutePreferences { avoids }
+    private(set) var startedLegs = 0
+    func nextTripLeg(id: UUID) -> TripLeg? {
         legIndex = 0
         return legs.first
     }
+    func tripLegStarted(id: UUID, now: Date) { startedLegs += 1 }
     func currentTripLeg(id: UUID) -> TripLeg? {
         legIndex < legs.count ? legs[legIndex] : nil
     }
@@ -284,6 +292,8 @@ final class FakeRoads: DriveRoadSource {
 @MainActor
 final class DriveHarness {
     let roads = FakeRoads()
+    /// Road files for finding whole routes on the phone; empty until a test saves some.
+    let savedRoads: URL
     let clock = TestClock()
     let location = FakeLocation()
     let fetcher = FakeFetcher()
@@ -316,6 +326,7 @@ final class DriveHarness {
     init(relaunching killed: DriveHarness? = nil) {
         archive = killed?.archive ?? FakeArchive()
         traceDirectory = killed?.traceDirectory ?? temporaryDirectory()
+        savedRoads = killed?.savedRoads ?? temporaryDirectory()
         container = killed?.container ?? (try! ModelContainer(
             for: ModelStoreLocator.schema,
             configurations: ModelConfiguration(isStoredInMemoryOnly: true)
@@ -359,6 +370,7 @@ final class DriveHarness {
             commuteStarts: commuteStarts,
             uiRoutes: uiRoutes,
             roads: roads,
+            phoneRoutes: PhoneRouteFinder(directory: savedRoads),
             makeEngine: { NavigationEngine(speech: guidanceSpeech, clock: { clock.now }) }
         ))
     }

@@ -165,10 +165,6 @@ final class VoiceGuidanceService: GuidanceSpeaking {
         return lower.contains("camera") ? .cameraAlert : .roadAlert
     }
 
-    func speakArrival() {
-        announce(SpeechRequest(priority: .arrival, body: "You have arrived at your destination"))
-    }
-
     func announce(_ request: SpeechRequest) {
         guard enabled, !request.body.isEmpty else { return }
         guard !isSilenced else {

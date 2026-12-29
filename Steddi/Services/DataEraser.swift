@@ -1,5 +1,6 @@
 import Foundation
 import SwiftData
+import UIKit
 import WidgetKit
 import os
 
@@ -23,7 +24,8 @@ struct DataEraser {
     }
 
     static let personalKeys = [
-        "steddi.commuteNotificationLastSchedule"
+        "steddi.commuteNotificationLastSchedule",
+        PendingRouteSaveStore.key
     ]
     static let personalKeyPrefixes = [
         CommuteNotificationCenter.cooldownKeyPrefix,
@@ -46,6 +48,8 @@ struct DataEraser {
     let widgetDefaults: UserDefaults?
     let emergencyContact: EmergencyContactStore
     let clearLiveState: @MainActor () async -> Void
+    /// Runs first, so that nothing writes behind the erase.
+    var stopWork: @MainActor () async -> Void = {}
 
     static func live(context: ModelContext) -> DataEraser {
         let caches = URL.cachesDirectory
@@ -54,12 +58,13 @@ struct DataEraser {
             folders: [
                 URL.documentsDirectory.appending(path: "DownloadedRoutes"),
                 DriveTraceStore.folder,
-                caches.appending(path: "RoadAhead"),
+                RoadAheadCache.folder,
                 caches.appending(path: "RoadFiles"),
                 caches.appending(path: "SteadyRouteCache"),
                 caches.appending(path: "SpeedLimits"),
                 caches.appending(path: "SpeedCameras"),
-                caches.appending(path: "RoadGraphs")
+                caches.appending(path: "RoadGraphs"),
+                URL.applicationSupportDirectory.appending(path: "ActiveDrive")
             ],
             files: ModelStoreLocator.unusedStoreFiles(activeStores: context.container.configurations.map(\.url)),
             defaults: .standard,
@@ -72,14 +77,17 @@ struct DataEraser {
                 await CommuteNotificationCenter.shared.cancelAllCommuteAlerts()
                 _ = PendingCommuteStartStore.shared.consume()
                 _ = PendingUIRouteStore.shared.consume()
+                _ = PendingRouteSaveStore.shared.consume()
                 SpeedCameraService.shared.loadOSMCameras([], routeKey: "")
                 WidgetCenter.shared.reloadAllTimelines()
-            }
+            },
+            stopWork: { await (UIApplication.shared.delegate as? AppDelegate)?.tripRoads.stopAndWait() }
         )
     }
 
     /// Runs every step even when one fails, and returns what could not be deleted.
     func eraseAll() async -> [Failure] {
+        await stopWork()
         var failures: [Failure] = []
         if !eraseSavedData() { failures.append(.savedData) }
         if !eraseFiles() { failures.append(.files) }

@@ -11,17 +11,26 @@ struct RoadDataCache: Sendable {
         let roads: OverpassGraphResponse
     }
 
+    /// A download as its file describes it, without opening the roads inside.
+    struct SavedFile: Sendable {
+        let url: URL
+        let fetchedAt: Date
+        let tiles: Set<RoadTile>
+        let bytes: Int
+    }
+
     private struct Header: Codable {
         let fetchedAt: Date
         let tiles: [RoadTile]
     }
 
     static let timeToLive: TimeInterval = 30 * 24 * 3600
-    private static let maxFiles = 40
     private static let magic = Data("SRD1".utf8)
     private static let timestampBytes = 8
 
     let directory: URL
+    /// Nil when the owner of the folder decides what to give up.
+    var maxFiles: Int? = 40
 
     // MARK: - Finished graphs
 
@@ -54,26 +63,35 @@ struct RoadDataCache: Sendable {
 
     /// Saved downloads that together cover as much of `tiles` as possible, newest first.
     func downloads(covering tiles: Set<RoadTile>, now: Date, allowExpired: Bool = false) -> [Download] {
-        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
-        let candidates = files.filter { $0.pathExtension == "roads" }
-            .compactMap { url -> (header: Header, body: Data)? in
-                guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return nil }
-                return Self.split(data)
-            }
-            .filter { allowExpired || now.timeIntervalSince($0.header.fetchedAt) < Self.timeToLive }
-            .sorted { $0.header.fetchedAt > $1.header.fetchedAt }
         var missing = tiles
         var chosen: [Download] = []
-        for candidate in candidates {
-            let covered = Set(candidate.header.tiles)
-            guard !missing.isDisjoint(with: covered),
-                  let raw = try? (candidate.body as NSData).decompressed(using: .lzfse) as Data,
-                  let roads = try? JSONDecoder().decode(OverpassGraphResponse.self, from: raw) else { continue }
-            chosen.append(Download(fetchedAt: candidate.header.fetchedAt, tiles: covered, roads: roads))
-            missing.subtract(covered)
+        for file in savedFiles() where allowExpired || now.timeIntervalSince(file.fetchedAt) < Self.timeToLive {
+            guard !missing.isDisjoint(with: file.tiles), let roads = roads(in: file) else { continue }
+            chosen.append(Download(fetchedAt: file.fetchedAt, tiles: file.tiles, roads: roads))
+            missing.subtract(file.tiles)
             if missing.isEmpty { break }
         }
         return chosen
+    }
+
+    /// Every download on disk, newest first.
+    func savedFiles() -> [SavedFile] {
+        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+        return files.filter { $0.pathExtension == "roads" }.compactMap { url -> SavedFile? in
+            guard let data = try? Data(contentsOf: url, options: .mappedIfSafe),
+                  let (header, _) = Self.header(of: data) else { return nil }
+            return SavedFile(url: url, fetchedAt: header.fetchedAt, tiles: Set(header.tiles), bytes: data.count)
+        }.sorted { $0.fetchedAt > $1.fetchedAt }
+    }
+
+    func roads(in file: SavedFile) -> OverpassGraphResponse? {
+        autoreleasepool {
+            guard let data = try? Data(contentsOf: file.url, options: .mappedIfSafe),
+                  let (_, bodyStart) = Self.header(of: data),
+                  let raw = try? (Data(data.dropFirst(bodyStart)) as NSData).decompressed(using: .lzfse) as Data
+            else { return nil }
+            return try? JSONDecoder().decode(OverpassGraphResponse.self, from: raw)
+        }
     }
 
     func save(raw: Data, tiles: Set<RoadTile>, fetchedAt: Date) {
@@ -86,14 +104,14 @@ struct RoadDataCache: Sendable {
         write(data, to: directory.appendingPathComponent("\(UUID().uuidString).roads"))
     }
 
-    private static func split(_ data: Data) -> (header: Header, body: Data)? {
+    private static func header(of data: Data) -> (header: Header, bodyStart: Int)? {
         let prefix = magic.count + 4
         guard data.count > prefix, data.prefix(magic.count) == magic else { return nil }
         let length = data.dropFirst(magic.count).prefix(4).reversed().reduce(0) { $0 << 8 | Int($1) }
         guard length <= data.count - prefix,
               let header = try? JSONDecoder().decode(Header.self, from: Data(data.dropFirst(prefix).prefix(length)))
         else { return nil }
-        return (header, Data(data.dropFirst(prefix + length)))
+        return (header, prefix + length)
     }
 
     // MARK: - Files
@@ -106,12 +124,13 @@ struct RoadDataCache: Sendable {
 
     private func removeOldestFiles() {
         let key = URLResourceKey.contentModificationDateKey
-        guard let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [key]),
-              files.count > Self.maxFiles else { return }
+        guard let maxFiles,
+              let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [key]),
+              files.count > maxFiles else { return }
         func modified(_ url: URL) -> Date {
             (try? url.resourceValues(forKeys: [key]))?.contentModificationDate ?? .distantPast
         }
         let newestFirst = files.map { (url: $0, date: modified($0)) }.sorted { $0.date > $1.date }
-        for file in newestFirst.dropFirst(Self.maxFiles) { try? FileManager.default.removeItem(at: file.url) }
+        for file in newestFirst.dropFirst(maxFiles) { try? FileManager.default.removeItem(at: file.url) }
     }
 }

@@ -74,26 +74,15 @@ enum ContrastRatio {
 
     // MARK: - Surface-adaptive legible shift (shared by accent + semantic text)
 
-    /// Shift a brand/semantic color toward black or white — whichever direction
-    /// the `surface` has headroom in — by the minimal amount that reaches
-    /// `target` contrast, clamped to `cap`. Hue is preserved (a pure luminance
-    /// shift via `darken`/`lighten`), so the color still reads as itself.
-    ///
-    /// This is the generalisation of the accent text-safe math: light surfaces
-    /// darken the color, dark/mid surfaces lighten it. Semantic *text* tokens
-    /// (`sageText`, `amberText`, traffic-status text) call this against the live
-    /// surface so a value rendered in sage/amber stays legible in every theme,
-    /// where the raw hue fails AA on light/grey (sage 2.30:1, amber 1.92:1 on
-    /// light primary). Mid-tone (grey) surfaces lack the headroom to reach a high
-    /// target even at the cap; the result then lands at the best the palette
-    /// allows, matching the envelope of `textPrimary`/`accent` in grey.
+    /// Shifts a color toward black or white, whichever stands out more on `surface`, by the least
+    /// amount that reaches `target`. Hue is kept. When `cap` can't reach it, the result is the cap.
     static func legible(
         _ base: RGBColor,
         onSurface surface: RGBColor,
         target: Double,
         cap: Double = 0.85
     ) -> RGBColor {
-        let towardWhite = relativeLuminance(surface) < 0.5
+        let towardWhite = relativeLuminance(surface) <= foregroundFlipLuminance
         let shift: (Double) -> RGBColor = { f in
             towardWhite ? lighten(base, by: f) : darken(base, by: f)
         }

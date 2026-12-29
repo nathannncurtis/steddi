@@ -1,14 +1,6 @@
 import SwiftUI
 
-/// Centralized animation timing, spring parameters, and reusable transition
-/// definitions for Steddi's navigation and navigation-adjacent surfaces.
-///
-/// Every spring and curve here is tuned once so the whole app shares one motion
-/// vocabulary: quick accent cross-fades, a standard overlay entrance, a slow
-/// camera/route-draw ease, and a small family of springs (button press, floating
-/// button entrance, arrival bounce). Animation getters route through
-/// ``SteddiMotion`` so Reduce Motion degrades them to instant globally — call
-/// sites never have to remember to check the flag.
+/// Animation getters go through ``SteddiMotion``, so Reduce Motion makes them instant everywhere.
 enum TransitionKit {
 
     // MARK: - Durations
@@ -68,19 +60,9 @@ enum TransitionKit {
 
     // MARK: - Transitions
 
-    /// Commute-card style: slides in from the leading edge while fading.
-    static var steddiCard: AnyTransition {
-        .opacity.combined(with: .move(edge: .leading))
-    }
-
     /// Sheet / bottom-anchored card style: slides up from the bottom while fading.
     static var steddiSheet: AnyTransition {
         .move(edge: .bottom).combined(with: .opacity)
-    }
-
-    /// Banner / toast style: drops in from the top while fading.
-    static var steddiBanner: AnyTransition {
-        .move(edge: .top).combined(with: .opacity)
     }
 
     // MARK: - Animations (Reduce-Motion aware)
@@ -93,11 +75,6 @@ enum TransitionKit {
     /// Standard overlay / card entrance and exit.
     static var standardEntrance: Animation? {
         SteddiMotion.resolve(.easeInOut(duration: durationStandard))
-    }
-
-    /// Slow ease for camera transitions and the route draw-on.
-    static var slowEase: Animation? {
-        SteddiMotion.resolve(.easeInOut(duration: durationSlow))
     }
 
     /// Button press spring.

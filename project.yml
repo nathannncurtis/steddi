@@ -24,8 +24,6 @@ targets:
         NSLocationTemporaryUsageDescriptionDictionary:
           Navigation: "Turn-by-turn directions need your precise location to know which road you are on."
         NSAppleMusicUsageDescription: "Steddi shows what is playing and lets you control it while you drive."
-        LSApplicationQueriesSchemes:
-          - music
         CFBundleURLTypes:
           - CFBundleURLSchemes:
               - steddi
@@ -38,8 +36,10 @@ targets:
           - audio
           - location
           - fetch
+          - processing
         BGTaskSchedulerPermittedIdentifiers:
           - to.nathancurtis.steddi.commutecheck
+          - to.nathancurtis.steddi.roads
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: true
           CPSupportsDashboardNavigationScene: true

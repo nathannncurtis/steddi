@@ -1,22 +1,22 @@
 # Steddi TODO
 
 ## Priority 1 — Verify on the Road
-- All seven March real-drive bugs are fixed in code and simulator-verified — needs the 70-mile commute to confirm: stable compass, plot-point ETAs, forward-momentum off-route recovery, puck centered and smooth, traffic rendering, real OSM speed limits with visible over-limit colors
+- All seven March real-drive bugs are fixed in code. A real drive still has to confirm them: stable compass, plot-point ETAs, forward-momentum off-route recovery, puck centered and smooth, traffic rendering, real OSM speed limits with visible over-limit colors
 - Prompt to download the selected premium voice when it isn't installed (fallback now shows honest system-default state, but no download nudge yet)
 
 ## Custom Routing Engine — Real-Corridor Tuning
-- Engine is built and unit-/fixture-tested (OSM graph + A* + cost model + learned weights + corridor validator), behind a default-off flag with automatic MapKit fallback
+- The engine is used only to plan commute routes, behind the Developer switch in Settings
 - Tune cost weights against real corridors before flipping the flag on for anyone — turn penalties and road-class multipliers are sane defaults, not road-tested
 - Persist RouterEngine provenance on saved Routes (currently provenance only lives on the in-memory GeneratedRoute; Route stores RouteSource, not which engine produced it)
-- Validate the learned-weights path against actual drive history on the road
+- Connect learned weights to the router (built and tested, but no route uses them), then check them against real drives
 - Make custom-router travel time traffic-aware, or keep ETA on MapKit (current design keeps reroute ETA on MapKit deliberately)
 
 ## Voice & Offline
-- Download voice packs for offline use (support offline mapping end-to-end)
+- Download voice packs for offline use
 - Note: AVSpeechSynthesizer voices are OS-managed — can prompt users to download enhanced voices in Settings but can't bundle them. May need to explore pre-generating audio for common instructions as alternative.
 - Wire OfflineCacheService's active-navigation cache into nav (cacheActiveRoute/scheduleCleanup/loadCachedRoute have no callers yet)
-- Cache turn-by-turn instructions, not just geometry/distance/duration
-- Offline turn-by-turn and traffic data
+- Map background without signal (MapKit keeps only what it cached; the route line and the car are still drawn)
+- Recent destinations (only saved places and trip stops are kept, so only those can be found without signal)
 
 ## Wearables
 - Apple Watch support — vibration-based turn alerts for accessibility (post-launch)
@@ -28,8 +28,8 @@
 ## Requires Physical Device
 - On-device GPS testing (arrival detection, map matching, route recording)
 - NavigationEngine real-world validation
-- Daily 70-mile round trip commute (streets + highways, multiple route options) as primary test bed
-- CarPlay verification on a real head unit (CPMapTemplate map view, dashboard widget, steering wheel media controls)
+- Daily driving on streets and highways with several route options as the main test bed
+- CarPlay verification on a real head unit (map view, dashboard)
 
 ## Done ✅
 - MapKit migration (removed Mapbox entirely — zero logos)
@@ -39,7 +39,7 @@
 - 6 accent colors with live updates across all UI + puck + route line
 - Dark/Light/Dynamic theme mode (real solar calculation based on GPS)
 - Unified commute cards with both directions + instant distance + background ETA
-- Proximity-only direction resolver (500ft threshold)
+- Direction resolver from location and schedule, which asks when it can't tell
 - Configurable time-based direction rules per commute
 - Icon picker for pinned locations
 - Commute creation from home screen
@@ -47,11 +47,12 @@
 - Reorderable places
 - CarPlay TBT list with route preview flow (select → preview → confirm → navigate)
 - Phone companion view for CarPlay
-- URL schemes for testing (navigate, search, arrive, reset-onboarding)
+- URL schemes for testing (navigate, search, start-commute, reset-onboarding)
 - S-curve road app icon (fixed asset catalog)
 - Reroute engine with sigmoid-scaled thresholds
 - No-go zones (global + per-route)
 - Offline route caching
+- New trips without signal, on roads saved ahead of time
 - Donation milestones
 - Saved route routing fix
 - App Store listing copy + privacy policy
@@ -68,7 +69,7 @@
 - Website rebuilt: personal tone, expanded features, craft section, philosophy, animations, auto-deploy via GitHub Actions
 - Fix: compass uses route-based bearing for stable cardinal direction
 - Fix: puck snapped to route polyline (centered on route line)
-- Fix: smooth puck movement with 0.8s easeOut animation (no jitter)
+- Fix: smooth puck movement (no jitter)
 - Fix: speedometer color changes when exceeding estimated speed limit
 - Fix: traffic conditions now shown on map
 - Fix: location tracking downgraded when not navigating (no background tracking without active route)
@@ -84,17 +85,14 @@
 - Saved routes now store turn-by-turn steps from planning time (no more runtime inference)
 - Route planner saves Apple's real instructions alongside the polyline
 - ETA uses saved travel time from planning, not 30mph assumption
-- Compass shows device magnetometer heading (direction phone faces)
 - Free-look mode during nav (pan/pinch pauses camera, recenter button to resume)
 - Per-commute route preview skip option
 - CarPlay dashboard widget with shortcut buttons
-- CarPlay Now Playing integration with steering wheel media controls
 - Live Activities: Dynamic Island compact/expanded, Lock Screen, activity lifecycle
 - Home screen widget: commute ETA (small + medium sizes, App Group shared data)
 - Commute Analytics view with Swift Charts (avg by day, time in traffic, recent drives)
 - Emergency / Breakdown mode (share location, nearby services, emergency contact, roadside)
 - Passenger mode + Accessibility mode (display toggles, text/icon scaling)
-- Fuzzy route parser for natural language route input
 - Website rebuilt: hero map animation, 3D mockups, animated icons, roadmap page, live repo sync
 - Fix: CarPlay crash — completion handlers on all template operations (nil completion crashes on error)
 - Fix: CarPlay dashboard scene now routed in AppDelegate (was falling through to PhoneSceneDelegate)
@@ -113,7 +111,7 @@
 - Accessibility/passenger modes applied: text/icon/control scaling, high contrast, simplified instructions
 - Advanced haptics fine-tuning UI with per-event intensity sliders
 - Voice picker hardened: off-main catalog probe, honest system-default state, crash fix on empty voice catalog
-- Simulated-drive test harness: waypoint files on real road geometry, drive.sh, off-route replay tests
+- Simulated drive: tests/sim/drive.sh with a waypoint file between two landmarks, off-route replay tests
 - Trips: third saved-route category (multi-stop waypoints, continuous/manual leg flow, per-stop planning, UUID-based progression state machine)
 - Dynamic theming: solar × weather × temperature × tunnel layers blended in real time
 - Grey mode (standalone theme + weather-driven), temperature tinting relative to local climate norms, sunset/sunrise golden-hour transition, tunnel fade-to-dark
@@ -121,10 +119,11 @@
 - No-go zones v2: freehand (road-snapped), dot-to-dot, polygon, named road, time-windowed activation
 - Smart commute notifications: learned departure windows + ETA-vs-typical + weather, on-device via BackgroundTasks, pure decision engine
 - Route draw-on / route-extends-ahead animations, nav overlay transitions, card animations
-- Music + podcast: Now Playing mini-bar, CarPlay media remote, long-press seek; audio ducking (voice and alert independently configurable, ducks media never pauses)
-- Speed traps + red-light cameras: OSM camera nodes + crowdsourced reports unified in one spatial index, quiet proximity alerts, report from nav overlay
+- Music + podcast: Now Playing mini-bar with play/pause and long-press seek for Apple Music; audio ducking (voice and alert independently configurable, ducks media never pauses)
+- Speed traps + red-light cameras: OSM camera nodes + the driver's own reports unified in one spatial index, quiet proximity alerts, report from nav overlay
 - Road surface & construction memory: per-route conditions, post-arrival report prompt, decay + reconfirm lifecycle
 - POI: search result offers Navigate vs Save Place, Add Place flow, pin categories with icons, Yelp/Google/Apple Maps review link-outs
 - Onboarding: first-run feel (hero, permissions, theme, emergency-contact setup), skippable
 - Custom routing engine: OSM road graph (Overpass) + binary serializer + corridor disk cache, A* with snap-to-graph + binary heap, pluggable cost model (generalized turn weighting, protected/unprotected lefts scaled by oncoming lanes, U-turns, stop signs, signals, road-class multipliers, no-go zones, time-of-day), StepSynthesizer to NavSteps, per-driver learned weights, corridor-validation harness, RouteProvider seam with default-off flag and automatic MapKit fallback
-- Test coverage: 952 Swift tests across 150 suites + 76 Python tests
+- Swift and Python tests run on every pull request
+- Data credits for OpenStreetMap and Apple Weather in Settings

@@ -35,6 +35,28 @@ enum LocationHealth: Equatable {
     }
 }
 
+/// What iOS allows Steddi to know about the position, and the question that can change it.
+@MainActor
+struct LocationAccess {
+    var authorization: @MainActor () -> CLAuthorizationStatus
+    var isReducedAccuracy: @MainActor () -> Bool
+    var isAppActive: @MainActor () -> Bool
+    var requestFullAccuracy: @MainActor () async -> Void
+
+    static func live(_ manager: CLLocationManager) -> LocationAccess {
+        LocationAccess(
+            authorization: { manager.authorizationStatus },
+            isReducedAccuracy: { manager.accuracyAuthorization == .reducedAccuracy },
+            isAppActive: { UIApplication.shared.applicationState == .active },
+            requestFullAccuracy: {
+                try? await manager.requestTemporaryFullAccuracyAuthorization(
+                    withPurposeKey: LocationService.temporaryAccuracyPurposeKey
+                )
+            }
+        )
+    }
+}
+
 /// Manages location permissions and continuous location updates.
 @Observable
 @MainActor
@@ -42,6 +64,9 @@ final class LocationService {
     nonisolated static let maxFixAge: TimeInterval = 10
     nonisolated static let commuteFixMaxAge: TimeInterval = 15 * 60
     static let temporaryAccuracyPurposeKey = "Navigation"
+    /// Approximate positions are never this good.
+    nonisolated static let preciseMeters: CLLocationAccuracy = 100
+    private static let answerSeconds: TimeInterval = 60
 
     var currentLocation: CLLocation?
     var deviceHeading: Double = 0 // magnetometer heading (direction phone is facing)
@@ -57,31 +82,36 @@ final class LocationService {
 
     private let delegate: LocationDelegate
     private let refreshWeather: @MainActor (CLLocation) -> Void
-    private let locationManager = CLLocationManager()
+    private let locationManager: CLLocationManager
+    private let access: LocationAccess
     @ObservationIgnored private var isNavigationMode = false
+    @ObservationIgnored private var hasAskedPermission = false
+    @ObservationIgnored private var askedForFullAccuracyAt: Date?
     nonisolated(unsafe) private var orientationObserver: NSObjectProtocol?
 
     /// Readable off the main actor, for the background commute check.
     nonisolated private static let latestFix = OSAllocatedUnfairLock<CLLocation?>(initialState: nil)
 
-    init(refreshWeather: @escaping @MainActor (CLLocation) -> Void = LocationService.refreshThemeWeather) {
+    init(
+        refreshWeather: @escaping @MainActor (CLLocation) -> Void = LocationService.refreshThemeWeather,
+        access: LocationAccess? = nil
+    ) {
         self.refreshWeather = refreshWeather
+        let manager = CLLocationManager()
+        locationManager = manager
+        self.access = access ?? .live(manager)
         delegate = LocationDelegate()
         locationManager.delegate = delegate
         locationManager.activityType = .automotiveNavigation
         locationManager.desiredAccuracy = kCLLocationAccuracyHundredMeters
         locationManager.allowsBackgroundLocationUpdates = false
         locationManager.pausesLocationUpdatesAutomatically = false
-        authorizationStatus = locationManager.authorizationStatus
-        isReducedAccuracy = locationManager.accuracyAuthorization == .reducedAccuracy
+        readAccess()
 
         delegate.onLocations = { [weak self] locations in
             self?.ingest(locations)
         }
-        delegate.onAuthChange = { [weak self] status, accuracy in
-            self?.authorizationStatus = status
-            self?.isReducedAccuracy = accuracy == .reducedAccuracy
-        }
+        delegate.onAuthChange = { [weak self] in self?.readAccess() }
         delegate.onHeadingUpdate = { [weak self] heading in
             self?.deviceHeading = heading
         }
@@ -104,7 +134,19 @@ final class LocationService {
         }
     }
 
+    private func readAccess() {
+        authorizationStatus = access.authorization()
+        isReducedAccuracy = access.isReducedAccuracy()
+    }
+
+    var wasNeverAsked: Bool { authorizationStatus == .notDetermined }
+
+    private var isAllowed: Bool {
+        authorizationStatus == .authorizedWhenInUse || authorizationStatus == .authorizedAlways
+    }
+
     func requestPermission() {
+        hasAskedPermission = true
         locationManager.requestWhenInUseAuthorization()
     }
 
@@ -113,12 +155,6 @@ final class LocationService {
         updateHeadingOrientation()
         locationManager.startUpdatingLocation()
         locationManager.startUpdatingHeading()
-    }
-
-    func stopUpdating() {
-        updatingSince = nil
-        locationManager.stopUpdatingLocation()
-        locationManager.stopUpdatingHeading()
     }
 
     /// Point the heading reference frame at the device's physical orientation.
@@ -140,10 +176,28 @@ final class LocationService {
         isNavigationMode = true
         locationManager.desiredAccuracy = kCLLocationAccuracyBestForNavigation
         locationManager.allowsBackgroundLocationUpdates = true
-        if isReducedAccuracy {
-            locationManager.requestTemporaryFullAccuracyAuthorization(
-                withPurposeKey: Self.temporaryAccuracyPurposeKey
-            )
+        Task { await askForFullAccuracy() }
+    }
+
+    /// Approximate positions are off by kilometers. One start asks once, however many steps need a position.
+    private func askForFullAccuracy() async {
+        guard isAllowed, isReducedAccuracy, access.isAppActive(),
+              askedForFullAccuracyAt.map({ Date().timeIntervalSince($0) > Self.answerSeconds }) ?? true else { return }
+        askedForFullAccuracyAt = Date()
+        let access = self.access
+        _ = await TimeLimit.value(within: Self.answerSeconds) { () -> Bool? in
+            await access.requestFullAccuracy()
+            return true
+        }
+        askedForFullAccuracyAt = Date()
+        readAccess()
+    }
+
+    /// Returns once `isAsking` is false, or the limit passes.
+    static func wait(atMost seconds: TimeInterval, while isAsking: () -> Bool) async {
+        let end = Date().addingTimeInterval(seconds)
+        while isAsking(), Date() < end, !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(100))
         }
     }
 
@@ -155,10 +209,6 @@ final class LocationService {
     }
 
     // MARK: - Fix Quality
-
-    func lastFixAge(now: Date = Date()) -> TimeInterval? {
-        lastFixAt.map { max(0, now.timeIntervalSince($0)) }
-    }
 
     func health(now: Date = Date()) -> LocationHealth {
         LocationHealth.evaluate(
@@ -174,13 +224,23 @@ final class LocationService {
     /// A position good enough to start a drive from, or nil when permission is refused or none arrives in time.
     func freshLocation(
         maxAge: TimeInterval = LocationService.maxFixAge,
-        maxAccuracy: CLLocationAccuracy = 100,
+        maxAccuracy: CLLocationAccuracy = LocationService.preciseMeters,
         timeout: TimeInterval = 10
     ) async -> CLLocation? {
         startUpdating()
         if !isNavigationMode { locationManager.desiredAccuracy = kCLLocationAccuracyBest }
         defer {
             if !isNavigationMode { locationManager.desiredAccuracy = kCLLocationAccuracyHundredMeters }
+        }
+
+        // Time the driver spends reading a permission question is not time spent waiting for a position.
+        await Self.wait(atMost: Self.answerSeconds) {
+            hasAskedPermission && authorizationStatus == .notDetermined
+                && UIApplication.shared.applicationState != .background
+        }
+        if isAllowed, isReducedAccuracy, maxAccuracy <= Self.preciseMeters {
+            await askForFullAccuracy()
+            if isReducedAccuracy { return nil }
         }
 
         let deadline = Date().addingTimeInterval(timeout)
@@ -265,7 +325,7 @@ final class LocationService {
 @MainActor
 private final class LocationDelegate: NSObject, CLLocationManagerDelegate {
     var onLocations: (([CLLocation]) -> Void)?
-    var onAuthChange: ((CLAuthorizationStatus, CLAccuracyAuthorization) -> Void)?
+    var onAuthChange: (() -> Void)?
     var onHeadingUpdate: ((Double) -> Void)?
 
     nonisolated func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
@@ -284,8 +344,6 @@ private final class LocationDelegate: NSObject, CLLocationManagerDelegate {
     }
 
     nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
-        let status = manager.authorizationStatus
-        let accuracy = manager.accuracyAuthorization
-        MainActor.assumeIsolated { onAuthChange?(status, accuracy) }
+        MainActor.assumeIsolated { onAuthChange?() }
     }
 }

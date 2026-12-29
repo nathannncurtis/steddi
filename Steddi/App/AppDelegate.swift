@@ -39,6 +39,13 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         container: modelContainer, location: locationService, offline: offlineCacheService
     )
 
+    lazy var tripRoads = TripRoadKeeper.live(container: modelContainer, session: driveSession)
+
+    private static let lastWindowKey = "lastPhoneWindow"
+    private lazy var phoneWindows = PhoneWindows(
+        lastLaunch: UserDefaults.standard.string(forKey: AppDelegate.lastWindowKey)
+    )
+
     func application(
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
@@ -90,6 +97,9 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         }
 
         _ = NavigationStateManager.shared
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(sceneWillConnect(_:)), name: UIScene.willConnectNotification, object: nil
+        )
 
         // Wire the road-condition memory service to the shared store and run the
         // 90-day decay sweep on launch so aged-out conditions never accumulate.
@@ -117,6 +127,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
             NavigationStateManager.shared.reconcileWidgetSessionAtLaunch()
 
             driveSession.attach()
+            tripRoads.registerBackgroundTask()
         }
 
         return true
@@ -125,19 +136,29 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     /// Called by the phone scene: UIKit does not call `applicationDidBecomeActive` in a scene-based app.
     func phoneSceneDidBecomeActive() {
         LiveActivityService.shared.restoreIfNeeded()
+        tripRoads.wake()
         Task {
             await commuteNotificationService.refreshIdleCommuteETA()
         }
     }
 
+    @objc private func sceneWillConnect(_ notification: Notification) {
+        guard let session = (notification.object as? UIScene)?.session, session.role == .windowApplication else { return }
+        phoneWindows.connected(session.persistentIdentifier)
+        UserDefaults.standard.set(session.persistentIdentifier, forKey: Self.lastWindowKey)
+    }
+
+    /// iOS calls this for a swipe in the app switcher and not when it closes the app itself, which
+    /// `applicationWillTerminate` cannot tell apart.
+    func application(_ application: UIApplication, didDiscardSceneSessions sceneSessions: Set<UISceneSession>) {
+        let windows = sceneSessions.filter { $0.role == .windowApplication }.map(\.persistentIdentifier)
+        guard let close = phoneWindows.closed(Set(windows)) else { return }
+        driveSession.appWasClosed(close)
+    }
+
     func applicationWillTerminate(_ application: UIApplication) {
-        // The process is dying — end any Live Activity now or it lingers on the
-        // Lock Screen as a zombie until iOS reaps it. We do NOT gate on
-        // isNavigating: after a normal arrival/stop nav is no longer "navigating"
-        // but the activity is still presented under its 30s dismissal policy, so
-        // gating would skip reaping that pending-dismissal activity.
-        // endActivityImmediately() self-guards (no-op when nothing is live).
         LiveActivityService.shared.endActivityImmediately()
+        NavigationStateManager.shared.clearLiveWidget()
     }
 
     func application(
@@ -160,5 +181,27 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         let config = UISceneConfiguration(name: "Default", sessionRole: connectingSceneSession.role)
         config.delegateClass = PhoneSceneDelegate.self
         return config
+    }
+}
+
+/// Which phone windows are open, to tell when the driver has closed the last one.
+struct PhoneWindows {
+    private var open: Set<String> = []
+    private let lastLaunch: String?
+
+    init(lastLaunch: String?) {
+        self.lastLaunch = lastLaunch
+    }
+
+    mutating func connected(_ id: String) { open.insert(id) }
+
+    /// Nil when the app is still open in another window, or the window has nothing to do with a drive.
+    mutating func closed(_ ids: Set<String>) -> DriveSession.AppClose? {
+        if !open.isDisjoint(with: ids) {
+            open.subtract(ids)
+            return open.isEmpty ? .now : nil
+        }
+        guard let lastLaunch, ids.contains(lastLaunch) else { return nil }
+        return .beforeThisLaunch
     }
 }

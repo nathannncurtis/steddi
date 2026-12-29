@@ -9,7 +9,7 @@ import UserNotifications
 final class PendingRouteSaveStore {
     static let shared = PendingRouteSaveStore()
 
-    private static let key = "steddi.pendingRouteSaveDriveID"
+    static let key = "steddi.pendingRouteSaveDriveID"
 
     private(set) var driveRecordID: UUID?
     private(set) var version = 0
@@ -34,6 +34,13 @@ final class PendingRouteSaveStore {
         return driveRecordID
     }
 }
+
+protocol NotificationRemoving {
+    func removePendingNotificationRequests(withIdentifiers identifiers: [String])
+    func removeDeliveredNotifications(withIdentifiers identifiers: [String])
+}
+
+extension UNUserNotificationCenter: NotificationRemoving {}
 
 /// Schedules a local notification after arrival to offer saving a recorded route.
 /// Only fires if the commute doesn't already have a preferred route for that direction.
@@ -114,11 +121,10 @@ final class ArrivalNotificationService {
         (userInfo[driveRecordIDKey] as? String).flatMap(UUID.init(uuidString:))
     }
 
-    /// Cancel any pending route prompt.
-    func cancelPending() {
-        UNUserNotificationCenter.current().removePendingNotificationRequests(
-            withIdentifiers: [Self.notificationIdentifier]
-        )
+    /// The offer was made in the app, so the prompt goes, also when it is already on the Lock Screen.
+    func cancelPending(in center: any NotificationRemoving = UNUserNotificationCenter.current()) {
+        center.removePendingNotificationRequests(withIdentifiers: [Self.notificationIdentifier])
+        center.removeDeliveredNotifications(withIdentifiers: [Self.notificationIdentifier])
     }
 
     /// Set up as the notification delegate to handle user tapping the notification.

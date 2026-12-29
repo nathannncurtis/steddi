@@ -236,6 +236,15 @@ struct DecisionEngineTrafficTests {
         #expect(lead == 20)
     }
 
+    @Test("A delay over an hour reads in hours and minutes")
+    func longDelay() throws {
+        let input = baseInput(currentETA: 95 * 60, now: try at(hour: 6, minute: 50))
+        guard case .notify(let message, _, _) = CommuteNotificationDecisionEngine.evaluate(input) else {
+            Issue.record("expected notify"); return
+        }
+        #expect(message.hasPrefix("About 1 hr 15 min slower than usual to Work."))
+    }
+
     @Test("An 8 minute delay says 10 minutes early even with a 60 minute lead")
     func leadIsNotTheAdvice() throws {
         let input = baseInput(leadMinutes: 60, currentETA: 38 * 60, typicalDuration: 30 * 60, now: try at(hour: 6))

@@ -7,7 +7,7 @@ Steddi was migrated from Mapbox to MapKit + OSRM on 2026-03-24.
 - **Mapbox Navigation SDK** → Custom NavigationEngine (Steddi/Services/NavigationEngine.swift)
 - **Mapbox Directions API** → Apple MKDirections
 - **Mapbox Geocoding (SearchBox v1)** → Apple MKLocalSearch
-- **Mapbox Map Matching API** → OSRM public API (router.project-osrm.org)
+- **Mapbox Map Matching API** → OSRM public API (router.project-osrm.org), using its route service
 
 ## Why:
 - Mapbox requires an on-screen logo (attribution). MapKit has zero logo requirement.
@@ -15,6 +15,8 @@ Steddi was migrated from Mapbox to MapKit + OSRM on 2026-03-24.
 - No API token management needed
 
 ## To restore Mapbox:
+These steps bring back the SDK only. The app's map, navigation and search code no longer has any Mapbox calls, so that code would have to be written again.
+
 1. Add to project.yml packages section:
    ```yaml
    MapboxNavigation:
@@ -26,6 +28,6 @@ Steddi was migrated from Mapbox to MapKit + OSRM on 2026-03-24.
 4. Re-add package dependencies to target
 
 ## Limitations of MapKit approach:
-- No speed limit data (Mapbox provided this via locationMatching stream)
-- No-go zone exclusions not enforced in MKDirections (Mapbox supported exclude param)
-- Map matching uses OSRM public server (rate limits possible at scale, self-host for production)
+- No speed limit data in MapKit. Steddi gets limits from OpenStreetMap through Overpass.
+- MKDirections can't exclude areas. Steddi checks its routes against no-go zones and asks for a detour through other points.
+- Recorded drives and drawn routes use the public OSRM server (rate limits possible at scale)

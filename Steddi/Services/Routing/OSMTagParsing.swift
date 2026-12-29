@@ -249,6 +249,13 @@ enum OSMTagParsing {
         }
     }
 
+    static func isSideStreet(_ tags: [String: String]?) -> Bool {
+        switch parseRoadClass(tags?["highway"]) {
+        case .unclassified, .residential, .livingStreet, .service: return true
+        default: return false
+        }
+    }
+
     static func parseRoadClass(_ highway: String?) -> RoadClass {
         guard let highway = highway?.trimmingCharacters(in: .whitespaces).lowercased(), !highway.isEmpty else {
             return .unknown

@@ -84,6 +84,12 @@ struct NavBannerTests {
         #expect(banner.title == "Head north on Elm St")
     }
 
+    @Test("Without access to the position the banner gives the reason CarPlay gives")
+    func noAccess() {
+        #expect(NavGPS.off.notice == LocationProblem.off.shortMessage)
+        #expect(NavGPS.imprecise.notice == LocationProblem.approximate.shortMessage)
+    }
+
     @Test("Weak GPS keeps the live distance bright")
     func weakGPS() {
         let banner = NavDisplay.banner(driving("Turn right"), gps: .weak)
@@ -378,9 +384,9 @@ struct NavControlsDisplayTests {
         #expect(failed.isFailure && failed.text.contains("not saved"))
     }
 
-    @Test("Every report kind is on the sheet once")
+    @Test("Only reports that warn on a later drive are offered, each once")
     func reportChoices() {
-        #expect(Set(NavReportChoice.all.map(\.id)).count == 7)
+        #expect(NavReportChoice.all == [.camera(.speedCamera), .camera(.redLightCamera), .camera(.mobileSpeedTrap)])
     }
 
     @Test("The reroute countdown follows its deadline")
@@ -401,11 +407,19 @@ struct NavControlsDisplayTests {
         #expect(NavDisplay.compassSector(current: nil, degrees: -90) == 6)
     }
 
+    @Test("A finished drive's length reads like every other time")
+    func finishedDrive() {
+        #expect(AnalyticsFormat.duration(seconds: 42 * 60) == "42 min")
+        #expect(AnalyticsFormat.duration(seconds: 72 * 60 + 10) == "1 hr 12 min")
+        #expect(AnalyticsFormat.duration(seconds: 0) == "0 min")
+    }
+
     @Test("Minutes against the usual time")
     func delta() {
-        #expect(NavigationAttributes.ContentState.delta(minutes: 6) == "6 over usual")
+        #expect(NavigationAttributes.ContentState.delta(minutes: 6) == "6 min over usual")
         #expect(NavigationAttributes.ContentState.delta(minutes: 0) == "on time")
-        #expect(NavigationAttributes.ContentState.delta(minutes: -3) == "3 under usual")
+        #expect(NavigationAttributes.ContentState.delta(minutes: -3) == "3 min under usual")
+        #expect(NavigationAttributes.ContentState.delta(minutes: 75) == "1 hr 15 min over usual")
     }
 }
 

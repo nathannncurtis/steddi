@@ -2,13 +2,20 @@ import SwiftUI
 import SwiftData
 
 struct CommuteListView: View {
+    /// A sheet can't always be swiped away in landscape.
+    var showsDone = true
+
+    @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \Commute.createdAt, order: .reverse) private var commutes: [Commute]
     @AppStorage("accentColor") private var accentColor = "lavender"
     @AppStorage(ThemeModeEx.defaultsKey) private var themeModeEx = ThemeModeEx.dynamic.rawValue
 
     @Environment(CommuteNotificationService.self) private var notificationService: CommuteNotificationService?
+    @Environment(OfflineCacheService.self) private var offlineCacheService
+    @Environment(DriveSession.self) private var session: DriveSession?
     @State private var showNewCommute = false
+    @State private var deletion: DeletionRequest?
     @State private var deleteFailed = false
 
     private var resolvedColorScheme: ColorScheme? {
@@ -32,13 +39,25 @@ struct CommuteListView: View {
                         } label: {
                             commuteRow(commute)
                         }
+                        .swipeActions(allowsFullSwipe: false) {
+                            Button("Delete") {
+                                deletion = CommuteEditing.deletionRequest(
+                                    for: commute, isDriving: session?.drive?.context.commuteID == commute.id
+                                )
+                            }
+                            .tint(.red)
+                        }
                     }
-                    .onDelete(perform: deleteCommutes)
                 }
             }
         }
         .navigationTitle("Commutes")
         .toolbar {
+            if showsDone {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Done") { dismiss() }
+                }
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
                     showNewCommute = true
@@ -51,6 +70,7 @@ struct CommuteListView: View {
         .sheet(isPresented: $showNewCommute) {
             NewCommuteSheet()
         }
+        .confirmsDeletion(of: $deletion, delete: deleteCommute)
         .alert("The commute wasn't deleted", isPresented: $deleteFailed) {
             Button("OK", role: .cancel) {}
         } message: {
@@ -101,11 +121,12 @@ struct CommuteListView: View {
         }
     }
 
-    private func deleteCommutes(at offsets: IndexSet) {
+    private func deleteCommute(_ id: UUID) {
+        guard let commute = commutes.first(where: { $0.id == id }) else { return }
         do {
-            for commute in offsets.map({ commutes[$0] }) {
-                try CommuteEditing.delete(commute, context: modelContext)
-            }
+            try CommuteEditing.delete(
+                commute, context: modelContext, downloads: offlineCacheService, session: session
+            )
         } catch {
             deleteFailed = true
         }
@@ -115,17 +136,17 @@ struct CommuteListView: View {
 
 // MARK: - New Commute Sheet
 
-private struct NewCommuteSheet: View {
+struct NewCommuteSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
     @AppStorage(ThemeModeEx.defaultsKey) private var themeModeEx = ThemeModeEx.dynamic.rawValue
 
     @Environment(CommuteNotificationService.self) private var notificationService: CommuteNotificationService?
     @State private var name = ""
-    @State private var origin: PinnedLocation?
-    @State private var destination: PinnedLocation?
-    @State private var showOriginPicker = false
-    @State private var showDestinationPicker = false
+    @State private var origin: PickedPlace?
+    @State private var destination: PickedPlace?
+    @State private var picking: CommuteEnd?
+    @State private var saveFailed = false
 
     private var resolvedColorScheme: ColorScheme? {
         (ThemeModeEx(rawValue: themeModeEx) ?? .dynamic).colorScheme
@@ -135,50 +156,15 @@ private struct NewCommuteSheet: View {
         NavigationStack {
             Form {
                 Section {
-                    TextField("Commute name", text: $name)
+                    TextField(origin == nil || destination == nil ? "Commute name" : defaultName, text: $name)
                 }
 
                 Section {
-                    // Origin
-                    Button {
-                        showOriginPicker = true
-                    } label: {
-                        HStack {
-                            Text("Origin")
-                                .foregroundStyle(.primary)
-                            Spacer()
-                            if let origin {
-                                Text(origin.name)
-                                    .foregroundStyle(SteddiTheme.accent)
-                            } else {
-                                Text("Search or pick")
-                                    .foregroundStyle(.secondary)
-                            }
-                            Image(systemName: "chevron.right")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-
-                    // Destination
-                    Button {
-                        showDestinationPicker = true
-                    } label: {
-                        HStack {
-                            Text("Destination")
-                                .foregroundStyle(.primary)
-                            Spacer()
-                            if let destination {
-                                Text(destination.name)
-                                    .foregroundStyle(SteddiTheme.accent)
-                            } else {
-                                Text("Search or pick")
-                                    .foregroundStyle(.secondary)
-                            }
-                            Image(systemName: "chevron.right")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
+                    placeRow("Origin", place: origin, end: .origin)
+                    placeRow("Destination", place: destination, end: .destination)
+                } footer: {
+                    if endsMatch {
+                        Text("Both ends are the same place. Pick a different one.")
                     }
                 }
             }
@@ -189,39 +175,75 @@ private struct NewCommuteSheet: View {
                     Button("Cancel") { dismiss() }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("Create") {
-                        createCommute()
-                        dismiss()
+                    Button("Create", action: createCommute)
+                        .fontWeight(.semibold)
+                        .disabled(origin == nil || destination == nil || endsMatch)
+                }
+            }
+            .sheet(item: $picking) { end in
+                LocationPickerView(title: end.pickerTitle) { place in
+                    switch end {
+                    case .origin: origin = place
+                    case .destination: destination = place
                     }
-                    .fontWeight(.semibold)
-                    .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || origin == nil || destination == nil)
                 }
             }
-            .sheet(isPresented: $showOriginPicker) {
-                LocationPickerView(title: "Pick Origin") { location in
-                    origin = location
-                }
-            }
-            .sheet(isPresented: $showDestinationPicker) {
-                LocationPickerView(title: "Pick Destination") { location in
-                    destination = location
-                }
+            .alert("The commute wasn't created", isPresented: $saveFailed) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text("Steddi couldn't save it. Try again.")
             }
         }
         .preferredColorScheme(resolvedColorScheme)
     }
 
+    private func placeRow(_ title: String, place: PickedPlace?, end: CommuteEnd) -> some View {
+        Button {
+            picking = end
+        } label: {
+            HStack {
+                Text(title)
+                    .foregroundStyle(.primary)
+                Spacer()
+                Text(place?.name ?? "Search or pick")
+                    .foregroundStyle(place != nil ? SteddiTheme.accent : .secondary)
+                Image(systemName: "chevron.right")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+            }
+        }
+    }
+
+    private var endsMatch: Bool {
+        guard let origin, let destination else { return false }
+        return origin.isSameSpot(as: destination.coordinate)
+    }
+
+    private var defaultName: String {
+        CommuteEditing.defaultName(from: origin?.name, to: destination?.name)
+    }
+
     private func createCommute() {
+        guard let origin, let destination else { return }
+        let typed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let commute = Commute(
-            name: name.trimmingCharacters(in: .whitespacesAndNewlines),
-            origin: origin,
-            destination: destination,
+            name: typed.isEmpty ? defaultName : typed,
+            origin: origin.savedPlace(in: modelContext),
+            destination: destination.savedPlace(in: modelContext),
             thresholdPercentage: RerouteDefaults.followsSettings,
             hardMinuteFloor: nil
         )
         modelContext.insert(commute)
-        try? modelContext.save()
+        do {
+            try modelContext.save()
+        } catch {
+            modelContext.rollback()
+            saveFailed = true
+            return
+        }
         notificationService?.scheduleBackgroundRefresh()
+        dismiss()
     }
 }
 
@@ -230,4 +252,5 @@ private struct NewCommuteSheet: View {
         CommuteListView()
     }
     .modelContainer(for: Commute.self, inMemory: true)
+    .environment(OfflineCacheService())
 }

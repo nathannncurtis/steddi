@@ -69,15 +69,6 @@ struct WeatherBudgetTests {
         // Budget never goes negative.
         #expect(service.budgetRemaining == 0)
     }
-
-    @Test("budgetUsedFraction reflects remaining")
-    func usedFraction() {
-        let defaults = freshDefaults()
-        defaults.set("2026-6", forKey: CommuteWeatherService.budgetMonthKey)
-        defaults.set(CommuteWeatherService.monthlyBudget / 2, forKey: CommuteWeatherService.budgetRemainingKey)
-        let service = CommuteWeatherService(defaults: defaults, now: { date(year: 2026, month: 6) })
-        #expect(abs(service.budgetUsedFraction - 0.5) < 0.001)
-    }
 }
 
 // MARK: - Cache Key

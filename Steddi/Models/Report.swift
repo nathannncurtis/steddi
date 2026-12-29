@@ -1,8 +1,7 @@
 import Foundation
 import SwiftData
 
-/// Persists user-submitted road reports (hazard, police, accident, etc.)
-/// with location and timestamp so the app can display them on the map.
+/// No longer written or read. It stays in the schema so stores that hold old reports keep opening.
 @Model
 final class Report {
     var id: UUID
