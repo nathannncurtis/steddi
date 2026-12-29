@@ -11,6 +11,12 @@ struct NavigationAttributes: ActivityAttributes {
         case arrived
     }
 
+    struct Suggestion: Codable, Hashable {
+        var routeName: String
+        var minutesSaved: Int
+        var expiresAt: Date
+    }
+
     public struct ContentState: Codable, Hashable {
         var phase: Phase
         var destinationName: String
@@ -26,6 +32,11 @@ struct NavigationAttributes: ActivityAttributes {
         var tripName: String? = nil
         var legIndex: Int? = nil
         var totalLegs: Int? = nil
+
+        /// Minutes over (positive) or under the usual time.
+        var usualDeltaMinutes: Int? = nil
+        var suggestion: Suggestion? = nil
+        var quiet: Bool? = nil
     }
 }
 
