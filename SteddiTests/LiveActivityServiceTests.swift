@@ -300,6 +300,23 @@ struct LiveActivityDisplayTests {
         )
     }
 
+    @Test("Content without the optional fields still decodes, and they survive a round trip")
+    func optionalFields() throws {
+        let bare = try JSONEncoder().encode(state(.navigating))
+        let keys = try #require(JSONSerialization.jsonObject(with: bare) as? [String: Any]).keys
+        #expect(!keys.contains("usualDeltaMinutes") && !keys.contains("suggestion") && !keys.contains("quiet"))
+        #expect(try JSONDecoder().decode(NavigationAttributes.ContentState.self, from: bare) == state(.navigating))
+
+        var full = state(.navigating)
+        full.usualDeltaMinutes = 6
+        full.suggestion = NavigationAttributes.Suggestion(
+            routeName: "Canyon Road", minutesSaved: 8, expiresAt: Date(timeIntervalSince1970: 1_750_000_000)
+        )
+        full.quiet = true
+        let data = try JSONEncoder().encode(full)
+        #expect(try JSONDecoder().decode(NavigationAttributes.ContentState.self, from: data) == full)
+    }
+
     @Test("Minutes never read as meters")
     func units() {
         #expect(state(.navigating).display(isStale: false).duration == "12 min")
