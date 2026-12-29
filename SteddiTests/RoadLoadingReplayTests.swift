@@ -31,7 +31,7 @@ private let street = #"{"elements":["#
     + #"{"type":"node","id":1,"lat":0,"lon":0},{"type":"node","id":2,"lat":0,"lon":0.02},"#
     + #"{"type":"way","id":10,"nodes":[1,2],"tags":{"highway":"residential"}}]}"#
 
-private func temporaryDirectory() -> URL {
+private func roadLoadingDirectory() -> URL {
     FileManager.default.temporaryDirectory.appendingPathComponent("RoadLoading-\(UUID().uuidString)", isDirectory: true)
 }
 
@@ -68,7 +68,7 @@ struct RoadLoadingReplayTests {
 
     @Test("The router loads roads along the routes it is given, however far they stray")
     func seedsWidenTheQuery() async {
-        let directory = temporaryDirectory()
+        let directory = roadLoadingDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let recorder = Recorder()
         let source = RoadGraphSource(
@@ -89,7 +89,7 @@ struct RoadLoadingReplayTests {
 
     @Test("Adding a second plot point downloads nothing new")
     func secondPlotPoint() async {
-        let directory = temporaryDirectory()
+        let directory = roadLoadingDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let recorder = Recorder()
         let source = RoadGraphSource(
@@ -108,7 +108,7 @@ struct RoadLoadingReplayTests {
 
     @Test("A plot point beyond the loaded area downloads only the missing part")
     func incrementalDownload() async {
-        let directory = temporaryDirectory()
+        let directory = roadLoadingDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let recorder = Recorder()
         let source = RoadGraphSource(
@@ -125,7 +125,7 @@ struct RoadLoadingReplayTests {
         #"{"remark":"runtime error: Query timed out in \"query\" at line 1 after 26 seconds.","elements":[{"type":"node","id":1,"lat":0,"lon":0},{"type":"node","id":2,"lat":0,"lon":0.02},{"type":"way","id":10,"nodes":[1,2],"tags":{"highway":"residential"}}]}"#
     ])
     func badDownload(body: String) async {
-        let directory = temporaryDirectory()
+        let directory = roadLoadingDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let recorder = Recorder()
         let stops = [at(0, 0.001), at(0, 0.019)]
@@ -144,7 +144,7 @@ struct RoadLoadingReplayTests {
 
     @Test("Road data that misses one end of the trip is not kept")
     func missingEnd() async {
-        let directory = temporaryDirectory()
+        let directory = roadLoadingDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let recorder = Recorder()
         let source = RoadGraphSource(
@@ -157,7 +157,7 @@ struct RoadLoadingReplayTests {
 
     @Test("A server that refuses the app is skipped for the next one")
     func refusalRotates() async {
-        let directory = temporaryDirectory()
+        let directory = roadLoadingDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let source = RoadGraphSource(transport: { request in
             guard request.url?.host == "overpass-api.de", let url = request.url,
@@ -171,7 +171,7 @@ struct RoadLoadingReplayTests {
 
     @Test("Past the time limit the caller moves on, and the finished download serves the next try")
     func timeLimit() async {
-        let directory = temporaryDirectory()
+        let directory = roadLoadingDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let recorder = Recorder()
         let (gate, opener) = AsyncStream<Void>.makeStream()
