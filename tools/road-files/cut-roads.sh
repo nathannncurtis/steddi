@@ -4,7 +4,7 @@
 set -euo pipefail
 
 around=$1
-outlines=$2
+outlines=$(realpath "$2")
 output=$3
 here=$(cd "$(dirname "$0")" && pwd)
 mkdir -p "$output"
@@ -45,10 +45,10 @@ step "kept the nodes of roads, $(size all.pbf) in all"
 mkdir "$work/cut"
 find "$outlines" -name '*.poly' | sort | xargs -n 3 >"$work/batches"
 while read -ra batch; do
-  jq -n --arg folder "$work/cut" '{directory: $folder, extracts: [$ARGS.positional[] | {
-    output: (split("/")[-1] | sub("poly$"; "osm.pbf")), polygon: {file_name: ., file_type: "poly"}}]}' \
+  jq -n --arg folder "$work/cut" --arg format "$small" '{directory: $folder, extracts: [$ARGS.positional[] | {
+    output: (split("/")[-1] | sub("poly$"; "osm.pbf")), output_format: $format, polygon: {file_name: ., file_type: "poly"}}]}' \
     --args "${batch[@]}" >"$work/config"
-  osmium extract --no-progress --strategy complete_ways -f "$small" -c "$work/config" "$work/all.pbf" </dev/null
+  osmium extract --no-progress --strategy complete_ways -c "$work/config" "$work/all.pbf" </dev/null
 done <"$work/batches"
 mv "$work/cut"/* "$output/"
 step "cut the outlines"
