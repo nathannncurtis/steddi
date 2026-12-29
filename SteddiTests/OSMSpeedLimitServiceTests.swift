@@ -1207,7 +1207,7 @@ private func wayJSON(id: Int, tags: [String: String], line: [CLLocationCoordinat
     return #"{"type":"way","id":\#(id),"tags":{\#(tagList)},"geometry":[\#(geometry)]}"#
 }
 
-private final class TestClock: @unchecked Sendable {
+private final class LimitTestClock: @unchecked Sendable {
     private let lock = NSLock()
     private var time = Date(timeIntervalSince1970: 1_750_000_000)
     var now: Date { lock.withLock { time } }
@@ -1226,7 +1226,7 @@ struct OSMSpeedLimitRouteTests {
 
     private func makeService(
         _ transport: @escaping OSMSpeedLimitService.Transport,
-        clock: TestClock = TestClock(),
+        clock: LimitTestClock = LimitTestClock(),
         returns: @escaping @MainActor () -> Int = { 0 },
         onRoads: @escaping @MainActor (RouteRoads) -> Void = { _ in }
     ) -> OSMSpeedLimitService {
@@ -1309,7 +1309,7 @@ struct OSMSpeedLimitRouteTests {
         let line = northLine(from: 0, to: 1_000)
         let data = overpassData(wayJSON(id: 1, tags: ["highway": "primary", "maxspeed": "45 mph"], line: line))
         let counter = CallCounter()
-        let clock = TestClock()
+        let clock = LimitTestClock()
         let service = makeService({ request in
             if counter.next() <= 2 { throw URLError(.notConnectedToInternet) }
             return httpOK(data, url: request.url)
@@ -1412,7 +1412,7 @@ struct OSMSpeedLimitRouteTests {
           arguments: [(429, 60.0), (406, 3_600), (403, 3_600)])
     func refusalRests(status: Int, rest: TimeInterval) async {
         let directory = tempCacheDirectory()
-        let clock = TestClock()
+        let clock = LimitTestClock()
         let line = northLine(from: 0, to: 1_000)
         let stub = TransportStub { httpResponse(status: status, url: $0.url) }
         let service = OSMSpeedLimitService(
