@@ -178,7 +178,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Music & Audio")
                 } footer: {
-                    Text("Music and podcasts get quieter instead of pausing. Titles and artwork show for Apple Music. Other apps show a plain Now Playing bar.")
+                    Text("Music and podcasts get quieter instead of pausing. Apple Music shows titles, artwork and a play button. Other apps show a plain Now Playing bar.")
                 }
 
                 // MARK: - Display Modes
