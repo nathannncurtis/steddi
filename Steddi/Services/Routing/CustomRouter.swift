@@ -1,56 +1,40 @@
 import Foundation
 import CoreLocation
 
-/// Steddi's custom road-graph router as a `RouteProvider` — the Phase-5 facade
-/// that wires the whole keystone together: corridor graph (Phase 2) → snap →
-/// A* (Phase 3) with the `DefaultCostModel` (Phase 4) → `StepSynthesizer`
-/// (Phase 5) → a `GeneratedRoute` byte-compatible with what `NavigationEngine`
-/// consumes.
-///
-/// This is where "your route, your rules" becomes a route: `RoutePreferences`,
-/// the departure time, and the active `NoGoZone`s are translated into a
-/// `RoutingContext` and `RoutedZone`s, the cost model shapes the search, and the
-/// resulting edge path is turned into a polyline + `NavStep`s.
-///
-/// **Graceful failure is the contract.** If the corridor graph can't load
-/// (network down, cache miss), if A* finds no path, or if step synthesis
-/// degrades to nothing, `generateRoute` returns `nil` so the selector falls back
-/// to MapKit. The custom router never throws and never strands a drive.
+/// Routes over OpenStreetMap roads with the driver's preferences and no-go zones. Returns nil
+/// whenever it cannot produce a good route in time, and the caller falls back to MapKit.
 @MainActor
 final class CustomRouter: RouteProvider {
+
+    /// Known routes for a request, one polyline each, used only to choose which roads to load.
+    typealias RouteSeeds = @MainActor (RouteRequest) async -> [[CLLocationCoordinate2D]]
+
+    private static let seedTimeLimitSeconds: Double = 4
 
     private let graphSource: RoadGraphSource
     private let search: AStarSearch
     private let weights: CostWeights
-    /// Corridor `around` buffer half-width used to seed the loader's corridor
-    /// polyline density. The loader applies its own 1500 m buffer; this only
-    /// affects how many waypoints we densify the centerline with.
-    private let corridorSampleSpacingMeters: Double
-    /// Per-driver learned weights store (Phase 7). When present, the router reads
-    /// the most specific learned `CostWeights` for the request's scope and uses it
-    /// in place of the injected `weights`; absent (or no stored set) it falls back
-    /// to `weights` (which defaults to `CostWeights.default`). Learning is purely
-    /// additive — it never strands a route.
     private let learnedWeightsStore: LearnedWeightsStore?
-    /// Maps a `RouteRequest` to a learned-weights scope (e.g. a commute id +
-    /// direction). Returns nil to use only the global learned set. Injected so the
-    /// router stays decoupled from how scopes are derived.
     private let scope: @Sendable (RouteRequest) -> String?
+    private let routeSeeds: RouteSeeds
+    private let timeLimitSeconds: Double
 
     init(
         graphSource: RoadGraphSource,
         search: AStarSearch = AStarSearch(),
         weights: CostWeights = .default,
-        corridorSampleSpacingMeters: Double = 1000,
         learnedWeightsStore: LearnedWeightsStore? = nil,
-        scope: @escaping @Sendable (RouteRequest) -> String? = { _ in nil }
+        scope: @escaping @Sendable (RouteRequest) -> String? = { _ in nil },
+        routeSeeds: @escaping RouteSeeds = { _ in [] },
+        timeLimitSeconds: Double = 10
     ) {
         self.graphSource = graphSource
         self.search = search
         self.weights = weights
-        self.corridorSampleSpacingMeters = corridorSampleSpacingMeters
         self.learnedWeightsStore = learnedWeightsStore
         self.scope = scope
+        self.routeSeeds = routeSeeds
+        self.timeLimitSeconds = timeLimitSeconds
     }
 
     /// The weights to route with for a request: the most specific learned set
@@ -64,36 +48,21 @@ final class CustomRouter: RouteProvider {
 
     // MARK: - RouteProvider
 
+    /// Past the time limit the caller gets nil, while the road download carries on so the next
+    /// attempt finds it ready.
     func generateRoute(_ request: RouteRequest) async -> GeneratedRoute? {
-        // 1. Corridor: the ordered endpoints define the ribbon to fetch a graph
-        //    for. Densify so the loader's `around` clauses cover the whole line.
-        let corridor = Self.corridor(
-            origin: request.origin,
-            waypoints: request.waypoints,
-            destination: request.destination,
-            spacingMeters: corridorSampleSpacingMeters
-        )
-        guard corridor.count >= 2 else { return nil }
-        let corridorKey = RoadGraphSource.cacheKey(for: corridor)
+        await TimeLimit.value(within: timeLimitSeconds) { await self.solve(request) }
+    }
 
-        // 2. Load the corridor graph (cache-first, off-main inside the source).
-        //    A nil graph (network failure + no cache, or an empty graph) means
-        //    fall back — never crash the drive.
-        guard let graph = await graphSource.load(corridor: corridor, corridorKey: corridorKey),
-              !graph.nodes.isEmpty, !graph.edges.isEmpty else {
-            return nil
+    private func solve(_ request: RouteRequest) async -> GeneratedRoute? {
+        let stops = [request.origin] + request.waypoints + [request.destination]
+        let seeds: [[CLLocationCoordinate2D]]? = await TimeLimit.value(within: Self.seedTimeLimitSeconds) {
+            await self.routeSeeds(request)
         }
+        guard let graph = await graphSource.load(stops: stops, seeds: seeds ?? []) else { return nil }
 
-        // 3. Build the routing context from preferences + departure + zones, and
-        //    resolve the cost weights — the driver's learned set when one exists
-        //    for this scope (Phase 7), else the injected base weights.
         let context = Self.routingContext(for: request)
         let cost = DefaultCostModel(weights: resolvedWeights(for: request), context: context)
-
-        // 4. Search the corridor leg-by-leg so waypoints are honored as
-        //    pass-throughs (one A* per leg, stitched). The search + synthesis are
-        //    CPU-bound; run them off the main actor.
-        let stops = [request.origin] + request.waypoints + [request.destination]
         let search = self.search
         guard let synthesis = await Task.detached(priority: .userInitiated, operation: {
             Self.searchAndSynthesize(stops: stops, graph: graph, search: search, cost: cost)
@@ -103,13 +72,6 @@ final class CustomRouter: RouteProvider {
 
         guard synthesis.coordinates.count >= 2, synthesis.steps.count >= 1 else { return nil }
 
-        // 5. ETA from the cost model's accumulated edge time would mix penalties
-        //    into the displayed duration; instead report pure free-flow travel
-        //    time built from each edge's real speed (honest, traffic-free — §6),
-        //    so a motorway route reads ~highway-fast and a residential one
-        //    ~residential-slow rather than a single flat urban baseline. The flat
-        //    baseline only kicks in when no edge carried a usable speed. The
-        //    distance is the stitched polyline length.
         let distance = RouteGeometry.cumulativeDistances(synthesis.coordinates).last ?? 0
         let duration = Self.freeFlowDuration(
             edgeFreeFlowSeconds: synthesis.freeFlowSeconds,
@@ -149,17 +111,9 @@ final class CustomRouter: RouteProvider {
         // leaving no surviving step in that leg — does not silently drop its length.
         var carriedDistance: Double = 0
 
-        for i in 0..<(stops.count - 1) {
-            let result = search.search(
-                from: .coordinate(stops[i]),
-                to: .coordinate(stops[i + 1]),
-                in: graph,
-                cost: cost
-            )
-            guard let result, !result.edgePath.isEmpty,
-                  let synthesis = StepSynthesizer.synthesize(result, in: graph) else {
-                return nil
-            }
+        guard let legs = LegSearch.solve(stops: stops, in: graph, search: search, cost: cost) else { return nil }
+        for i in legs.indices {
+            guard let synthesis = StepSynthesizer.synthesize(legs[i], in: graph) else { return nil }
             freeFlowSeconds += synthesis.freeFlowSeconds
 
             // Stitch geometry, deduping the shared junction vertex between legs.
@@ -218,7 +172,7 @@ final class CustomRouter: RouteProvider {
         return StepSynthesizer.Synthesis(
             coordinates: stitchedCoords,
             steps: stitchedSteps,
-            freeFlowSeconds: freeFlowSeconds
+            freeFlowSeconds: freeFlowSeconds + LegSearch.delaySeconds(legs, in: graph)
         )
     }
 
@@ -280,46 +234,8 @@ final class CustomRouter: RouteProvider {
         }
     }
 
-    // MARK: - Corridor + duration
+    // MARK: - Duration
 
-    /// Densify the endpoint chain into a corridor centerline so the loader's
-    /// `around` clauses cover the whole ribbon (long legs get intermediate
-    /// vertices at ~`spacingMeters` so a 70-mile straight line still fetches a
-    /// continuous corridor, not two end discs).
-    nonisolated static func corridor(
-        origin: CLLocationCoordinate2D,
-        waypoints: [CLLocationCoordinate2D],
-        destination: CLLocationCoordinate2D,
-        spacingMeters: Double
-    ) -> [CLLocationCoordinate2D] {
-        let stops = [origin] + waypoints + [destination]
-        guard stops.count >= 2 else { return stops }
-        var out: [CLLocationCoordinate2D] = [stops[0]]
-        for i in 0..<(stops.count - 1) {
-            let a = stops[i], b = stops[i + 1]
-            let segLen = RouteGeometry.haversineDistance(from: a, to: b)
-            if segLen > spacingMeters {
-                let steps = Int((segLen / spacingMeters).rounded(.up))
-                for s in 1..<steps {
-                    let t = Double(s) / Double(steps)
-                    out.append(CLLocationCoordinate2D(
-                        latitude: a.latitude + t * (b.latitude - a.latitude),
-                        longitude: a.longitude + t * (b.longitude - a.longitude)
-                    ))
-                }
-            }
-            out.append(b)
-        }
-        return out
-    }
-
-    /// Honest, traffic-free route duration. The custom router does NOT own traffic
-    /// (§6); the displayed/reroute ETA stays on MKDirections, so this is a baseline
-    /// travel time. It prefers the edge-speed sum the search produced
-    /// (`StepSynthesizer.freeFlowSeconds`, accumulated per leg) — that respects
-    /// each road's real free-flow speed, so a 70-mile freeway leg reads ~70 min,
-    /// not ~2h17m at a flat urban speed. The flat-baseline path is the last resort
-    /// for a degenerate graph where no edge carried a usable speed.
     nonisolated static func freeFlowDuration(
         edgeFreeFlowSeconds: TimeInterval,
         fallbackCoords: [CLLocationCoordinate2D],
@@ -329,9 +245,6 @@ final class CustomRouter: RouteProvider {
         return freeFlowDuration(of: fallbackCoords, fallbackDistance: fallbackDistance)
     }
 
-    /// Last-resort flat free-flow estimate over a polyline at a default urban
-    /// speed, used only when the edge-speed sum is unavailable (no edge carried a
-    /// usable `freeFlowSpeedMPS`).
     private static let defaultFreeFlowMPS: Double = 13.4   // ~30 mph mixed urban
 
     nonisolated static func freeFlowDuration(of coords: [CLLocationCoordinate2D], fallbackDistance: Double) -> TimeInterval {
