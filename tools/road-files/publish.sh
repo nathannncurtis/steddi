@@ -36,7 +36,7 @@ gh release upload "$tag" "$folder"/*.roads "$folder"/*.index "$folder/LICENSE-DA
 
 # The app reads small parts of a pack, so a host that ignores ranges is no use.
 sample=$(jq -r '.regions[0].pack.file' "$folder/manifest.json")
-status=$(curl --silent --location --proto '=https' --retry 3 --range 0-3 -o /dev/null -w '%{http_code}' "$address/$sample")
+status=$(curl --silent --location --proto '=https' --retry 6 --retry-delay 15 --retry-all-errors --range 0-3 -o /dev/null -w '%{http_code}' "$address/$sample")
 if [ "$status" != 206 ]; then
   echo "::error::Reading part of a file answered $status, not 206"
   exit 1
