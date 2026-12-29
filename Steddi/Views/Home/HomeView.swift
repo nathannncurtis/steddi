@@ -104,19 +104,12 @@ struct HomeView: View {
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     private var isLandscape: Bool { verticalSizeClass == .compact }
 
-    /// Distance in miles from current location to a coordinate
-    private func distanceMiles(to coord: CLLocationCoordinate2D) -> Double? {
-        guard let loc = locationService.currentLocation else { return nil }
-        let dist = loc.distance(from: CLLocation(latitude: coord.latitude, longitude: coord.longitude))
-        return dist / 1609.34
-    }
+    @AppStorage("steddi.units") private var units = MeasurementUnit.miles.rawValue
 
     private func formattedDistance(to coord: CLLocationCoordinate2D) -> String? {
-        guard let miles = distanceMiles(to: coord) else { return nil }
-        if miles < 10 {
-            return String(format: "%.1f mi", miles)
-        }
-        return "\(Int(miles)) mi"
+        guard let location = locationService.currentLocation else { return nil }
+        let meters = location.distance(from: CLLocation(latitude: coord.latitude, longitude: coord.longitude))
+        return (MeasurementUnit(rawValue: units) ?? .miles).formatDistance(meters: meters)
     }
 
     // Direction picker for ambiguous commutes
@@ -1428,12 +1421,8 @@ struct HomeView: View {
             currentLegSeconds: engine.etaSeconds,
             remainingLegs: legs
         )
-        let minutes = Int(ceil(total / 60))
-        let stopsText = "\(remaining.count) more"
-        if minutes >= 60 {
-            return "\(minutes / 60)h \(minutes % 60)m · \(stopsText)"
-        }
-        return "\(minutes) min · \(stopsText)"
+        typealias Time = NavigationAttributes.ContentState
+        return "\(Time.duration(minutes: Time.minutes(seconds: total))) · \(remaining.count) more"
     }
 
     // MARK: - Resume Trip Banner
@@ -1870,14 +1859,7 @@ private struct ExpandedSearchView: View {
         guard let currentLocation else { return nil }
         let from = CLLocation(latitude: currentLocation.latitude, longitude: currentLocation.longitude)
         let to = CLLocation(latitude: result.coordinate.latitude, longitude: result.coordinate.longitude)
-        let meters = from.distance(from: to)
-        let miles = meters / 1609.344
-        if miles < 0.1 {
-            let feet = Int(meters * 3.28084)
-            return "\(feet) ft"
-        } else {
-            return String(format: "%.1f mi", miles)
-        }
+        return MeasurementUnit.current.formatNavDistance(meters: from.distance(from: to))
     }
 }
 
