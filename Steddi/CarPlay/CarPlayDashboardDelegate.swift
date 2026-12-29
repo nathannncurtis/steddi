@@ -145,7 +145,7 @@ class CarPlayDashboardDelegate: UIResponder, CPTemplateApplicationDashboardScene
             )
             switch outcome {
             case .started, .busy: break
-            case .needsPreview, .failed: self?.openMainScreen(.startCommute)
+            case .needsPreview, .needsDirection, .failed: self?.openMainScreen(.startCommute)
             }
         }
     }

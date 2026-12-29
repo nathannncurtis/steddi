@@ -238,6 +238,8 @@ final class CarPlayBrowser {
             case .busy:
                 guard !self.session.isDriving, !self.session.isCalculatingRoute else { return }
                 self.showError("\(name) did not start. Try again.")
+            case .needsDirection:
+                self.showError("Pick a direction for \(name).")
             case .failed(let failure):
                 self.showError(Self.message(for: failure, name: name))
             }

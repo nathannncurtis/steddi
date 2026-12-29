@@ -217,7 +217,7 @@ struct CarPlayDriveCoordinatorTests {
         surface.clearLog()
         car.endTapped()
         #expect(h.session.phase == .idle)
-        #expect(h.store.savedDrives.count == 1)
+        #expect(h.records.count == 1)
         #expect(surface.log == ["cancel", "idle"])
     }
 
@@ -363,9 +363,10 @@ struct CarPlayDriveCoordinatorTests {
         let car = coordinator(h)
         car.start()
         let faster = UUID()
+        h.mirror.suggestionLifetime = .milliseconds(10)
         suggest(h, faster)
         car.refresh()
-        await car.suggestionTask?.value
+        await h.mirror.suggestionExpiryTask?.value
         #expect(h.mirror.rerouteSuggestion == nil)
         #expect(!h.mirror.isRerouteSuppressed(routeID: faster, savingsSeconds: 360))
         car.refresh()

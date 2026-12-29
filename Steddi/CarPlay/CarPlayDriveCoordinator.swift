@@ -26,7 +26,6 @@ protocol CarPlaySurface: AnyObject {
 final class CarPlayDriveCoordinator {
 
     static let arrivalSeconds = 8
-    static let suggestionSeconds = 30
 
     private enum Stage: Equatable {
         case idle
@@ -53,10 +52,8 @@ final class CarPlayDriveCoordinator {
     private var alert: CarPlayAlert?
     private var acknowledgedCameras: Set<String> = []
     private var continuedNotice: UUID?
-    private var expiringRoute: UUID?
 
     private(set) var arrivalTask: Task<Void, Never>?
-    private(set) var suggestionTask: Task<Void, Never>?
 
     init(
         session: DriveSession,
@@ -87,7 +84,6 @@ final class CarPlayDriveCoordinator {
     func stop() {
         isRunning = false
         arrivalTask?.cancel()
-        suggestionTask?.cancel()
         if stage != .idle { surface?.cancelTrip() }
         stage = .idle
         surface = nil
@@ -302,7 +298,6 @@ final class CarPlayDriveCoordinator {
     }
 
     private func refreshAlert() {
-        watchSuggestion()
         let wanted = wantedAlert()
         guard wanted != alert else { return }
         let old = alert
@@ -313,21 +308,6 @@ final class CarPlayDriveCoordinator {
         }
         if old != nil { surface?.dismissAlert() }
         if let wanted { surface?.present(wanted) }
-    }
-
-    /// An unanswered suggestion blocks later ones, and with the phone locked nothing else clears it.
-    private func watchSuggestion() {
-        let routeID = mirror.rerouteSuggestion?.routeID
-        guard routeID != expiringRoute else { return }
-        expiringRoute = routeID
-        suggestionTask?.cancel()
-        suggestionTask = nil
-        guard routeID != nil else { return }
-        suggestionTask = Task { @MainActor [weak self] in
-            await self?.sleep(.seconds(Self.suggestionSeconds))
-            guard let self, !Task.isCancelled, self.mirror.rerouteSuggestion?.routeID == routeID else { return }
-            self.mirror.expireRerouteSuggestion()
-        }
     }
 
     func alertAccepted(_ answered: CarPlayAlert) {
