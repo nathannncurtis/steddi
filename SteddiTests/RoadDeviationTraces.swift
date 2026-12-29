@@ -20,7 +20,7 @@ enum RoadDeviationTraces {
     }
 
     static let leaving: [Leaving] = [
-        Leaving(name: "wrong exit", kind: .otherRoad, leavesAt: 12, detectedAt: 18, drive: """
+        Leaving(name: "wrong exit", kind: .otherRoad, leavesAt: 12, detectedAt: 21, drive: """
             W 1 or 0,0 0,250 0,500 0,750 0,1000 0,1250 0,1500
             W 2 or 0,1500 0,1750 0,2000 0,2250 0,2500 0,2750 0,3000 0,3250 0,3500
             W 3 or 0,3500 0,3750 0,4000 0,4250 0,4500 0,4750 0,5000
@@ -69,7 +69,7 @@ enum RoadDeviationTraces {
             F 34 36.1,1948.2 8.7 17.1 0.5 1948.2 31.2 6f 30.02,1948.18 0 6.1 1
             F 35 34.2,1973 7.5 16.9 359 1973 29.3 6f 30.02,1972.97 0 4.2 0.99
             """),
-        Leaving(name: "missed exit", kind: .otherRoad, leavesAt: 12, detectedAt: 22, drive: """
+        Leaving(name: "missed exit", kind: .otherRoad, leavesAt: 12, detectedAt: 24, drive: """
             W 1 or 0,0 0,250 0,500 0,750 0,1000 0,1250 0,1500
             W 2 or 0,1500 0,1750 0,2000 0,2250 0,2500 0,2750 0,3000 0,3250 0,3500
             W 3 or 0,3500 0,3750 0,4000 0,4250 0,4500 0,4750 0,5000
@@ -114,7 +114,7 @@ enum RoadDeviationTraces {
             F 30 -1.7,2048.9 9.4 28.6 359.3 2051.6 43.8 2f 0,2048.88 0 1.7 1
             F 31 0.9,2077.4 8.5 29 0.3 2080.1 41.2 2f 0,2077.42 0 0.9 1
             """),
-        Leaving(name: "frontage road", kind: .otherRoad, leavesAt: 12, detectedAt: 23, drive: """
+        Leaving(name: "frontage road", kind: .otherRoad, leavesAt: 12, detectedAt: 28, drive: """
             W 1 or 0,0 0,250 0,500 0,750 0,1000 0,1250 0,1500
             W 2 or 0,1500 0,1750 0,2000 0,2250 0,2500 0,2750 0,3000 0,3250 0,3500
             W 3 or 0,3500 0,3750 0,4000 0,4250 0,4500 0,4750 0,5000
@@ -163,7 +163,7 @@ enum RoadDeviationTraces {
             F 34 39.6,3646.6 9.4 18.1 0.8 3650.2 37 7f 42.22,3646.65 0 2.6 1
             F 35 35.6,3666.5 7.8 18.3 1.4 3670.1 33 7f 42.22,3666.53 0 6.6 1
             """),
-        Leaving(name: "missed turn", kind: .otherRoad, leavesAt: 12, detectedAt: 14, drive: """
+        Leaving(name: "missed turn", kind: .otherRoad, leavesAt: 12, detectedAt: 15, drive: """
             W 1 br 0,0 0,200
             W 2 br 0,200 0,400
             W 3 br 0,400 0,600
@@ -341,7 +341,7 @@ enum RoadDeviationTraces {
             F 28 -2.7,2282.4 3.8 17.7 0.5 2000.5 281.9 12f 0,2282.41 0 2.7 1
             F 29 0.8,2301.9 4.3 17.7 0.1 2000.5 301.4 12f 0,2301.86 0 0.8 1
             """),
-        Leaving(name: "wrong way", kind: .wrongWay, leavesAt: 12, detectedAt: 15, drive: """
+        Leaving(name: "wrong way", kind: .wrongWay, leavesAt: 12, detectedAt: 16, drive: """
             W 1 br 0,0 0,200
             W 2 br 0,200 0,400
             W 3 br 0,400 0,600

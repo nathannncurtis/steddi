@@ -43,11 +43,11 @@ enum RoadVerdict: Sendable, Equatable {
 struct RoadDeviationDetector: Sendable {
 
     enum Tuning {
-        static let evidenceToReport = 5.0
-        static let evidenceLimit = 8.0
+        static let evidenceToReport = 6.5
+        static let evidenceLimit = 9.5
         static let minimumFixes = 2
         /// A matcher this sure or surer counts the same: its errors last for many fixes.
-        static let confidenceLimit = 0.95
+        static let confidenceLimit = 0.9
         static let minimumConfidence = 0.65
 
         static let worstAccuracy = 50.0
@@ -67,7 +67,7 @@ struct RoadDeviationDetector: Sendable {
         static let fullStepPerAccuracy = 0.4
         /// Roads closer together than this many meters, or multiples of accuracy, cannot be told apart.
         static let closestRoadsMeters = 6.0
-        static let closestRoadsPerAccuracy = 1.2
+        static let closestRoadsPerAccuracy = 1.4
         static let closestRoadsBeforeRoutePerAccuracy = 2.5
         static let separationRampMeters = 10.0
         /// How far across from the route's road to the other one the fix must lie, 0...1.
@@ -75,6 +75,8 @@ struct RoadDeviationDetector: Sendable {
         static let crossingRamp = 0.4
         static let junctionReachMeters = 800.0
         static let parallelReachPerAccuracy = 3.5
+        /// The same, while the matcher has a road for the car: GPS error alone reaches this far.
+        static let matchedReachPerAccuracy = 5.0
         static let parallelDegrees = 30.0
     }
 
@@ -116,8 +118,10 @@ struct RoadDeviationDetector: Sendable {
         mayReport: Bool = true
     ) -> RoadVerdict {
         let verdict = weigh(fix, reading: reading, along: along, offLine: offLine, mayReport: mayReport)
+        var reach = Tuning.parallelReachPerAccuracy
+        if case .road = reading { reach = Tuning.matchedReachPerAccuracy }
         guard verdict == .undecided, reading != .unavailable, fix.accuracy <= Tuning.worstAccuracy,
-              offLine <= Tuning.parallelReachPerAccuracy * fix.accuracy,
+              offLine <= reach * fix.accuracy,
               let course = fix.course, let routeBearing = track.bearing(at: along),
               RouteRoadTrack.angle(course, routeBearing) <= Tuning.parallelDegrees
         else { return verdict }

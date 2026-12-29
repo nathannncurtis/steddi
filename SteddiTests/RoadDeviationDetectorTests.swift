@@ -241,6 +241,30 @@ struct RoadDeviationDetectorTests {
         }
     }
 
+    @Test("A fix far off its road is set aside while the matcher has a road along the route")
+    func farOffFix() throws {
+        let replay = try RoadReplay(#require(RoadDeviationTraces.staying.first { $0.name == "freeway beside a frontage road" }).drive)
+        var detector = RoadDeviationDetector(track: replay.track)
+        for row in replay.rows {
+            guard let position = row.position, row.fix.course != nil else { continue }
+            let torn = RoadPosition(
+                edge: position.edge, wayID: position.wayID, fromNode: position.fromNode, toNode: position.toNode,
+                fraction: position.fraction, coordinate: position.coordinate, bearing: position.bearing,
+                distanceMeters: position.distanceMeters, confidence: 0.55
+            )
+            let matched = detector.update(
+                row.fix, reading: RoadReading(position: torn, graph: replay.graph),
+                along: row.along, offLine: 4.5 * row.fix.accuracy
+            )
+            let unmatched = detector.update(
+                row.fix, reading: .noRoad, along: row.along, offLine: 4.5 * row.fix.accuracy
+            )
+            #expect(matched == .setAside)
+            #expect(unmatched == .undecided)
+        }
+        #expect(detector.deviation == nil)
+    }
+
     @Test("A torn matcher adds no evidence")
     func tornMatcher() throws {
         let replay = try missedTurn()
