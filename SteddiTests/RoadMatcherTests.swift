@@ -97,6 +97,25 @@ enum RoadFixture {
         }
     }
 
+    /// What the gyro would report on a drive along a path: the heading turned so far, with a slow drift.
+    static func motion(_ path: [(Double, Double)], speed: Double) -> [RoadMotion] {
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        let spots = walk(path, speed: speed)
+        var yaw = 0.0
+        var heading: Double?
+        return spots.enumerated().map { index, spot -> RoadMotion in
+            let next = spots[min(index + 1, spots.count - 1)]
+            let east = next.east - spot.east, north = next.north - spot.north
+            let now = (east * east + north * north).squareRoot() > 0.5 ? atan2(east, north) * 180 / .pi : heading
+            if let heading, let now {
+                yaw += RoadReckoning.wrap(now - heading)
+            }
+            heading = now ?? heading
+            yaw += 0.02
+            return RoadMotion(timestamp: start.addingTimeInterval(spot.time), yawDegrees: yaw, isStopped: false, isSteady: true)
+        }
+    }
+
     static func wayIDs(of match: RoadMatch) -> [OSMNodeID] {
         match.stretches.map(\.wayID).reduce(into: [OSMNodeID]()) { if $0.last != $1 { $0.append($1) } }
     }

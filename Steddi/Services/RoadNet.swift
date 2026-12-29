@@ -174,6 +174,40 @@ struct RoadNet: Sendable {
         return best
     }
 
+    /// The nearest place on each segment of an edge that is within reach.
+    func projections(of point: Point, onto edge: EdgeIndex, within meters: Double) -> [Candidate] {
+        let points = Array(shape(of: edge))
+        guard points.count >= 2 else { return [] }
+        var total = 0.0
+        for i in 0..<(points.count - 1) { total += points[i].distance(to: points[i + 1]) }
+        guard total > 0 else { return [] }
+        var out: [Candidate] = []
+        var along = 0.0
+        for i in 0..<(points.count - 1) {
+            let a = points[i], b = points[i + 1]
+            let dx = b.x - a.x, dy = b.y - a.y
+            let squared = dx * dx + dy * dy
+            let segment = squared.squareRoot()
+            defer { along += segment }
+            guard segment > 0 else { continue }
+            let t = max(0, min(1, ((point.x - a.x) * dx + (point.y - a.y) * dy) / squared))
+            let spot = Point(x: a.x + t * dx, y: a.y + t * dy)
+            let distance = point.distance(to: spot)
+            guard distance <= meters else { continue }
+            out.append(Candidate(
+                edge: edge, fraction: (along + t * segment) / total, point: spot,
+                bearing: Self.bearing(from: a, to: b), distance: distance
+            ))
+        }
+        return out
+    }
+
+    /// Edges with the same key are one road to a driver.
+    func roadKey(of edge: EdgeIndex) -> String {
+        let label = graph.label(of: edge)
+        return "\(graph.edges[Int(edge)].roadClass.rawValue)|\(label?.name ?? label?.ref ?? "")"
+    }
+
     func candidates(near point: Point, within meters: Double, limit: Int) -> [Candidate] {
         let all = edges(near: point, within: meters)
             .compactMap { project(point, onto: $0) }
@@ -213,7 +247,7 @@ struct RoadNet: Sendable {
 
     private func weight(of edge: EdgeIndex, rules: Rules) -> Double {
         let plain = rules.byTime ? seconds(on: edge) : length(of: edge)
-        return rules.favored?.contains(edge) == true ? plain * 0.5 : plain
+        return rules.favored?.contains(edge) == true ? plain * 0.8 : plain
     }
 
     /// Cheapest ways from a place on `source` to places on other edges, by meters or by seconds.

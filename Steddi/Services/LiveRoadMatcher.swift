@@ -81,7 +81,8 @@ struct LiveRoadMatcher: Sendable {
                 return RoadMatcher.position(spot, confidence: held.confidence, in: net)
             }
             let step = RoadMatcher.transitions(
-                from: held.sample, held.candidates, to: sample, candidates, favored: nil, in: net
+                from: held.sample, held.candidates, to: sample, candidates,
+                quiet: RoadMatcher.elapsed(from: held.sample, to: sample) ?? 0, favored: nil, in: net
             )
             var next = [Double](repeating: .infinity, count: candidates.count)
             for j in candidates.indices {

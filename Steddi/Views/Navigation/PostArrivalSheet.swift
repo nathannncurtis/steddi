@@ -81,6 +81,12 @@ struct PostArrivalSheet: View {
         )
     }
 
+    /// Routes already saved for this commute and direction, which settle a tie between two roads.
+    private var plannedLines: [[CLLocationCoordinate2D]] {
+        guard let commute, let direction else { return [] }
+        return commute.orderedRoutes(for: direction).map { PolylineEncoder.decode($0.encodedPolyline, precision: 6) }
+    }
+
     private var resolvedColorScheme: ColorScheme? {
         (ThemeModeEx(rawValue: themeModeEx) ?? .dynamic).colorScheme
     }
@@ -368,7 +374,9 @@ struct PostArrivalSheet: View {
             return
         }
         do {
-            phase = .review(try await matcher.matchTrace(points))
+            phase = .review(try await matcher.matchTrace(
+                points, hints: plannedLines, evidence: DriveTraceStore.shared.evidence(for: points)
+            ))
         } catch is CancellationError {
             return
         } catch {
