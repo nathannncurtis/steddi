@@ -282,6 +282,12 @@ struct RoadFileFormatTests {
         #expect(RoadFiles.address(in: Data(#"{"address":"files.example/roads"}"#.utf8)) == nil)
         #expect(RoadFiles.address(in: Data(#"{"address":"https://files.example/roads"}"#.utf8)) != nil)
     }
+
+    @Test("The app ships with the address of Steddi's road files")
+    func shippedAddress() {
+        let files = RoadFiles.shared
+        #expect(files != nil)
+    }
 }
 
 @Suite("Road files")

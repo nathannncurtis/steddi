@@ -46,6 +46,7 @@ final class OSMSpeedLimitService {
         refusals: .shared,
         networkReturns: { NetworkReturns.shared.count },
         phoneRoads: PhoneRoadLimits(directory: RoadAheadCache.folder),
+        files: RoadFiles.shared,
         onRoads: { TunnelDetectionService.shared.install($0) }
     )
 
@@ -85,6 +86,7 @@ final class OSMSpeedLimitService {
         refusals: OverpassRefusals? = nil,
         networkReturns: @escaping @MainActor () -> Int = { 0 },
         phoneRoads: PhoneRoadLimits? = nil,
+        files: RoadFiles? = nil,
         onRoads: @escaping @MainActor (RouteRoads) -> Void = { _ in }
     ) {
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
@@ -103,7 +105,8 @@ final class OSMSpeedLimitService {
             queue: queue,
             refusals: refusals,
             networkReturns: networkReturns,
-            phoneRoads: phoneRoads
+            phoneRoads: phoneRoads,
+            files: files
         )
         self.onRoads = onRoads
     }

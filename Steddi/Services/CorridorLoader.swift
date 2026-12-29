@@ -142,6 +142,7 @@ final class CorridorLoader<Element: Codable & Sendable> {
 
     private let source: Source
     private let transport: Transport
+    private let files: RoadFiles?
     private let cacheDirectory: URL
     private let now: () -> Date
     private let queue: OverpassQueue?
@@ -168,9 +169,11 @@ final class CorridorLoader<Element: Codable & Sendable> {
         queue: OverpassQueue?,
         refusals: OverpassRefusals?,
         networkReturns: @escaping @MainActor () -> Int,
-        phoneRoads: PhoneRoadLimits? = nil
+        phoneRoads: PhoneRoadLimits? = nil,
+        files: RoadFiles? = nil
     ) {
         self.phoneRoads = phoneRoads
+        self.files = files
         self.source = source
         self.transport = transport
         self.cacheDirectory = cacheDirectory
@@ -351,7 +354,7 @@ final class CorridorLoader<Element: Codable & Sendable> {
 
     /// Steddi's own road files hold limits and cameras too; nil sends the piece to the map servers.
     private func hosted(_ piece: CorridorPiece) async -> Data? {
-        guard let files = RoadFiles.shared else { return nil }
+        guard let files else { return nil }
         if Element.self == SpeedLimitWay.self { return await files.limits(along: piece.points, radiusMeters: 35) }
         if Element.self == SpeedCameraNode.self { return await files.cameras(along: piece.points, radiusMeters: 40) }
         return nil
