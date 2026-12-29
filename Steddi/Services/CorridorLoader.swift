@@ -151,6 +151,9 @@ final class CorridorLoader<Element: Codable & Sendable> {
     private var change: Change?
     private var generation = 0
     private var rejected: Set<String> = []
+    /// Saved pieces past their age limit, used only while the servers cannot be reached.
+    private var old: [String: [Element]] = [:]
+    private var usingOld: Set<String> = []
     private var failures = 0
     private var nextAttempt = Date.distantPast
     private var returnsAtFailure = 0
@@ -186,20 +189,28 @@ final class CorridorLoader<Element: Codable & Sendable> {
         let directory = cacheDirectory
         let time = now()
         let version = source.version
-        let (split, saved) = await Task.detached(priority: .userInitiated) {
-            () -> ([CorridorPiece], [String: [Element]]) in
+        let (split, saved, expired) = await Task.detached(priority: .userInitiated) {
+            () -> ([CorridorPiece], [String: [Element]], [String: [Element]]) in
             let split = RouteCorridor.split(polyline)
             var saved: [String: [Element]] = [:]
+            var expired: [String: [Element]] = [:]
             for piece in split where held[piece.key] == nil {
-                saved[piece.key] = Self.read(piece.key, in: directory, version: version, now: time)
+                guard let found = Self.read(piece.key, in: directory, version: version, now: time) else { continue }
+                if found.isFresh {
+                    saved[piece.key] = found.elements
+                } else {
+                    expired[piece.key] = found.elements
+                }
             }
-            return (split, saved)
+            return (split, saved, expired)
         }.value
         guard generation == self.generation else { return }
 
         let keys = Set(split.map(\.key))
         pieces = split
         loaded = held.filter { keys.contains($0.key) }.merging(saved) { current, _ in current }
+        old = expired
+        usingOld = usingOld.intersection(keys)
         rejected = []
         failures = 0
         await onChange()
@@ -223,7 +234,7 @@ final class CorridorLoader<Element: Codable & Sendable> {
     }
 
     private func isMissing(_ piece: CorridorPiece) -> Bool {
-        loaded[piece.key] == nil && !rejected.contains(piece.key)
+        (loaded[piece.key] == nil || usingOld.contains(piece.key)) && !rejected.contains(piece.key)
     }
 
     private func fetchMissing(from along: Double, generation: Int) async {
@@ -239,12 +250,19 @@ final class CorridorLoader<Element: Codable & Sendable> {
                 failedInARow = 0
                 failures = 0
                 loaded[piece.key] = elements
+                usingOld.remove(piece.key)
                 await change?()
                 guard generation == self.generation else { return }
             case .rejected:
                 rejected.insert(piece.key)
             case .failed:
                 failedInARow += 1
+                if loaded[piece.key] == nil, let kept = old[piece.key] {
+                    loaded[piece.key] = kept
+                    usingOld.insert(piece.key)
+                    await change?()
+                    guard generation == self.generation else { return }
+                }
             case .cancelled:
                 return
             }
@@ -311,16 +329,17 @@ final class CorridorLoader<Element: Codable & Sendable> {
 
     private nonisolated static func read(
         _ key: String, in directory: URL, version: Int, now: Date
-    ) -> [Element]? {
+    ) -> (elements: [Element], isFresh: Bool)? {
         let file = directory.appendingPathComponent("\(key).json")
         guard let data = try? Data(contentsOf: file),
               let saved = try? JSONDecoder().decode(CachedCorridorPiece<Element>.self, from: data),
               saved.version == version else { return nil }
-        guard now.timeIntervalSince(saved.fetchedAt) < CorridorTuning.cacheTTL else {
+        let age = now.timeIntervalSince(saved.fetchedAt)
+        guard age < CorridorTuning.oldestUsable else {
             try? FileManager.default.removeItem(at: file)
             return nil
         }
-        return saved.elements
+        return (saved.elements, age < CorridorTuning.cacheTTL)
     }
 
     private nonisolated static func write(
@@ -334,6 +353,7 @@ final class CorridorLoader<Element: Codable & Sendable> {
 
 private enum CorridorTuning {
     static let cacheTTL: TimeInterval = 30 * 24 * 3600
+    static let oldestUsable: TimeInterval = 120 * 24 * 3600
     /// Longer than the 15 s a server may queue a request plus its own 25 s limit.
     static let requestTimeout: TimeInterval = 45
     static let failuresPerPass = 2
