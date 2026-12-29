@@ -7,15 +7,10 @@ struct CommuteListView: View {
     @AppStorage("accentColor") private var accentColor = "lavender"
     @AppStorage(ThemeModeEx.defaultsKey) private var themeModeEx = ThemeModeEx.dynamic.rawValue
 
+    @Environment(CommuteNotificationService.self) private var notificationService: CommuteNotificationService?
     @State private var showNewCommute = false
+    @State private var deleteFailed = false
 
-    /// Pin system chrome (List background, NewCommuteSheet Form, keyboards,
-    /// pickers) to the active Steddi theme. This sheet is presented from
-    /// HomeView, which does not re-pin across the .sheet boundary, so without
-    /// this the Form can render in the device appearance while the rest of the
-    /// app tracks the Steddi theme — a visible light-form-on-dark-app seam (and
-    /// near-white accent text on a light grouped background in Grey mode).
-    /// Mirrors SettingsView.resolvedColorScheme.
     private var resolvedColorScheme: ColorScheme? {
         (ThemeModeEx(rawValue: themeModeEx) ?? .dynamic).colorScheme
     }
@@ -27,7 +22,7 @@ struct CommuteListView: View {
                 ContentUnavailableView(
                     "No commutes yet",
                     systemImage: "arrow.triangle.swap",
-                    description: Text("Create a commute to link two locations with your preferred routes.")
+                    description: Text("Add the drive you make most. Steddi learns when you leave and watches its traffic.")
                 )
             } else {
                 List {
@@ -50,18 +45,31 @@ struct CommuteListView: View {
                 } label: {
                     Image(systemName: "plus")
                 }
+                .accessibilityLabel("New commute")
             }
         }
         .sheet(isPresented: $showNewCommute) {
             NewCommuteSheet()
+        }
+        .alert("The commute wasn't deleted", isPresented: $deleteFailed) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Steddi couldn't save the change. Try again.")
         }
         .preferredColorScheme(resolvedColorScheme)
     }
 
     private func commuteRow(_ commute: Commute) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(commute.name)
-                .font(.body.weight(.semibold))
+            HStack {
+                Text(commute.name)
+                    .font(.body.weight(.semibold))
+                if !commute.isActive {
+                    Text("Paused")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
 
             HStack(spacing: 4) {
                 Text(commute.origin?.name ?? "Origin")
@@ -72,28 +80,36 @@ struct CommuteListView: View {
             .font(.subheadline)
             .foregroundStyle(.secondary)
 
-            if let preferred = commute.preferredRoute {
-                HStack(spacing: 4) {
-                    Image(systemName: "star.fill")
-                        .font(.caption2)
-                        // Surface-adaptive amber/gold rather than raw system
-                        // `.yellow` (~1.4:1 on the light list surface). `amberText`
-                        // keeps the gold star identity while clearing AA on both
-                        // light and dark list rows.
-                        .foregroundStyle(SteddiTheme.amberText)
-                    Text(preferred.name ?? "Preferred route")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
+            preferredRow(commute, direction: .originToDestination, end: commute.destination)
+            preferredRow(commute, direction: .destinationToOrigin, end: commute.origin)
         }
         .padding(.vertical, 2)
     }
 
-    private func deleteCommutes(at offsets: IndexSet) {
-        for index in offsets {
-            modelContext.delete(commutes[index])
+    @ViewBuilder
+    private func preferredRow(_ commute: Commute, direction: CommuteDirection, end: PinnedLocation?) -> some View {
+        if let route = commute.preferredRoute(for: direction) {
+            Label {
+                Text("To \(end?.name ?? "destination"): \(route.name ?? "saved route")")
+                    .foregroundStyle(.secondary)
+            } icon: {
+                Image(systemName: "star.fill")
+                    .foregroundStyle(SteddiTheme.amberText)
+                    .accessibilityLabel("Preferred")
+            }
+            .font(.caption)
         }
+    }
+
+    private func deleteCommutes(at offsets: IndexSet) {
+        do {
+            for commute in offsets.map({ commutes[$0] }) {
+                try CommuteEditing.delete(commute, context: modelContext)
+            }
+        } catch {
+            deleteFailed = true
+        }
+        notificationService?.scheduleBackgroundRefresh()
     }
 }
 
@@ -104,15 +120,13 @@ private struct NewCommuteSheet: View {
     @Environment(\.modelContext) private var modelContext
     @AppStorage(ThemeModeEx.defaultsKey) private var themeModeEx = ThemeModeEx.dynamic.rawValue
 
+    @Environment(CommuteNotificationService.self) private var notificationService: CommuteNotificationService?
     @State private var name = ""
     @State private var origin: PinnedLocation?
     @State private var destination: PinnedLocation?
     @State private var showOriginPicker = false
     @State private var showDestinationPicker = false
 
-    /// A presented sheet gets its own presentation context and does not reliably
-    /// inherit the presenter's `.preferredColorScheme`, so pin it here too — the
-    /// Form, keyboard, and pickers must track the active Steddi theme.
     private var resolvedColorScheme: ColorScheme? {
         (ThemeModeEx(rawValue: themeModeEx) ?? .dynamic).colorScheme
     }
@@ -180,7 +194,7 @@ private struct NewCommuteSheet: View {
                         dismiss()
                     }
                     .fontWeight(.semibold)
-                    .disabled(name.isEmpty || origin == nil || destination == nil)
+                    .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || origin == nil || destination == nil)
                 }
             }
             .sheet(isPresented: $showOriginPicker) {
@@ -199,11 +213,15 @@ private struct NewCommuteSheet: View {
 
     private func createCommute() {
         let commute = Commute(
-            name: name,
+            name: name.trimmingCharacters(in: .whitespacesAndNewlines),
             origin: origin,
-            destination: destination
+            destination: destination,
+            thresholdPercentage: RerouteDefaults.followsSettings,
+            hardMinuteFloor: nil
         )
         modelContext.insert(commute)
+        try? modelContext.save()
+        notificationService?.scheduleBackgroundRefresh()
     }
 }
 

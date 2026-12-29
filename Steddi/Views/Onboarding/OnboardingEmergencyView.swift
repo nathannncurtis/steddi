@@ -1,13 +1,6 @@
 import SwiftUI
 
-/// Beat 4 of onboarding: optionally add an emergency contact. Mirrors the
-/// `EmergencyView` setup — a phone number saved to the shared
-/// `@AppStorage("steddi.emergencyContact")` key — but framed as a calm, skippable
-/// invitation rather than a settings form.
-///
-/// "Add Contact" presents the system contact picker; on a pick we show a "Saved"
-/// confirmation with a spring checkmark. "Skip for now" proceeds. Either way the
-/// footer's final button reads "Get Started".
+/// Beat 4 of onboarding: optionally pick an emergency contact.
 struct OnboardingEmergencyView: View {
     // Animations here route through `SteddiMotion.resolve()`, which gates on
     // Reduce Motion globally, so no per-view environment read is needed.
@@ -62,8 +55,8 @@ struct OnboardingEmergencyView: View {
                     .foregroundStyle(SteddiTheme.onboardingTextPrimary)
 
                 Text(hasContact
-                     ? "We'll be able to help you reach them if something goes wrong."
-                     : "Add a contact we can help you reach if something goes wrong. It's optional — you can add this later in Settings.")
+                     ? "The Emergency screen can call them or text them your location in one tap."
+                     : "Pick someone to call or text your location to if something goes wrong. You can also add them later in Settings.")
                     .font(.body)
                     .foregroundStyle(SteddiTheme.onboardingTextSecondary)
                     .multilineTextAlignment(.center)

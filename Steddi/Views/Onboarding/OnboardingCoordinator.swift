@@ -67,7 +67,7 @@ final class OnboardingCoordinator {
     var selectedTheme: ThemeModeEx = ThemeModeEx.current()
 
     /// Phone number of a chosen emergency contact, if any. Mirrors the value
-    /// `EmergencyView` reads from `@AppStorage("steddi.emergencyContact")`.
+    /// `EmergencyView` reads from `EmergencyActions.contactKey`.
     var emergencyContact: String?
 
     /// True while a beat transition is in flight, so the footer can disable its
