@@ -29,7 +29,7 @@ struct OffRouteRecoveryControllerTests {
 
         func event(east: Double = 2_000, speed: Double = 13, course: Double? = 90) -> OffRouteEvent {
             OffRouteEvent(
-                coordinate: TestRoad.point(east: east, north: 150),
+                coordinate: DriveTestRoad.point(east: east, north: 150),
                 courseDegrees: course,
                 speedMPS: speed,
                 distanceAlongRoute: east,
@@ -58,8 +58,8 @@ struct OffRouteRecoveryControllerTests {
         }
     }
 
-    private let saved = TestRoad.savedPlan()
-    private var destination: CLLocationCoordinate2D { TestRoad.point(east: 10_000) }
+    private let saved = DriveTestRoad.savedPlan()
+    private var destination: CLLocationCoordinate2D { DriveTestRoad.point(east: 10_000) }
 
     private func isDestination(_ coordinate: CLLocationCoordinate2D) -> Bool {
         NavigationEngine.haversineDistance(from: coordinate, to: destination) < 1
@@ -85,7 +85,7 @@ struct OffRouteRecoveryControllerTests {
         let rig = Rig()
         rig.fetcher.respond = { origin, target in
             let seconds: TimeInterval = self.isDestination(target) ? 400 : 4_000
-            return [TestRoad.fetched(from: origin, to: target, seconds: seconds)]
+            return [DriveTestRoad.fetched(from: origin, to: target, seconds: seconds)]
         }
         let outcome = await rig.attempt(saved)
         guard case .directToDestination(let plan) = outcome else {
@@ -231,10 +231,10 @@ struct OffRouteRecoveryControllerTests {
             RouteGeometry.alongDistance(of: $0.coordinate, polyline: polyline, cumulative: cumulative)
         }
         let candidate = RejoinCandidate(
-            coordinate: TestRoad.point(east: 3_900), alongDistance: 3_900, kind: .lookAhead
+            coordinate: DriveTestRoad.point(east: 3_900), alongDistance: 3_900, kind: .lookAhead
         )
-        let recovery = TestRoad.fetched(
-            from: TestRoad.point(east: 2_000, north: 150), to: candidate.coordinate
+        let recovery = DriveTestRoad.fetched(
+            from: DriveTestRoad.point(east: 2_000, north: 150), to: candidate.coordinate
         )
         let plan = OffRouteRecoveryController.splicedPlan(
             recovery: recovery, onto: polyline, cumulative: cumulative, at: candidate,

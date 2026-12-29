@@ -3,7 +3,7 @@ import CoreLocation
 @testable import Steddi
 
 /// Invented straight road along latitude 40, heading east from longitude -100.
-enum TestRoad {
+enum DriveTestRoad {
     static let metersPerDegreeLongitude = 85_180.0
     static let metersPerDegreeLatitude = 111_195.0
 
@@ -103,7 +103,7 @@ final class FakeFetcher: RouteFetching {
     var fails = false
     var onCall: (() -> Void)?
     var respond: (CLLocationCoordinate2D, CLLocationCoordinate2D) -> [FetchedRoute] = { origin, destination in
-        [TestRoad.fetched(from: origin, to: destination)]
+        [DriveTestRoad.fetched(from: origin, to: destination)]
     }
 
     func routes(
@@ -263,8 +263,8 @@ final class DriveHarness {
     func commuteContext(lengthMeters: Double = 10_000) -> DriveContext {
         DriveContext(
             commuteID: UUID(), direction: .originToDestination, tripID: nil, leg: nil,
-            destinationName: "Work", destination: TestRoad.point(east: lengthMeters),
-            origin: TestRoad.point(east: 0), preferences: nil
+            destinationName: "Work", destination: DriveTestRoad.point(east: lengthMeters),
+            origin: DriveTestRoad.point(east: 0), preferences: nil
         )
     }
 
@@ -272,14 +272,14 @@ final class DriveHarness {
         store.commute = CommuteStart(
             context: commuteContext(lengthMeters: lengthMeters),
             address: nil,
-            savedPlan: TestRoad.savedPlan(lengthMeters: lengthMeters),
+            savedPlan: DriveTestRoad.savedPlan(lengthMeters: lengthMeters),
             skipsPreview: true,
             preferences: RoutePreferences(avoidsTolls: false, avoidsHighways: false)
         )
     }
 
     func placeFreshFix(east meters: Double = 0) {
-        location.currentLocation = TestRoad.fix(east: meters, speed: 0, at: clock.now)
+        location.currentLocation = DriveTestRoad.fix(east: meters, speed: 0, at: clock.now)
     }
 
     /// Drives east one fix a second, 13 m apart, feeding the session directly.
@@ -287,13 +287,13 @@ final class DriveHarness {
         var east = start
         while east <= end {
             clock.advance(1)
-            session.ingest(TestRoad.fix(east: east, north: north, speed: speed, at: clock.now))
+            session.ingest(DriveTestRoad.fix(east: east, north: north, speed: speed, at: clock.now))
             east += speed
         }
     }
 
     func arrive(lengthMeters: Double = 10_000) {
         clock.advance(1)
-        session.ingest(TestRoad.fix(east: lengthMeters - 5, speed: 3, at: clock.now))
+        session.ingest(DriveTestRoad.fix(east: lengthMeters - 5, speed: 3, at: clock.now))
     }
 }
