@@ -6,10 +6,21 @@ enum SearchEndpoint: Sendable {
     case coordinate(CLLocationCoordinate2D, heading: Double?)
     /// Already driving `edge`, this fraction of the way along it.
     case continuing(edge: EdgeIndex, fraction: Double)
+    /// Whichever goal makes the drive to it plus its onward cost the least.
+    case anyOf([SearchGoal])
 
     static func coordinate(_ c: CLLocationCoordinate2D) -> SearchEndpoint {
         .coordinate(c, heading: nil)
     }
+}
+
+/// A place a search may finish: partway along `edge` in its direction, or at `node`.
+struct SearchGoal: Sendable {
+    var edge: EdgeIndex = -1
+    var fraction: Double = 0
+    var node: NodeIndex = -1
+    let coordinate: CLLocationCoordinate2D
+    let onwardCost: Double
 }
 
 struct SearchResult: Sendable, Equatable {
@@ -61,9 +72,19 @@ struct AStarSearch: PathSearch {
     static let endpointSecondsPerMeter: Double = 2
 
     var snapMaxDistanceMeters: Double = 200
+    /// Past this many settled states the best arrival found so far is the answer.
+    var maxSettledStates: Int
+    /// Arrivals whose cost plus onward cost reaches this are not worth finding.
+    var maxTotalCost: Double
 
-    init(snapMaxDistanceMeters: Double = 200) {
+    init(
+        snapMaxDistanceMeters: Double = 200,
+        maxSettledStates: Int = .max,
+        maxTotalCost: Double = .infinity
+    ) {
         self.snapMaxDistanceMeters = snapMaxDistanceMeters
+        self.maxSettledStates = maxSettledStates
+        self.maxTotalCost = maxTotalCost
     }
 
     func search(
@@ -85,8 +106,19 @@ struct AStarSearch: PathSearch {
 
         let target = firstArrival.coordinate
         let targetSpread = arrivals.map { cost.heuristic(from: target, to: $0.coordinate, in: graph) }.max() ?? 0
+        var targets = [(coordinate: target, cost: -targetSpread)]
+        if case .anyOf = destination { targets = arrivals.map { (coordinate: $0.coordinate, cost: $0.penalty) } }
+        var remainingByNode = [Double](repeating: .nan, count: graph.nodes.count)
         func remaining(from node: NodeIndex) -> Double {
-            max(0, cost.heuristic(from: graph.nodes[Int(node)].coordinate, to: target, in: graph) - targetSpread)
+            let known = remainingByNode[Int(node)]
+            if !known.isNaN { return known }
+            let coordinate = graph.nodes[Int(node)].coordinate
+            var least = Double.infinity
+            for target in targets {
+                least = min(least, cost.heuristic(from: coordinate, to: target.coordinate, in: graph) + target.cost)
+            }
+            remainingByNode[Int(node)] = max(0, least)
+            return max(0, least)
         }
 
         var arrivalsByNode: [NodeIndex: [Arrival]] = [:]
@@ -141,10 +173,12 @@ struct AStarSearch: PathSearch {
 
         func relax(_ state: Int, g: Double, from previous: Int32, entry: Int?) {
             guard !closed[state], g < gScore[state] else { return }
+            let priority = g + remaining(from: graph.edges[Int(edge(of: state))].to)
+            guard priority < maxTotalCost else { return }
             gScore[state] = g
             cameFrom[state] = previous
             rootEntry[state] = entry
-            heap.push(state, priority: g + remaining(from: graph.edges[Int(edge(of: state))].to))
+            heap.push(state, priority: priority)
         }
 
         func expand(from incoming: EdgeIndex, rule: Int32, at node: NodeIndex, g: Double, previous: Int32, entry: Int?) {
@@ -171,7 +205,9 @@ struct AStarSearch: PathSearch {
             }
         }
 
-        while let popped = heap.popMin() {
+        var settled = 0
+        while settled < maxSettledStates, let popped = heap.popMin() {
+            settled += 1
             if popped.priority >= (best?.total ?? .infinity) { break }
             let state = popped.id
             closed[state] = true
@@ -184,7 +220,7 @@ struct AStarSearch: PathSearch {
             expand(from: current, rule: rule, at: node, g: gScore[state], previous: Int32(state), entry: nil)
         }
 
-        guard let winner = best else { return nil }
+        guard let winner = best, winner.total < maxTotalCost else { return nil }
         if winner.isDirect {
             let entry = entries[winner.entry]
             let direct = graph.edges[Int(entry.viaEdge)]
@@ -291,6 +327,23 @@ struct AStarSearch: PathSearch {
                 edge: edge, fraction: min(1, max(0, fraction)), node: to,
                 coordinate: graph.nodes[Int(to)].coordinate, penalty: 0, isContinuing: true
             )]
+        case .anyOf(let goals):
+            // Kept off the ends of the edge, where a goal would count as reached from any road.
+            let endGap = 1e-6
+            return goals.compactMap { goal in
+                if goal.edge >= 0, Int(goal.edge) < graph.edges.count {
+                    return Place(
+                        edge: goal.edge, fraction: min(1 - endGap, max(endGap, goal.fraction)),
+                        node: graph.edges[Int(goal.edge)].from, coordinate: goal.coordinate,
+                        penalty: goal.onwardCost, isContinuing: false
+                    )
+                }
+                guard goal.node >= 0, Int(goal.node) < graph.nodes.count else { return nil }
+                return Place(
+                    edge: -1, fraction: 0, node: goal.node, coordinate: goal.coordinate,
+                    penalty: goal.onwardCost, isContinuing: false
+                )
+            }
         }
     }
 
