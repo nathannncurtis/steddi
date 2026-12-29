@@ -35,6 +35,28 @@ enum LocationHealth: Equatable {
     }
 }
 
+/// What iOS allows Steddi to know about the position, and the question that can change it.
+@MainActor
+struct LocationAccess {
+    var authorization: @MainActor () -> CLAuthorizationStatus
+    var isReducedAccuracy: @MainActor () -> Bool
+    var isAppActive: @MainActor () -> Bool
+    var requestFullAccuracy: @MainActor () async -> Void
+
+    static func live(_ manager: CLLocationManager) -> LocationAccess {
+        LocationAccess(
+            authorization: { manager.authorizationStatus },
+            isReducedAccuracy: { manager.accuracyAuthorization == .reducedAccuracy },
+            isAppActive: { UIApplication.shared.applicationState == .active },
+            requestFullAccuracy: {
+                try? await manager.requestTemporaryFullAccuracyAuthorization(
+                    withPurposeKey: LocationService.temporaryAccuracyPurposeKey
+                )
+            }
+        )
+    }
+}
+
 /// Manages location permissions and continuous location updates.
 @Observable
 @MainActor
@@ -60,7 +82,8 @@ final class LocationService {
 
     private let delegate: LocationDelegate
     private let refreshWeather: @MainActor (CLLocation) -> Void
-    private let locationManager = CLLocationManager()
+    private let locationManager: CLLocationManager
+    private let access: LocationAccess
     @ObservationIgnored private var isNavigationMode = false
     @ObservationIgnored private var hasAskedPermission = false
     @ObservationIgnored private var askedForFullAccuracyAt: Date?
@@ -69,24 +92,26 @@ final class LocationService {
     /// Readable off the main actor, for the background commute check.
     nonisolated private static let latestFix = OSAllocatedUnfairLock<CLLocation?>(initialState: nil)
 
-    init(refreshWeather: @escaping @MainActor (CLLocation) -> Void = LocationService.refreshThemeWeather) {
+    init(
+        refreshWeather: @escaping @MainActor (CLLocation) -> Void = LocationService.refreshThemeWeather,
+        access: LocationAccess? = nil
+    ) {
         self.refreshWeather = refreshWeather
+        let manager = CLLocationManager()
+        locationManager = manager
+        self.access = access ?? .live(manager)
         delegate = LocationDelegate()
         locationManager.delegate = delegate
         locationManager.activityType = .automotiveNavigation
         locationManager.desiredAccuracy = kCLLocationAccuracyHundredMeters
         locationManager.allowsBackgroundLocationUpdates = false
         locationManager.pausesLocationUpdatesAutomatically = false
-        authorizationStatus = locationManager.authorizationStatus
-        isReducedAccuracy = locationManager.accuracyAuthorization == .reducedAccuracy
+        readAccess()
 
         delegate.onLocations = { [weak self] locations in
             self?.ingest(locations)
         }
-        delegate.onAuthChange = { [weak self] status, accuracy in
-            self?.authorizationStatus = status
-            self?.isReducedAccuracy = accuracy == .reducedAccuracy
-        }
+        delegate.onAuthChange = { [weak self] in self?.readAccess() }
         delegate.onHeadingUpdate = { [weak self] heading in
             self?.deviceHeading = heading
         }
@@ -107,6 +132,17 @@ final class LocationService {
         if let orientationObserver {
             NotificationCenter.default.removeObserver(orientationObserver)
         }
+    }
+
+    private func readAccess() {
+        authorizationStatus = access.authorization()
+        isReducedAccuracy = access.isReducedAccuracy()
+    }
+
+    var wasNeverAsked: Bool { authorizationStatus == .notDetermined }
+
+    private var isAllowed: Bool {
+        authorizationStatus == .authorizedWhenInUse || authorizationStatus == .authorizedAlways
     }
 
     func requestPermission() {
@@ -151,18 +187,16 @@ final class LocationService {
 
     /// Approximate positions are off by kilometers. One start asks once, however many steps need a position.
     private func askForFullAccuracy() async {
-        guard isReducedAccuracy, UIApplication.shared.applicationState == .active,
+        guard isAllowed, isReducedAccuracy, access.isAppActive(),
               askedForFullAccuracyAt.map({ Date().timeIntervalSince($0) > Self.answerSeconds }) ?? true else { return }
         askedForFullAccuracyAt = Date()
-        let manager = locationManager
+        let access = self.access
         _ = await TimeLimit.value(within: Self.answerSeconds) { () -> Bool? in
-            try? await manager.requestTemporaryFullAccuracyAuthorization(
-                withPurposeKey: Self.temporaryAccuracyPurposeKey
-            )
+            await access.requestFullAccuracy()
             return true
         }
         askedForFullAccuracyAt = Date()
-        isReducedAccuracy = manager.accuracyAuthorization == .reducedAccuracy
+        readAccess()
     }
 
     /// Returns once `isAsking` is false, or the limit passes.
@@ -214,7 +248,6 @@ final class LocationService {
             hasAskedPermission && authorizationStatus == .notDetermined
                 && UIApplication.shared.applicationState != .background
         }
-        let isAllowed = authorizationStatus == .authorizedWhenInUse || authorizationStatus == .authorizedAlways
         if isAllowed, isReducedAccuracy, maxAccuracy <= Self.preciseMeters {
             await askForFullAccuracy()
             if isReducedAccuracy { return nil }
@@ -302,7 +335,7 @@ final class LocationService {
 @MainActor
 private final class LocationDelegate: NSObject, CLLocationManagerDelegate {
     var onLocations: (([CLLocation]) -> Void)?
-    var onAuthChange: ((CLAuthorizationStatus, CLAccuracyAuthorization) -> Void)?
+    var onAuthChange: (() -> Void)?
     var onHeadingUpdate: ((Double) -> Void)?
 
     nonisolated func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
@@ -321,8 +354,6 @@ private final class LocationDelegate: NSObject, CLLocationManagerDelegate {
     }
 
     nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
-        let status = manager.authorizationStatus
-        let accuracy = manager.accuracyAuthorization
-        MainActor.assumeIsolated { onAuthChange?(status, accuracy) }
+        MainActor.assumeIsolated { onAuthChange?() }
     }
 }

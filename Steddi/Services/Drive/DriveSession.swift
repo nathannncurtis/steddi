@@ -153,6 +153,7 @@ final class DriveSession {
         isCalculatingRoute = true
         failedStart = nil
         directionQuestion = nil
+        if location.wasNeverAsked { location.requestPermission() }
 
         let outcome = await resolveAndBegin(request, preview: preview, token: token)
 
@@ -344,8 +345,7 @@ final class DriveSession {
     /// A fix young and tight enough to start from. The last one from before the app was
     /// suspended is somewhere else.
     private func freshFix(timeout: TimeInterval) async -> CLLocation? {
-        location.requestPermission()
-        return await location.freshLocation(
+        await location.freshLocation(
             maxAge: Self.maxFixAge, maxAccuracy: Self.startAccuracy, timeout: timeout
         )
     }

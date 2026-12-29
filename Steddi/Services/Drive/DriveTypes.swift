@@ -290,6 +290,8 @@ protocol DriveLocationSource: AnyObject {
         maxAge: TimeInterval, maxAccuracy: CLLocationAccuracy, timeout: TimeInterval
     ) async -> CLLocation?
     func health(now: Date) -> LocationHealth
+    /// iOS shows its question only once.
+    var wasNeverAsked: Bool { get }
     func requestPermission()
     func startUpdating()
     func enableNavigationMode()

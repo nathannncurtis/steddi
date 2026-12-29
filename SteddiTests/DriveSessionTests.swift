@@ -124,6 +124,20 @@ struct DriveSessionTests {
 
     // MARK: - Start
 
+    @Test("A saved commute with its direction known asks for location too, and only when iOS never has")
+    func savedCommuteAsksForLocation() async {
+        let h = DriveHarness()
+        h.useSavedCommute()
+        #expect(await h.session.start(outbound).didStart)
+        #expect(h.location.permissionRequests == 1)
+
+        let asked = DriveHarness()
+        asked.useSavedCommute()
+        asked.location.wasNeverAsked = false
+        #expect(await asked.session.start(outbound).didStart)
+        #expect(asked.location.permissionRequests == 0)
+    }
+
     @Test("CarPlay start with no phone window: the session routes and starts on its own")
     func placeStartNeedsNoView() async {
         let h = DriveHarness()

@@ -119,4 +119,58 @@ struct LocationServiceTests {
         await LocationService.wait(atMost: 0.2) { true }
         #expect(Date().timeIntervalSince(start) >= 0.2)
     }
+
+    @MainActor
+    private final class Access {
+        var status = CLAuthorizationStatus.authorizedWhenInUse
+        var isReduced = true
+        var allowsPrecise = true
+        private(set) var questions = 0
+
+        var asLocationAccess: LocationAccess {
+            LocationAccess(
+                authorization: { self.status },
+                isReducedAccuracy: { self.isReduced },
+                isAppActive: { true },
+                requestFullAccuracy: {
+                    self.questions += 1
+                    if self.allowsPrecise { self.isReduced = false }
+                }
+            )
+        }
+    }
+
+    @Test("Precise Location off: a start asks for it first, and goes ahead when it is allowed")
+    func asksForPreciseLocation() async {
+        let access = Access()
+        let service = LocationService(refreshWeather: { _ in }, access: access.asLocationAccess)
+        service.ingest([fix(at: Date())])
+        let position = await service.freshLocation(timeout: 0)
+        #expect(position != nil)
+        #expect(access.questions == 1)
+        #expect(!service.isReducedAccuracy)
+    }
+
+    @Test("Precise Location refused: the start ends at once, and the question is not repeated straight away")
+    func preciseLocationRefused() async {
+        let access = Access()
+        access.allowsPrecise = false
+        let service = LocationService(refreshWeather: { _ in }, access: access.asLocationAccess)
+        let began = Date()
+        let first = await service.freshLocation(timeout: 30)
+        let second = await service.freshLocation(timeout: 30)
+        #expect(first == nil && second == nil)
+        #expect(access.questions == 1)
+        #expect(Date().timeIntervalSince(began) < 15)
+    }
+
+    @Test("Location refused altogether: precise location is not asked for")
+    func noPreciseQuestionWithoutAccess() async {
+        let access = Access()
+        access.status = .denied
+        let service = LocationService(refreshWeather: { _ in }, access: access.asLocationAccess)
+        let position = await service.freshLocation(timeout: 0)
+        #expect(position == nil)
+        #expect(access.questions == 0)
+    }
 }
