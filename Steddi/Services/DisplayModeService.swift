@@ -46,14 +46,14 @@ final class DisplayModeService {
 
     // MARK: - Instruction Simplifier
 
-    /// Connectors that always introduce road-name detail ("Merge onto I-215 S").
+    /// Connectors that always introduce road-name detail ("Merge onto I-70 W").
     private static let alwaysCutConnectors = [" onto ", " towards ", " toward "]
     /// Connectors that introduce road names unless followed by "the …" —
     /// "on the right" / "at the fork" is maneuver detail, not a road name.
     private static let guardedConnectors = [" to ", " on ", " at "]
 
     /// Strip road-name detail from a maneuver instruction, leaving the bare
-    /// maneuver: "Turn left onto N Orange St" -> "Turn left".
+    /// maneuver: "Turn left onto N Main St" -> "Turn left".
     /// Display-time transform only — voice guidance keeps the full instruction.
     static func simplifiedInstruction(_ instruction: String) -> String {
         let trimmed = instruction.trimmingCharacters(in: .whitespacesAndNewlines)

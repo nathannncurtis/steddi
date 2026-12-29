@@ -251,15 +251,17 @@ struct RouteDrawGeometryEdgeTests {
 @Suite("TransitionKit")
 struct TransitionKitTests {
 
-    @Test("Durations are ordered quick < standard")
+    @Test("Durations are ordered quick < standard < slow")
     func durationsOrdered() {
         #expect(TransitionKit.durationQuick < TransitionKit.durationStandard)
+        #expect(TransitionKit.durationStandard < TransitionKit.durationSlow)
     }
 
     @Test("Durations match the spec values")
     func durationValues() {
         #expect(TransitionKit.durationQuick == 0.2)
         #expect(TransitionKit.durationStandard == 0.35)
+        #expect(TransitionKit.durationSlow == 0.6)
     }
 
     @Test("Route draw duration is 1.2s per spec")
@@ -308,5 +310,10 @@ struct TransitionKitTests {
     @Test("Card stagger delay grows with index")
     func staggerStepPositive() {
         #expect(TransitionKit.staggerStep > 0)
+    }
+
+    @Test("Floating button entrance trails the banner")
+    func floatingButtonTrailsBanner() {
+        #expect(TransitionKit.floatingButtonDelay > TransitionKit.bannerDelay)
     }
 }

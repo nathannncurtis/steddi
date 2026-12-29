@@ -271,7 +271,7 @@ struct SFSymbolFromInstructionTests {
 
     @Test("Merge returns arrow.merge")
     func merge() {
-        #expect(NavigationEngine.sfSymbolFromInstruction("Merge onto I-15") == "arrow.merge")
+        #expect(NavigationEngine.sfSymbolFromInstruction("Merge onto I-80") == "arrow.merge")
     }
 
     @Test("Ramp left returns arrow.up.left")

@@ -166,7 +166,7 @@ struct NamedRoadZoneTests {
         ("I-91", "", "I 91;US 5", true),
         ("Interstate 91", "", "I 91", true),
         ("the 60", "", "CA 60", true),
-        ("CA-60", "", "CA 60", true),
+        ("CA-1", "", "CA 1", true),
         ("Route 15", "", "US 15", true),
         ("I-91", "", "US 91", false),
         ("I-91", "", "I 191", false),
