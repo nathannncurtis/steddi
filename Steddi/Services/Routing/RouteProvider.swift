@@ -50,14 +50,7 @@ struct GeneratedRoute: Sendable, Equatable {
             encodedPolyline: PolylineEncoder.encode(coordinates, precision: 6),
             distance: distanceMeters,
             duration: expectedTravelTime,
-            legs: [DirectionsLeg(steps: steps.map { navStep in
-                DirectionsStep(
-                    instructions: navStep.instruction,
-                    distance: navStep.distance,
-                    maneuverType: navStep.maneuverSymbol,
-                    coordinate: navStep.coordinate
-                )
-            })]
+            legs: [DirectionsLeg(steps: steps.map(DirectionsService.directionsStep(from:)))]
         )
     }
 
@@ -74,7 +67,8 @@ struct GeneratedRoute: Sendable, Equatable {
                 coordinate: step.coordinate,
                 maneuverSymbol: step.maneuverType.isEmpty
                     ? NavigationEngine.sfSymbolFromInstruction(step.instructions)
-                    : step.maneuverType
+                    : step.maneuverType,
+                duration: step.duration
             )
         }
         if steps.count < 2 {

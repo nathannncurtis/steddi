@@ -1,4 +1,5 @@
 import AVFoundation
+import os
 
 /// The two independent classes of Steddi sound that can duck media.
 /// Voice = turn-by-turn guidance; Alert = speed traps, hazards, reroute chimes.
@@ -72,21 +73,29 @@ enum DuckingPolicy {
     }
 }
 
-/// Manages the shared `AVAudioSession` so every Steddi sound (voice guidance,
-/// alerts, future trap tones) DUCKS media instead of pausing it, and restores
-/// media volume cleanly when our sounds end.
-///
-/// Two independent sound classes (voice, alert) each have their own toggle.
-/// The service tracks which classes are currently active so it can hold the
-/// duck while any are playing and only deactivate — with
-/// `notifyOthersOnDeactivation` so the OS bumps media volume back up — once the
-/// last one stops.
+/// The parts of `AVAudioSession` the duck service drives, so tests can stand in a session that fails.
+protocol AudioSessionControlling: AnyObject {
+    var isOtherAudioPlaying: Bool { get }
+    var outputPortTypes: [AVAudioSession.Port] { get }
+    func setCategory(_ category: AVAudioSession.Category, mode: AVAudioSession.Mode, options: AVAudioSession.CategoryOptions) throws
+    func setActive(_ active: Bool, options: AVAudioSession.SetActiveOptions) throws
+}
+
+extension AVAudioSession: AudioSessionControlling {
+    var outputPortTypes: [AVAudioSession.Port] { currentRoute.outputs.map(\.portType) }
+}
+
+/// Manages the shared audio session so every Steddi sound ducks media instead of pausing it,
+/// and gives media its volume back when the last sound ends.
 @MainActor
 final class AudioDuckingService {
     static let shared = AudioDuckingService()
 
-    /// User toggles. Defaults match the spec (both on). Read lazily from
-    /// UserDefaults so Settings changes take effect on the next sound event.
+    typealias Scheduler = (TimeInterval, @escaping @MainActor () -> Void) -> Void
+
+    /// Waits before each retry of a release the system refused.
+    static let releaseRetryDelays: [TimeInterval] = [0.15, 0.5, 1.5]
+
     private var voiceEnabled: Bool {
         UserDefaults.standard.object(forKey: "steddi.voiceNavDuckingEnabled") as? Bool ?? true
     }
@@ -94,84 +103,115 @@ final class AudioDuckingService {
         UserDefaults.standard.object(forKey: "steddi.alertDuckingEnabled") as? Bool ?? true
     }
 
-    /// Sound classes with a live session activation. A class stays in here from
-    /// `activate` until its matching `deactivate`.
+    /// Sound classes with a live session activation.
     private(set) var activeClasses: Set<DuckingSoundClass> = []
+    /// True from a successful activation until the session is confirmed released.
+    private(set) var isSessionHeld = false
 
-    private let session: AVAudioSession
+    private let session: AudioSessionControlling
+    private let schedule: Scheduler
+    private let log = Logger(subsystem: "to.nathancurtis.steddi", category: "audio")
+    private var releaseAttempt = 0
 
-    init(session: AVAudioSession = .sharedInstance()) {
-        self.session = session
+    convenience init(session: AVAudioSession = .sharedInstance()) {
+        self.init(controller: session)
     }
+
+    init(controller: AudioSessionControlling, schedule: Scheduler? = nil) {
+        self.session = controller
+        self.schedule = schedule ?? { delay, work in
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(delay))
+                work()
+            }
+        }
+    }
+
+    var isOtherAudioPlaying: Bool { session.isOtherAudioPlaying }
+    var outputPorts: [AVAudioSession.Port] { session.outputPortTypes }
 
     // MARK: - Voice guidance
 
-    /// Configure + activate the session for voice guidance. Safe to call on
-    /// every utterance — re-setting the category mid-speech is cheap and keeps
-    /// the options correct if the toggle flipped since the last prompt.
-    func activateForVoiceGuidance() {
+    /// Configure and activate the session for voice guidance. False when the system refused,
+    /// in which case nothing should be spoken.
+    @discardableResult
+    func activateForVoiceGuidance() -> Bool {
         activate(.voice)
     }
 
-    /// Voice guidance finished. Deactivates (restoring media volume) only if no
-    /// alert is still ducking.
     func deactivateVoiceGuidance() {
         deactivate(.voice)
     }
 
     // MARK: - Alerts
 
-    /// Configure + activate the session for an alert sound.
-    func activateForAlert() {
+    @discardableResult
+    func activateForAlert() -> Bool {
         activate(.alert)
     }
 
-    /// Alert finished. Deactivates only if voice guidance isn't still ducking.
     func deactivateAlert() {
         deactivate(.alert)
     }
 
     // MARK: - Core
 
-    private func activate(_ soundClass: DuckingSoundClass) {
-        // Track first, then derive the category options from the UNION over every
-        // currently-active class. setCategory replaces the whole option set, so
-        // deriving from the new class alone would strip the other active class's
-        // options for the overlap (e.g. an alert mid-voice-prompt dropping voice's
-        // .interruptSpokenAudioAndMixWithOthers, or un-ducking media the user
-        // asked to duck). The union keeps every active ducker's behaviour intact.
+    private func activate(_ soundClass: DuckingSoundClass) -> Bool {
+        // setCategory replaces the whole option set, so the options are the union over every active class.
         activeClasses.insert(soundClass)
+        releaseAttempt += 1
         applyCombinedOptions()
-        try? session.setActive(true)
+        do {
+            try session.setActive(true, options: [])
+            isSessionHeld = true
+            return true
+        } catch {
+            log.error("setActive(true) failed: \(error.localizedDescription, privacy: .public) code \((error as NSError).code)")
+            return false
+        }
     }
 
     private func deactivate(_ soundClass: DuckingSoundClass) {
         activeClasses.remove(soundClass)
         let otherActive = !activeClasses.isEmpty
         guard DuckingPolicy.canDeactivate(ending: soundClass, otherClassActive: otherActive) else {
-            // A class is still ducking — re-apply the surviving classes' combined
-            // options so the ended class's contribution (e.g. an alert's
-            // .duckOthers) is dropped without clobbering what remains.
             applyCombinedOptions()
             return
         }
-
-        // notifyOthersOnDeactivation: tells the OS our sound is done so it can
-        // restore the ducked media to full volume cleanly.
-        try? session.setActive(false, options: [.notifyOthersOnDeactivation])
+        release()
     }
 
-    /// Set the shared session category to the union of every active class's
-    /// options, so concurrent duck reasons don't clobber each other. No-op when
-    /// nothing is active (the deactivate path tears the session down instead).
+    /// Give the session back so the system restores media volume. The system refuses while audio
+    /// I/O is still winding down, so a refused release is tried again.
+    private func release() {
+        releaseAttempt += 1
+        tryRelease(attempt: releaseAttempt, retry: 0)
+    }
+
+    private func tryRelease(attempt: Int, retry: Int) {
+        guard attempt == releaseAttempt, activeClasses.isEmpty else { return }
+        do {
+            try session.setActive(false, options: [.notifyOthersOnDeactivation])
+            isSessionHeld = false
+        } catch {
+            log.error("setActive(false) failed: \(error.localizedDescription, privacy: .public) code \((error as NSError).code)")
+            guard retry < Self.releaseRetryDelays.count else { return }
+            schedule(Self.releaseRetryDelays[retry]) { [weak self] in
+                self?.tryRelease(attempt: attempt, retry: retry + 1)
+            }
+        }
+    }
+
     private func applyCombinedOptions() {
         guard !activeClasses.isEmpty else { return }
         let options = DuckingPolicy.combinedSessionOptions(
             for: activeClasses, voiceEnabled: voiceEnabled, alertEnabled: alertEnabled
         )
-
-        // playback + voicePrompt keeps us audible over the ringer switch and
-        // routes prompts the way iOS expects for navigation.
-        try? session.setCategory(.playback, mode: .voicePrompt, options: options)
+        do {
+            // playback + voicePrompt stays audible with the ringer switch off.
+            try session.setCategory(.playback, mode: .voicePrompt, options: options)
+        } catch {
+            log.error("setCategory failed: \(error.localizedDescription, privacy: .public) code \((error as NSError).code)")
+        }
     }
 }

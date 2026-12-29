@@ -1,4 +1,6 @@
 import AVFoundation
+import CallKit
+import os
 
 /// Available voice options for navigation guidance.
 enum VoiceOption: String, CaseIterable, Identifiable {
@@ -50,243 +52,277 @@ enum VoiceOption: String, CaseIterable, Identifiable {
     }
 }
 
-/// Speaks turn-by-turn navigation instructions using AVSpeechSynthesizer.
-///
-/// Owns the audio lifecycle for voice guidance: it delegates AVAudioSession
-/// category/duck management to `AudioDuckingService` so media DUCKS (never
-/// pauses) while speaking and restores cleanly when the prompt ends. NSObject
-/// so it can be the synthesizer delegate and learn when an utterance finishes.
-///
-/// `@MainActor`-isolated: every entry point (NavigationEngine, the SwiftUI
-/// settings/overlay views) already runs on the main actor, and the duck service
-/// it drives (`AudioDuckingService`) is `@MainActor` too. Isolating the class
-/// lets the compiler GUARANTEE main-actor delivery instead of relying on a
-/// `MainActor.assumeIsolated` precondition that would FATAL-TRAP a future
-/// off-main caller mid-drive. The synthesizer delegate callbacks stay
-/// `nonisolated` (they can arrive off-main) and hop back via `Task { @MainActor }`.
+/// Whether a phone call is in progress.
 @MainActor
-final class VoiceGuidanceService: NSObject, AVSpeechSynthesizerDelegate {
+protocol CallStateProviding: AnyObject {
+    var isOnCall: Bool { get }
+}
+
+@MainActor
+final class SystemCallState: CallStateProviding {
+    private let observer = CXCallObserver()
+    var isOnCall: Bool { observer.calls.contains { !$0.hasEnded } }
+}
+
+/// Speaks navigation prompts. One prompt speaks at a time; `SpeechArbiter` decides which, and
+/// `AudioDuckingService` holds the audio session while it does. Stays silent during a phone call.
+@MainActor
+final class VoiceGuidanceService: GuidanceSpeaking {
     static let shared = VoiceGuidanceService()
 
-    private let synthesizer = AVSpeechSynthesizer()
-    private var isEnabled = true
-    private var currentVoice: AVSpeechSynthesisVoice?
+    static let enabledKey = "steddi.voiceGuidanceEnabled"
+    static let voiceKey = "steddi.voiceIdentifier"
+    /// The session stays open this long after a prompt so a follow-up does not reopen a Bluetooth link.
+    static let lingerSeconds = 2.0
 
-    /// Monotonic utterance generation. Bumped in `speak()` BEFORE we cancel the
-    /// in-flight utterance and start the new one, and stamped onto the new
-    /// utterance (`utteranceGeneration[id]`). When an utterance finishes/cancels
-    /// the delegate compares its stamp against `currentGeneration`: an older stamp
-    /// means a newer `speak()` has already superseded it (e.g. the `didCancel`
-    /// fired for the utterance we just interrupted), so its un-duck MUST be
-    /// suppressed — the newer utterance has re-activated the duck and the stale
-    /// deactivate would race that activate, un-ducking media mid-prompt. Only the
-    /// LATEST generation's natural finish (or an explicit `stop()`) releases the
-    /// duck. See `shouldReleaseDuck(finishedGeneration:current:isSpeaking:)`.
-    private var currentGeneration: UInt64 = 0
+    typealias Scheduler = (TimeInterval, @escaping @MainActor () -> Void) -> Void
 
-    /// Maps each live `AVSpeechUtterance` to the generation it was issued under.
-    /// Identity-keyed (utterances are reference types) so the delegate can recover
-    /// the stamp without subclassing AVSpeechUtterance. Entries are pruned the
-    /// moment their utterance finishes/cancels, so this holds at most the handful
-    /// of utterances briefly in flight across a back-to-back interrupt.
-    private var utteranceGeneration: [ObjectIdentifier: UInt64] = [:]
+    var onPromptLost: ((String) -> Void)?
+    var onSpeechResumed: (() -> Void)?
 
-    private override init() {
-        let savedId = UserDefaults.standard.string(forKey: "steddi.voiceIdentifier") ?? VoiceOption.ava.rawValue
-        let option = VoiceOption(rawValue: savedId) ?? .ava
-        currentVoice = option.resolve()
-        super.init()
-        synthesizer.delegate = self
-        // AVAudioSession category is now configured per-utterance by
-        // AudioDuckingService so the duck reflects the current toggle and is
-        // torn down (restoring media volume) when speech ends.
+    private let output: SpeechOutput
+    private let ducking: AudioDuckingService
+    private let calls: CallStateProviding
+    private let defaults: UserDefaults
+    private let clock: () -> Date
+    private let schedule: Scheduler
+    private let log = Logger(subsystem: "to.nathancurtis.steddi", category: "voice")
+
+    private var arbiter = SpeechArbiter()
+    private var nextID = 0
+    private var currentID: Int?
+    private var currentAlong: Double?
+    private var releaseGeneration = 0
+    private var holdsSession = false
+    private var isInterrupted = false
+    private var wasOnCall = false
+    private var observers: [NSObjectProtocol] = []
+
+    init(
+        output: SpeechOutput? = nil,
+        ducking: AudioDuckingService? = nil,
+        calls: CallStateProviding? = nil,
+        defaults: UserDefaults = .standard,
+        clock: @escaping () -> Date = Date.init,
+        schedule: Scheduler? = nil,
+        observesSystemAudio: Bool = true
+    ) {
+        var synthesizer: SynthesizerSpeechOutput?
+        if let output {
+            self.output = output
+        } else {
+            let made = SynthesizerSpeechOutput()
+            synthesizer = made
+            self.output = made
+        }
+        if let ducking { self.ducking = ducking } else { self.ducking = AudioDuckingService.shared }
+        if let calls { self.calls = calls } else { self.calls = SystemCallState() }
+        self.defaults = defaults
+        self.clock = clock
+        self.schedule = schedule ?? { delay, work in
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(delay))
+                work()
+            }
+        }
+        synthesizer?.voice = voiceOption.resolve()
+        self.output.onEnd = { [weak self] id, finished in self?.utteranceEnded(id: id, finished: finished) }
+        if observesSystemAudio { observeSystemAudio() }
     }
 
     var enabled: Bool {
-        get { isEnabled }
-        set { isEnabled = newValue; if !newValue { stop() } }
+        get { defaults.object(forKey: Self.enabledKey) as? Bool ?? true }
+        set {
+            defaults.set(newValue, forKey: Self.enabledKey)
+            if !newValue { stop() }
+        }
     }
 
     var voiceOption: VoiceOption {
         get {
-            let savedId = UserDefaults.standard.string(forKey: "steddi.voiceIdentifier") ?? VoiceOption.ava.rawValue
+            let savedId = defaults.string(forKey: Self.voiceKey) ?? VoiceOption.ava.rawValue
             return VoiceOption(rawValue: savedId) ?? .ava
         }
         set {
-            UserDefaults.standard.set(newValue.rawValue, forKey: "steddi.voiceIdentifier")
-            currentVoice = newValue.resolve()
+            defaults.set(newValue.rawValue, forKey: Self.voiceKey)
+            (output as? SynthesizerSpeechOutput)?.voice = newValue.resolve()
         }
     }
 
-    /// Speak a navigation instruction (e.g. "Turn left onto Main Street")
+    // MARK: - Speaking
+
+    /// Speak a status line or an alert. Text that names something "ahead" is an alert and waits for maneuver prompts.
     func speak(_ text: String) {
-        guard isEnabled, !text.isEmpty else { return }
-
-        // Bump the generation BEFORE cancelling: the `didCancel` that
-        // `stopSpeaking` triggers for the old utterance will now see its stamp is
-        // stale (< currentGeneration) and skip its un-duck, so the duck stays held
-        // continuously across the interrupt instead of being torn down under the
-        // new utterance we're about to start.
-        currentGeneration &+= 1
-        let generation = currentGeneration
-
-        if synthesizer.isSpeaking {
-            synthesizer.stopSpeaking(at: .immediate)
-        }
-
-        let utterance = AVSpeechUtterance(string: text)
-        utterance.voice = currentVoice
-        utterance.rate = AVSpeechUtteranceDefaultSpeechRate * 1.05
-        utterance.pitchMultiplier = 1.0
-        utterance.volume = 1.0
-        utterance.preUtteranceDelay = 0.2
-        utteranceGeneration[ObjectIdentifier(utterance)] = generation
-
-        // Duck media (respecting the voice-nav-ducking toggle) and activate the
-        // session before speaking. Both this method and AudioDuckingService are
-        // @MainActor, so this is a direct, compiler-checked main-actor call.
-        AudioDuckingService.shared.activateForVoiceGuidance()
-        synthesizer.speak(utterance)
+        speak(text, priority: Self.priority(forStatusText: text))
     }
 
-    /// Whether a finished/cancelled utterance should release the voice duck.
-    ///
-    /// Pure decision (so it's unit-testable without driving the synthesizer): an
-    /// utterance only releases the duck when it is the LATEST generation issued
-    /// (`finishedGeneration == current`) AND the synthesizer is not still
-    /// speaking. An older generation means a newer `speak()` already superseded
-    /// this utterance and re-activated the duck — releasing here would race that
-    /// activate and un-duck media mid-prompt, the bug this guards.
-    nonisolated static func shouldReleaseDuck(
-        finishedGeneration: UInt64?,
-        current: UInt64,
-        isSpeaking: Bool
-    ) -> Bool {
-        guard !isSpeaking else { return false }
-        guard let finishedGeneration else { return false }
-        return finishedGeneration == current
+    func speak(_ text: String, priority: SpeechPriority) {
+        guard !text.isEmpty else { return }
+        announce(SpeechRequest(priority: priority, body: text))
     }
 
-    #if DEBUG
-    /// Test seam: the generation an utterance would be stamped with right now.
-    /// Lets duck-race tests register a synthetic utterance under the current
-    /// generation (mirroring what `speak()` does) and then drive
-    /// `handleUtteranceEnd` deterministically — without depending on the real
-    /// synthesizer actually speaking (the simulator's voice DB is often broken).
-    var currentGenerationForTesting: UInt64 { currentGeneration }
-
-    /// Test seam: bump the generation and stamp `utterance` under it, exactly as
-    /// `speak()` does for the utterance it issues. Returns the stamped generation.
-    @discardableResult
-    func registerUtteranceForTesting(_ utterance: AVSpeechUtterance) -> UInt64 {
-        currentGeneration &+= 1
-        utteranceGeneration[ObjectIdentifier(utterance)] = currentGeneration
-        return currentGeneration
-    }
-    #endif
-
-    /// MainActor handler shared by `didFinish`/`didCancel`: prune the utterance's
-    /// stamp, then release the duck only if this was the final, un-superseded
-    /// utterance. Returns whether it released (for tests).
-    @MainActor
-    @discardableResult
-    func handleUtteranceEnd(_ utterance: AVSpeechUtterance) -> Bool {
-        let stamp = utteranceGeneration.removeValue(forKey: ObjectIdentifier(utterance))
-        guard Self.shouldReleaseDuck(
-            finishedGeneration: stamp,
-            current: currentGeneration,
-            isSpeaking: synthesizer.isSpeaking
-        ) else { return false }
-        AudioDuckingService.shared.deactivateVoiceGuidance()
-        return true
+    static func priority(forStatusText text: String) -> SpeechPriority {
+        let lower = text.lowercased()
+        guard lower.contains(" ahead") else { return .rerouteStatus }
+        return lower.contains("camera") ? .cameraAlert : .roadAlert
     }
 
-    /// Speak with distance prefix (e.g. "In 500 feet, turn left onto Main Street").
-    /// Spoken units follow the user's persisted preference (miles+feet or
-    /// kilometers+meters).
-    func speakWithDistance(_ instruction: String, distance: Double) {
-        guard isEnabled else { return }
-        speak("\(Self.distancePhrase(meters: distance)), \(instruction)")
-    }
-
-    /// The spoken distance prefix for a maneuver at `meters` away, in the user's
-    /// unit ("In 500 feet" / "In 0.3 miles" / "In 11 miles", or "In 150 meters" /
-    /// "In 0.3 kilometers" / "In 11 kilometers"). Pure and `nonisolated` so the
-    /// rounding contract is unit-testable without driving the synthesizer.
-    /// `unit` defaults to the persisted preference so the live call site is
-    /// preference-driven; tests pin it explicitly.
-    nonisolated static func distancePhrase(
-        meters distance: Double,
-        unit: MeasurementUnit = .current
-    ) -> String {
-        switch unit {
-        case .miles:
-            if distance < 160 {
-                return "In \(Int(distance * 3.281)) feet"
-            }
-            let miles = distance / unit.metersPerUnit
-            if miles < 0.15 {
-                return "In \(Int(distance * 3.281)) feet"
-            } else if miles < 1 {
-                return String(format: "In %.1f miles", miles)
-            } else {
-                // Round, don't truncate: 10.95 mi announces "In 11 miles", not 10.
-                return "In \(Int(miles.rounded())) miles"
-            }
-        case .kilometers:
-            // Metric mirror: speak whole meters in the short range, then
-            // one-decimal kilometers under 1 km, then whole kilometers — the same
-            // sub-unit / decimal / whole-number band structure as imperial.
-            let km = distance / unit.metersPerUnit
-            if km < 0.25 {
-                return "In \(Int(distance.rounded())) meters"
-            } else if km < 1 {
-                return String(format: "In %.1f kilometers", km)
-            } else {
-                // Round, don't truncate: 10.95 km announces "In 11 kilometers".
-                return "In \(Int(km.rounded())) kilometers"
-            }
-        }
-    }
-
-    /// Announce arrival
     func speakArrival() {
-        speak("You have arrived at your destination")
+        announce(SpeechRequest(priority: .arrival, body: "You have arrived at your destination"))
+    }
+
+    func announce(_ request: SpeechRequest) {
+        guard enabled, !request.body.isEmpty else { return }
+        guard !isSilenced else {
+            lose(request)
+            return
+        }
+        switch arbiter.submit(request, now: clock()) {
+        case .speak:
+            start(request)
+        case .interrupt:
+            // The cut-off utterance reports its end later under its own id, which no longer matches.
+            currentID = nil
+            output.stopSpeaking()
+            start(request)
+        case .queued:
+            break
+        }
+    }
+
+    func noteProgress(along: Double) {
+        currentAlong = along
+        arbiter.prune(now: clock(), along: along).forEach { onPromptLost?($0) }
+        let onCall = calls.isOnCall
+        if wasOnCall, !onCall, !isInterrupted { onSpeechResumed?() }
+        wasOnCall = onCall
     }
 
     func stop() {
-        // Bump the generation so the `didCancel` that `stopSpeaking` fires for the
-        // in-flight utterance sees a stale stamp and does NOT release the duck —
-        // this method releases it explicitly below. Without the bump, both the
-        // stale cancel and this call would deactivate (harmless today, but it keeps
-        // the single-owner release invariant), and any utterance still queued is
-        // abandoned: clear the stamp map so it can't later release.
-        currentGeneration &+= 1
-        utteranceGeneration.removeAll()
-        if synthesizer.isSpeaking {
-            synthesizer.stopSpeaking(at: .immediate)
+        arbiter.reset()
+        currentID = nil
+        currentAlong = nil
+        output.stopSpeaking()
+        releaseSession()
+    }
+
+    /// Distance prefix for a maneuver `meters` away, in the user's unit.
+    nonisolated static func distancePhrase(meters distance: Double, unit: MeasurementUnit = .current) -> String {
+        SpokenText.distancePhrase(meters: distance, unit: unit)
+    }
+
+    /// Seconds of silence before a prompt. A Bluetooth or car link with nothing else playing
+    /// needs time to open, or the first words are clipped.
+    nonisolated static func leadIn(outputs: [AVAudioSession.Port], otherAudioPlaying: Bool, sessionAlreadyOpen: Bool) -> TimeInterval {
+        let slowLinks: Set<AVAudioSession.Port> = [.bluetoothA2DP, .bluetoothHFP, .bluetoothLE, .carAudio]
+        guard !otherAudioPlaying, !sessionAlreadyOpen, outputs.contains(where: { slowLinks.contains($0) }) else { return 0.2 }
+        return 0.8
+    }
+
+    // MARK: - Private
+
+    private var isSilenced: Bool { isInterrupted || calls.isOnCall }
+
+    private func lose(_ request: SpeechRequest) {
+        if let key = request.key { onPromptLost?(key) }
+    }
+
+    private func start(_ request: SpeechRequest) {
+        releaseGeneration += 1
+        let lead = Self.leadIn(
+            outputs: ducking.outputPorts,
+            otherAudioPlaying: ducking.isOtherAudioPlaying,
+            sessionAlreadyOpen: holdsSession
+        )
+        guard ducking.activateForVoiceGuidance() else {
+            lose(request)
+            advance()
+            return
         }
-        AudioDuckingService.shared.deactivateVoiceGuidance()
+        holdsSession = true
+        nextID += 1
+        currentID = nextID
+        output.speak(request.text(at: currentAlong), id: nextID, leadIn: lead)
     }
 
-    // MARK: - AVSpeechSynthesizerDelegate
-
-    /// Speech finished naturally — un-duck media (unless this utterance was
-    /// superseded by a newer prompt, or an alert still holds the duck; see
-    /// `handleUtteranceEnd`). AVSpeechSynthesizer USUALLY fires delegate callbacks
-    /// on the main queue, but that is not contractually guaranteed
-    /// (interruption/route-change paths can deliver off-main), so hop explicitly —
-    /// `assumeIsolated` would FATAL-TRAP an off-main delivery mid-drive.
-    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
-        Task { @MainActor in self.handleUtteranceEnd(utterance) }
+    private func utteranceEnded(id: Int, finished: Bool) {
+        guard id == currentID else { return }
+        currentID = nil
+        if !finished, let current = arbiter.current { lose(current) }
+        advance()
     }
 
-    /// Speech was cancelled (e.g. a newer prompt interrupted it). The interrupt
-    /// path bumps the generation in `speak()` BEFORE cancelling, so this cancelled
-    /// utterance's stamp is now stale and `handleUtteranceEnd` suppresses its
-    /// un-duck — the new utterance keeps the duck held. Only a cancel of the
-    /// genuinely-last utterance with nothing speaking releases media.
-    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
-        Task { @MainActor in self.handleUtteranceEnd(utterance) }
+    private func advance() {
+        if let next = arbiter.finishCurrent(now: clock(), along: currentAlong) {
+            start(next)
+            return
+        }
+        releaseGeneration += 1
+        let generation = releaseGeneration
+        schedule(Self.lingerSeconds) { [weak self] in
+            guard let self, generation == self.releaseGeneration, self.arbiter.current == nil else { return }
+            self.releaseSession()
+        }
     }
+
+    private func releaseSession() {
+        releaseGeneration += 1
+        holdsSession = false
+        ducking.deactivateVoiceGuidance()
+    }
+
+    private func interruptionBegan() {
+        isInterrupted = true
+        if let current = arbiter.current { lose(current) }
+        arbiter.reset()
+        currentID = nil
+        output.stopSpeaking()
+        releaseSession()
+    }
+
+    private func interruptionEnded() {
+        isInterrupted = false
+        onSpeechResumed?()
+    }
+
+    /// The output device changed under a prompt, so the rest of it may not have been heard.
+    private func routeChanged() {
+        guard let current = arbiter.current, current.key != nil else { return }
+        lose(current)
+        arbiter.reset()
+        currentID = nil
+        output.stopSpeaking()
+        onSpeechResumed?()
+    }
+
+    private func observeSystemAudio() {
+        let center = NotificationCenter.default
+        observers.append(center.addObserver(
+            forName: AVAudioSession.interruptionNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+            let began = raw.flatMap(AVAudioSession.InterruptionType.init(rawValue:)) == .began
+            Task { @MainActor in
+                if began { self?.interruptionBegan() } else { self?.interruptionEnded() }
+            }
+        })
+        observers.append(center.addObserver(
+            forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
+            let reason = raw.flatMap(AVAudioSession.RouteChangeReason.init(rawValue:))
+            guard reason == .newDeviceAvailable || reason == .oldDeviceUnavailable else { return }
+            Task { @MainActor in self?.routeChanged() }
+        })
+    }
+
+    #if DEBUG
+    func simulateInterruption(began: Bool) {
+        if began { interruptionBegan() } else { interruptionEnded() }
+    }
+
+    func simulateRouteChange() {
+        routeChanged()
+    }
+    #endif
 }
