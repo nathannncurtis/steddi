@@ -224,9 +224,9 @@ final class DriveSession {
     ) async -> DriveStartOutcome {
         let zones = store.zones(for: context, routeID: plan.savedRouteID)
         let check = zones.validate(plan.zoneCandidate)
-        if !check.isValid {
+        if !check.isValid, let fix = await freshFix(timeout: 10) {
             let choice = await startChoice(
-                context: context, preferences: preferences, zones: zones, alternates: true
+                from: fix, context: context, preferences: preferences, zones: zones, alternates: true
             )
             guard routingToken == token else { return .busy }
             if let choice, choice.warning == nil {
@@ -247,12 +247,12 @@ final class DriveSession {
         token: UUID
     ) async -> DriveStartOutcome {
         guard context.destination != nil else { return .failed(.notFound) }
-        guard await freshFix(timeout: 10) != nil else { return .failed(.noLocation) }
+        guard let fix = await freshFix(timeout: 10) else { return .failed(.noLocation) }
         guard routingToken == token else { return .busy }
 
         let zones = store.zones(for: context, routeID: nil)
         let choice = await startChoice(
-            context: context, preferences: preferences, zones: zones,
+            from: fix, context: context, preferences: preferences, zones: zones,
             alternates: preview || !zones.zones.isEmpty
         )
         guard routingToken == token else { return .busy }
@@ -272,12 +272,13 @@ final class DriveSession {
     }
 
     private func startChoice(
+        from fix: CLLocation,
         context: DriveContext,
         preferences: RoutePreferences,
         zones: ZoneAvoidanceService,
         alternates: Bool
     ) async -> DriveRouteChoice.Start? {
-        guard let destination = context.destination, let fix = await freshFix(timeout: 10) else { return nil }
+        guard let destination = context.destination else { return nil }
         let routes = (try? await fetcher.routes(
             from: fix.coordinate, to: destination, preferences: preferences, alternates: alternates
         )) ?? []

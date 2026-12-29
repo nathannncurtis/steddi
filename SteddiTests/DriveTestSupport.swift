@@ -47,12 +47,16 @@ enum DriveTestRoad {
         instruction: String = "Turn right onto Detour Road"
     ) -> FetchedRoute {
         let distance = NavigationEngine.haversineDistance(from: origin, to: destination)
+        let turn = CLLocationCoordinate2D(
+            latitude: (origin.latitude + destination.latitude) / 2,
+            longitude: (origin.longitude + destination.longitude) / 2
+        )
         return FetchedRoute(
             polyline: [origin, destination],
             steps: [
                 NavStep(instruction: "", distance: 0, coordinate: origin, maneuverSymbol: "arrow.up"),
-                NavStep(instruction: instruction, distance: distance, coordinate: origin, maneuverSymbol: "arrow.turn.up.right"),
-                NavStep(instruction: "Arrive at your destination", distance: 0, coordinate: destination, maneuverSymbol: "flag.fill"),
+                NavStep(instruction: instruction, distance: distance / 2, coordinate: turn, maneuverSymbol: "arrow.turn.up.right"),
+                NavStep(instruction: "Arrive at your destination", distance: distance / 2, coordinate: destination, maneuverSymbol: "flag.fill"),
             ],
             expectedTravelTime: seconds ?? distance / 13,
             distance: distance,
