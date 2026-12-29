@@ -968,3 +968,63 @@ struct PinnedLocationCategoryMigrationTests {
         #expect(fresh.category == PlaceCategory.other.key)
     }
 }
+
+@Suite("Commutes follow the reroute defaults")
+struct RerouteDefaultsAdoptionTests {
+
+    private func makeStore(in directory: URL) throws -> ModelContainer {
+        try ModelContainer(
+            for: ModelStoreLocator.schema,
+            configurations: [ModelConfiguration(url: directory.appending(path: "Test.store"))]
+        )
+    }
+
+    @Test("Untouched commutes follow Settings after an update; customized ones keep their values")
+    func adoptsOnce() throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: "Adoption-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let defaults = try #require(UserDefaults(suiteName: "adoption.\(UUID().uuidString)"))
+        let container = try makeStore(in: directory)
+        let context = ModelContext(container)
+        context.insert(Commute(name: "Untouched"))
+        context.insert(Commute(name: "Custom", thresholdPercentage: 0.35, hardMinuteFloor: 10))
+        context.insert(Commute(name: "No floor", thresholdPercentage: 0.20, hardMinuteFloor: nil))
+        try context.save()
+
+        ModelStoreLocator.adoptRerouteDefaults(in: container, defaults: defaults)
+
+        let saved = try ModelContext(container).fetch(FetchDescriptor<Commute>())
+        let byName = Dictionary(uniqueKeysWithValues: saved.map { ($0.name, $0) })
+        #expect(byName["Untouched"]?.thresholdPercentage == RerouteDefaults.followsSettings)
+        #expect(byName["Untouched"]?.hardMinuteFloor == nil)
+        #expect(byName["Custom"]?.thresholdPercentage == 0.35)
+        #expect(byName["Custom"]?.hardMinuteFloor == 10)
+        #expect(byName["No floor"]?.thresholdPercentage == 0.20)
+
+        // A commute set to 20% and 10 minutes on purpose after the update stays that way.
+        let later = ModelContext(container)
+        later.insert(Commute(name: "Chosen", thresholdPercentage: 0.20, hardMinuteFloor: 10))
+        try later.save()
+        ModelStoreLocator.adoptRerouteDefaults(in: container, defaults: defaults)
+        let chosen = try ModelContext(container).fetch(FetchDescriptor<Commute>()).first { $0.name == "Chosen" }
+        #expect(chosen?.hardMinuteFloor == 10)
+    }
+
+    @Test("Old copies of the store are listed for deletion, the open store never is")
+    func unusedFiles() throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: "Unused-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let group = directory.appending(path: "Steddi.store")
+        let legacy = directory.appending(path: "default.store")
+        for name in ["Steddi.store", "Steddi.store-wal", "default.store", "default.store-wal"] {
+            try Data("x".utf8).write(to: directory.appending(path: name))
+        }
+
+        let unused = ModelStoreLocator.unusedStoreFiles(
+            activeStores: [group], groupURL: group, legacyCandidates: [legacy]
+        )
+        #expect(Set(unused.map(\.lastPathComponent)) == ["default.store", "default.store-wal"])
+    }
+}
