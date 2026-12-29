@@ -1,14 +1,10 @@
 import SwiftUI
 import MapKit
 
-/// Route preview screen shown before navigation starts.
-/// Shows the full route on the map with ETA, distance, and route options.
 struct RoutePreviewView: View {
     let route: MKRoute
     let destinationName: String
     let alternateRoutes: [MKRoute]
-    /// The toll/highway avoidance shaping these routes — surfaced as an
-    /// "Avoiding…" indicator so the preview matches the in-nav badge.
     var preferences = RoutePreferences(avoidsTolls: false, avoidsHighways: false)
     let onStart: (MKRoute) -> Void
     let onCancel: () -> Void
@@ -19,15 +15,8 @@ struct RoutePreviewView: View {
 
     private var activeRoute: MKRoute { selectedRoute ?? route }
 
-    /// Same display-mode source as the nav HUD / reroute card so the captions
-    /// and unselected-chip labels promote in weight + contrast under the app's
-    /// high-contrast (Accessibility / system Increase Contrast) mode.
     private var highContrast: Bool { DisplayModeService.shared.useHighContrast }
 
-    /// A presented cover gets its own presentation context and does not reliably
-    /// inherit the presenter's `.preferredColorScheme`, so pin the app theme here
-    /// too — otherwise this cover renders in the device appearance and mismatches
-    /// the rest of Steddi when the chosen theme differs from the device.
     private var resolvedColorScheme: ColorScheme? {
         (ThemeModeEx(rawValue: themeModeEx) ?? .dynamic).colorScheme
     }
@@ -47,9 +36,6 @@ struct RoutePreviewView: View {
                 Spacer()
 
                 VStack(spacing: 16) {
-                    // Destination name — wrap to 2 lines then shrink rather than
-                    // pushing the fixed card up under the map controls at large
-                    // Dynamic Type.
                     Text(destinationName)
                         .font(SteddiTheme.body(16, highContrast: highContrast))
                         .foregroundStyle(SteddiTheme.textSecondary(highContrast: highContrast))
@@ -57,9 +43,6 @@ struct RoutePreviewView: View {
                         .lineLimit(2)
                         .minimumScaleFactor(0.7)
 
-                    // ETA and distance — the two big mono values shrink-to-fit
-                    // (mirroring the in-nav speedometer digits) so they don't
-                    // collide across the divider at accessibility text sizes.
                     HStack(spacing: 24) {
                         VStack(spacing: 4) {
                             Text("\(Int(ceil(activeRoute.expectedTravelTime / 60)))")
@@ -117,17 +100,12 @@ struct RoutePreviewView: View {
 
                     // Action buttons
                     HStack(spacing: 12) {
-                        // Secondary: Steddi's neutral interactive glass — keeps the
-                        // Reduce-Motion press-scale + fallback path the primary CTA
-                        // beside it uses (stock `.glass` drops them).
                         Button("Cancel", action: onCancel)
                             .font(.body.weight(.medium))
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 16)
                             .buttonStyle(.steddiGlass)
 
-                        // Primary CTA: canonical accent glass — fill + AA-legible
-                        // on-fill label supplied by the style (no .tint/.glassProminent).
                         Button("Start") {
                             onStart(activeRoute)
                         }
@@ -138,17 +116,7 @@ struct RoutePreviewView: View {
                     }
                 }
                 .padding(24)
-                // Scrim under the glass — the shared over-map protection the nav
-                // banners / reroute card use, so this confirm card's near-white
-                // ETA/distance readouts and destination name hold against the
-                // dark-theme preview map instead of washing out on the light frost
-                // that neutral `.regular` glass composites to over a dark map (same
-                // shape as the glass; skipped when glass is off — the fallback is
-                // already opaque). In DARK theme this is a near-opaque luminance-
-                // fixed dark fill that makes the adaptive glass render dark.
                 .mapGlassScrim(in: UnevenRoundedRectangle(topLeadingRadius: 24, topTrailingRadius: 24))
-                // Single neutral glass layer replaces the material+surface double
-                // background — the card is information-dense, so no tint.
                 .steddiGlass(
                     tint: nil,
                     interactive: false,
@@ -161,27 +129,14 @@ struct RoutePreviewView: View {
 
     // MARK: - Route Indicators
 
-    /// One badge for the preview: route-content presence (this route has tolls
-    /// or highways) plus, when a preference is shaping the route, the matching
-    /// "Avoiding…" indicator. Active-avoidance indicators lead — they're the
-    /// driver's own choice — and a content badge is suppressed when its
-    /// avoidance is on (the route can't both avoid tolls and carry them).
     private var routeIndicators: [RoutePreviewIndicator] {
-        var indicators: [RoutePreviewIndicator] = []
-
-        if preferences.avoidsTolls {
-            indicators.append(.init(symbol: "checkmark.shield.fill", label: "Avoiding tolls", tone: .active))
-        } else if activeRoute.hasTolls {
-            indicators.append(.init(symbol: "dollarsign.circle.fill", label: "Tolls", tone: .content))
+        preferences.labels(hasTolls: activeRoute.hasTolls, hasHighways: activeRoute.hasHighways).map {
+            RoutePreviewIndicator(
+                symbol: SteddiRoutePrefBadge.symbol(for: $0),
+                label: $0,
+                tone: $0.hasPrefix("Avoiding") ? .active : .content
+            )
         }
-
-        if preferences.avoidsHighways {
-            indicators.append(.init(symbol: "checkmark.shield.fill", label: "Avoiding highways", tone: .active))
-        } else if activeRoute.hasHighways {
-            indicators.append(.init(symbol: "road.lanes", label: "Highways", tone: .content))
-        }
-
-        return indicators
     }
 
     private func indicatorChip(_ indicator: RoutePreviewIndicator) -> some View {
@@ -194,11 +149,6 @@ struct RoutePreviewView: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
         }
-        // Active chip's label+icon sit on accentSubtle (accent@15%); raw accent
-        // as text there fails AA in every theme (1.4–4.6:1, same as the route
-        // chip), so use textPrimary — the accent identity stays in the fill +
-        // stroke. Mirrors routeChip's treatment. The inactive label promotes to
-        // full contrast under high contrast like the rest of nav.
         .foregroundStyle(isActive ? SteddiTheme.textPrimary : SteddiTheme.textSecondary(highContrast: highContrast))
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
@@ -226,11 +176,6 @@ struct RoutePreviewView: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
             }
-            // Selected label sits on accentSubtle (accent@15%); accent-on-accent
-            // fails AA in every theme (1.4–4.6:1), so use textPrimary which
-            // clears it everywhere. The accent identity stays in the fill + stroke.
-            // The unselected label promotes one tier (muted->secondary) under
-            // high contrast like the rest of nav.
             .foregroundStyle(isSelected ? SteddiTheme.textPrimary : SteddiTheme.textMuted(highContrast: highContrast))
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
@@ -246,9 +191,6 @@ struct RoutePreviewView: View {
     }
 }
 
-/// A single toll/highway badge in the route preview — either route content
-/// ("Tolls"/"Highways") or an active avoidance ("Avoiding…"). Unit-prefixed to
-/// avoid cross-pillar collisions.
 private struct RoutePreviewIndicator: Identifiable {
     enum Tone: Equatable { case content, active }
 
@@ -279,11 +221,7 @@ struct NavigationPreviewMap: UIViewRepresentable {
         // Remove old overlays
         mapView.removeOverlays(mapView.overlays)
 
-        // Identify the primary BEFORE adding overlays: MapKit can request the
-        // renderer synchronously inside addOverlay, so if primaryPolyline isn't
-        // set yet the primary fails its identity check and renders in the dimmed
-        // alternate style — invisible at a wide zoom. (This was the missing-route-
-        // line bug in preview.)
+        // Set before adding overlays: MapKit may ask for the renderer inside addOverlay.
         context.coordinator.primaryPolyline = route.polyline
 
         // Add alternate routes (dimmed)
@@ -306,16 +244,11 @@ struct NavigationPreviewMap: UIViewRepresentable {
 
         func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
             if let polyline = overlay as? MKPolyline {
-                // Contrasting casing under each route line so the colored stroke
-                // stays legible over varied map tiles (the raw brand accent washes
-                // out over light cartography / park-green fills otherwise).
                 let renderer = CasedPolylineRenderer(polyline: polyline)
                 if polyline === primaryPolyline {
                     renderer.strokeColor = SteddiTheme.accentUIColor
                     renderer.lineWidth = 6
                 } else {
-                    // Dimmed alternates carry a softer casing so the outline
-                    // doesn't overpower the faint line.
                     renderer.strokeColor = SteddiTheme.accentUIColor.withAlphaComponent(0.25)
                     renderer.lineWidth = 4
                     renderer.casingColor = RouteCasing.current.withAlphaComponent(0.35)

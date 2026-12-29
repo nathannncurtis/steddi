@@ -34,19 +34,10 @@ final class Commute {
     @Relationship(deleteRule: .cascade)
     var routes: [Route]?
 
-    /// Pattern-learning trip history for this commute. Cascade-deletes with the
-    /// commute (mirroring `routes`) so deleting a commute never leaves orphan
-    /// CommuteTrip rows behind to accumulate forever. The explicit inverse pins
-    /// `CommuteTrip.commute` as the back-reference so SwiftData applies the rule.
     @Relationship(deleteRule: .cascade, inverse: \CommuteTrip.commute)
     var trips: [CommuteTrip]?
 
-    /// Historical drives associated with this commute. Back-reference for
-    /// `DriveRecord.associatedCommute`, which owns the `.nullify` delete rule and
-    /// the `inverse:` declaration. Drives are intentionally NOT cascade-deleted —
-    /// analytics retains the drive history after a commute is removed; deleting the
-    /// commute simply nulls each drive's `associatedCommute` instead of leaving a
-    /// dangling reference to an invalidated model.
+    /// Kept after the commute is deleted; the nullify rule lives on `DriveRecord.associatedCommute`.
     var driveRecords: [DriveRecord]?
 
     /// All routes sorted by rank
@@ -59,15 +50,35 @@ final class Commute {
         (routes ?? []).filter { $0.direction == direction }.sorted { $0.rank < $1.rank }
     }
 
-    /// Preferred route for a direction
-    func preferredRoute(for direction: CommuteDirection) -> Route? {
-        orderedRoutes(for: direction).first
+    /// Saved routes that still run between this commute's places.
+    func drivableRoutes(for direction: CommuteDirection) -> [Route] {
+        orderedRoutes(for: direction).filter { CommuteRouteCheck.fits($0, commute: self) }
     }
 
-    /// Legacy — first route regardless of direction
-    var preferredRoute: Route? {
-        orderedRoutes.first
+    func preferredRoute(for direction: CommuteDirection) -> Route? {
+        drivableRoutes(for: direction).first
     }
+
+    /// First usable route in either direction.
+    var preferredRoute: Route? {
+        orderedRoutes.first { CommuteRouteCheck.fits($0, commute: self) }
+    }
+
+    /// Saved routes that no longer lead between this commute's places, such as after a job change.
+    var outdatedRoutes: [Route] {
+        orderedRoutes.filter { !CommuteRouteCheck.fits($0, commute: self) }
+    }
+
+    func startPlace(for direction: CommuteDirection) -> PinnedLocation? {
+        direction == .originToDestination ? origin : destination
+    }
+
+    func targetPlace(for direction: CommuteDirection) -> PinnedLocation? {
+        direction == .originToDestination ? destination : origin
+    }
+
+    /// True when a place was deleted, so the commute cannot start until a new one is picked.
+    var needsPlace: Bool { origin == nil || destination == nil }
 
     init(
         name: String,

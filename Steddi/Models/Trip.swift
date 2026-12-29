@@ -1,10 +1,7 @@
 import Foundation
 import SwiftData
 
-/// A planned multi-stop, non-recurring journey — the third pillar alongside
-/// Commutes (recurring routes) and Places (pinned locations). A trip holds an
-/// ordered sequence of stops and navigates leg by leg, either auto-advancing
-/// on arrival (continuous) or waiting for a next-leg confirmation (manual).
+/// A one-off journey of ordered stops, driven leg by leg.
 @Model
 final class Trip {
     var id: UUID
@@ -14,21 +11,9 @@ final class Trip {
     @Relationship(deleteRule: .cascade, inverse: \TripStop.trip)
     var stops: [TripStop]?
 
-    /// Navigation behavior between legs. Persisted as the enum's raw value
-    /// (mirrors `RoadCondition.kindRaw`) so SwiftData stores a plain string and
-    /// an unknown future value degrades to `.continuous` instead of failing the
-    /// whole row's decode.
-    ///
-    /// `originalName: "flowMode"` + a declared default keep lightweight migration
-    /// data-preserving: this column was renamed from a previously-shipped stored
-    /// `flowMode: TripFlowMode` (commit 24c7c8a). The rename hint maps the old
-    /// `flowMode` column onto `flowModeRaw` so a saved manual-flow trip keeps its
-    /// `.manual` setting across the upgrade; the default stamps `.continuous` onto
-    /// any row missing the column so the open can't abort on a required attribute.
+    /// `originalName` and the default keep trips saved by versions that stored `flowMode` loading unchanged.
     @Attribute(originalName: "flowMode") var flowModeRaw: String = TripFlowMode.continuous.rawValue
 
-    /// Typed accessor over `flowModeRaw`. Unknown raw values resolve to
-    /// `.continuous` — the default flow — rather than failing to decode.
     var flowMode: TripFlowMode {
         get { TripFlowMode(rawValue: flowModeRaw) ?? .continuous }
         set { flowModeRaw = newValue.rawValue }
@@ -45,9 +30,7 @@ final class Trip {
     /// Timestamp of the last leg navigation — drives the resume banner.
     var lastNavigatedAt: Date?
 
-    /// The stop currently being navigated to, by UUID. Position is id-based
-    /// rather than index-based so reordering stops mid-trip can never orphan
-    /// the navigation position. nil = trip not started.
+    /// Held by id so that reordering stops mid-trip keeps the position. nil = not started.
     var currentStopId: UUID?
 
     init(name: String, flowMode: TripFlowMode = .continuous) {
@@ -70,12 +53,7 @@ final class Trip {
         TripProgression(stopIds: orderedStops.map(\.id), currentStopId: currentStopId)
     }
 
-    /// Ordinal of the stop being navigated to (0 when not started).
-    ///
-    /// Always resolves safely from the persisted `currentStopId`, even when
-    /// `orderedStops` was mutated outside `removeStop`/`reorderStops` (e.g. a
-    /// stop deleted directly through the model context). The result is clamped
-    /// to the current bounds, so it can never index past the end.
+    /// Clamped, because a stop can be deleted without going through `removeStop`.
     var currentStopIndex: Int {
         let ordered = orderedStops
         guard !ordered.isEmpty else { return 0 }
@@ -83,13 +61,7 @@ final class Trip {
         return min(max(0, resolved), ordered.count - 1)
     }
 
-    /// Current stop being navigated to.
-    ///
-    /// Resolved by `currentStopId` directly so the persisted position always
-    /// maps to the *actual* stop it names — not whatever currently sits at a
-    /// stale ordinal. Returns nil only when there are no stops or the trip has
-    /// not started; a `currentStopId` orphaned by external mutation safely
-    /// falls back to the clamped current stop rather than a wrong one.
+    /// Found by id; if that stop is gone, the clamped position is used.
     var currentStop: TripStop? {
         let ordered = orderedStops
         guard !ordered.isEmpty else { return nil }
@@ -124,9 +96,7 @@ final class Trip {
         lastNavigatedAt = Date()
     }
 
-    /// Arrival fired at the current stop — step to the next leg, or complete
-    /// and archive on the final stop. Persisted position moves immediately so
-    /// an app death after arrival resumes on the right leg.
+    /// The position moves at once, so a relaunch after arrival resumes on the right leg.
     @discardableResult
     func advanceAfterArrival() -> TripProgression.AdvanceResult {
         var progression = progression
@@ -143,9 +113,7 @@ final class Trip {
         return result
     }
 
-    /// Remove a stop, rolling the navigation position back when the deleted
-    /// stop is the current one (resume from the previous stop, clamped to the
-    /// first). Remaining stops are renumbered to keep order contiguous.
+    /// Deleting the current stop resumes from the one before it.
     func removeStop(_ stop: TripStop) {
         var progression = progression
         progression.removeStop(id: stop.id)
@@ -188,9 +156,7 @@ enum TripFlowMode: String, Codable {
 // MARK: - Route Preferences
 
 extension Trip {
-    /// Resolve toll/highway preferences for a leg: per-stop overrides beat
-    /// per-trip overrides beat global Settings defaults — the same layering
-    /// Commute uses.
+    /// Stop settings beat trip settings, which beat Settings.
     func routePreferences(for stop: TripStop?) -> RoutePreferences {
         let globalTolls = UserDefaults.standard.bool(forKey: "steddi.defaultAvoidsTolls")
         let globalHighways = UserDefaults.standard.bool(forKey: "steddi.defaultAvoidsHighways")
