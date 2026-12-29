@@ -219,7 +219,7 @@ struct ChooseTests {
         ]
         let options = [
             RecoveryOption(candidateIndex: 0, etaSeconds: 120, initialBearingDegrees: nil, beginsWithUTurn: false),
-            RecoveryOption(candidateIndex: 1, etaSeconds: 150, initialBearingDegrees: nil, beginsWithUTurn: false),
+            RecoveryOption(candidateIndex: 1, etaSeconds: 170, initialBearingDegrees: nil, beginsWithUTurn: false),
             RecoveryOption(candidateIndex: 2, etaSeconds: 420, initialBearingDegrees: nil, beginsWithUTurn: false),
         ]
         let decision = RouteRecoveryEngine.choose(
