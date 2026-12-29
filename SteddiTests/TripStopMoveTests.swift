@@ -31,6 +31,32 @@ struct TripStopMoveTests {
     }
 }
 
+@Suite("Ending a trip at a stop")
+@MainActor
+struct TripEndTests {
+    @Test("End Trip Here leaves nothing to resume, and the trip can be driven again")
+    func endsForGood() throws {
+        let context = try inMemoryContext()
+        let trip = Trip(name: "Weekend")
+        context.insert(trip)
+        trip.stops = (0..<3).map {
+            TripStop(order: $0, name: "Stop \($0)", latitude: 38.5, longitude: -98.5 + Double($0) / 10)
+        }
+        trip.start()
+        trip.advanceAfterArrival()
+        #expect(trip.isInProgress)
+        trip.endHere()
+        try context.save()
+        #expect(!trip.isInProgress)
+        #expect(trip.isArchived)
+        #expect(trip.completedAt == nil)
+        trip.start()
+        #expect(trip.isInProgress)
+        #expect(!trip.isArchived)
+        #expect(trip.currentStopIndex == 0)
+    }
+}
+
 @Suite("Deleting a place")
 @MainActor
 struct PlaceDeletionTests {

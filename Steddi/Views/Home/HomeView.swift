@@ -281,6 +281,13 @@ struct HomeView: View {
                     },
                     onEndTrip: {
                         _ = session.end(.userEnded)
+                        trip.endHere()
+                        do {
+                            try modelContext.save()
+                        } catch {
+                            modelContext.rollback()
+                            problem = .notEnded
+                        }
                     }
                 )
                 .presentationDetents([.medium, .large])
@@ -2012,6 +2019,14 @@ private struct AddLocationSheet: View {
         .environment(PendingCommuteStartStore())
 }
 
+extension Trip {
+    /// Ends the trip for good. `completedAt` stays empty, because the stops left were never driven to.
+    func endHere() {
+        currentStopId = nil
+        isArchived = true
+    }
+}
+
 extension PinnedLocation {
     var deletionRequest: DeletionRequest {
         DeletionRequest(
@@ -2030,6 +2045,10 @@ struct HomeProblem: Equatable {
     static func link(_ message: String) -> HomeProblem {
         HomeProblem(title: "Couldn’t Open Link", message: message)
     }
+
+    static let notEnded = HomeProblem(
+        title: "The trip wasn’t ended", message: "Steddi couldn’t save the change. The trip is paused."
+    )
 
     static func noPosition(_ cause: LocationProblem) -> HomeProblem {
         HomeProblem(
