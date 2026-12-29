@@ -3,7 +3,6 @@ import Foundation
 
 /// The numbers, messages and links behind the emergency screen. Everything here works with no signal.
 enum EmergencyActions {
-    static let contactKey = "steddi.emergencyContact"
     /// Older than this, the message says when the location was measured.
     static let staleAfter: TimeInterval = 120
     static let roadsideNumber = "18002224357"

@@ -7,7 +7,7 @@ import SwiftUI
 ///   1. hero        — route draws across a dark map (reuses the nav draw-on renderer)
 ///   2. permissions — location, framed in-context; notifications deferred to first commute
 ///   3. theme       — accent + theme pick, the delight moment
-///   4. emergency   — optional emergency contact (mirrors EmergencyView's storage)
+///   4. emergency   — optional emergency contact
 ///
 /// Coexists with the existing `@AppStorage("hasCompletedOnboarding")` gate and
 /// the `steddi://reset-onboarding` hook (both in PhoneSceneDelegate). Theme/accent
@@ -459,7 +459,7 @@ struct OnboardingView: View {
         ThemeEngine.shared.baseMode = coordinator.selectedTheme
 
         if let phone = coordinator.emergencyContact {
-            UserDefaults.standard.set(phone, forKey: EmergencyActions.contactKey)
+            EmergencyContactStore.shared.save(phone)
         }
     }
 

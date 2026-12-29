@@ -11,17 +11,18 @@ struct DataEraser {
     enum Failure: Equatable {
         case savedData
         case files
+        case emergencyContact
 
         var description: String {
             switch self {
             case .savedData: return "some commutes, places or drives"
             case .files: return "some downloaded or cached files"
+            case .emergencyContact: return "the emergency contact"
             }
         }
     }
 
     static let personalKeys = [
-        EmergencyActions.contactKey,
         "steddi.commuteNotificationLastSchedule"
     ]
     static let personalKeyPrefixes = [
@@ -43,6 +44,7 @@ struct DataEraser {
     let files: [URL]
     let defaults: UserDefaults
     let widgetDefaults: UserDefaults?
+    let emergencyContact: EmergencyContactStore
     let clearLiveState: @MainActor () async -> Void
 
     static func live(context: ModelContext) -> DataEraser {
@@ -59,6 +61,7 @@ struct DataEraser {
             files: ModelStoreLocator.unusedStoreFiles(activeStores: context.container.configurations.map(\.url)),
             defaults: .standard,
             widgetDefaults: UserDefaults(suiteName: ModelStoreLocator.appGroupIdentifier),
+            emergencyContact: .shared,
             clearLiveState: {
                 ArrivalNotificationService.shared.cancelPending()
                 await CommuteNotificationCenter.shared.cancelAllCommuteAlerts()
@@ -75,6 +78,7 @@ struct DataEraser {
         var failures: [Failure] = []
         if !eraseSavedData() { failures.append(.savedData) }
         if !eraseFiles() { failures.append(.files) }
+        if !emergencyContact.save("") { failures.append(.emergencyContact) }
         erasePersonalDefaults()
         await clearLiveState()
         return failures

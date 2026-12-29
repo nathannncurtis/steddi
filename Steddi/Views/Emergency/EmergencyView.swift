@@ -22,7 +22,6 @@ struct EmergencyView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     @Environment(LocationService.self) private var locationService: LocationService?
-    @AppStorage(EmergencyActions.contactKey) private var emergencyContact = ""
     @AppStorage(ThemeModeEx.defaultsKey) private var themeModeEx = ThemeModeEx.dynamic.rawValue
 
     @State private var showContactSetup = false
@@ -32,6 +31,8 @@ struct EmergencyView: View {
         let message: String
     }
 
+    private let contactStore = EmergencyContactStore.shared
+    private var emergencyContact: String { contactStore.phone }
     private var location: CLLocation? { locationService?.currentLocation }
     private var coordinate: CLLocationCoordinate2D? { location?.coordinate ?? LastKnownLocation.current }
     private var helpMessage: String {
@@ -75,6 +76,7 @@ struct EmergencyView: View {
                 Text(action.message)
             }
         }
+        .onAppear { contactStore.reload() }
         .preferredColorScheme((ThemeModeEx(rawValue: themeModeEx) ?? .dynamic).colorScheme)
     }
 
@@ -291,13 +293,15 @@ struct EmergencyView: View {
 
 /// Add, change or remove the emergency contact. Used from Settings and the emergency screen.
 struct EmergencyContactView: View {
-    @AppStorage(EmergencyActions.contactKey) private var emergencyContact = ""
     @State private var showPicker = false
+
+    private let contactStore = EmergencyContactStore.shared
+    private var emergencyContact: String { contactStore.phone }
 
     var body: some View {
         Form {
             Section {
-                TextField("Phone number", text: $emergencyContact)
+                TextField("Phone number", text: Binding(get: { contactStore.phone }, set: { contactStore.save($0) }))
                     .keyboardType(.phonePad)
                     .textContentType(.telephoneNumber)
                 Button {
@@ -306,7 +310,9 @@ struct EmergencyContactView: View {
                     Label("Choose from Contacts", systemImage: "person.crop.circle")
                 }
             } footer: {
-                if !emergencyContact.isEmpty, EmergencyActions.dialable(emergencyContact) == nil {
+                if contactStore.hasUnsavedChange {
+                    Text("Steddi couldn't save this change yet. It tries again when you open this screen.")
+                } else if !emergencyContact.isEmpty, EmergencyActions.dialable(emergencyContact) == nil {
                     Text("Enter a phone number that can be dialed.")
                 } else {
                     Text("Steddi calls or texts this number only when you tap it. It stays on this iPhone.")
@@ -315,16 +321,17 @@ struct EmergencyContactView: View {
 
             if !emergencyContact.isEmpty {
                 Section {
-                    Button("Remove Contact", role: .destructive) { emergencyContact = "" }
+                    Button("Remove Contact", role: .destructive) { contactStore.save("") }
                 }
             }
         }
+        .onAppear { contactStore.reload() }
         .navigationTitle("Emergency Contact")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showPicker) {
             OnboardingContactPicker { phone in
                 showPicker = false
-                if let phone { emergencyContact = phone }
+                if let phone { contactStore.save(phone) }
             }
             .ignoresSafeArea()
         }
