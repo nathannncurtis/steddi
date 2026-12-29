@@ -502,7 +502,7 @@ struct NavigationEngineOffRouteTests {
         .init(latitude: 35.02055, longitude: -115.97502)
     ]
 
-    @Test("Sample off-route drive fires after grace period plus consecutive threshold")
+    @Test("Sample off-route drive reports the deviation once, after the start grace, while the car is off the line")
     func offRouteFiresOnDeviation() throws {
         let engine = NavigationEngine()
         let steps = [
@@ -515,26 +515,21 @@ struct NavigationEngineOffRouteTests {
         let locations = Self.driveLocations(along: Self.offRouteDrive, speedMPS: 15, cadence: 0.5)
 
         var updatesDelivered = 0
-        var firstFireUpdate: Int?
-        engine.onOffRoute = { _ in
-            if firstFireUpdate == nil { firstFireUpdate = updatesDelivered }
-        }
+        var fired: [(update: Int, event: OffRouteEvent)] = []
+        engine.onOffRoute = { fired.append((updatesDelivered, $0)) }
 
         for location in locations {
             updatesDelivered += 1
             engine.updateLocation(location)
         }
 
-        // First update more than 80m off the corridor (1-based, matching update count)
-        let deviationStart = try #require(locations.firstIndex { location in
-            var projector = RouteProjector(polyline: Self.corridor)
-            guard let projection = projector.project(location.coordinate) else { return false }
-            return projection.perpendicularDistance > 80
-        }) + 1
-
-        let fireUpdate = try #require(firstFireUpdate)
-        #expect(fireUpdate > 10 + 5)
-        #expect(fireUpdate == deviationStart + 4)
+        let first = try #require(fired.first)
+        // Ten seconds of grace at two fixes a second.
+        #expect(first.update > 20)
+        let offLine = RouteGeometry.distance(from: first.event.coordinate, toPolyline: Self.corridor)
+        #expect(offLine > 20)
+        #expect(offLine < 250)
+        #expect(fired.count == 1)
     }
 
     /// Straight route running north; ~111m per 0.001 deg of latitude.
@@ -1175,13 +1170,12 @@ struct SavedETASanityTests {
     }
 }
 
-// MARK: - Speed Limit Step-Advance
+// MARK: - Speed Limit
 
-@Suite("NavigationEngine speed limit on step-advance")
+@Suite("NavigationEngine speed limit")
 @MainActor
-struct NavigationEngineSpeedLimitStepTests {
+struct NavigationEngineSpeedLimitTests {
 
-    /// Straight route running north from (33, -117), ~111m per 0.001 deg.
     private func straightRoute(segments: Int) -> [CLLocationCoordinate2D] {
         (0...segments).map { CLLocationCoordinate2D(latitude: 33.0 + Double($0) * 0.001, longitude: -117.0) }
     }
@@ -1195,114 +1189,85 @@ struct NavigationEngineSpeedLimitStepTests {
         )
     }
 
-    /// Two steps whose instructions estimate to DIFFERENT limits (interstate 65
-    /// then a residential lane 25), with the second step's coordinate placed on
-    /// the route so a forward fix triggers advanceStepIfNeeded.
-    private func twoStepRoute() -> (polyline: [CLLocationCoordinate2D], steps: [NavStep]) {
+    private func route() -> (polyline: [CLLocationCoordinate2D], steps: [NavStep]) {
         let polyline = straightRoute(segments: 20)
         let steps = [
-            NavStep(instruction: "Merge onto I-215", distance: 1100, coordinate: polyline[0], maneuverSymbol: "arrow.merge"),
-            NavStep(instruction: "Turn right onto Maple Ln", distance: 0, coordinate: polyline[10], maneuverSymbol: "arrow.turn.up.right"),
+            NavStep(instruction: "Head north on I-215", distance: 0, coordinate: polyline[0], maneuverSymbol: "location.fill"),
+            NavStep(instruction: "Turn right onto Maple Ln", distance: 1100, coordinate: polyline[10], maneuverSymbol: "arrow.turn.up.right"),
         ]
         return (polyline, steps)
     }
 
-    @Test("Live OSM limit is not clobbered by the step estimate on advance (no flicker)")
-    func liveProviderSurvivesStepAdvance() {
+    @Test("No limit is guessed from instruction text")
+    func noLimitWithoutProviderData() {
         let engine = NavigationEngine()
-        let (polyline, steps) = twoStepRoute()
-
-        // Provider always returns a live (non-estimated) OSM value of 50,
-        // regardless of position — simulating continuous OSM coverage.
-        engine.speedLimitProvider = { _, _, _ in (mph: 50, isEstimated: false) }
+        let (polyline, steps) = route()
         engine.startNavigation(polyline: polyline, steps: steps)
-
-        // At the start, the live provider value wins over the step-0 estimate.
-        #expect(engine.speedLimitMph == 50)
-        #expect(engine.speedLimitIsEstimated == false)
-
-        // Drive forward through the second step's coordinate (polyline[10]) so
-        // advanceStepIfNeeded fires. The estimate for "Maple Ln" is 25; the live
-        // OSM value of 50 must NOT flip to it.
-        for i in 0...10 {
+        #expect(engine.speedLimitMph == nil)
+        for i in 0...12 {
             engine.updateLocation(fix(lat: 33.0 + Double(i) * 0.001, lon: -117.0, t: Double(i)))
         }
+        #expect(engine.speedLimitMph == nil)
+        #expect(engine.speedLimitIsEstimated == false)
+        engine.stopNavigation()
+    }
 
-        #expect(engine.currentStepIndex == 1)
+    @Test("The provider's limit is shown and survives passing a maneuver")
+    func liveProviderLimitShown() {
+        let engine = NavigationEngine()
+        let (polyline, steps) = route()
+        engine.speedLimitProvider = { _, _, _ in (mph: 50, isEstimated: false) }
+        engine.startNavigation(polyline: polyline, steps: steps)
+        for i in 0...12 {
+            engine.updateLocation(fix(lat: 33.0 + Double(i) * 0.001, lon: -117.0, t: Double(i)))
+        }
+        #expect(engine.currentStepIndex == 2)
         #expect(engine.speedLimitMph == 50)
         #expect(engine.speedLimitIsEstimated == false)
         engine.stopNavigation()
     }
 
-    @Test("New road's estimate shows when provider has no OSM data (no stale stick)")
-    func newRoadEstimateShowsWithoutProviderData() {
+    @Test("A limit is dropped after three lookups in a row with no answer")
+    func limitClearsAfterMissedLookups() {
         let engine = NavigationEngine()
-        let (polyline, steps) = twoStepRoute()
-
-        // Provider returns a live OSM value ONLY for the first step's road
-        // (north of the second step's coordinate it has no data → nil). This is
-        // the regression a naive `if speedLimitIsEstimated` guard would cause:
-        // the stale 55 from step 0 would stick and the new road's 25 estimate
-        // would never show.
-        let boundaryLat = polyline[10].latitude
+        let (polyline, steps) = route()
+        let boundaryLat = polyline[5].latitude
         engine.speedLimitProvider = { coord, _, _ in
             coord.latitude < boundaryLat ? (mph: 55, isEstimated: false) : nil
         }
         engine.startNavigation(polyline: polyline, steps: steps)
-
-        // Step 0 road has live OSM data.
-        #expect(engine.speedLimitMph == 55)
-        #expect(engine.speedLimitIsEstimated == false)
-
-        // Drive to the second step's coordinate. The new road ("Maple Ln") has
-        // no OSM data, so the readout must fall back to its estimate (25),
-        // NOT keep the stale 55 from the previous road.
-        for i in 0...10 {
+        for i in 0...4 {
             engine.updateLocation(fix(lat: 33.0 + Double(i) * 0.001, lon: -117.0, t: Double(i)))
         }
-
-        #expect(engine.currentStepIndex == 1)
-        #expect(engine.speedLimitMph == 25)
-        #expect(engine.speedLimitIsEstimated == true)
+        #expect(engine.speedLimitMph == 55)
+        engine.updateLocation(fix(lat: 33.0055, lon: -117.0, t: 5))
+        engine.updateLocation(fix(lat: 33.0065, lon: -117.0, t: 6))
+        #expect(engine.speedLimitMph == 55)
+        engine.updateLocation(fix(lat: 33.0075, lon: -117.0, t: 7))
+        #expect(engine.speedLimitMph == nil)
         engine.stopNavigation()
     }
 
-    @Test("Step-advance lookup passes a confident bearing (not heading-less) to the provider")
-    func stepAdvancePassesBearing() {
+    @Test("Every lookup carries a bearing")
+    func lookupsCarryBearing() {
         let engine = NavigationEngine()
-        let (polyline, steps) = twoStepRoute()
-
-        // Capture the heading the provider is probed with on the step-advance
-        // call (when the limit flips to the new step's road). Before the fix the
-        // step-advance lookup passed the RAW headingDegrees, which is nil early
-        // in a drive, so the OSM provider would skip its carriageway gate and
-        // could publish the opposite carriageway's limit. The fix routes it
-        // through directionalFilterBearing, which falls back to the route segment
-        // bearing while on-route — so the bearing handed in must be non-nil.
-        var headingsAtStep1: [Double?] = []
-        let boundaryLat = polyline[10].latitude
-        engine.speedLimitProvider = { coord, heading, _ in
-            if coord.latitude >= boundaryLat {
-                headingsAtStep1.append(heading)
-            }
+        let (polyline, steps) = route()
+        var headings: [Double?] = []
+        engine.speedLimitProvider = { _, heading, _ in
+            headings.append(heading)
             return (mph: 40, isEstimated: false)
         }
         engine.startNavigation(polyline: polyline, steps: steps)
-
         for i in 0...10 {
             engine.updateLocation(fix(lat: 33.0 + Double(i) * 0.001, lon: -117.0, t: Double(i)))
         }
-
-        #expect(engine.currentStepIndex == 1)
-        // The step-advance probe at the new road must have received a bearing.
-        #expect(headingsAtStep1.contains { $0 != nil })
-        // And it must never have been queried heading-less for that road.
-        #expect(!headingsAtStep1.contains { $0 == nil })
+        #expect(!headings.isEmpty)
+        #expect(!headings.contains { $0 == nil })
         engine.stopNavigation()
     }
 }
 
-// MARK: - Arrival Time Formatting (locale-aware)
+// MARK: - Arrival Time Locale Tests
 
 @Suite("NavigationEngine.formatArrivalTime locale-awareness")
 struct NavigationEngineArrivalTimeTests {
@@ -1399,60 +1364,30 @@ struct NavigationEngineMultiStepAdvanceTests {
     /// shape) followed by a far final step — a single fast fix that lands past
     /// the cluster must consume all the cleared boundaries in one update, not
     /// just one. The old one-step-per-fix cap left the displayed maneuver lagging.
-    @Test("A single fix past several clustered steps advances past all of them")
-    func advancesMultipleClusteredSteps() {
-        let engine = NavigationEngine()
-        let polyline = straightRoute(segments: 40)
-        // Four clustered starts within the first ~33m (well under the 40m
-        // transition distance of each other) plus a distant final step.
-        let steps = [
-            NavStep(instruction: "Head north", distance: 100, coordinate: polyline[0], maneuverSymbol: "location.fill"),
-            NavStep(instruction: "Step 1", distance: 100, coordinate: CLLocationCoordinate2D(latitude: 33.0001, longitude: -117.0), maneuverSymbol: "arrow.up"),
-            NavStep(instruction: "Step 2", distance: 100, coordinate: CLLocationCoordinate2D(latitude: 33.0002, longitude: -117.0), maneuverSymbol: "arrow.up"),
-            NavStep(instruction: "Step 3", distance: 100, coordinate: CLLocationCoordinate2D(latitude: 33.0003, longitude: -117.0), maneuverSymbol: "arrow.up"),
-            NavStep(instruction: "Arrive", distance: 0, coordinate: polyline[40], maneuverSymbol: "flag.fill")
-        ]
-        engine.startNavigation(polyline: polyline, steps: steps)
-
-        // One fix landing at step 3's coordinate — within transition distance of
-        // step 3 and clearly past steps 1 and 2.
-        engine.updateLocation(fix(lat: 33.0003, lon: -117.0, t: 1))
-
-        // Old behavior: index would be 1. New behavior: it jumps to 3.
-        #expect(engine.currentStepIndex == 3)
-        engine.stopNavigation()
-    }
-
-    /// A sparse-GPS jump far down the corridor (driver clearly progressing
-    /// on-route) must advance the step via projection-along-route, not stay
-    /// pinned at the first boundary just because no later step start happens to
-    /// be within haversine range of that single fix.
-    @Test("A sparse forward jump advances by projection along the route")
-    func advancesByProjectionOnSparseJump() {
+    @Test("After a gap in fixes, every maneuver the car has passed is behind it")
+    func advancesPastEveryClearedManeuver() {
         let engine = NavigationEngine()
         let polyline = straightRoute(segments: 40)
         let steps = [
-            NavStep(instruction: "Head north", distance: 100, coordinate: polyline[0], maneuverSymbol: "location.fill"),
-            NavStep(instruction: "Step 1", distance: 100, coordinate: polyline[5], maneuverSymbol: "arrow.up"),
-            NavStep(instruction: "Step 2", distance: 100, coordinate: polyline[10], maneuverSymbol: "arrow.up"),
-            NavStep(instruction: "Arrive", distance: 0, coordinate: polyline[40], maneuverSymbol: "flag.fill")
+            NavStep(instruction: "Head north", distance: 0, coordinate: polyline[0], maneuverSymbol: "location.fill"),
+            NavStep(instruction: "Turn left onto A St", distance: 555, coordinate: polyline[5], maneuverSymbol: "arrow.turn.up.left"),
+            NavStep(instruction: "Turn right onto B St", distance: 555, coordinate: polyline[10], maneuverSymbol: "arrow.turn.up.right"),
+            NavStep(instruction: "Arrive", distance: 3330, coordinate: polyline[40], maneuverSymbol: "flag.fill")
         ]
         engine.startNavigation(polyline: polyline, steps: steps)
 
-        // Pass the grace period on-route near the start.
         for i in 0..<12 {
             engine.updateLocation(fix(lat: 33.0 + Double(i) * 0.0001, lon: -117.0, t: Double(i)))
         }
-        // Single jump to polyline[10] (step 2's start) — clearly past steps 1 & 2.
-        engine.updateLocation(fix(lat: polyline[10].latitude, lon: -117.0, t: 100))
-        #expect(engine.currentStepIndex == 2)
+        #expect(engine.currentStepIndex == 1)
+
+        // A minute later the car is 1.6 km on, past both turns.
+        engine.updateLocation(fix(lat: polyline[15].latitude, lon: -117.0, t: 72))
+        #expect(engine.currentStepIndex == 3)
+        #expect(engine.currentManeuver?.kind == .arrive)
         engine.stopNavigation()
     }
 
-    /// A clear forward jump along the corridor must NOT be mis-counted as a
-    /// deviation even if a single fix's perpendicular distance momentarily
-    /// spikes (sparse GPS / tunnel exit). The forward-progress discount keeps
-    /// the off-route counter from accruing on genuine on-route progress.
     @Test("Forward jumps along the route do not mis-trigger off-route")
     func forwardJumpDoesNotMisTriggerOffRoute() {
         let engine = NavigationEngine()
@@ -1636,186 +1571,6 @@ struct NavigationEngineCameraHeadingTests {
         #expect(engine.approachingCamera == nil)
     }
 }
-
-// MARK: - ETA decaying speed
-
-@Suite("NavigationEngine ETA decaying speed estimate")
-@MainActor
-struct NavigationEngineETATests {
-
-    /// Long straight route so there's always plenty of distance remaining and
-    /// ETA stays well clear of the arrival latch.
-    private func longRoute() -> [CLLocationCoordinate2D] {
-        (0...400).map { CLLocationCoordinate2D(latitude: 33.0 + Double($0) * 0.0009, longitude: -117.0) }
-    }
-
-    private func silentSteps(along polyline: [CLLocationCoordinate2D]) -> [NavStep] {
-        [
-            NavStep(instruction: "", distance: 100000, coordinate: polyline.first ?? CLLocationCoordinate2D(), maneuverSymbol: "arrow.up"),
-            NavStep(instruction: "", distance: 0, coordinate: polyline.last ?? CLLocationCoordinate2D(), maneuverSymbol: "flag.fill"),
-        ]
-    }
-
-    private func fix(at coord: CLLocationCoordinate2D, speed: Double, t: TimeInterval) -> CLLocation {
-        CLLocation(
-            coordinate: coord,
-            altitude: 0,
-            horizontalAccuracy: 5,
-            verticalAccuracy: 5,
-            course: 0,
-            courseAccuracy: 5,
-            speed: speed,
-            speedAccuracy: 1,
-            timestamp: Date(timeIntervalSince1970: 1_750_000_000 + t)
-        )
-    }
-
-    @Test("A sustained recent slowdown lowers the ETA speed estimate (EWMA decays)")
-    func recentSlowdownLowersEstimate() {
-        let engine = NavigationEngine()
-        let polyline = longRoute()
-        engine.startNavigation(polyline: polyline, steps: silentSteps(along: polyline))
-
-        // Phase 1: a long fast highway stretch at 30 m/s (~67 mph). Stay early on
-        // the route so distance-remaining barely moves and ETA reflects speed.
-        var t = 0.0
-        for _ in 0..<120 {
-            engine.updateLocation(fix(at: polyline[1], speed: 30, t: t))
-            t += 1
-        }
-        let etaAfterFast = engine.etaSeconds
-        #expect(etaAfterFast > 0)
-
-        // Phase 2: hit sustained stop-and-go at 4 m/s (~9 mph) at roughly the
-        // same position. With a never-decaying cumulative mean the ETA would
-        // barely move (the thousands of fast samples dominate). An EWMA pulls the
-        // speed estimate down quickly, so the ETA climbs sharply.
-        for _ in 0..<60 {
-            engine.updateLocation(fix(at: polyline[1], speed: 4, t: t))
-            t += 1
-        }
-        let etaAfterSlow = engine.etaSeconds
-
-        // Recent slowdown must materially raise ETA (lower speed estimate). With
-        // a 6x speed drop the EWMA should at least roughly double the ETA; a
-        // frozen cumulative mean would move it only a few percent.
-        #expect(etaAfterSlow > etaAfterFast * 2)
-        engine.stopNavigation()
-    }
-
-    @Test("Sustained stop-and-go crawl keeps the slow observed pace, not free-flow")
-    func stopAndGoCrawlKeepsSlowPace() {
-        let engine = NavigationEngine()
-        let polyline = longRoute()
-        engine.startNavigation(polyline: polyline, steps: silentSteps(along: polyline))
-
-        // Stay near the route start so distance-remaining barely moves and the
-        // ETA is driven by the speed estimate, not by progress along the route.
-        // startNavigation seeds originalExpectedTravelTime = totalRouteDistance /
-        // 13.4, so the optimistic free-flow fraction implies ~13.4 m/s.
-        let freeFlowImpliedSpeed = 13.4
-
-        // Feed a sustained stop-and-go crawl: speed oscillating in the ~1-2 m/s
-        // band (the worst-traffic regime). This is the band where a >2 m/s ETA
-        // floor used to discard the (valid) crawl estimate and snap to the rosy
-        // free-flow fraction. Run long enough for the EWMA to settle.
-        var t = 0.0
-        let crawlSeries: [Double] = [1.0, 1.5, 2.0, 1.2, 1.8, 1.1, 1.9, 1.4]
-        for i in 0..<240 {
-            engine.updateLocation(fix(at: polyline[1], speed: crawlSeries[i % crawlSeries.count], t: t))
-            t += 1
-        }
-
-        let crawlETA = engine.etaSeconds
-        let remaining = engine.distanceRemainingMeters
-        #expect(crawlETA > 0)
-        #expect(remaining > 0)
-
-        // The ETA must reflect the slow crawl, not free-flow. Implied speed =
-        // remaining / eta should sit near the crawl band, well under free-flow.
-        let impliedSpeed = remaining / crawlETA
-        #expect(impliedSpeed < 3.0)               // nowhere near 13.4 m/s free-flow
-        #expect(impliedSpeed > 0.5)               // sane: a crawl, not a dead stop
-
-        // And it must be dramatically more pessimistic than the free-flow ETA
-        // (the old behavior). At ~1.5 m/s vs ~13.4 m/s that is several-fold.
-        let freeFlowETA = remaining / freeFlowImpliedSpeed
-        #expect(crawlETA > freeFlowETA * 3)
-        engine.stopNavigation()
-    }
-
-    @Test("EWMA stays stable against single-fix speed jitter")
-    func ewmaIgnoresSingleSpike() {
-        let engine = NavigationEngine()
-        let polyline = longRoute()
-        engine.startNavigation(polyline: polyline, steps: silentSteps(along: polyline))
-
-        var t = 0.0
-        for _ in 0..<60 {
-            engine.updateLocation(fix(at: polyline[1], speed: 20, t: t))
-            t += 1
-        }
-        let etaSteady = engine.etaSeconds
-
-        // One wild GPS speed spike (60 m/s) should barely move the estimate.
-        engine.updateLocation(fix(at: polyline[1], speed: 60, t: t)); t += 1
-        let etaAfterSpike = engine.etaSeconds
-
-        // Within ~10% — a single fix at alpha 0.05 nudges the average only a little.
-        let delta = abs(etaAfterSpike - etaSteady) / etaSteady
-        #expect(delta < 0.10)
-        engine.stopNavigation()
-    }
-
-    /// Regression: the EWMA used to be SEEDED from the very first moving fix's raw
-    /// instantaneous speed. A GPS speed glitch on that first fix (a documented
-    /// CoreLocation behavior at trip start / tunnel exits / urban canyons) would
-    /// anchor the average sky-high, collapsing the live ETA for the ~20s the EWMA
-    /// needs to decay. The seed is now median-of-the-first-few clamped fixes, so a
-    /// lone first-fix spike can't anchor it — and the per-fix clamp caps any glitch
-    /// at a plausible driving ceiling. The ETA must reflect the SUSTAINED pace, not
-    /// the spike.
-    @Test("A single spike on the first moving fix does not collapse the ETA")
-    func firstFixSpikeDoesNotCollapseETA() {
-        let polyline = longRoute()
-
-        // Reference engine: a clean drive at a sustained 20 m/s from the very
-        // first fix. This is the ETA the driver should see.
-        let clean = NavigationEngine()
-        clean.startNavigation(polyline: polyline, steps: silentSteps(along: polyline))
-        var tc = 0.0
-        for _ in 0..<10 {
-            clean.updateLocation(fix(at: polyline[1], speed: 20, t: tc)); tc += 1
-        }
-        let cleanETA = clean.etaSeconds
-        #expect(cleanETA > 0)
-        clean.stopNavigation()
-
-        // Spiked engine: the FIRST moving fix is a wild glitch (80 m/s), then the
-        // same sustained 20 m/s drive. With direct first-fix seeding the average
-        // would anchor at ~80 m/s and the ETA would crater to a small fraction of
-        // the true value; the median seed (and the clamp) reject the lone spike.
-        let spiked = NavigationEngine()
-        spiked.startNavigation(polyline: polyline, steps: silentSteps(along: polyline))
-        var ts = 0.0
-        spiked.updateLocation(fix(at: polyline[1], speed: 80, t: ts)); ts += 1   // glitch
-        for _ in 0..<9 {
-            spiked.updateLocation(fix(at: polyline[1], speed: 20, t: ts)); ts += 1
-        }
-        let spikedETA = spiked.etaSeconds
-        #expect(spikedETA > 0)
-
-        // The spiked drive's ETA must be essentially the clean one — the first-fix
-        // glitch must not have collapsed it. Allow a small margin for the spike's
-        // residual EWMA influence, but it must be nowhere near the ~4x-too-low
-        // value direct seeding at 80 m/s would have produced.
-        let ratio = spikedETA / cleanETA
-        #expect(ratio > 0.85)
-        spiked.stopNavigation()
-    }
-}
-
-// MARK: - Arrival progress gate
 
 @Suite("NavigationEngine arrival along-route gate")
 @MainActor

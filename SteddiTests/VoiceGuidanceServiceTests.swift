@@ -1,5 +1,6 @@
 import Testing
 import AVFoundation
+import Foundation
 @testable import Steddi
 
 // .serialized: concurrent AVSpeechSynthesisVoice(identifier:) calls can segfault
@@ -45,73 +46,391 @@ struct VoiceOptionTests {
     }
 }
 
-// MARK: - Spoken distance phrase
+// MARK: - Spoken distances
 
-@Suite("VoiceGuidanceService.distancePhrase")
-struct VoiceGuidanceDistancePhraseTests {
+@Suite("Spoken distances")
+struct SpokenDistanceTests {
 
-    @Test("Short distance is spoken in feet")
+    @Test("Feet are rounded to what a person would say")
     func feet() {
-        // 100 m ≈ 328 ft
-        #expect(VoiceGuidanceService.distancePhrase(meters: 100) == "In 328 feet")
+        #expect(SpokenText.distancePhrase(meters: 133.2, unit: .miles) == "In 400 feet")
+        #expect(SpokenText.distancePhrase(meters: 60, unit: .miles) == "In 200 feet")
+        #expect(VoiceGuidanceService.distancePhrase(meters: 100, unit: .miles) == "In 300 feet")
     }
 
-    @Test("Sub-mile distance gets one decimal mile")
-    func decimalMile() {
-        // 0.5 mi
-        #expect(VoiceGuidanceService.distancePhrase(meters: 0.5 * 1609.34) == "In 0.5 miles")
+    @Test("Close enough is 'now', never 'in 0 feet'")
+    func now() {
+        #expect(SpokenText.distancePhrase(meters: 0, unit: .miles) == "Now")
+        #expect(SpokenText.distanceAmount(meters: 20, unit: .miles) == nil)
+        #expect(SpokenText.distanceAmount(meters: 10, unit: .kilometers) == nil)
     }
 
-    // Rounding (not truncation) for whole-mile announcements.
-    @Test("10.95 mi announces 11 miles (not truncated to 10)")
-    func roundsUpNotTruncated() {
-        #expect(VoiceGuidanceService.distancePhrase(meters: 10.95 * 1609.34) == "In 11 miles")
+    @Test("Fractions of a mile are spoken as fractions")
+    func fractions() {
+        #expect(SpokenText.distancePhrase(meters: 0.25 * 1609.34, unit: .miles) == "In a quarter mile")
+        #expect(SpokenText.distancePhrase(meters: 0.5 * 1609.34, unit: .miles) == "In half a mile")
+        #expect(SpokenText.distancePhrase(meters: 0.75 * 1609.34, unit: .miles) == "In three quarters of a mile")
     }
 
-    @Test("10.4 mi announces 10 miles")
-    func roundsDown() {
-        #expect(VoiceGuidanceService.distancePhrase(meters: 10.4 * 1609.34) == "In 10 miles")
+    @Test("1.4 miles is not '1 miles'")
+    func oneAndAHalf() {
+        #expect(SpokenText.distancePhrase(meters: 1.0 * 1609.34, unit: .miles) == "In 1 mile")
+        #expect(SpokenText.distancePhrase(meters: 1.4 * 1609.34, unit: .miles) == "In 1 and a half miles")
+        #expect(SpokenText.distancePhrase(meters: 10.95 * 1609.34, unit: .miles) == "In 11 miles")
+        #expect(SpokenText.distancePhrase(meters: 10.4 * 1609.34, unit: .miles) == "In 10 miles")
+    }
+
+    @Test("Kilometers follow the same bands")
+    func kilometers() {
+        #expect(SpokenText.distancePhrase(meters: 150, unit: .kilometers) == "In 150 meters")
+        #expect(SpokenText.distancePhrase(meters: 437, unit: .kilometers) == "In 400 meters")
+        #expect(SpokenText.distancePhrase(meters: 1000, unit: .kilometers) == "In 1 kilometer")
+        #expect(SpokenText.distancePhrase(meters: 10_950, unit: .kilometers) == "In 11 kilometers")
+    }
+
+    @Test("Road text is expanded so the synthesizer reads words")
+    func normalizedRoadText() {
+        #expect(SpokenText.normalize("Turn right onto N Hill St") == "Turn right onto North Hill Street")
+        #expect(SpokenText.normalize("Merge onto I-215 N") == "Merge onto I 215 North")
+        #expect(SpokenText.normalize("Take exit 1A onto 4th St") == "Take exit 1A onto 4th Street")
+        #expect(SpokenText.normalize("Turn left onto St Charles Ave") == "Turn left onto Saint Charles Avenue")
+        #expect(SpokenText.normalize("Keep left onto US-101 toward Pine Blvd") == "Keep left onto U S 101 toward Pine Boulevard")
+        #expect(SpokenText.normalize("Make a U-turn") == "Make a U-turn")
     }
 }
 
-// MARK: - Unit-Aware Voice Distance
+// MARK: - Fakes
 
-/// Spoken guidance must follow the user's unit: a miles user hears feet/miles,
-/// a kilometers user hears meters/kilometers — same band structure.
-@Suite("VoiceGuidanceService.distancePhrase is unit-aware")
-struct VoiceGuidanceDistancePhraseUnitTests {
+@MainActor
+private final class FakeOutput: SpeechOutput {
+    var onEnd: ((Int, Bool) -> Void)?
+    private(set) var spoken: [(id: Int, text: String, leadIn: TimeInterval)] = []
+    private(set) var active: Int?
 
-    // Miles user — the prior hardcoded behavior, now via the unit parameter.
-    @Test("Miles: short range spoken in feet")
-    func milesFeet() {
-        #expect(VoiceGuidanceService.distancePhrase(meters: 100, unit: .miles) == "In 328 feet")
+    var texts: [String] { spoken.map(\.text) }
+
+    func speak(_ text: String, id: Int, leadIn: TimeInterval) {
+        spoken.append((id, text, leadIn))
+        active = id
     }
 
-    @Test("Miles: sub-mile spoken as one decimal mile")
-    func milesDecimal() {
-        #expect(VoiceGuidanceService.distancePhrase(meters: 0.5 * 1609.34, unit: .miles) == "In 0.5 miles")
+    func stopSpeaking() {
+        guard let id = active else { return }
+        active = nil
+        onEnd?(id, false)
     }
 
-    @Test("Miles: 10.95 mi announces 11 miles")
-    func milesWhole() {
-        #expect(VoiceGuidanceService.distancePhrase(meters: 10.95 * 1609.34, unit: .miles) == "In 11 miles")
+    /// The utterance in progress plays to its end.
+    func finish() {
+        guard let id = active else { return }
+        active = nil
+        onEnd?(id, true)
+    }
+}
+
+private final class FakeSession: AudioSessionControlling {
+    var isOtherAudioPlaying = false
+    var outputPortTypes: [AVAudioSession.Port] = [.builtInSpeaker]
+    var failActivation = false
+    var releaseFailures = 0
+    private(set) var releaseAttempts = 0
+    private(set) var isActive = false
+
+    func setCategory(_ category: AVAudioSession.Category, mode: AVAudioSession.Mode, options: AVAudioSession.CategoryOptions) throws {}
+
+    func setActive(_ active: Bool, options: AVAudioSession.SetActiveOptions) throws {
+        if active {
+            if failActivation { throw NSError(domain: NSOSStatusErrorDomain, code: 561015905) }
+            isActive = true
+            return
+        }
+        releaseAttempts += 1
+        if releaseFailures > 0 {
+            releaseFailures -= 1
+            throw NSError(domain: NSOSStatusErrorDomain, code: 560030580)
+        }
+        isActive = false
+    }
+}
+
+@MainActor
+private final class FakeCalls: CallStateProviding {
+    var isOnCall = false
+}
+
+@MainActor
+private final class Timers {
+    private(set) var pending: [(delay: TimeInterval, work: @MainActor () -> Void)] = []
+
+    func schedule(_ delay: TimeInterval, _ work: @escaping @MainActor () -> Void) {
+        pending.append((delay, work))
     }
 
-    // Kilometers user — meters in the short range, then decimal/whole km.
-    @Test("Kilometers: short range spoken in whole meters")
-    func kmMeters() {
-        #expect(VoiceGuidanceService.distancePhrase(meters: 150, unit: .kilometers) == "In 150 meters")
+    func runAll() {
+        let due = pending
+        pending.removeAll()
+        due.forEach { $0.work() }
+    }
+}
+
+@MainActor
+private struct VoiceRig {
+    final class Lost {
+        var keys: [String] = []
+        var resumed = 0
     }
 
-    @Test("Kilometers: sub-km spoken as one decimal kilometer")
-    func kmDecimal() {
-        // 0.5 km
-        #expect(VoiceGuidanceService.distancePhrase(meters: 500, unit: .kilometers) == "In 0.5 kilometers")
+    let output: FakeOutput
+    let session: FakeSession
+    let calls: FakeCalls
+    let timers: Timers
+    let clock: ReplayClock
+    let defaults: UserDefaults
+    let ducking: AudioDuckingService
+    let service: VoiceGuidanceService
+    let lost: Lost
+
+    init() {
+        let output = FakeOutput()
+        let session = FakeSession()
+        let calls = FakeCalls()
+        let timers = Timers()
+        let clock = ReplayClock()
+        let lost = Lost()
+        let defaults = UserDefaults(suiteName: "voice-rig-\(UUID().uuidString)") ?? .standard
+        let ducking = AudioDuckingService(controller: session, schedule: { delay, work in timers.schedule(delay, work) })
+        let service = VoiceGuidanceService(
+            output: output, ducking: ducking, calls: calls, defaults: defaults,
+            clock: { clock.now }, schedule: { delay, work in timers.schedule(delay, work) },
+            observesSystemAudio: false
+        )
+        service.onPromptLost = { lost.keys.append($0) }
+        service.onSpeechResumed = { lost.resumed += 1 }
+        self.output = output
+        self.session = session
+        self.calls = calls
+        self.timers = timers
+        self.clock = clock
+        self.defaults = defaults
+        self.ducking = ducking
+        self.service = service
+        self.lost = lost
     }
 
-    @Test("Kilometers: 10.95 km announces 11 kilometers")
-    func kmWhole() {
-        #expect(VoiceGuidanceService.distancePhrase(meters: 10.95 * 1000, unit: .kilometers) == "In 11 kilometers")
+    func turn(_ priority: SpeechPriority = .maneuverNear, key: String = "1-2") -> SpeechRequest {
+        SpeechRequest(priority: priority, body: "Turn left onto Main Street", key: key)
+    }
+}
+
+// MARK: - Speech ordering
+
+@Suite("Voice guidance ordering")
+@MainActor
+struct VoiceGuidanceOrderingTests {
+
+    @Test("A camera alert waits for the turn prompt instead of cutting it off")
+    func alertWaitsForTurn() {
+        let rig = VoiceRig()
+        rig.service.announce(rig.turn())
+        rig.service.speak("Speed camera ahead")
+        #expect(rig.output.texts == ["Turn left onto Main Street"])
+        rig.clock.now = rig.clock.now.addingTimeInterval(2)
+        rig.output.finish()
+        #expect(rig.output.texts == ["Turn left onto Main Street", "Speed camera ahead"])
+        #expect(rig.lost.keys.isEmpty)
+    }
+
+    @Test("An alert that has waited more than three seconds is dropped")
+    func staleAlertDropped() {
+        let rig = VoiceRig()
+        rig.service.announce(rig.turn())
+        rig.service.speak("Pothole ahead on Main St")
+        rig.clock.now = rig.clock.now.addingTimeInterval(4)
+        rig.output.finish()
+        #expect(rig.output.texts == ["Turn left onto Main Street"])
+    }
+
+    @Test("An alert never cuts off a turn prompt, and a turn prompt is not cut off by 'Rerouting'")
+    func nothingLowerInterrupts() {
+        let rig = VoiceRig()
+        rig.service.announce(rig.turn(.maneuverNow, key: "1-3"))
+        rig.service.speak("Rerouting")
+        rig.service.speak("Speed camera ahead")
+        #expect(rig.output.texts.count == 1)
+        rig.output.finish()
+        #expect(rig.output.texts == ["Turn left onto Main Street", "Rerouting"])
+    }
+
+    @Test("After 'Rerouting', the first instruction of the new route is spoken in full")
+    func rerouteThenFirstInstruction() {
+        let rig = VoiceRig()
+        rig.service.speak("Rerouting")
+        rig.service.announce(SpeechRequest(
+            priority: .maneuverEarly, body: "Take exit 12 toward Harbor Boulevard", distanceToAlong: 5000, key: "1-1"
+        ))
+        rig.service.noteProgress(along: 200)
+        #expect(rig.output.texts == ["Rerouting"])
+        rig.output.finish()
+        #expect(rig.output.texts == ["Rerouting", "In 3 miles, take exit 12 toward Harbor Boulevard"])
+        rig.output.finish()
+        #expect(rig.lost.keys.isEmpty)
+    }
+
+    @Test("'Turn now' cuts off an earlier prompt, which is reported lost")
+    func nowInterruptsEarly() {
+        let rig = VoiceRig()
+        rig.service.announce(SpeechRequest(priority: .maneuverEarly, body: "Continue on Main Street", key: "1-0"))
+        rig.service.announce(rig.turn(.maneuverNow, key: "1-3"))
+        #expect(rig.output.texts == ["Continue on Main Street", "Turn left onto Main Street"])
+        #expect(rig.lost.keys == ["1-0"])
+        #expect(rig.output.active != nil)
+        rig.output.finish()
+        #expect(rig.output.active == nil)
+    }
+
+    @Test("A waiting prompt is spoken with the distance left when its turn comes, or dropped once passed")
+    func waitingPromptUsesLiveDistance() {
+        let rig = VoiceRig()
+        rig.service.speak("Rerouting")
+        rig.service.announce(SpeechRequest(
+            priority: .maneuverEarly, body: "Turn left onto Main Street",
+            distanceToAlong: 1000, validUntilAlong: 900, key: "1-1"
+        ))
+        rig.service.noteProgress(along: 600)
+        rig.output.finish()
+        #expect(rig.output.texts.last == "In a quarter mile, turn left onto Main Street")
+
+        let passed = VoiceRig()
+        passed.service.speak("Rerouting")
+        passed.service.announce(SpeechRequest(
+            priority: .maneuverEarly, body: "Turn left onto Main Street",
+            distanceToAlong: 1000, validUntilAlong: 900, key: "1-1"
+        ))
+        passed.service.noteProgress(along: 950)
+        passed.output.finish()
+        #expect(passed.output.texts == ["Rerouting"])
+        #expect(passed.lost.keys == ["1-1"])
+    }
+
+    @Test("Status lines and alerts are told apart by their text")
+    func bareSpeakClasses() {
+        #expect(VoiceGuidanceService.priority(forStatusText: "Rerouting") == .rerouteStatus)
+        #expect(VoiceGuidanceService.priority(forStatusText: "Speed camera ahead") == .cameraAlert)
+        #expect(VoiceGuidanceService.priority(forStatusText: "Pothole ahead on Main St") == .roadAlert)
+    }
+}
+
+// MARK: - Calls, interruptions, session
+
+@Suite("Voice guidance session")
+@MainActor
+struct VoiceGuidanceSessionTests {
+
+    @Test("During a phone call nothing is spoken, and the prompt comes back when the call ends")
+    func silentDuringCall() {
+        let rig = VoiceRig()
+        rig.calls.isOnCall = true
+        rig.service.noteProgress(along: 0)
+        rig.service.announce(rig.turn())
+        #expect(rig.output.texts.isEmpty)
+        #expect(rig.lost.keys == ["1-2"])
+        #expect(!rig.session.isActive)
+
+        rig.calls.isOnCall = false
+        rig.service.noteProgress(along: 50)
+        #expect(rig.lost.resumed == 1)
+        rig.service.announce(rig.turn())
+        #expect(rig.output.texts == ["Turn left onto Main Street"])
+    }
+
+    @Test("A prompt cut off by an interruption is reported, and speech resumes when it ends")
+    func interruptionLosesAndResumes() {
+        let rig = VoiceRig()
+        rig.service.announce(rig.turn())
+        rig.service.simulateInterruption(began: true)
+        #expect(rig.lost.keys == ["1-2"])
+        rig.service.announce(rig.turn())
+        #expect(rig.output.texts.count == 1)
+
+        rig.service.simulateInterruption(began: false)
+        #expect(rig.lost.resumed == 1)
+        rig.service.announce(rig.turn())
+        #expect(rig.output.texts.count == 2)
+    }
+
+    @Test("A change of audio device mid-prompt means the prompt is repeated")
+    func routeChangeRepeatsPrompt() {
+        let rig = VoiceRig()
+        rig.service.announce(rig.turn())
+        rig.service.simulateRouteChange()
+        #expect(rig.lost.keys == ["1-2"])
+        #expect(rig.lost.resumed == 1)
+    }
+
+    @Test("When the audio session cannot be activated, nothing is spoken into it")
+    func failedActivationSpeaksNothing() {
+        let rig = VoiceRig()
+        rig.session.failActivation = true
+        rig.service.announce(rig.turn())
+        #expect(rig.output.texts.isEmpty)
+        #expect(rig.lost.keys == ["1-2"])
+    }
+
+    @Test("Media gets its volume back even when the first release is refused")
+    func refusedReleaseIsRetried() {
+        let rig = VoiceRig()
+        rig.session.releaseFailures = 1
+        rig.service.announce(rig.turn())
+        rig.output.finish()
+        #expect(rig.session.isActive)
+        rig.timers.runAll()
+        #expect(rig.session.releaseAttempts == 1)
+        #expect(rig.session.isActive)
+        #expect(rig.ducking.isSessionHeld)
+        rig.timers.runAll()
+        #expect(rig.session.releaseAttempts == 2)
+        #expect(!rig.session.isActive)
+        #expect(!rig.ducking.isSessionHeld)
+    }
+
+    @Test("The session stays open briefly after a prompt, so a follow-up does not reopen the link")
+    func sessionLingers() {
+        let rig = VoiceRig()
+        rig.service.announce(rig.turn())
+        rig.output.finish()
+        #expect(rig.session.isActive)
+        rig.service.announce(rig.turn(.maneuverNow, key: "1-3"))
+        rig.timers.runAll()
+        #expect(rig.session.isActive)
+        rig.output.finish()
+        rig.timers.runAll()
+        #expect(!rig.session.isActive)
+    }
+
+    @Test("A Bluetooth or car link with nothing playing gets a longer lead-in")
+    func bluetoothLeadIn() {
+        #expect(VoiceGuidanceService.leadIn(outputs: [.bluetoothA2DP], otherAudioPlaying: false, sessionAlreadyOpen: false) == 0.8)
+        #expect(VoiceGuidanceService.leadIn(outputs: [.carAudio], otherAudioPlaying: false, sessionAlreadyOpen: false) == 0.8)
+        #expect(VoiceGuidanceService.leadIn(outputs: [.bluetoothA2DP], otherAudioPlaying: true, sessionAlreadyOpen: false) == 0.2)
+        #expect(VoiceGuidanceService.leadIn(outputs: [.bluetoothA2DP], otherAudioPlaying: false, sessionAlreadyOpen: true) == 0.2)
+        #expect(VoiceGuidanceService.leadIn(outputs: [.builtInSpeaker], otherAudioPlaying: false, sessionAlreadyOpen: false) == 0.2)
+
+        let rig = VoiceRig()
+        rig.session.outputPortTypes = [.bluetoothA2DP]
+        rig.service.announce(rig.turn())
+        #expect(rig.output.spoken.first?.leadIn == 0.8)
+    }
+
+    @Test("With voice turned off in settings, the first prompt after launch is not spoken")
+    func voiceOffIsReadFromSettings() {
+        let rig = VoiceRig()
+        rig.defaults.set(false, forKey: VoiceGuidanceService.enabledKey)
+        rig.service.announce(rig.turn())
+        #expect(rig.output.texts.isEmpty)
+        #expect(!rig.session.isActive)
+        rig.service.enabled = true
+        rig.service.announce(rig.turn())
+        #expect(rig.output.texts.count == 1)
     }
 }
 
@@ -137,91 +456,5 @@ struct VoiceGuidanceIsolationTests {
         service.stop()
         service.enabled = wasEnabled
         #expect(Bool(true))
-    }
-}
-
-// MARK: - Duck-release generation gate (interrupt race)
-
-/// The pure release decision that backs the interrupt-race fix: a finished /
-/// cancelled utterance only un-ducks media when it is the LATEST generation AND
-/// the synthesizer isn't still speaking. An interrupting prompt bumps the
-/// generation before cancelling the old one, so the old utterance's `didCancel`
-/// sees a stale stamp and must NOT release the duck the new prompt just took.
-@Suite("VoiceGuidanceService.shouldReleaseDuck")
-struct VoiceGuidanceDuckGateTests {
-
-    @Test("a superseded (older-generation) utterance does NOT release the duck")
-    func staleGenerationDoesNotRelease() {
-        // speak()=gen 1, then interrupt -> speak()=gen 2. The gen-1 utterance's
-        // didCancel arrives with finishedGeneration 1 while current is 2.
-        #expect(!VoiceGuidanceService.shouldReleaseDuck(
-            finishedGeneration: 1, current: 2, isSpeaking: false))
-    }
-
-    @Test("the final, un-superseded utterance releases the duck when speech ends")
-    func latestGenerationReleasesWhenIdle() {
-        #expect(VoiceGuidanceService.shouldReleaseDuck(
-            finishedGeneration: 2, current: 2, isSpeaking: false))
-    }
-
-    @Test("the latest generation still does NOT release while speech is in flight")
-    func latestGenerationHoldsWhileSpeaking() {
-        // Guards the second arm: even the current generation must not tear the
-        // session down while the synthesizer is mid-utterance.
-        #expect(!VoiceGuidanceService.shouldReleaseDuck(
-            finishedGeneration: 2, current: 2, isSpeaking: true))
-    }
-
-    @Test("an unstamped utterance (no generation) never releases")
-    func unstampedNeverReleases() {
-        #expect(!VoiceGuidanceService.shouldReleaseDuck(
-            finishedGeneration: nil, current: 2, isSpeaking: false))
-    }
-}
-
-// Drives the real VoiceGuidanceService end-handler through synthetic utterances
-// (the simulator's voice DB is often broken, so we don't rely on the synthesizer
-// actually speaking — we register utterances under generations exactly as speak()
-// does and fire the end-handler the delegate would). Asserts the interrupt does
-// not release the duck and the duck releases only after the LAST utterance ends.
-@Suite("VoiceGuidanceService interrupt holds the duck", .serialized)
-@MainActor
-struct VoiceGuidanceInterruptDuckTests {
-
-    @Test("interrupt keeps the duck; only the final utterance releases it")
-    func interruptHoldsDuckUntilFinalUtterance() {
-        let service = VoiceGuidanceService.shared
-        let duck = AudioDuckingService.shared
-
-        // Clean slate: no class should be holding the session.
-        service.stop()
-        #expect(!duck.activeClasses.contains(.voice))
-
-        // First prompt: activate the duck and stamp utterance A under gen N.
-        duck.activateForVoiceGuidance()
-        let first = AVSpeechUtterance(string: "In 500 feet, turn left onto Main Street")
-        service.registerUtteranceForTesting(first)
-        #expect(duck.activeClasses.contains(.voice))
-
-        // A newer prompt interrupts: it re-activates the duck and stamps utterance
-        // B under gen N+1 — mirroring speak()'s bump-before-cancel ordering.
-        duck.activateForVoiceGuidance()
-        let second = AVSpeechUtterance(string: "Then turn right onto 2nd Avenue")
-        service.registerUtteranceForTesting(second)
-
-        // The interrupted utterance A now reports didCancel. Its stamp is stale,
-        // so the end-handler must NOT release the duck — media stays ducked under
-        // the new prompt instead of popping back to full mid-instruction.
-        let releasedOnCancel = service.handleUtteranceEnd(first)
-        #expect(!releasedOnCancel)
-        #expect(duck.activeClasses.contains(.voice), "interrupt must not un-duck media mid-prompt")
-
-        // The final utterance B finishes naturally: it is the latest generation
-        // and nothing is speaking, so NOW the duck releases and media restores.
-        let releasedOnFinish = service.handleUtteranceEnd(second)
-        #expect(releasedOnFinish)
-        #expect(!duck.activeClasses.contains(.voice), "duck must release once the last utterance ends")
-
-        service.stop()
     }
 }
