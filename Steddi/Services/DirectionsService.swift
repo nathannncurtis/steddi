@@ -295,19 +295,6 @@ final class DirectionsService {
     /// Coordinates closer than this are the same junction vertex.
     private static let junctionEpsilonMeters: Double = 3
 
-    /// Evenly sampled via points (endpoints always kept) so a via-route
-    /// request follows a saved polyline without exceeding OSRM's coordinate
-    /// limit or building an oversized URL.
-    static func sampledViaPoints(
-        from coords: [CLLocationCoordinate2D],
-        maxPoints: Int = 12
-    ) -> [CLLocationCoordinate2D] {
-        guard maxPoints >= 2, coords.count > maxPoints else { return coords }
-        return (0..<maxPoints).map { i in
-            coords[Int(round(Double(i) * Double(coords.count - 1) / Double(maxPoints - 1)))]
-        }
-    }
-
     /// The portion of `polyline` still ahead of `position` — the snapped point
     /// followed by every vertex from the nearest segment onward. Used to compute
     /// the active route's REMAINING ETA along its own geometry (so it compares

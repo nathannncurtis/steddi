@@ -99,7 +99,7 @@ enum ManeuverText {
         if lower.contains("roundabout") || lower.contains("rotary") { return .roundabout }
         if lower.contains("exit") { return .exit }
         if lower.contains("merge") { return .merge }
-        if lower.contains("ramp") { return .rampOn }
+        if lower.range(of: #"\bramp\b"#, options: .regularExpression) != nil { return .rampOn }
         if lower.contains("keep left") || lower.contains("keep right") || lower.contains("fork") { return .fork }
         if lower.contains("sharp") { return .sharp }
         if lower.contains("bear ") || lower.contains("slight") { return .bear }

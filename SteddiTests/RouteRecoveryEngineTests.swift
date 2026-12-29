@@ -43,6 +43,27 @@ struct ClassifyLegsTests {
         #expect(!RouteRecoveryEngine.isMacroStep(step("Turn left onto Elm St", distance: 200, lat: 33)))
     }
 
+    @Test("A street whose name begins like ramp is not a freeway ramp")
+    func rampartIsMicro() {
+        #expect(!RouteRecoveryEngine.isMacroStep(step("Turn right onto Rampart St", distance: 200, lat: 33)))
+        #expect(ManeuverText.kind(of: "Turn right onto Rampart St") == .turn)
+        #expect(ManeuverText.kind(of: "Take the ramp onto I-10 W") == .rampOn)
+    }
+
+    @Test("A step that knows its kind is not read from its words")
+    func kindBeatsWords() {
+        var built = NavStep(
+            instruction: "Keep right toward Main St", distance: 200,
+            coordinate: .init(latitude: 33, longitude: -117), maneuverSymbol: "arrow.up.right", kind: .exit
+        )
+        #expect(RouteRecoveryEngine.isMacroStep(built))
+        built = NavStep(
+            instruction: "Turn right onto Merge Ln", distance: 200,
+            coordinate: .init(latitude: 33, longitude: -117), maneuverSymbol: "arrow.turn.up.right", kind: .turn
+        )
+        #expect(!RouteRecoveryEngine.isMacroStep(built))
+    }
+
     @Test("Nameless long steps classify macro by distance")
     func longStepIsMacro() {
         #expect(RouteRecoveryEngine.isMacroStep(step("Continue straight", distance: 2000, lat: 33)))

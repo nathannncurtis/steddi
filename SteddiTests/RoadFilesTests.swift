@@ -351,7 +351,7 @@ struct RoadFilesTests {
 
     @Test("A host that is down is left alone, then tried again")
     func hostDown() async throws {
-        let clock = TestClock()
+        let clock = RoadFileClock()
         let host = try town()
         host.fail(true)
         let files = try host.roadFiles(now: { clock.now })
@@ -393,7 +393,7 @@ struct RoadFilesTests {
     }
 }
 
-private final class TestClock: @unchecked Sendable {
+private final class RoadFileClock: @unchecked Sendable {
     private let lock = NSLock()
     private var time = Date(timeIntervalSince1970: 1_800_000_000)
     var now: Date { lock.withLock { time } }

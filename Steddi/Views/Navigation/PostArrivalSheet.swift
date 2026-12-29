@@ -405,6 +405,7 @@ struct PostArrivalSheet: View {
             try? modelContext.save()
         }
 
+        Task { await SavedRouteTurns.live.update(route) }
         dismiss()
     }
 

@@ -35,7 +35,15 @@ Models (SwiftData)
 ```
 
 ## Navigation Engine
-Custom turn-by-turn engine — no navigation SDK. NavigationEngine works entirely from coordinates and its own NavStep model; MKRoute is just an input adapter. Polyline-first: position snapping, step transitions, arrival, and off-route detection (80 m perpendicular distance, 5 consecutive hits) are all computed against the route polyline. CustomRouteBuilder generates NavSteps from raw polyline geometry as a fallback for saved routes that predate stored steps.
+Custom turn-by-turn engine — no navigation SDK. NavigationEngine works entirely from coordinates and its own NavStep model; MKRoute is just an input adapter. Position snapping, step transitions and arrival are computed against the route polyline.
+
+### Roads during a drive
+`DriveSession` is the one place a route starts, changes or ends, and it keeps `DriveRoads` in step:
+- **RoadAheadCache** follows the route on start, reroute, route switch and trip leg, and downloads the roads along all of it. Tiles come from Steddi's road files when the build has their address, then from Overpass. Up to 200 MB stays on the phone, and the roads near the car are held in memory.
+- **Position** - each fix goes through the live road matcher once, before guidance. When GPS is weak, or the car has left the line, the car is drawn on the matched road if the matcher is at least 80% sure.
+- **Off route** - `RouteRoadTrack` lays the route out on its roads and `RoadDeviationDetector` decides from the road the car is on. Where the roads are not known or cannot tell, distance from the line and course decide.
+- **Reroute** - Apple is asked first. With no answer in 3 seconds, or a failure, `OfflineRerouter` finds a legal way back on the cached roads, keeping no-go zones and toll and highway choices. `LiveRouteCheck` then compares that way with live-traffic routes and gives one answer, keep or switch.
+- **Turns** - `RoadTurnBuilder` names the turns of recorded, planned, saved and custom-router routes. A saved route gets them when it is saved or downloaded, or on its first drive after its roads are on the phone. Until then it keeps its own steps, or `CustomRouteBuilder` reads corners from the bare line.
 
 NavigationStateManager mirrors engine state on a 500 ms poll, feeds CarPlay, runs a periodic reroute check (every 5 minutes), and writes ETA to the shared App Group for the widget. The Live Activity is not driven by the state manager — HomeView's location-feed loop calls LiveActivityService directly with NavigationEngine state every 6th 500 ms tick (~every 3 seconds).
 
@@ -72,8 +80,8 @@ Pipeline (built in phases):
   comfort multipliers; no-go zones as soft/hard cost; time-of-day weighting from
   the request's departure date. All multipliers are >= 1 and penalties >= 0 so
   the A* heuristic stays admissible.
-- **StepSynthesizer** — turns the solved edge path into a polyline + `NavStep`s in
-  the grammar `NavigationEngine`'s symbol and voice classifiers already speak.
+- **StepSynthesizer** — turns the solved edge paths of all legs into one polyline,
+  its turns from `RoadTurnBuilder`, and its free-flow time.
 - **PreferenceLearner / LearnedWeightsStore** — per-driver weight learning (pure,
   offline, unit-testable). Map-matches the driver's own `DriveRecord` traces onto
   the corridor graph and nudges `CostWeights` toward revealed preference; the
@@ -142,9 +150,9 @@ The reroute engine uses a percentage-based threshold evaluated against REMAINING
 
 ## Offline Strategy
 - Users can manually download routes for persistent offline access (Documents/, managed from the commute detail view)
-- OfflineCacheService also implements an active-navigation cache (route geometry to Caches/, with a 5-minute post-nav cleanup timer), but it is not yet wired into navigation — cacheActiveRoute/scheduleCleanup/loadCachedRoute have no callers, so nothing is cached on nav start and nothing reads cached data back
-- Cached payloads (both downloads and the unwired active cache) store route geometry, distance, and typical duration only — turn-by-turn instructions are not cached
-- Offline turn-by-turn and traffic data are not available
+- A downloaded route keeps its geometry, distance, usual time and turns, and downloading it also fetches the roads along it
+- RoadAheadCache keeps the roads along every route driven (Caches/, 200 MB cap, refreshed after 30 days, older copies still used without signal)
+- With those roads on the phone, guidance, off-route detection and rerouting work without signal. Traffic times do not
 
 ## MapKit / OSM / OSRM Integration Points
 | Feature | API | When Used |
@@ -152,9 +160,9 @@ The reroute engine uses a percentage-based threshold evaluated against REMAINING
 | Map display | MKMapView (phone + CarPlay) | Always |
 | Routing & traffic ETAs | MKDirections | Planning, previews, reroute evaluation (default route engine) |
 | Place search | MKLocalSearch | Search, fuzzy route parsing |
-| Route snapping | OSRM Map Matching (router.project-osrm.org) | After drive-it recording; freehand no-go zones |
+| Route snapping | Road matcher on the phone; OSRM Map Matching (router.project-osrm.org) when the roads cannot be had | After drive-it recording; OSRM for freehand no-go zones |
 | Via-routing | OSRM | Multi-stop / dot-to-dot zone corridors |
-| Road graph, speed limits, cameras | Overpass (OpenStreetMap) | Custom router graph, speed-limit corridors, OSM cameras |
+| Roads, speed limits, cameras | Road files on GitHub when the build has their address; Overpass (OpenStreetMap) | Roads along every drive, custom router graph, speed-limit corridors, OSM cameras |
 | Turn-by-turn | Custom NavigationEngine | Active navigation |
 | Route generation (opt-in) | Custom road-graph router (A*) | When `steddi.useCustomRouter` is on; MapKit fallback otherwise |
 | Weather | WeatherKit | Dynamic theming, commute notifications |
@@ -170,6 +178,6 @@ Both share App Group `group.to.nathancurtis.steddi` with the app.
 2. NavigationEngine provides turn-by-turn
 3. LocationService simultaneously records raw GPS trace (GPSPoint array on DriveRecord)
 4. If user deviates from the suggested route, GPS trace captures actual driven path
-5. On arrival, MapMatchingService sends trace to OSRM (chunked at 100 points, stitched)
-6. Snapped geometry returned as encoded polyline
+5. On arrival, MapMatchingService matches the trace on the phone, or through OSRM when the roads cannot be downloaded
+6. The matched line becomes an encoded polyline, and its turns come from the roads
 7. User prompted to save as preferred route for this commute

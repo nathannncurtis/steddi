@@ -336,7 +336,7 @@ struct RoadTurnRouteTests {
         let g = graph(crossing)
         let line = [at(0, 0), at(300, 0), at(300, 300)]
         let pieces = try path(g, [1, 2, 5]).pieces
-        let cache = CachedRoads()
+        let cache = HeldRoads()
         let finder = SavedRouteTurns(roads: cache, matcher: FixedMatch(pieces: pieces, offRoadMeters: 0))
         let early = await finder.maneuvers(along: line)
         #expect(early?.count == nil)
@@ -353,7 +353,7 @@ struct RoadTurnRouteTests {
 }
 
 @MainActor
-private final class CachedRoads: RoadLookup {
+private final class HeldRoads: RoadLookup {
     var graph: RoadGraph?
     private(set) var wasAskedToDownload = false
 

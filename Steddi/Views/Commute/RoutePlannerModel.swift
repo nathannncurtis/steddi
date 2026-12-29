@@ -21,6 +21,7 @@ final class RoutePlannerModel {
     private(set) var route: DirectionsRoute?
     private(set) var isCalculating = false
     private(set) var message: String?
+    private(set) var savedRoute: Route?
 
     @ObservationIgnored let commute: Commute
     @ObservationIgnored private let router: Router
@@ -112,6 +113,7 @@ final class RoutePlannerModel {
         commute.routes?.append(saved)
         do {
             try context.save()
+            savedRoute = saved
             return true
         } catch {
             if preferred { for other in others { other.rank -= 1 } }
@@ -173,7 +175,7 @@ final class RoutePlannerModel {
         // The via-point router knows nothing of toll or highway settings, so those plans go leg by leg.
         if !plan.waypoints.isEmpty, !plan.preferences.isActive,
            let through = try? await service.fetchViaRoute(points: points) {
-            return through
+            return await service.withTrafficTime(through) ?? through
         }
         var legs: [DirectionsRoute] = []
         for (from, to) in zip(points, points.dropFirst()) {

@@ -206,6 +206,13 @@ final class FakeStore: DriveDataStore {
         return usual
     }
     func savedPlan(routeID: UUID) -> RoutePlan? { savedPlans[routeID] }
+    var routesNeedingTurns: Set<UUID> = []
+    private(set) var roadTurns: [UUID: [Maneuver]] = [:]
+    func needsRoadTurns(routeID: UUID) -> Bool { routesNeedingTurns.contains(routeID) }
+    func saveRoadTurns(_ turns: [Maneuver], routeID: UUID) {
+        roadTurns[routeID] = turns
+        routesNeedingTurns.remove(routeID)
+    }
     func preferences(commuteID: UUID?) -> RoutePreferences {
         RoutePreferences(avoidsTolls: false, avoidsHighways: false)
     }
@@ -227,8 +234,52 @@ final class FakeStore: DriveDataStore {
     func models(for context: DriveContext) -> (commute: Commute?, trip: Trip?) { (nil, nil) }
 }
 
+/// Holds no roads until `load`, then the same ones everywhere.
+@MainActor
+final class FakeRoads: DriveRoadSource {
+    private var graph: RoadGraph?
+    private var matcher = LiveRoadMatcher()
+    private(set) var loadedTiles: Set<RoadTile> = []
+    private(set) var followed: [[CLLocationCoordinate2D]] = []
+    private(set) var stops = 0
+    private(set) var fixes = 0
+    /// False when the roads around the car do not reach a way back.
+    var findsWayBack = true
+
+    func load(_ graph: RoadGraph, along line: [CLLocationCoordinate2D]) {
+        self.graph = graph
+        loadedTiles = RoadBand.tiles(along: line, withEnds: true)
+    }
+
+    func follow(_ line: [CLLocationCoordinate2D]) { followed.append(line) }
+
+    func stop() {
+        stops += 1
+        matcher.reset()
+    }
+
+    func position(for location: CLLocation) -> RoadPosition? {
+        fixes += 1
+        guard let graph else { return nil }
+        return matcher.update(RoadFix(
+            coordinate: location.coordinate, accuracy: location.horizontalAccuracy, timestamp: location.timestamp,
+            speed: location.speed >= 0 ? location.speed : nil, course: location.course >= 0 ? location.course : nil
+        ), on: graph)
+    }
+
+    func roads(near coordinate: CLLocationCoordinate2D, radiusMeters: Double) -> RoadGraph? { graph }
+    func roads(along line: [CLLocationCoordinate2D], download: Bool) async -> RoadGraph? { graph }
+
+    func cachedRoads(
+        near coordinate: CLLocationCoordinate2D, along route: [CLLocationCoordinate2D]
+    ) async -> CachedRoads? {
+        findsWayBack ? graph.map { CachedRoads(graph: $0, covers: { _ in true }) } : nil
+    }
+}
+
 @MainActor
 final class DriveHarness {
+    let roads = FakeRoads()
     let clock = TestClock()
     let location = FakeLocation()
     let fetcher = FakeFetcher()
@@ -300,6 +351,7 @@ final class DriveHarness {
             mirror: mirror,
             commuteStarts: commuteStarts,
             uiRoutes: uiRoutes,
+            roads: roads,
             makeEngine: { NavigationEngine(speech: guidanceSpeech, clock: { clock.now }) }
         ))
     }
