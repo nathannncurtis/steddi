@@ -13,12 +13,19 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
     private var pendingRoute: [CLLocationCoordinate2D] = []
     private var hasReceivedLocation = false
     private let panTouch = NSObject()
+    private var previewLines: [MKPolyline] = []
+    private var selectedPreview = 0
 
     var engine: @MainActor () -> NavigationEngine? = { NavigationStateManager.shared.activeEngine }
     /// The car's own day or night setting.
     lazy var carStyle: @MainActor () -> UIUserInterfaceStyle = { [weak self] in
         (self?.view.window as? CPWindow)?.templateApplicationScene?.contentStyle ?? .unspecified
     }
+
+    /// False while another app fills the car's screen.
+    var isOnScreen: @MainActor () -> Bool = { true }
+    /// Called with true when the driver looks away from the car, false when the map follows it again.
+    var onFreeLookChanged: (@MainActor (Bool) -> Void)?
 
     deinit {
         NotificationCenter.default.removeObserver(self)
@@ -43,7 +50,12 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
 
         let follower = NavMapFollower(map: map, tracesRoute: false, publishesState: false)
         follower.engine = { [weak self] in self?.engine() }
+        follower.isVisible = { [weak self] in self?.isOnScreen() ?? false }
         follower.onNewFix = { [weak self] in self?.applyMapStyle() }
+        follower.onFollowingChanged = { [weak self] in
+            guard let self else { return }
+            self.onFreeLookChanged?(self.follower?.isFreeLook ?? false)
+        }
         self.follower = follower
         applyMapStyle()
 
@@ -53,6 +65,9 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
             map.setUserTrackingMode(.follow, animated: false)
         }
 
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (controller: CarPlayMapController, _: UITraitCollection) in
+            controller.applyMapStyle()
+        }
         NotificationCenter.default.addObserver(self, selector: #selector(accentColorChanged), name: .steddiAccentColorChanged, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(themeModeChanged), name: .steddiThemeModeChanged, object: nil)
     }
@@ -95,6 +110,7 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
 
     func startNavigation(routeCoords: [CLLocationCoordinate2D]) {
         guard !isInNavigation else { return }
+        clearPreview()
         isInNavigation = true
         pendingRoute = routeCoords
         follower?.start(route: routeCoords)
@@ -107,44 +123,75 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
         follower?.stop()
     }
 
-    // The follower reads the engine on every frame. These two stay until CarPlaySceneDelegate stops calling them.
-    func updateNavigationPose(_ pose: NavPose, headingDegrees: Double?) {}
-    func syncRoute(_ coords: [CLLocationCoordinate2D]) {}
-
     /// Nil until the first fix.
-    var currentUserCoordinate: CLLocationCoordinate2D? {
-        guard let coordinate = mapView?.userLocation.location?.coordinate,
-              CLLocationCoordinate2DIsValid(coordinate) else { return nil }
-        return coordinate
+    var currentUserLocation: CLLocation? {
+        guard let location = mapView?.userLocation.location,
+              CLLocationCoordinate2DIsValid(location.coordinate) else { return nil }
+        return location
+    }
+
+    // MARK: - Route preview
+
+    func showPreview(routes: [[CLLocationCoordinate2D]], selected: Int) {
+        guard let mapView, !isInNavigation else { return }
+        mapView.removeOverlays(previewLines)
+        previewLines = routes.map { MKPolyline(coordinates: $0, count: $0.count) }
+        selectedPreview = selected
+        // The chosen line goes on last so it sits on top.
+        for (index, line) in previewLines.enumerated() where index != selected {
+            mapView.addOverlay(line, level: .aboveRoads)
+        }
+        guard previewLines.indices.contains(selected) else { return }
+        mapView.addOverlay(previewLines[selected], level: .aboveRoads)
+
+        let area = previewLines.reduce(MKMapRect.null) { $0.union($1.boundingMapRect) }
+        guard !area.isNull else { return }
+        let inset = view.safeAreaInsets
+        mapView.setUserTrackingMode(.none, animated: false)
+        mapView.setVisibleMapRect(
+            area,
+            edgePadding: UIEdgeInsets(
+                top: inset.top + 24, left: inset.left + 24, bottom: inset.bottom + 24, right: inset.right + 24
+            ),
+            animated: true
+        )
+    }
+
+    func clearPreview() {
+        guard !previewLines.isEmpty else { return }
+        mapView?.removeOverlays(previewLines)
+        previewLines = []
+        if !isInNavigation { mapView?.setUserTrackingMode(.follow, animated: true) }
+    }
+
+    private func previewRenderer(for overlay: MKOverlay) -> MKOverlayRenderer? {
+        guard let line = overlay as? MKPolyline,
+              let index = previewLines.firstIndex(where: { $0 === line }) else { return nil }
+        let renderer = MKPolylineRenderer(polyline: line)
+        renderer.strokeColor = index == selectedPreview ? SteddiTheme.accentUIColor : .systemGray
+        renderer.lineWidth = index == selectedPreview ? 8 : 5
+        return renderer
     }
 
     // MARK: - Free look
 
-    func setFreeLook(_ enabled: Bool) {
+    func setFreeLook(_ enabled: Bool, zooms: Bool = false) {
         if enabled {
-            follower?.touchBegan(ObjectIdentifier(panTouch), zooms: false)
+            follower?.touchBegan(ObjectIdentifier(panTouch), zooms: zooms)
         } else {
             follower?.touchEnded(ObjectIdentifier(panTouch))
         }
     }
 
-    func panMap(latDelta: CLLocationDegrees, lngDelta: CLLocationDegrees) {
-        guard let mapView else { return }
-        let center = mapView.centerCoordinate
-        moveCenter(to: CLLocationCoordinate2D(
-            latitude: center.latitude + latDelta,
-            longitude: center.longitude + lngDelta
-        ), animated: true)
-    }
-
     /// Drag the map by a distance on screen, whichever way it is turned.
-    func panMap(translation: CGPoint) {
+    func panMap(translation: CGPoint, animated: Bool = false) {
         guard let mapView else { return }
+        if !isInNavigation { mapView.setUserTrackingMode(.none, animated: false) }
         let middle = mapView.convert(mapView.centerCoordinate, toPointTo: mapView)
         moveCenter(to: mapView.convert(
             CGPoint(x: middle.x - translation.x, y: middle.y - translation.y),
             toCoordinateFrom: mapView
-        ), animated: false)
+        ), animated: animated)
     }
 
     /// Pinch the map; above 1 moves closer.
@@ -157,7 +204,7 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
         guard let mapView else { return }
         if isInNavigation {
             follower?.recenter()
-        } else if currentUserCoordinate != nil {
+        } else if currentUserLocation != nil {
             mapView.setUserTrackingMode(.follow, animated: true)
         }
     }
@@ -212,11 +259,11 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
     }
 
     func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
-        follower?.lineRenderer(for: overlay) ?? MKOverlayRenderer(overlay: overlay)
+        follower?.lineRenderer(for: overlay) ?? previewRenderer(for: overlay) ?? MKOverlayRenderer(overlay: overlay)
     }
 
     func mapView(_ mapView: MKMapView, didUpdate userLocation: MKUserLocation) {
-        guard !hasReceivedLocation, !isInNavigation else { return }
+        guard !hasReceivedLocation, !isInNavigation, previewLines.isEmpty else { return }
         hasReceivedLocation = true
         if let coordinate = userLocation.location?.coordinate, CLLocationCoordinate2DIsValid(coordinate) {
             let region = MKCoordinateRegion(center: coordinate, latitudinalMeters: 2000, longitudinalMeters: 2000)

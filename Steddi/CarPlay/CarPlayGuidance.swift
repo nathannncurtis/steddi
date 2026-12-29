@@ -1,0 +1,175 @@
+import Foundation
+import CoreLocation
+
+/// One maneuver as CarPlay needs it.
+struct CarPlayManeuver: Equatable {
+    let id: Int
+    /// Longest first; the car picks the longest that fits.
+    let instructions: [String]
+    let symbol: String
+    let leadMeters: Double
+    let leadSeconds: TimeInterval
+}
+
+struct CarPlayEstimate: Equatable {
+    let meters: Double
+    let seconds: TimeInterval
+    let display: Measurement<UnitLength>
+    /// Changes only when what the driver reads would change.
+    let shown: Shown
+
+    struct Shown: Equatable {
+        let display: Measurement<UnitLength>
+        let minutes: Int
+        let arrivalMinute: Int
+    }
+
+    init(meters: Double, seconds: TimeInterval, unit: MeasurementUnit, now: Date) {
+        let meters = max(0, meters)
+        let seconds = max(0, seconds)
+        self.meters = meters
+        self.seconds = seconds
+        display = CarPlayGuidance.displayDistance(meters: meters, unit: unit)
+        shown = Shown(
+            display: display,
+            minutes: Int((seconds / 60).rounded(.up)),
+            arrivalMinute: Int((now.timeIntervalSince1970 + seconds) / 60)
+        )
+    }
+}
+
+enum CarPlayPause: Equatable {
+    case rerouting
+    case offRoute
+    case arrived(String)
+    case loadingLeg(String)
+}
+
+enum CarPlayAlert: Equatable {
+    case nextLeg(noticeID: UUID, arrivedAt: String, next: String?, failed: Bool)
+    case camera(id: String, title: String, detail: String, icon: String)
+    case fasterRoute(routeID: UUID, name: String?, minutes: Int)
+
+    /// Two alerts with the same key are one alert whose text changed.
+    var key: String {
+        switch self {
+        case .nextLeg(let id, _, _, let failed): return "leg-\(id)-\(failed)"
+        case .camera(let id, _, _, _): return "camera-\(id)"
+        case .fasterRoute(let id, _, _): return "route-\(id)"
+        }
+    }
+}
+
+enum CarPlayGuidance {
+
+    /// Maneuvers handed to the car at once.
+    static let maneuverWindow = 20
+
+    static func maneuvers(from upcoming: [Maneuver]) -> [CarPlayManeuver] {
+        upcoming.prefix(maneuverWindow).map {
+            CarPlayManeuver(
+                id: $0.id,
+                instructions: instructions(for: $0.display),
+                symbol: symbol(for: $0),
+                leadMeters: $0.leadDistance,
+                leadSeconds: $0.plannedLeadSeconds
+                    ?? $0.leadDistance / ManeuverText.classSpeedMPS(road: nil, legMeters: $0.leadDistance)
+            )
+        }
+    }
+
+    /// "Turn left onto Old Mill Road toward Salem", "Turn left onto Old Mill Rd", "Turn left".
+    static func instructions(for text: String) -> [String] {
+        guard let road = ManeuverText.roadAfter(text),
+              let range = text.range(of: road, options: .backwards) else { return [text] }
+        let lead = String(text[..<range.lowerBound])
+        var action = lead.trimmingCharacters(in: .whitespaces)
+        for word in [" onto", " on"] where action.lowercased().hasSuffix(word) {
+            action = String(action.dropLast(word.count))
+            break
+        }
+        var variants = [text]
+        for candidate in [lead + road, lead + abbreviated(road), action]
+        where !candidate.isEmpty && candidate.count < (variants.last?.count ?? 0) {
+            variants.append(candidate)
+        }
+        return variants
+    }
+
+    private static let shortWords = [
+        "street": "St", "avenue": "Ave", "boulevard": "Blvd", "road": "Rd", "drive": "Dr",
+        "lane": "Ln", "court": "Ct", "place": "Pl", "highway": "Hwy", "parkway": "Pkwy",
+        "freeway": "Fwy", "expressway": "Expy", "turnpike": "Tpke",
+    ]
+
+    static func abbreviated(_ road: String) -> String {
+        road.split(separator: " ", omittingEmptySubsequences: false).enumerated().map { index, word in
+            index == 0 ? String(word) : shortWords[word.lowercased()] ?? String(word)
+        }.joined(separator: " ")
+    }
+
+    /// A gentle fork drawn as a square turn reads as a different maneuver.
+    static func symbol(for maneuver: Maneuver) -> String {
+        guard maneuver.kind == .bear || maneuver.kind == .fork else { return maneuver.symbol }
+        switch maneuver.side {
+        case .left: return "arrow.up.left"
+        case .right: return "arrow.up.right"
+        case .none: return maneuver.symbol
+        }
+    }
+
+    /// The engine keeps saying "rerouting" between attempts; the session knows whether one is running.
+    static func pause(engine: GuidanceState, session: GuidanceStatus) -> CarPlayPause? {
+        guard engine != .onRoute else { return nil }
+        switch session {
+        case .rerouting: return .rerouting
+        case .offRoute: return .offRoute
+        case .onRoute: return engine == .rerouting ? .rerouting : .offRoute
+        }
+    }
+
+    /// Seconds to the next maneuver. A stopped car uses the trip's own pace.
+    static func secondsToManeuver(
+        meters: Double,
+        speedMph: Double,
+        tripMeters: Double,
+        tripSeconds: TimeInterval
+    ) -> TimeInterval {
+        guard meters > 0 else { return 0 }
+        let speed = speedMph * 0.44704
+        if speed >= 3 { return meters / speed }
+        guard tripMeters > 0, tripSeconds > 0 else { return 0 }
+        return tripSeconds * min(1, meters / tripMeters)
+    }
+
+    /// The same steps the phone's banner uses.
+    static func displayDistance(meters: Double, unit: MeasurementUnit) -> Measurement<UnitLength> {
+        let short = unit == .miles ? meters * 3.28084 : meters
+        if short < 1000 {
+            let step: Double = short < 100 ? 10 : 50
+            return Measurement(value: (short / step).rounded() * step, unit: unit == .miles ? .feet : .meters)
+        }
+        let long = max(meters, 160) / unit.metersPerUnit
+        let tenths = (long * 10).rounded() / 10
+        return Measurement(
+            value: tenths < 10 ? tenths : long.rounded(),
+            unit: unit == .miles ? .miles : .kilometers
+        )
+    }
+
+    /// "45 mph", or "~35 mph" when the limit is a guess from the road type.
+    static func limitText(mph: Double?, isEstimated: Bool, unit: MeasurementUnit) -> String? {
+        guard let mph else { return nil }
+        return (isEstimated ? "~" : "") + unit.formatSpeed(mph: mph)
+    }
+
+    static func cameraAlert(_ camera: SpeedCameraAlert, limit: String?, unit: MeasurementUnit) -> CarPlayAlert {
+        let distance = "In \(unit.formatManeuverDistance(meters: camera.distanceMeters))"
+        return .camera(
+            id: camera.alertID,
+            title: camera.kind.displayName,
+            detail: limit.map { "\(distance), limit \($0)" } ?? distance,
+            icon: camera.kind.icon
+        )
+    }
+}

@@ -1,0 +1,145 @@
+import Testing
+import Foundation
+import CarPlay
+import CoreLocation
+import SwiftData
+@testable import Steddi
+
+@Suite("CarPlay guidance mapping")
+struct CarPlayGuidanceTests {
+
+    private func maneuver(
+        _ text: String, kind: ManeuverKind, side: ManeuverSide, id: Int = 1
+    ) -> Maneuver {
+        Maneuver(
+            id: id, along: 500, coordinate: DriveTestRoad.point(east: 500), kind: kind, side: side,
+            bearingIn: nil, bearingOut: nil, roadAfter: ManeuverText.roadAfter(text),
+            display: text, spoken: text, symbol: ManeuverText.symbol(kind: kind, side: side),
+            leadDistance: 500, plannedLeadSeconds: 40
+        )
+    }
+
+    @Test("A long road name gets shorter versions for narrow cards")
+    func instructionVariants() {
+        #expect(CarPlayGuidance.instructions(for: "Turn left onto Old Mill Road toward Salem") == [
+            "Turn left onto Old Mill Road toward Salem",
+            "Turn left onto Old Mill Road",
+            "Turn left onto Old Mill Rd",
+            "Turn left",
+        ])
+        #expect(CarPlayGuidance.instructions(for: "Arrive at your destination") == ["Arrive at your destination"])
+        #expect(CarPlayGuidance.instructions(for: "Your destination is on the right") == [
+            "Your destination is on the right",
+        ])
+        #expect(CarPlayGuidance.abbreviated("Avenue of the Pines") == "Avenue of the Pines")
+    }
+
+    @Test("Forks and bears point gently; turns keep the square arrow")
+    func symbols() {
+        #expect(CarPlayGuidance.symbol(for: maneuver("Keep left", kind: .fork, side: .left)) == "arrow.up.left")
+        #expect(CarPlayGuidance.symbol(for: maneuver("Bear right", kind: .bear, side: .right)) == "arrow.up.right")
+        #expect(CarPlayGuidance.symbol(for: maneuver("Turn left", kind: .turn, side: .left)) == "arrow.turn.up.left")
+    }
+
+    @Test("The car gets the turns ahead in order, with the length of each leg")
+    func manyManeuvers() {
+        let upcoming = (1...30).map { maneuver("Turn left onto Street \($0)", kind: .turn, side: .left, id: $0) }
+        let mapped = CarPlayGuidance.maneuvers(from: upcoming)
+        #expect(mapped.map(\.id) == Array(1...CarPlayGuidance.maneuverWindow))
+        #expect(mapped[0].leadMeters == 500)
+        #expect(mapped[0].leadSeconds == 40)
+    }
+
+    @Test("Rerouting shows only while a route is being fetched")
+    func pauseReason() {
+        #expect(CarPlayGuidance.pause(engine: .onRoute, session: .rerouting) == nil)
+        #expect(CarPlayGuidance.pause(engine: .rerouting, session: .rerouting) == .rerouting)
+        #expect(CarPlayGuidance.pause(engine: .rerouting, session: .offRoute) == .offRoute)
+        #expect(CarPlayGuidance.pause(engine: .offRoute, session: .onRoute) == .offRoute)
+    }
+
+    @Test("Distances follow the app's unit, in the steps the phone uses")
+    func displayDistances() {
+        #expect(CarPlayGuidance.displayDistance(meters: 100, unit: .miles) == Measurement(value: 350, unit: .feet))
+        #expect(CarPlayGuidance.displayDistance(meters: 1_609.34, unit: .miles) == Measurement(value: 1, unit: .miles))
+        #expect(CarPlayGuidance.displayDistance(meters: 420, unit: .kilometers) == Measurement(value: 400, unit: .meters))
+        #expect(CarPlayGuidance.displayDistance(meters: 12_400, unit: .kilometers).value == 12)
+    }
+
+    @Test("An estimated limit is marked, a posted one is not")
+    func limits() {
+        #expect(CarPlayGuidance.limitText(mph: 35, isEstimated: true, unit: .miles) == "~35 mph")
+        #expect(CarPlayGuidance.limitText(mph: 35, isEstimated: false, unit: .miles) == "35 mph")
+        #expect(CarPlayGuidance.limitText(mph: nil, isEstimated: true, unit: .miles) == nil)
+    }
+
+    @Test("Looking up slides the map down; looking right slides it left")
+    @MainActor
+    func panDirections() {
+        let size = CGSize(width: 800, height: 400)
+        #expect(CarPlayScreen.translation(.up, size: size, fraction: 0.5) == CGPoint(x: 0, y: 200))
+        #expect(CarPlayScreen.translation(.right, size: size, fraction: 0.25) == CGPoint(x: -200, y: 0))
+    }
+
+    @Test("Turn arrows stay readable on a light card for every accent")
+    @MainActor
+    func arrowContrast() {
+        for accent in SteddiTheme.AccentOption.allCases {
+            let color = CarPlayScreen.readableOnWhite(accent.rgb)
+            #expect(ContrastRatio.ratio(color, RGBColor(1, 1, 1)) >= ContrastRatio.aaLarge)
+        }
+    }
+}
+
+@Suite("CarPlay commute rows")
+@MainActor
+struct CarPlayCommuteRowTests {
+
+    private func makeCommute() throws -> (ModelContainer, Commute) {
+        let configuration = ModelConfiguration(isStoredInMemoryOnly: true)
+        let container = try ModelContainer(for: ModelStoreLocator.schema, configurations: [configuration])
+        let home = DriveTestRoad.point(east: 0)
+        let work = DriveTestRoad.point(east: 10_000)
+        let commute = Commute(
+            name: "Office",
+            origin: PinnedLocation(name: "Home", latitude: home.latitude, longitude: home.longitude),
+            destination: PinnedLocation(name: "Work", latitude: work.latitude, longitude: work.longitude)
+        )
+        container.mainContext.insert(commute)
+        return (container, commute)
+    }
+
+    private func location(east: Double) -> CLLocation {
+        DriveTestRoad.fix(east: east, speed: 0, at: Date())
+    }
+
+    @Test("Leaving work: the row says it goes home and starts that way")
+    func goesHome() throws {
+        let (container, commute) = try makeCommute()
+        defer { withExtendedLifetime(container) {} }
+        let row = CarPlayCommuteRow(commute: commute, location: location(east: 10_000), now: Date())
+        #expect(row.tap == .start(.destinationToOrigin))
+        #expect(row.detail == "Work \u{2192} Home")
+    }
+
+    @Test("Halfway between with no schedule: the car asks which way")
+    func asksWhenAmbiguous() throws {
+        let (container, commute) = try makeCommute()
+        defer { withExtendedLifetime(container) {} }
+        let row = CarPlayCommuteRow(commute: commute, location: location(east: 5_000), now: Date())
+        guard case .ask(let choices) = row.tap else {
+            Issue.record("expected a direction question")
+            return
+        }
+        #expect(choices.map(\.title) == ["To Work", "To Home"])
+        #expect(choices.map(\.direction) == [.originToDestination, .destinationToOrigin])
+    }
+
+    @Test("A commute whose place was deleted cannot be started")
+    func missingPlace() throws {
+        let (container, commute) = try makeCommute()
+        defer { withExtendedLifetime(container) {} }
+        commute.destination = nil
+        #expect(CarPlayCommuteRow(commute: commute, location: nil, now: Date()).tap == .unavailable)
+    }
+}
