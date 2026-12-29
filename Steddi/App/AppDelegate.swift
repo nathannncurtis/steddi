@@ -38,6 +38,12 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         )
     }()
 
+    /// The one drive session. It outlives every scene, so a locked phone,
+    /// CarPlay alone or a rebuilt view never stops a drive.
+    lazy var driveSession: DriveSession = DriveSession.live(
+        container: modelContainer, location: locationService
+    )
+
     func application(
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
@@ -114,6 +120,8 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
             // session, so clear a crash-orphaned "navigating" flag + its stale
             // ETA. No-op when actually navigating.
             NavigationStateManager.shared.reconcileWidgetSessionAtLaunch()
+
+            driveSession.attach()
         }
 
         return true

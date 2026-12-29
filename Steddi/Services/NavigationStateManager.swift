@@ -173,36 +173,10 @@ final class NavigationStateManager {
     /// Route coordinates for map rendering
     var activeRouteCoords: [CLLocationCoordinate2D] = []
 
-    /// The saved `Route` the driver is navigating, when the session is a saved-route
-    /// drive (nil for ad-hoc MKRoute search nav). Durable home so that a forced
-    /// SwiftUI subtree re-identity mid-drive (scene reconnect, etc.) can restore it:
-    /// HomeView's own `navigatedSavedRoute` @State resets to nil on the rebuild, and
-    /// without this mirror the post-arrival road-condition reconfirm (which guards on
-    /// `navigatedSavedRoute`) and the in-drive conditions banner silently break for
-    /// the rest of the drive. HomeView mirrors here at wire time and restores from
-    /// here in `reAdoptActiveSessionIfNeeded`, re-deriving the route's conditions
-    /// fresh — the same restore-from-shared-source pattern as `activeRouteCoords` and
-    /// the recovery budget. Cleared by `startObserving` (a fresh session may be
-    /// ad-hoc) and `stopObserving`.
+    /// Set by the drive session so an end raised here (the active trip was
+    /// deleted) runs the session's one teardown.
     @ObservationIgnored
-    var navigatedSavedRoute: Route? = nil
-
-    /// Durable home for the off-route recovery budget so it survives a SwiftUI
-    /// view rebuild mid-trip. The cap (RouteRecoveryEngine abandons to
-    /// destination once `recoveriesThisTrip >= 3`) is meant to hold across a
-    /// WHOLE trip; HomeView used to keep this only in its own @State, which a
-    /// forced subtree re-identity (scene reconnect, etc.) resets to 0 — re-arming
-    /// the cap mid-trip. HomeView mirrors its working copy here on every change
-    /// and restores from here in reAdoptActiveSessionIfNeeded, the same way it
-    /// restores activeCommute/activeTrip/activeRouteCoords. `lastRecoveryAt` is
-    /// kept alongside so the 30s request cooldown survives the rebuild too.
-    /// These live OUTSIDE startObserving/stopObserving's reset because the budget
-    /// must persist across the begin*/startObserving boundary that runs on every
-    /// trip leg; HomeView owns when to reset it (RecoveryBudget.shouldReset).
-    @ObservationIgnored
-    var recoveriesThisTrip: Int = 0
-    @ObservationIgnored
-    var lastRecoveryAt: Date?
+    var sessionEnder: (() -> Void)?
 
     // MARK: - Task Storage
 
@@ -893,19 +867,13 @@ final class NavigationStateManager {
         }
     }
 
-    /// Tear down an in-progress trip session cleanly — used when the active
-    /// trip is deleted out from under navigation. Stops the engine first so no
-    /// further ticks fire, then clears all observation state (including
-    /// `activeTrip`) so nothing is left pointing at a deleted model.
-    ///
-    /// `stopObserving()` flips `isNavigating` false; HomeView observes that edge
-    /// (`.onChange(of: navStateManager.isNavigating)`) and runs its own local
-    /// teardown — dismissing the overlay, leaving GPS navigation mode, and
-    /// ending the Live Activity. We also end the Live Activity here so the
-    /// teardown is self-sufficient even when HomeView isn't mounted (e.g. a
-    /// CarPlay-only session with the phone UI torn down), where no view observer
-    /// would otherwise reap the lingering activity.
+    /// The active trip was deleted out from under navigation. The drive
+    /// session ends it; with no session attached the manager stands down alone.
     func endActiveTripSession() {
+        if let sessionEnder {
+            sessionEnder()
+            return
+        }
         activeEngine?.stopNavigation()
         stopObserving()
         LiveActivityService.shared.endActivity()
@@ -962,7 +930,7 @@ final class NavigationStateManager {
     /// `activeRouteID` still reflect the PRE-splice session, so without this it can
     /// immediately surface a "faster route" card — contesting the recovery it just
     /// announced and committed, the route the driver effectively abandoned by
-    /// deviating. HomeView calls this right after a successful `splice` with the id
+    /// deviating. The drive session calls this right after a rejoin with the id
     /// of the route being driven (the abandoned saved route). It records the
     /// abandoned route id and the splice time so the reroute loop suppresses
     /// suggestions for a short cooldown (`rerouteRecoveryCooldown`) — mirroring the
@@ -1028,7 +996,6 @@ final class NavigationStateManager {
         activeTrip = nil
         activeEngine = nil
         activeRouteCoords = []
-        navigatedSavedRoute = nil
         activeRouteID = nil
         rerouteInputs = nil
         rerouteModelContext = nil
