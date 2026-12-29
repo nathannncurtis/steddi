@@ -823,6 +823,9 @@ struct HomeView: View {
                         .padding(.trailing, 16)
                         .frame(maxWidth: .infinity, alignment: .trailing)
                 }
+                if !showSearch, let trip = resumableTrip {
+                    resumeTripBanner(trip).frame(maxWidth: 440)
+                }
             }
             .padding(.trailing, NavScreen.live(size: .zero).insets.trailing)
             .padding(.bottom, 24)
