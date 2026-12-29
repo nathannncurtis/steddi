@@ -2,9 +2,7 @@ import Foundation
 import SwiftData
 import CoreLocation
 
-/// One ordered stop within a Trip. Each stop is a leg destination; the leg to
-/// the next stop can optionally carry a saved Route (reusing the existing
-/// Route model — polyline, steps, no-go zones all come along).
+/// One stop of a trip; its saved route is the leg that ends here.
 @Model
 final class TripStop {
     var id: UUID
@@ -45,5 +43,20 @@ final class TripStop {
         self.longitude = longitude
         self.address = address
         self.notes = notes
+    }
+
+    /// Points the stop at a new place. Saved legs into and out of the old spot no longer fit, so they go.
+    func move(to name: String, address: String?, coordinate: CLLocationCoordinate2D) {
+        let ordered = trip?.orderedStops ?? []
+        let next = ordered.first { $0.order > order }
+        for stop in [self, next].compactMap({ $0 }) {
+            guard let leg = stop.savedRoute else { continue }
+            stop.savedRoute = nil
+            leg.modelContext?.delete(leg)
+        }
+        self.name = name
+        self.address = address
+        latitude = coordinate.latitude
+        longitude = coordinate.longitude
     }
 }
