@@ -1,4 +1,4 @@
-# Steddi — App Store Listing
+# Steddi App Store listing
 
 ## App Name
 Steddi
@@ -7,39 +7,40 @@ Steddi
 Your Route, Your Rules
 
 ## Promotional Text
-For commuters who already know the way. Steddi only reroutes you when the time savings actually matter — no more detours for two minutes.
+For commuters who already know the way. Steddi suggests another route only when it saves enough time to matter. No more detours for two minutes.
 
 ## Description
 You already know how to get to work. You don't need an app second-guessing you every morning.
 
-Steddi is navigation built for daily commuters. Save your preferred routes, set a reroute threshold, and drive in peace. Steddi watches traffic in the background and only speaks up when an alternate route saves you real time — not two minutes through a school zone.
+Steddi is navigation for daily commuters. Save the routes you like and choose how much time another one has to save. Steddi checks traffic while you drive and stays quiet until one of your other routes is worth it.
 
 REROUTE WHEN IT MATTERS
-Set your sensitivity and forget about it. Steddi uses a smart threshold that adapts to your remaining drive time — pickier when you're almost there, more aggressive on long hauls. You stay in control, and you stay on your route unless there's a genuinely better option.
+You set the threshold. Near your destination another route has to save a bigger share of the time left. On a long drive a smaller share is enough.
 
 BRING YOUR OWN ROUTE
-Drive your commute once and Steddi learns it. Save preferred routes for each commute and navigate them with full turn-by-turn. No more tapping through suggested routes to find the one you actually take.
+Drive your commute once and save it, or draw it on the map. Steddi gives you turn-by-turn directions along your route, and you can start and follow a saved route without signal.
 
-BIDIRECTIONAL COMMUTES
-Set up home-to-work and work-to-home as a single commute. Steddi auto-detects which direction you're heading based on where you are. One tap to go.
+BOTH WAYS IN ONE COMMUTE
+Set up home to work and work to home as a single commute. Steddi works out which way you're heading, and asks when it can't tell.
 
 NO-GO ZONES
-Mark areas you want to avoid — always. Construction, that one intersection, your ex's neighborhood. Steddi respects your boundaries.
+Mark areas you want to avoid: construction, that one intersection, your ex's neighborhood. Steddi goes around them when it finds a way, and tells you when it can't.
 
-PATTERN LEARNING
-The more you drive, the smarter Steddi gets. It learns which routes you prefer for different times and conditions.
+LEAVE ON TIME
+Steddi learns when you usually leave. If traffic or weather is bad, it can tell you to go early.
 
 BUILT FOR THE DRIVE
-- Custom turn-by-turn navigation UI — clean, focused, no clutter
-- Full CarPlay support
-- 6 accent colors to match your style
-- Dark, Light, and Dynamic themes
-- Offline caching — start a route and stay on it even if signal drops
+- Clear turn-by-turn directions with voice
+- Speed limits and cameras where OpenStreetMap has them
+- CarPlay
+- Home screen widget, Live Activity and Siri shortcuts
+- 6 accent colors
+- Dark, Light, Grey and Dynamic themes
 
-PRIVACY FIRST
-No accounts, no tracking, no analytics, no ads. Your drive history stays on your device. To find routes, speed limits and weather, Steddi sends locations to map and weather services, without your name. The privacy policy lists every one.
+PRIVACY
+No accounts, no tracking, no analytics, no ads. Your drives are saved on your iPhone. To find routes, traffic, speed limits and weather, Steddi sends locations and parts of your route to map and weather services, without your name. The privacy policy lists every one.
 
-Free. No ads. No subscriptions. No nonsense.
+Free. No ads. No subscriptions.
 
 ## Keywords
 navigation,commute,driving,routes,reroute,maps,gps,directions,carplay,traffic

@@ -1,59 +1,53 @@
-# Steddi Development Setup
+# Setup
 
-## Prerequisites
+## What you need
 - Xcode with the iOS 26 SDK
-- [xcodegen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`)
-- iOS 26+ device or simulator
+- [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`)
+- An iOS 26 device or simulator
+- Python 3.10 or later with pytest, for the Python tests
 
-No API keys or tokens — Steddi uses Apple MapKit and the public OSRM demo server.
+No API keys. Steddi uses MapKit, WeatherKit, the public OSRM server and public Overpass servers.
 
-## Project Generation
-The Xcode project is generated from `project.yml`:
+## Generate the project
 
 ```
-git clone <repo>
+git clone https://github.com/nathannncurtis/steddi.git
 cd steddi
 xcodegen generate
 ```
 
-Re-run `xcodegen generate` after any change to `project.yml`. All Info.plist entries (location usage strings, background modes, URL scheme, CarPlay scene configuration) are defined in `project.yml` — no manual plist editing needed.
+Run `xcodegen generate` again after you change `project.yml` or add, move or delete a Swift file, and commit the result. The Info.plist files come from `project.yml`, so change them there.
 
 ## Signing
-Code signing is Automatic. `project.yml` sets `DEVELOPMENT_TEAM` on all targets (Steddi, SteddiWidget, SteddiLiveActivity, SteddiTests) — change it to your own team ID if you're not the owner, then regenerate.
 
-Entitlements in use:
-- App Group `group.to.nathancurtis.steddi` (app, widget, live activity)
-- CarPlay navigation (`com.apple.developer.carplay-maps`) — requires Apple approval; remove from `Steddi/Steddi.entitlements` if your account doesn't have it
+Signing is automatic. To run on a device, set `DEVELOPMENT_TEAM` in `project.yml` to your own team for all four targets.
 
-## Building
-1. Open `Steddi.xcodeproj` in Xcode
-2. Select a device or simulator
-3. Run the `Steddi` scheme
+Capabilities the app uses:
+- App Group `group.to.nathancurtis.steddi`, shared by the app, the widget and the Live Activity
+- WeatherKit. Without it the theme follows the time of day only.
+- CarPlay navigation (`com.apple.developer.carplay-maps`). Apple has to approve it. Remove it from `Steddi/Steddi.entitlements` if your account doesn't have it.
 
-Or from the command line:
+## Build
+
+Run the `Steddi` scheme in Xcode, or:
 
 ```
 xcodebuild -project Steddi.xcodeproj -scheme Steddi -destination 'generic/platform=iOS Simulator' build
 ```
 
-## Tests
-- Swift: `SteddiTests` target (run via Xcode or `xcodebuild test`)
-- Python: ports of the reroute engine and CarPlay state logic — `python3 -m pytest tests/ -v` from the project root
+## Test
 
-## Simulated drives
+- Swift: run the `SteddiTests` target in Xcode, or `xcodebuild test` with a simulator as the destination.
+- Python: `python3 -m pytest tests -v`. See [tests/README.md](../tests/README.md).
 
-`tests/sim/drive.sh` runs an end-to-end drive in the simulator: builds the app, installs it, grants location permission, skips onboarding, starts navigation via `steddi://navigate`, then plays back a waypoint file with `simctl location start` while capturing timed screenshots.
+## Drive a route in the simulator
+
+`tests/sim/drive.sh` builds the app, installs it, starts navigation with a `steddi://navigate` link, moves the simulator along a waypoint file and takes five screenshots.
 
 ```bash
 tests/sim/drive.sh [udid] [waypoints-file] [speed-m/s] [screenshot-dir]
-
-# Defaults: udid 892569A3-..., sample_offroute_drive.waypoints, 15 m/s, /tmp/steddi-run
-tests/sim/drive.sh
 ```
 
-Waypoint files live in `TestLocations/` (one `lat,lon` per line):
-- `sample_clean_drive.waypoints` — sample drive, on-corridor
-- `sample_offroute_drive.waypoints` — same drive with a ~150m+ deviation mid-drive, then rejoin (exercises off-route detection and reroute)
-- `sample_short_smoke.waypoints` — first ~1km only, for quick smoke runs
+With no arguments it uses the newest iPhone simulator, `tests/sim/national-mall.waypoints`, 15 m/s and `/tmp/steddi-run`. That route goes from the Lincoln Memorial to Union Station in Washington, DC, in about seven minutes. It turns up 18th Street, off the direct way, so Steddi has to find a new route.
 
-Screenshots land in the screenshot dir as `01-nav-start` through `05-arrival`.
+A waypoint file has one `lat,lon` per line. Navigation goes to the last one. The screenshots are taken 1, 8, 14 and 40 percent of the way and just after the end, so `02-on-route`, `03-off-route` and `04-rerouted` fit the default route.
