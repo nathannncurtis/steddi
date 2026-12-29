@@ -106,6 +106,8 @@ final class FakeFetcher: RouteFetching {
 
     private(set) var calls: [Call] = []
     var fails = false
+    /// How long Apple takes to say anything, in real time.
+    var delay: Duration?
     var onCall: (() -> Void)?
     var respond: (CLLocationCoordinate2D, CLLocationCoordinate2D) -> [FetchedRoute] = { origin, destination in
         [DriveTestRoad.fetched(from: origin, to: destination)]
@@ -119,6 +121,7 @@ final class FakeFetcher: RouteFetching {
     ) async throws -> [FetchedRoute] {
         calls.append(Call(origin: origin, destination: destination, alternates: alternates, preferences: preferences))
         onCall?()
+        if let delay { try await Task.sleep(for: delay) }
         if fails { throw TestFetchError() }
         return respond(origin, destination)
     }
@@ -217,9 +220,8 @@ final class FakeStore: DriveDataStore {
         roadTurns[routeID] = turns
         routesNeedingTurns.remove(routeID)
     }
-    func preferences(commuteID: UUID?) -> RoutePreferences {
-        RoutePreferences(avoidsTolls: false, avoidsHighways: false)
-    }
+    var avoids = RoutePreferences(avoidsTolls: false, avoidsHighways: false)
+    func preferences(commuteID: UUID?) -> RoutePreferences { avoids }
     private(set) var startedLegs = 0
     func nextTripLeg(id: UUID) -> TripLeg? {
         legIndex = 0
