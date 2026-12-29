@@ -40,10 +40,6 @@ final class NavigationStateManager {
 
     var currentSpeedMph: Double = 0
     var speedLimitMph: Double? = nil
-    var speedLimitIsEstimated = false
-    var guidanceState: GuidanceState = .onRoute
-    /// The maneuver being approached and every one after it.
-    var upcomingManeuvers: [Maneuver] = []
     var headingDegrees: Double? = nil
     var currentCoordinate: CLLocationCoordinate2D? = nil
     /// Engine-snapped navigation pose — CarPlay reads the same projection the
@@ -74,7 +70,16 @@ final class NavigationStateManager {
     /// live `Route` by `routeID` at tap time via `fetchLiveRoute` (which safely
     /// returns nil if deleted), so a stale id can't crash the switch either.
     /// Mirrors the `RerouteSnapshot`/`RerouteCandidate` detachment pattern.
-    var rerouteSuggestion: RerouteSuggestionSnapshot? = nil
+    var rerouteSuggestion: RerouteSuggestionSnapshot? = nil {
+        didSet {
+            if rerouteSuggestion != oldValue { scheduleSuggestionExpiry() }
+        }
+    }
+
+    @ObservationIgnored
+    var suggestionLifetime: Duration = .seconds(RerouteCardView.displaySeconds)
+    @ObservationIgnored
+    private(set) var suggestionExpiryTask: Task<Void, Never>?
 
     /// The id of the route the driver is actually navigating, set at session
     /// start. The reroute loop excludes THIS route from candidates by identity
@@ -169,8 +174,6 @@ final class NavigationStateManager {
     /// the first sleep. Not used by production logic.
     @ObservationIgnored
     private(set) var rerouteEvaluationCount: Int = 0
-
-    var upcomingSteps: [UpcomingStep] = []
 
     /// The active navigation engine — shared so CarPlay can read the same state
     var activeEngine: NavigationEngine? = nil
@@ -785,17 +788,11 @@ final class NavigationStateManager {
         followOnManeuverSymbol = engine.followOnManeuverSymbol
         currentSpeedMph = engine.currentSpeedMph
         speedLimitMph = engine.speedLimitMph
-        speedLimitIsEstimated = engine.speedLimitIsEstimated
-        guidanceState = engine.guidanceState
-        upcomingManeuvers = engine.upcomingManeuvers
         headingDegrees = engine.headingDegrees
         currentCoordinate = engine.currentCoordinate
         currentPose = engine.navPose
         distanceRemainingMeters = engine.distanceRemainingMeters
         etaSeconds = engine.etaSeconds
-
-        // Build upcoming steps from engine
-        upcomingSteps = Self.buildUpcomingSteps(from: engine)
 
         // Write to shared App Group for widget and refresh its timeline when the
         // displayed minute changes. Without the reload the widget keeps showing
@@ -924,6 +921,18 @@ final class NavigationStateManager {
         rerouteSuggestion = nil
     }
 
+    /// With the phone locked no card is up to time out, and a waiting suggestion blocks later ones.
+    private func scheduleSuggestionExpiry() {
+        suggestionExpiryTask?.cancel()
+        suggestionExpiryTask = nil
+        guard rerouteSuggestion != nil else { return }
+        suggestionExpiryTask = Task { [weak self, suggestionLifetime] in
+            try? await Task.sleep(for: suggestionLifetime)
+            guard !Task.isCancelled else { return }
+            self?.expireRerouteSuggestion()
+        }
+    }
+
     /// Capture the current "Stay" suppression state as a `Sendable` value so the
     /// nonisolated reroute loop can evaluate the cooldown across its `await`
     /// boundary WITHOUT reading the `@MainActor` suppression fields off-actor.
@@ -1002,9 +1011,6 @@ final class NavigationStateManager {
         followOnManeuverSymbol = ""
         currentSpeedMph = 0
         speedLimitMph = nil
-        speedLimitIsEstimated = false
-        guidanceState = .onRoute
-        upcomingManeuvers = []
         headingDegrees = nil
         currentCoordinate = nil
         currentPose = nil
@@ -1020,7 +1026,6 @@ final class NavigationStateManager {
         rerouteInputs = nil
         rerouteModelContext = nil
         rerouteSuggestion = nil
-        upcomingSteps = []
         clearDismissedReroute()
     }
 
@@ -1131,27 +1136,6 @@ final class NavigationStateManager {
         return direction == .destinationToOrigin ? commute.origin?.name : commute.destination?.name
     }
 
-    // MARK: - Upcoming Steps Builder
-
-    private static func buildUpcomingSteps(from engine: NavigationEngine) -> [UpcomingStep] {
-        // The NavigationEngine tracks steps internally; build upcoming from its state
-        // We read the engine's current step index and expose the remaining steps
-        // Since NavigationEngine doesn't expose a steps array directly, we build
-        // from the follow-on instruction if available
-        var steps: [UpcomingStep] = []
-
-        if !engine.followOnInstruction.isEmpty {
-            steps.append(UpcomingStep(
-                instruction: engine.followOnInstruction,
-                distance: "",
-                maneuverSymbol: engine.followOnManeuverSymbol,
-                roadName: nil
-            ))
-        }
-
-        return steps
-    }
-
     // MARK: - Formatting
 
     /// Turn-by-turn distance string in the user's unit (miles+feet or
@@ -1180,14 +1164,4 @@ final class NavigationStateManager {
         formatter.setLocalizedDateFormatFromTemplate("jmm")
         return formatter.string(from: arrival)
     }
-}
-
-// MARK: - UpcomingStep
-
-struct UpcomingStep: Identifiable {
-    let id = UUID()
-    let instruction: String
-    let distance: String
-    let maneuverSymbol: String
-    let roadName: String?
 }

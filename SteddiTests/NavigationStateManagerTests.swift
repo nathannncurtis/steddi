@@ -4,44 +4,6 @@ import CoreLocation
 import SwiftData
 @testable import Steddi
 
-// MARK: - UpcomingStep Tests
-
-@Suite("UpcomingStep")
-struct UpcomingStepTests {
-
-    @Test("Holds all required properties")
-    func holdsProperties() {
-        let step = UpcomingStep(
-            instruction: "Turn left onto Main St",
-            distance: "0.3 mi",
-            maneuverSymbol: "arrow.turn.up.left",
-            roadName: "Main St"
-        )
-        #expect(step.instruction == "Turn left onto Main St")
-        #expect(step.distance == "0.3 mi")
-        #expect(step.maneuverSymbol == "arrow.turn.up.left")
-        #expect(step.roadName == "Main St")
-    }
-
-    @Test("Road name can be nil")
-    func roadNameNil() {
-        let step = UpcomingStep(
-            instruction: "Continue straight",
-            distance: "1.2 mi",
-            maneuverSymbol: "arrow.up",
-            roadName: nil
-        )
-        #expect(step.roadName == nil)
-    }
-
-    @Test("Each instance gets a unique ID")
-    func uniqueIds() {
-        let a = UpcomingStep(instruction: "A", distance: "1 mi", maneuverSymbol: "arrow.up", roadName: nil)
-        let b = UpcomingStep(instruction: "A", distance: "1 mi", maneuverSymbol: "arrow.up", roadName: nil)
-        #expect(a.id != b.id)
-    }
-}
-
 // MARK: - Format Distance Tests
 
 @Suite("formatDistance")
@@ -378,7 +340,6 @@ struct NavigationStateManagerStateTests {
         #expect(manager.activeCommute == nil)
         #expect(manager.activeDirection == nil)
         #expect(manager.rerouteSuggestion == nil)
-        #expect(manager.upcomingSteps.isEmpty)
     }
 
     @Test("stopObserving resets all properties to defaults")
@@ -424,7 +385,6 @@ struct NavigationStateManagerStateTests {
         #expect(manager.activeCommute == nil)
         #expect(manager.activeDirection == nil)
         #expect(manager.rerouteSuggestion == nil)
-        #expect(manager.upcomingSteps.isEmpty)
     }
 
     @Test("stopObserving is idempotent")
@@ -1337,6 +1297,20 @@ struct NavigationStateManagerRerouteDismissTests {
         // ...but the route is NOT suppressed: a timeout is not a decline, so the
         // same savings would be re-suggestable immediately.
         #expect(manager.isRerouteSuppressed(routeID: route.id, savingsSeconds: 5 * 60) == false)
+    }
+
+    @Test("Phone locked with a faster route waiting: the suggestion clears itself, so the next one can show")
+    func unansweredSuggestionExpires() async {
+        let manager = NavigationStateManager()
+        manager.suggestionLifetime = .milliseconds(10)
+        let routeID = UUID()
+        manager.rerouteSuggestion = NavigationStateManager.RerouteSuggestionSnapshot(
+            routeID: routeID, routeName: "Faster", savingsMinutes: 5, savingsPercentage: 0.2)
+
+        await manager.suggestionExpiryTask?.value
+
+        #expect(manager.rerouteSuggestion == nil)
+        #expect(manager.isRerouteSuppressed(routeID: routeID, savingsSeconds: 5 * 60) == false)
     }
 
     @Test("Deliberate Stay clears the suggestion AND arms the 10-minute suppression")
