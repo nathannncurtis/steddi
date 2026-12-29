@@ -179,10 +179,10 @@ struct HomeView: View {
         }
         .alert(
             "Couldn’t Start Navigation",
-            isPresented: Binding(
+            isPresented: afterEmergency(Binding(
                 get: { startFailure != nil },
                 set: { if !$0 { startFailure = nil } }
-            )
+            ))
         ) {
             Button("Retry") {
                 startFailure = nil
