@@ -80,6 +80,11 @@ struct PhoneSceneDelegateDeepLinkTests {
         )
     }
 
+    @Test("Navigate to a place that is not on Earth is ignored", arguments: ["nan", "inf", "95"])
+    func navigateInvalidCoords(latitude: String) {
+        #expect(PhoneSceneDelegate.resolveRoute(from: url("steddi://navigate?lat=\(latitude)&lng=3")) == nil)
+    }
+
     @Test("Search with empty or missing query is ignored")
     func searchEmptyQuery() {
         #expect(PhoneSceneDelegate.resolveRoute(from: url("steddi://search")) == nil)
