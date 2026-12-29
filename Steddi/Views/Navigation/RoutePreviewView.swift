@@ -11,9 +11,11 @@ struct RoutePreviewView: View {
 
     @AppStorage("accentColor") private var accentColor = "lavender"
     @AppStorage(ThemeModeEx.defaultsKey) private var themeModeEx: String = ThemeModeEx.dynamic.rawValue
-    @State private var selectedRoute: MKRoute?
+    @State private var selectedIndex = 0
+    @State private var cardHeight: CGFloat = 0
 
-    private var activeRoute: MKRoute { selectedRoute ?? route }
+    private var routes: [MKRoute] { [route] + alternateRoutes }
+    private var activeRoute: MKRoute { routes.indices.contains(selectedIndex) ? routes[selectedIndex] : route }
 
     private var highContrast: Bool { DisplayModeService.shared.useHighContrast }
 
@@ -23,114 +25,137 @@ struct RoutePreviewView: View {
 
     var body: some View {
         let _ = accentColor // force SwiftUI re-render on accent change
-        ZStack {
-            // Map showing the route
-            NavigationPreviewMap(
-                route: activeRoute,
-                alternateRoutes: alternateRoutes.filter { $0 !== activeRoute }
-            )
-            .ignoresSafeArea()
-
-            // Bottom card with route info and controls
-            VStack {
-                Spacer()
-
-                VStack(spacing: 16) {
-                    Text(destinationName)
-                        .font(SteddiTheme.body(16, highContrast: highContrast))
-                        .foregroundStyle(SteddiTheme.textSecondary(highContrast: highContrast))
-                        .multilineTextAlignment(.center)
-                        .lineLimit(2)
-                        .minimumScaleFactor(0.7)
-
-                    HStack(spacing: 24) {
-                        VStack(spacing: 4) {
-                            Text(travelTime.value)
-                                .font(SteddiTheme.mono(36))
-                                .foregroundStyle(SteddiTheme.textPrimary)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.5)
-                            Text(travelTime.unit)
-                                .font(SteddiTheme.body(14, highContrast: highContrast))
-                                .foregroundStyle(SteddiTheme.textSecondary(highContrast: highContrast))
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.6)
-                        }
-
-                        Rectangle()
-                            .fill(SteddiTheme.textMuted.opacity(0.3))
-                            .frame(width: 1, height: 40)
-
-                        VStack(spacing: 4) {
-                            Text(NavigationEngine.formatDistance(activeRoute.distance))
-                                .font(SteddiTheme.mono(36))
-                                .foregroundStyle(SteddiTheme.textPrimary)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.5)
-                            Text("distance")
-                                .font(SteddiTheme.body(14, highContrast: highContrast))
-                                .foregroundStyle(SteddiTheme.textSecondary(highContrast: highContrast))
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.6)
-                        }
-                    }
-
-                    // Route-content + active-preference indicators
-                    if !routeIndicators.isEmpty {
-                        HStack(spacing: 8) {
-                            ForEach(routeIndicators) { indicator in
-                                indicatorChip(indicator)
-                            }
-                        }
-                        .frame(maxWidth: .infinity)
-                    }
-
-                    // Route options (if alternates exist)
-                    if !alternateRoutes.isEmpty {
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 10) {
-                                routeChip(route, label: "Primary", isSelected: activeRoute === route)
-                                ForEach(Array(alternateRoutes.enumerated()), id: \.offset) { index, alt in
-                                    routeChip(alt, label: "Alt \(index + 1)", isSelected: activeRoute === alt)
-                                }
-                            }
-                            .padding(.horizontal, 4)
-                        }
-                    }
-
-                    // Action buttons
-                    HStack(spacing: 12) {
-                        Button(action: onCancel) {
-                            Text("Cancel")
-                                .font(.body.weight(.medium))
-                                .frame(maxWidth: .infinity, minHeight: 24)
-                                .padding(.vertical, 14)
-                                .contentShape(Capsule())
-                        }
-                        .buttonStyle(.steddiGlass)
-
-                        Button {
-                            onStart(activeRoute)
-                        } label: {
-                            Text("Start")
-                                .font(.body.weight(.semibold))
-                                .frame(maxWidth: .infinity, minHeight: 24)
-                                .padding(.vertical, 14)
-                                .contentShape(Capsule())
-                        }
-                        .buttonStyle(.steddiPrimary)
-                    }
-                }
-                .padding(24)
-                .mapGlassScrim(in: UnevenRoundedRectangle(topLeadingRadius: 24, topTrailingRadius: 24))
-                .steddiGlass(
-                    tint: nil,
-                    interactive: false,
-                    in: UnevenRoundedRectangle(topLeadingRadius: 24, topTrailingRadius: 24)
+        GeometryReader { space in
+            let layout = RoutePreviewLayout(safeSize: space.size, insets: space.safeAreaInsets)
+            ZStack {
+                NavigationPreviewMap(
+                    routes: routes,
+                    selectedIndex: selectedIndex,
+                    padding: cardHeight > 0 ? layout.mapPadding(cardHeight: cardHeight) : nil,
+                    onSelect: { selectedIndex = $0 }
                 )
+                .ignoresSafeArea()
+
+                card(layout)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: layout.isSideCard ? .bottomTrailing : .bottom)
+                    .ignoresSafeArea()
             }
         }
         .preferredColorScheme(resolvedColorScheme)
+    }
+
+    private func card(_ layout: RoutePreviewLayout) -> some View {
+        let shape = UnevenRoundedRectangle(
+            topLeadingRadius: 24,
+            bottomLeadingRadius: layout.isSideCard ? 24 : 0,
+            bottomTrailingRadius: layout.isSideCard ? 24 : 0,
+            topTrailingRadius: 24
+        )
+        return VStack(spacing: 16) {
+            ViewThatFits(in: .vertical) {
+                details
+                ScrollView { details }
+            }
+            if routes.count > 1 { routeChoices }
+            actionButtons
+        }
+        .padding(layout.cardPadding)
+        .frame(width: layout.cardWidth)
+        .mapGlassScrim(in: shape)
+        .steddiGlass(tint: nil, interactive: false, in: shape)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { cardHeight = $0 }
+        .frame(maxHeight: layout.maxCardHeight, alignment: .bottom)
+        .padding(layout.cardMargins)
+    }
+
+    private var details: some View {
+        VStack(spacing: 16) {
+            Text(destinationName)
+                .font(SteddiTheme.body(16, highContrast: highContrast))
+                .foregroundStyle(SteddiTheme.textSecondary(highContrast: highContrast))
+                .multilineTextAlignment(.center)
+                .lineLimit(2)
+                .minimumScaleFactor(0.7)
+
+            HStack(spacing: 24) {
+                figure(travelTime.value, caption: travelTime.unit)
+
+                Rectangle()
+                    .fill(SteddiTheme.textMuted.opacity(0.3))
+                    .frame(width: 1, height: 40)
+
+                figure(NavigationEngine.formatDistance(activeRoute.distance), caption: "distance")
+            }
+
+            if !routeIndicators.isEmpty {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) { indicatorChips }
+                    VStack(spacing: 8) { indicatorChips }
+                }
+                .frame(maxWidth: .infinity)
+            }
+        }
+    }
+
+    private var routeChoices: some View {
+        ScrollViewReader { scroller in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 10) {
+                    ForEach(Array(routes.enumerated()), id: \.offset) { index, route in
+                        routeChip(route, index: index)
+                    }
+                }
+                .padding(.horizontal, 4)
+            }
+            .onChange(of: selectedIndex) { _, index in
+                withAnimation(SteddiMotion.shouldAnimate ? .easeInOut(duration: 0.2) : nil) {
+                    scroller.scrollTo(index, anchor: .center)
+                }
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func figure(_ value: String, caption: String) -> some View {
+        VStack(spacing: 4) {
+            Text(value)
+                .font(SteddiTheme.mono(36))
+                .foregroundStyle(SteddiTheme.textPrimary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.5)
+            Text(caption)
+                .font(SteddiTheme.body(14, highContrast: highContrast))
+                .foregroundStyle(SteddiTheme.textSecondary(highContrast: highContrast))
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+        }
+    }
+
+    private var actionButtons: some View {
+        HStack(spacing: 12) {
+            Button(action: onCancel) {
+                actionLabel("Cancel", weight: .medium)
+            }
+            .buttonStyle(.steddiGlass)
+
+            Button {
+                onStart(activeRoute)
+            } label: {
+                actionLabel("Start", weight: .semibold)
+            }
+            .buttonStyle(.steddiPrimary)
+        }
+    }
+
+    private func actionLabel(_ title: String, weight: Font.Weight) -> some View {
+        Text(title)
+            .font(.body.weight(weight))
+            .lineLimit(1)
+            .minimumScaleFactor(0.5)
+            .padding(.horizontal, 8)
+            .frame(maxWidth: .infinity, minHeight: 24)
+            .padding(.vertical, 14)
+            .contentShape(Capsule())
     }
 
     private var travelTime: NavTrip {
@@ -149,6 +174,10 @@ struct RoutePreviewView: View {
                 tone: $0.hasPrefix("Avoiding") ? .active : .content
             )
         }
+    }
+
+    private var indicatorChips: some View {
+        ForEach(routeIndicators) { indicatorChip($0) }
     }
 
     private func indicatorChip(_ indicator: RoutePreviewIndicator) -> some View {
@@ -174,12 +203,13 @@ struct RoutePreviewView: View {
         )
     }
 
-    private func routeChip(_ route: MKRoute, label: String, isSelected: Bool) -> some View {
-        Button {
-            selectedRoute = route
+    private func routeChip(_ route: MKRoute, index: Int) -> some View {
+        let isSelected = index == selectedIndex
+        return Button {
+            selectedIndex = index
         } label: {
             VStack(spacing: 4) {
-                Text(label)
+                Text(index == 0 ? "Primary" : "Alt \(index)")
                     .font(SteddiTheme.body(12, highContrast: highContrast))
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
@@ -200,6 +230,7 @@ struct RoutePreviewView: View {
                     .stroke(isSelected ? SteddiTheme.accent.opacity(0.3) : .clear, lineWidth: 1)
             )
         }
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
 
@@ -213,63 +244,194 @@ private struct RoutePreviewIndicator: Identifiable {
     var id: String { "\(label)-\(tone)" }
 }
 
-/// Map view for route preview — shows the full route fitted to screen.
-struct NavigationPreviewMap: UIViewRepresentable {
-    let route: MKRoute
-    let alternateRoutes: [MKRoute]
+/// Where the card goes and how much of the map it leaves for the routes, in full-screen points.
+struct RoutePreviewLayout: Equatable {
+    let size: CGSize
+    let insets: EdgeInsets
 
-    func makeUIView(context: Context) -> MKMapView {
-        let mapView = MKMapView()
-        mapView.delegate = context.coordinator
-        mapView.preferredConfiguration = SteddiTheme.mapConfiguration(traffic: true, poiFilter: .excludingAll)
-        mapView.showsUserLocation = true
-        mapView.showsCompass = false
-        mapView.showsScale = false
-        mapView.overrideUserInterfaceStyle = SteddiTheme.currentThemeMode.mapInterfaceStyle
-        return mapView
+    init(safeSize: CGSize, insets: EdgeInsets) {
+        self.insets = insets
+        size = CGSize(
+            width: safeSize.width + insets.leading + insets.trailing,
+            height: safeSize.height + insets.top + insets.bottom
+        )
     }
 
-    func updateUIView(_ mapView: MKMapView, context: Context) {
-        // Remove old overlays
-        mapView.removeOverlays(mapView.overlays)
+    var isSideCard: Bool { size.width > size.height }
 
-        // Set before adding overlays: MapKit may ask for the renderer inside addOverlay.
-        context.coordinator.primaryPolyline = route.polyline
+    var cardWidth: CGFloat { isSideCard ? min(360, (size.width * 0.46).rounded()) : size.width }
 
-        // Add alternate routes (dimmed)
-        for alt in alternateRoutes {
-            mapView.addOverlay(alt.polyline, level: .aboveRoads)
+    var maxCardHeight: CGFloat {
+        isSideCard ? size.height - cardMargins.top - cardMargins.bottom : (size.height * 0.6).rounded()
+    }
+
+    var cardPadding: EdgeInsets {
+        guard !isSideCard else { return EdgeInsets(top: 16, leading: 16, bottom: 16, trailing: 16) }
+        return EdgeInsets(top: 24, leading: 24, bottom: max(24, insets.bottom + 8), trailing: 24)
+    }
+
+    var cardMargins: EdgeInsets {
+        guard isSideCard else { return EdgeInsets() }
+        return EdgeInsets(
+            top: max(12, insets.top), leading: 0, bottom: max(12, insets.bottom), trailing: max(12, insets.trailing)
+        )
+    }
+
+    /// Edges to keep clear when the routes are fitted.
+    func mapPadding(cardHeight: CGFloat) -> UIEdgeInsets {
+        UIEdgeInsets(
+            top: insets.top + 32,
+            left: insets.leading + 32,
+            bottom: isSideCard ? insets.bottom + 32 : min(cardHeight, maxCardHeight) + 24,
+            right: isSideCard ? cardWidth + cardMargins.trailing + 24 : insets.trailing + 32
+        )
+    }
+}
+
+enum RoutePreviewLines {
+    /// The smallest area that shows every route, so switching between them never moves the map.
+    static func bounds(of lines: [MKPolyline]) -> MKMapRect {
+        lines.reduce(MKMapRect.null) { $0.union($1.boundingMapRect) }
+    }
+
+    /// The route under a finger, or nil when none is within `reach` map points.
+    /// Where routes share a road the selected one is on top and keeps the tap.
+    static func index(at point: MKMapPoint, in lines: [MKPolyline], selected: Int, reach: Double) -> Int? {
+        let distances = lines.map { distance(from: point, to: $0) }
+        guard let nearest = distances.indices.min(by: { distances[$0] < distances[$1] }),
+              distances[nearest] <= reach else { return nil }
+        if distances.indices.contains(selected), distances[selected] <= distances[nearest] + reach / 4 { return selected }
+        return nearest
+    }
+
+    private static func distance(from point: MKMapPoint, to line: MKPolyline) -> Double {
+        let points = line.points()
+        var best = Double.greatestFiniteMagnitude
+        for i in 0..<max(0, line.pointCount - 1) {
+            let a = points[i], b = points[i + 1]
+            let dx = b.x - a.x, dy = b.y - a.y
+            let length = dx * dx + dy * dy
+            let t = length > 0 ? min(1, max(0, ((point.x - a.x) * dx + (point.y - a.y) * dy) / length)) : 0
+            best = min(best, hypot(point.x - a.x - t * dx, point.y - a.y - t * dy))
         }
-        // Add primary route on top
-        mapView.addOverlay(route.polyline, level: .aboveRoads)
+        return best
+    }
+}
 
-        // Fit map to show entire route with padding
-        let rect = route.polyline.boundingMapRect
-        let insets = UIEdgeInsets(top: 80, left: 40, bottom: 280, right: 40)
-        mapView.setVisibleMapRect(rect, edgePadding: insets, animated: true)
+/// Holds a map and reports each time it has a new size. Fitting a line before that has no effect or a wrong one.
+final class SizedMapView: UIView {
+    let map = MKMapView()
+    var onResize: (() -> Void)?
+    private var fittedSize = CGSize.zero
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        addSubview(map)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        map.frame = bounds
+        guard !bounds.isEmpty, bounds.size != fittedSize else { return }
+        fittedSize = bounds.size
+        map.layoutIfNeeded()
+        onResize?()
+    }
+}
+
+/// Every offered route, the selected one on top, fitted beside the card.
+struct NavigationPreviewMap: UIViewRepresentable {
+    let routes: [MKRoute]
+    let selectedIndex: Int
+    /// Nil until the card has been measured.
+    let padding: UIEdgeInsets?
+    let onSelect: (Int) -> Void
+
+    func makeUIView(context: Context) -> SizedMapView {
+        let view = SizedMapView()
+        let coordinator = context.coordinator
+        view.map.delegate = coordinator
+        view.map.preferredConfiguration = SteddiTheme.mapConfiguration(traffic: true, poiFilter: .excludingAll)
+        view.map.showsUserLocation = true
+        view.map.showsCompass = false
+        view.map.showsScale = false
+        view.map.overrideUserInterfaceStyle = SteddiTheme.currentThemeMode.mapInterfaceStyle
+        view.map.addGestureRecognizer(
+            UITapGestureRecognizer(target: coordinator, action: #selector(Coordinator.handleTap(_:)))
+        )
+        view.onResize = { [weak coordinator] in coordinator?.fit(animated: false) }
+        coordinator.map = view.map
+        return view
+    }
+
+    func updateUIView(_ view: SizedMapView, context: Context) {
+        let coordinator = context.coordinator
+        coordinator.onSelect = onSelect
+        coordinator.show(routes.map(\.polyline), selected: selectedIndex)
+        if coordinator.padding != padding {
+            let isFirst = coordinator.padding == nil
+            coordinator.padding = padding
+            coordinator.fit(animated: !isFirst)
+        }
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
-    class Coordinator: NSObject, MKMapViewDelegate {
-        var primaryPolyline: MKPolyline?
+    @MainActor
+    final class Coordinator: NSObject, MKMapViewDelegate {
+        weak var map: MKMapView?
+        var padding: UIEdgeInsets?
+        var onSelect: ((Int) -> Void)?
+        private var lines: [MKPolyline] = []
+        private var selected = 0
+
+        func show(_ lines: [MKPolyline], selected: Int) {
+            guard let map else { return }
+            map.removeOverlays(map.overlays)
+            // Set before adding overlays: MapKit may ask for the renderer inside addOverlay.
+            self.lines = lines
+            self.selected = selected
+            for (index, line) in lines.enumerated() where index != selected {
+                map.addOverlay(line, level: .aboveRoads)
+            }
+            if lines.indices.contains(selected) { map.addOverlay(lines[selected], level: .aboveRoads) }
+        }
+
+        func fit(animated: Bool) {
+            guard let map, let padding, !lines.isEmpty,
+                  padding.left + padding.right < map.bounds.width,
+                  padding.top + padding.bottom < map.bounds.height else { return }
+            map.setVisibleMapRect(RoutePreviewLines.bounds(of: lines), edgePadding: padding, animated: animated)
+        }
+
+        @objc func handleTap(_ recognizer: UITapGestureRecognizer) {
+            guard let map else { return }
+            let location = recognizer.location(in: map)
+            let point = MKMapPoint(map.convert(location, toCoordinateFrom: map))
+            let edge = MKMapPoint(map.convert(CGPoint(x: location.x + 22, y: location.y), toCoordinateFrom: map))
+            let reach = hypot(edge.x - point.x, edge.y - point.y)
+            guard let index = RoutePreviewLines.index(at: point, in: lines, selected: selected, reach: reach),
+                  index != selected else { return }
+            onSelect?(index)
+        }
 
         func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
-            if let polyline = overlay as? MKPolyline {
-                let renderer = CasedPolylineRenderer(polyline: polyline)
-                if polyline === primaryPolyline {
-                    renderer.strokeColor = SteddiTheme.accentUIColor
-                    renderer.lineWidth = 6
-                } else {
-                    renderer.strokeColor = SteddiTheme.accentUIColor.withAlphaComponent(0.25)
-                    renderer.lineWidth = 4
-                    renderer.casingColor = RouteCasing.current.withAlphaComponent(0.35)
-                }
-                renderer.lineCap = .round
-                renderer.lineJoin = .round
-                return renderer
+            guard let polyline = overlay as? MKPolyline else { return MKOverlayRenderer(overlay: overlay) }
+            let renderer = CasedPolylineRenderer(polyline: polyline)
+            if lines.indices.contains(selected), polyline === lines[selected] {
+                renderer.strokeColor = SteddiTheme.accentUIColor
+                renderer.lineWidth = 6
+            } else {
+                renderer.strokeColor = SteddiTheme.accentUIColor.withAlphaComponent(0.5)
+                renderer.lineWidth = 5
+                renderer.casingColor = RouteCasing.current.withAlphaComponent(0.35)
             }
-            return MKOverlayRenderer(overlay: overlay)
+            renderer.lineCap = .round
+            renderer.lineJoin = .round
+            return renderer
         }
     }
 }
