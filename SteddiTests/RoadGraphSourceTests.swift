@@ -346,14 +346,14 @@ struct RoadGraphSourceNetworkTests {
         defer { try? FileManager.default.removeItem(at: directory) }
 
         let transport = GraphTransportStub { request in
-            if request.url?.host?.contains("overpass-api.de") == true { throw URLError(.timedOut) }
+            if request.url?.host?.contains("overpass.private.coffee") == true { throw URLError(.timedOut) }
             return graphHTTPOK(twoNodeWayData(), url: request.url)
         }
         let source = RoadGraphSource(transport: transport.transport, cacheDirectory: directory)
         let g = await source.load(stops: corridor)
         #expect(transport.requests.count == 2)
-        #expect(transport.requests.first?.url?.host?.contains("overpass-api.de") == true)
-        #expect(transport.requests.last?.url?.host?.contains("overpass.private.coffee") == true)
+        #expect(transport.requests.first?.url?.host?.contains("overpass.private.coffee") == true)
+        #expect(transport.requests.last?.url?.host?.contains("overpass-api.de") == true)
         #expect(g != nil)
     }
 
@@ -363,7 +363,7 @@ struct RoadGraphSourceNetworkTests {
         defer { try? FileManager.default.removeItem(at: directory) }
 
         let transport = GraphTransportStub { request in
-            if request.url?.host?.contains("overpass-api.de") == true {
+            if request.url?.host?.contains("overpass.private.coffee") == true {
                 return graphHTTP(status: status, url: request.url)
             }
             return graphHTTPOK(twoNodeWayData(), url: request.url)

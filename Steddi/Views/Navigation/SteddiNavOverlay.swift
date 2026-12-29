@@ -73,6 +73,7 @@ struct SteddiNavOverlay: View {
             banner: NavDisplay.banner(
                 readout, gps: gps,
                 destination: tripContext?.nextStopName ?? session?.drive?.context.destinationName,
+                zoneWarning: session?.zoneWarning,
                 simplified: DisplayModeService.shared.useSimplifiedInstructions
             ),
             ahead: readout.hasArrived ? nil : NavDisplay.ahead(

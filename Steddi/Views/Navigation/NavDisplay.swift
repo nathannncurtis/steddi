@@ -121,6 +121,7 @@ struct NavBanner: Equatable {
     var exit: String?
     var toward: String?
     var notice: String?
+    var noticeSymbol = "location.slash.fill"
     var isDimmed = false
     var next: NavNextTurn?
     var spoken = ""
@@ -214,6 +215,7 @@ enum NavDisplay {
         _ readout: NavReadout,
         gps: NavGPS = .ok,
         destination: String? = nil,
+        zoneWarning: String? = nil,
         simplified: Bool = false,
         unit: MeasurementUnit = .current
     ) -> NavBanner {
@@ -240,7 +242,8 @@ enum NavDisplay {
         banner.road = parts.road
         banner.exit = parts.exit
         banner.toward = parts.toward
-        banner.notice = gps.notice
+        banner.notice = gps.notice ?? zoneWarning
+        if gps.notice == nil { banner.noticeSymbol = "exclamationmark.triangle.fill" }
         banner.isDimmed = gps.isStale
         if gps == .waiting {
             banner.headline = "Waiting for GPS"

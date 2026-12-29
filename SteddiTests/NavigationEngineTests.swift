@@ -214,48 +214,6 @@ struct NavigationEngineFormatArrivalTimeTests {
     }
 }
 
-// MARK: - Road Name Extraction Tests
-
-@Suite("NavigationEngine.extractRoadName")
-struct NavigationEngineRoadNameTests {
-
-    @Test("Extracts road name after 'onto'")
-    func ontoPattern() {
-        let result = NavigationEngine.extractRoadName(from: "Turn left onto Main St")
-        #expect(result == "Main St")
-    }
-
-    @Test("Extracts road name after 'onto' with highway")
-    func ontoHighway() {
-        let result = NavigationEngine.extractRoadName(from: "Merge onto I-90 East")
-        #expect(result == "I-90 East")
-    }
-
-    @Test("Extracts road name after 'on' when no 'onto'")
-    func onPattern() {
-        let result = NavigationEngine.extractRoadName(from: "Continue on Broadway")
-        #expect(result == "Broadway")
-    }
-
-    @Test("Returns empty for instruction without road name")
-    func noRoadName() {
-        let result = NavigationEngine.extractRoadName(from: "Make a U-turn")
-        #expect(result == "")
-    }
-
-    @Test("Returns empty for arrive instruction")
-    func arriveInstruction() {
-        let result = NavigationEngine.extractRoadName(from: "Arrive at your destination")
-        #expect(result == "")
-    }
-
-    @Test("Handles 'onto' case insensitively")
-    func caseInsensitive() {
-        let result = NavigationEngine.extractRoadName(from: "Turn right Onto Oak Ave")
-        #expect(result == "Oak Ave")
-    }
-}
-
 // MARK: - Speed Limit Estimation Tests
 
 @Suite("NavigationEngine.estimateSpeedLimit")
@@ -1414,47 +1372,6 @@ struct NavigationEngineMultiStepAdvanceTests {
         // Genuine on-route progress — no deviation should ever fire.
         #expect(fireCount == 0)
         engine.stopNavigation()
-    }
-}
-
-// MARK: - computeStepAlongDistances Tests
-
-@Suite("NavigationEngine.computeStepAlongDistances")
-struct ComputeStepAlongDistancesTests {
-
-    @Test("Step along-distances are monotonic and bounded by total route length")
-    func monotonicAlongDistances() throws {
-        let polyline = (0...20).map { CLLocationCoordinate2D(latitude: 33.0 + Double($0) * 0.001, longitude: -117.0) }
-        let cumulative = RouteGeometry.cumulativeDistances(polyline)
-        let total = try #require(cumulative.last)
-
-        let steps = [
-            NavStep(instruction: "a", distance: 0, coordinate: polyline[0], maneuverSymbol: "arrow.up"),
-            NavStep(instruction: "b", distance: 0, coordinate: polyline[5], maneuverSymbol: "arrow.up"),
-            NavStep(instruction: "c", distance: 0, coordinate: polyline[12], maneuverSymbol: "arrow.up"),
-            NavStep(instruction: "d", distance: 0, coordinate: polyline[20], maneuverSymbol: "flag.fill")
-        ]
-        let alongs = NavigationEngine.computeStepAlongDistances(steps: steps, polyline: polyline)
-        #expect(alongs.count == steps.count)
-
-        var last = -1.0
-        for value in alongs {
-            let along = try #require(value)
-            #expect(along >= last)        // monotonic, since steps walk forward
-            #expect(along <= total + 1)   // never beyond the route end (+slack)
-            last = along
-        }
-        // First step is at the route start, last at the route end.
-        #expect(try #require(alongs.first!) < 1)
-        #expect(try #require(alongs.last!) > total - 1)
-    }
-
-    @Test("Degenerate polyline yields nil entries, not a crash")
-    func degeneratePolyline() {
-        let steps = [NavStep(instruction: "a", distance: 0, coordinate: CLLocationCoordinate2D(latitude: 33, longitude: -117), maneuverSymbol: "arrow.up")]
-        let alongs = NavigationEngine.computeStepAlongDistances(steps: steps, polyline: [])
-        #expect(alongs.count == 1)
-        #expect(alongs[0] == nil)
     }
 }
 

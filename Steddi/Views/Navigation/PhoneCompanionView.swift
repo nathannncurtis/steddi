@@ -101,6 +101,7 @@ struct PhoneCompanionView: View {
     private func header(_ readout: NavReadout, _ screen: NavScreen) -> some View {
         let banner = NavDisplay.banner(
             readout, gps: gps, destination: session?.drive?.context.destinationName,
+            zoneWarning: session?.zoneWarning,
             simplified: DisplayModeService.shared.useSimplifiedInstructions
         )
         return NavBannerView(
