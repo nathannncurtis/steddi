@@ -9,7 +9,7 @@ An iOS navigation app for commuters who already know their routes. You pick the 
 - Records a drive so you can save it as a commute's route, or lets you draw a route on the map.
 - Suggests one of your other saved routes when it beats your threshold. The threshold depends on how much of the drive is left.
 - Avoids tolls and highways, for every drive or per commute and trip.
-- Goes around no-go zones when it finds a way, and tells you when it can't. A zone can be a circle, a road or a shape you draw, with set days and hours.
+- Goes around no-go zones when it finds a way. If it can't, voice guidance says so when the drive starts. A zone can be a circle, a road or a shape you draw, with set days and hours.
 
 **Driving**
 - Turn-by-turn directions from Steddi's own navigation engine, with voice and haptics.

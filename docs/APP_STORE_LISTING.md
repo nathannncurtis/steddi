@@ -24,7 +24,7 @@ BOTH WAYS IN ONE COMMUTE
 Set up home to work and work to home as a single commute. Steddi works out which way you're heading, and asks when it can't tell.
 
 NO-GO ZONES
-Mark areas you want to avoid: construction, that one intersection, your ex's neighborhood. Steddi goes around them when it finds a way, and tells you when it can't.
+Mark areas you want to avoid: construction, that one intersection, your ex's neighborhood. Steddi goes around them when it finds a way. If it can't, voice guidance says so when the drive starts.
 
 LEAVE ON TIME
 Steddi learns when you usually leave. If traffic or weather is bad, it can tell you to go early.
