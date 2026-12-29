@@ -15,6 +15,9 @@ protocol RoadTileSource: Sendable {
 
 @MainActor
 protocol RoadLookup: AnyObject {
+    /// Tiles behind the roads now in memory, so a caller can tell a dead end from the edge of what is held.
+    var loadedTiles: Set<RoadTile> { get }
+
     /// Never waits and never downloads.
     func roads(near coordinate: CLLocationCoordinate2D, radiusMeters: Double) -> RoadGraph?
 
