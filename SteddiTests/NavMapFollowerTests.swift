@@ -186,7 +186,7 @@ struct NavMapFollowerTests {
         let engine = NavigationEngine()
         start(engine, on: north(0, 500))
         defer { engine.stopNavigation() }
-        for second in 0...25 { feed(engine, TestGrid.at(0, 20 * Double(second)), speed: 20, t: Double(second)) }
+        for second in 0...24 { feed(engine, TestGrid.at(0, 20 * Double(second)), speed: 20, t: Double(second)) }
         #expect(engine.hasArrived)
 
         let lot = TestGrid.at(40, 510)

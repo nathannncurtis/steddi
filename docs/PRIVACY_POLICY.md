@@ -47,7 +47,7 @@ These requests identify the app as Steddi. They do not identify you. We do not c
 - Review and map links open Yelp (`www.yelp.com`) or Google Maps (`www.google.com`) with the place's name and address. If you saved the place without an address, Steddi first asks Apple for the address at its location.
 - "View in Apple Maps" opens Apple Maps with the place's name and location.
 - Emergency services search opens Apple Maps with your location.
-- "Text My Location" and "Share Another Way" give your location, as coordinates and an Apple Maps link, to the person or app you pick.
+- "Text My Location" and "Share Another Way" give your location, as coordinates and an Apple Maps link (`maps.apple.com`), to the person or app you pick.
 - Data credit links open `www.openstreetmap.org` and `developer.apple.com`.
 - Tips are paid through Apple. Steddi never sees your payment details.
 
