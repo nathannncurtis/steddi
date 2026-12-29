@@ -194,6 +194,63 @@ struct DriveSessionTests {
         #expect(h.commuteStarts.pending == nil)
     }
 
+    @Test("Siri start with nothing to say which way: the driver is asked, and the answer starts the drive")
+    func unclearDirectionAsks() async throws {
+        let h = DriveHarness()
+        h.useSavedCommute()
+        let commuteID = UUID()
+        h.store.commute?.question = DriveDirectionQuestion(
+            commuteID: commuteID, commuteName: "Work run",
+            choices: [
+                .init(direction: .originToDestination, destinationName: "Work"),
+                .init(direction: .destinationToOrigin, destinationName: "Home"),
+            ]
+        )
+        h.commuteStarts.request(.firstActive, at: h.clock.now)
+        h.session.drainPendingStarts()
+        await h.session.pendingStartTask?.value
+
+        #expect(h.session.phase == .idle)
+        #expect(h.store.loggedStarts == 0)
+        let question = try #require(h.session.directionQuestion)
+        #expect(question.choices.map(\.destinationName) == ["Work", "Home"])
+
+        h.store.commute?.question = nil
+        _ = await h.session.start(.commute(id: question.commuteID, direction: .originToDestination))
+        #expect(h.session.phase == .active)
+        #expect(h.session.directionQuestion == nil)
+    }
+
+    @Test("A slow commute shows minutes over the usual time; with no usual time known it shows none")
+    func usualTimeReachesTheLiveActivity() async {
+        let known = DriveHarness()
+        known.useSavedCommute()
+        known.placeFreshFix()
+        known.store.usual = 300
+        _ = await known.session.start(.commute(id: nil, direction: .originToDestination))
+        known.drive(from: 0, to: 130)
+        #expect((known.usualDelta ?? 0) >= 5)
+
+        let unknown = await startedHarness()
+        unknown.drive(from: 0, to: 130)
+        #expect(unknown.activityUpdates > 0)
+        #expect(unknown.usualDelta == nil)
+    }
+
+    @Test("Reopened mid-commute: the usual time is looked up from where the drive began")
+    func resumedDriveKeepsItsStart() async throws {
+        let first = await startedHarness()
+        first.drive(from: 0, to: 780)
+
+        let relaunched = DriveHarness(relaunching: first)
+        relaunched.clock.now = first.clock.now.addingTimeInterval(60)
+        relaunched.placeFreshFix(east: 780)
+        relaunched.session.resumeInterruptedDrive()
+
+        let start = try #require(relaunched.store.usualStarts.first)
+        #expect(abs(start.longitude - DriveTestRoad.point(east: 0).longitude) < 0.0001)
+    }
+
     @Test("A request nobody picked up for five minutes is not started late")
     func staleRequestIsDropped() {
         let h = DriveHarness()

@@ -9,10 +9,16 @@ final class SwiftDataDriveStore: DriveDataStore {
 
     private let context: ModelContext
     private let offline: OfflineCacheService
+    private let baseline: CommuteETABaseline
 
-    init(container: ModelContainer, offline: OfflineCacheService) {
+    init(
+        container: ModelContainer,
+        offline: OfflineCacheService,
+        baseline: CommuteETABaseline = CommuteETABaseline()
+    ) {
         context = container.mainContext
         self.offline = offline
+        self.baseline = baseline
     }
 
     // MARK: - Commutes
@@ -30,9 +36,9 @@ final class SwiftDataDriveStore: DriveDataStore {
             found = firstActiveCommute()
         }
         guard let commute = found else { return nil }
-        let resolved = direction
+        let known = direction
             ?? CommuteDirectionResolver.startDirection(commute: commute, currentLocation: location, now: now)
-            ?? .originToDestination
+        let resolved = known ?? .originToDestination
         let target = resolved == .originToDestination ? commute.destination : commute.origin
         let other = resolved == .originToDestination ? commute.origin : commute.destination
         guard let target else { return nil }
@@ -52,8 +58,34 @@ final class SwiftDataDriveStore: DriveDataStore {
             address: target.address,
             savedPlan: commute.preferredRoute(for: resolved).flatMap(plan(for:)),
             skipsPreview: commute.skipRoutePreview == true,
-            preferences: preferences
+            preferences: preferences,
+            question: known == nil ? directionQuestion(for: commute) : nil
         )
+    }
+
+    private func directionQuestion(for commute: Commute) -> DriveDirectionQuestion? {
+        guard let origin = commute.origin, let destination = commute.destination else { return nil }
+        return DriveDirectionQuestion(
+            commuteID: commute.id,
+            commuteName: commute.name,
+            choices: [
+                .init(direction: .originToDestination, destinationName: destination.name),
+                .init(direction: .destinationToOrigin, destinationName: origin.name),
+            ]
+        )
+    }
+
+    func usualSeconds(
+        commuteID: UUID, direction: CommuteDirection, startingAt start: CLLocationCoordinate2D, now: Date
+    ) -> TimeInterval? {
+        guard let commute = commute(id: commuteID),
+              let origin = commute.origin, let destination = commute.destination else { return nil }
+        let isOutbound = direction == .originToDestination
+        let from = (isOutbound ? origin : destination).coordinate
+        let to = (isOutbound ? destination : origin).coordinate
+        guard NavigationEngine.haversineDistance(from: start, to: from)
+            <= CommuteNotificationService.nearStartMeters else { return nil }
+        return baseline.usualSeconds(commuteId: commuteID, direction: direction, from: from, to: to, now: now)
     }
 
     func logCommuteStart(commuteID: UUID, direction: CommuteDirection) {

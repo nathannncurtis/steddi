@@ -186,6 +186,8 @@ final class FakeStore: DriveDataStore {
     var legs: [TripLeg] = []
     var legIndex = 0
     var pausedTrips = 0
+    var usual: TimeInterval?
+    private(set) var usualStarts: [CLLocationCoordinate2D] = []
 
     func commuteStart(id: UUID?, direction: CommuteDirection?, location: CLLocation?, now: Date) -> CommuteStart? {
         commuteRequests.append((id, direction, location))
@@ -197,6 +199,12 @@ final class FakeStore: DriveDataStore {
         ZoneAvoidanceService(zones: zoneList)
     }
     func commuteName(id: UUID) -> String? { "Work" }
+    func usualSeconds(
+        commuteID: UUID, direction: CommuteDirection, startingAt start: CLLocationCoordinate2D, now: Date
+    ) -> TimeInterval? {
+        usualStarts.append(start)
+        return usual
+    }
     func savedPlan(routeID: UUID) -> RoutePlan? { savedPlans[routeID] }
     func preferences(commuteID: UUID?) -> RoutePreferences {
         RoutePreferences(avoidsTolls: false, avoidsHighways: false)
@@ -240,6 +248,7 @@ final class DriveHarness {
     private(set) var screenAwake: [Bool] = []
     private(set) var activity: [String] = []
     private(set) var activityUpdates = 0
+    private(set) var usualDelta: Int?
     private(set) var routeSavePrompts: [UUID] = []
     private(set) var cancelledPrompts = 0
     private(set) var reportedCameras: [(kind: CameraReportKind, heading: Double?)] = []
@@ -266,7 +275,10 @@ final class DriveHarness {
             recorder: DriveRecorder(trace: DriveTraceStore(directory: traceDirectory), container: container),
             activity: DriveActivity(
                 start: { [unowned self] name, _, _ in self.activity.append("start:\(name)") },
-                update: { [unowned self] _ in self.activityUpdates += 1 },
+                update: { [unowned self] _, delta in
+                    self.activityUpdates += 1
+                    self.usualDelta = delta
+                },
                 hold: { [unowned self] in self.activity.append("hold") },
                 end: { [unowned self] reason in self.activity.append("end:\(reason)") }
             ),

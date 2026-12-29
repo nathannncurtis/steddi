@@ -138,10 +138,11 @@ final class LiveActivityService {
     }
 
     /// Call on every accepted fix; redundant pushes are dropped here.
-    func updateActivity(engine: NavigationEngine, isOffRoute: Bool = false) {
+    func updateActivity(engine: NavigationEngine, isOffRoute: Bool = false, usualDeltaMinutes: Int? = nil) {
         guard isSessionActive, handoffTask == nil, engine.isNavigating else { return }
 
-        let state = makeState(engine: engine, isOffRoute: isOffRoute)
+        var state = makeState(engine: engine, isOffRoute: isOffRoute)
+        state.usualDeltaMinutes = usualDeltaMinutes
         let staleDate = engine.navPose?.fixTimestamp.addingTimeInterval(Self.staleAfter)
             ?? latest?.staleDate
             ?? now().addingTimeInterval(Self.staleAfter)

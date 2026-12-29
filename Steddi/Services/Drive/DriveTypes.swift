@@ -101,6 +101,8 @@ struct ActiveDrive {
     /// Value copies: a zone deleted mid-drive must not be read.
     var zones: ZoneAvoidanceService
     let startedAt: Date
+    /// What this commute direction usually takes; nil until enough days are known.
+    var usualSeconds: TimeInterval?
 }
 
 typealias GuidanceStatus = GuidanceState
@@ -123,6 +125,20 @@ struct DrivePreview {
     var preferences: RoutePreferences
 }
 
+/// Neither the driver's place nor the schedule says which way the commute goes.
+struct DriveDirectionQuestion: Identifiable, Equatable {
+    struct Choice: Equatable {
+        let direction: CommuteDirection
+        let destinationName: String
+    }
+
+    let commuteID: UUID
+    let commuteName: String
+    let choices: [Choice]
+
+    var id: UUID { commuteID }
+}
+
 enum DriveStartFailure: Equatable {
     case noLocation
     case noRoute
@@ -132,6 +148,7 @@ enum DriveStartFailure: Equatable {
 enum DriveStartOutcome {
     case started
     case needsPreview(DrivePreview)
+    case needsDirection(DriveDirectionQuestion)
     case busy
     case failed(DriveStartFailure)
 
@@ -182,6 +199,8 @@ struct CommuteStart {
     var savedPlan: RoutePlan?
     var skipsPreview: Bool
     var preferences: RoutePreferences
+    /// Set when the direction was not given and nothing decides it.
+    var question: DriveDirectionQuestion?
 }
 
 struct TripLeg {
@@ -293,6 +312,10 @@ protocol DriveDataStore: AnyObject {
     /// The no-go zones for a drive: the route's own rules when it is a saved one.
     func zones(for context: DriveContext, routeID: UUID?) -> ZoneAvoidanceService
     func commuteName(id: UUID) -> String?
+    /// Nil until enough days are known, and for a drive that did not begin near its usual start.
+    func usualSeconds(
+        commuteID: UUID, direction: CommuteDirection, startingAt start: CLLocationCoordinate2D, now: Date
+    ) -> TimeInterval?
     func savedPlan(routeID: UUID) -> RoutePlan?
     func preferences(commuteID: UUID?) -> RoutePreferences
     func beginTrip(id: UUID, now: Date) -> TripLeg?
@@ -305,7 +328,8 @@ protocol DriveDataStore: AnyObject {
 @MainActor
 struct DriveActivity {
     var start: (String, NavigationEngine, TripActivityContext?) -> Void
-    var update: (NavigationEngine) -> Void
+    /// The second value is minutes over the usual time, when that is known.
+    var update: (NavigationEngine, Int?) -> Void
     /// A trip stop was reached; the activity stays up for the next leg.
     var hold: () -> Void
     var end: (DriveActivityEnd) -> Void

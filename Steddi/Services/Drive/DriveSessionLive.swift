@@ -185,8 +185,10 @@ extension DriveActivity {
                     destinationName: destinationName, engine: engine, tripContext: tripContext
                 )
             },
-            update: { engine in
-                LiveActivityService.shared.updateActivity(engine: engine, isOffRoute: engine.isOffRoute)
+            update: { engine, usualDeltaMinutes in
+                LiveActivityService.shared.updateActivity(
+                    engine: engine, isOffRoute: engine.isOffRoute, usualDeltaMinutes: usualDeltaMinutes
+                )
             },
             hold: { LiveActivityService.shared.holdForNextLeg() },
             end: { reason in

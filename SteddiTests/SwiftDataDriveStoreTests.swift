@@ -91,20 +91,56 @@ struct SwiftDataDriveStoreTests {
         #expect(heading(from: 0) == .originToDestination)
     }
 
-    @Test("No fix yet: the schedule decides, and with no schedule the commute heads out")
+    @Test("No fix yet: the schedule decides, and with no schedule the driver is asked")
     func directionWithoutAFix() throws {
         let container = try makeContainer()
         let commute = try makeCommute(in: container, savedOutbound: false)
         let store = makeStore(container)
-        func heading() -> CommuteDirection? {
-            store.commuteStart(id: commute.id, direction: nil, location: nil, now: now)?.context.direction
+        func start() -> CommuteStart? {
+            store.commuteStart(id: commute.id, direction: nil, location: nil, now: now)
         }
-        #expect(heading() == .originToDestination)
+        #expect(start()?.question?.choices.map(\.destinationName) == ["Work", "Home"])
 
         commute.scheduleToOriginDays = "1,2,3,4,5,6,7"
         commute.scheduleToOriginStartHour = 0
         commute.scheduleToOriginEndHour = 24
-        #expect(heading() == .destinationToOrigin)
+        #expect(start()?.question == nil)
+        #expect(start()?.context.direction == .destinationToOrigin)
+    }
+
+    @Test("The usual time needs three days and a start near the usual one")
+    func usualTime() throws {
+        let suite = "usual-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let baseline = CommuteETABaseline(defaults: defaults)
+        let container = try makeContainer()
+        let commute = try makeCommute(in: container, savedOutbound: false)
+        let store = SwiftDataDriveStore(
+            container: container,
+            offline: OfflineCacheService(directory: temporaryDirectory(), turnFinder: { _ in nil }),
+            baseline: baseline
+        )
+        func record(daysAgo: Int) {
+            baseline.record(
+                seconds: 900, commuteId: commute.id, direction: .originToDestination,
+                from: DriveTestRoad.point(east: 0), to: DriveTestRoad.point(east: 10_000),
+                now: now.addingTimeInterval(-86_400 * Double(daysAgo))
+            )
+        }
+        func usual(from east: Double) -> TimeInterval? {
+            store.usualSeconds(
+                commuteID: commute.id, direction: .originToDestination,
+                startingAt: DriveTestRoad.point(east: east), now: now
+            )
+        }
+
+        record(daysAgo: 3)
+        record(daysAgo: 2)
+        #expect(usual(from: 0) == nil)
+        record(daysAgo: 1)
+        #expect(usual(from: 0) == 900)
+        #expect(usual(from: 5_000) == nil)
     }
 
     @Test("Only a drive that went the whole way is offered as the commute's route")

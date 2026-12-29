@@ -45,6 +45,8 @@ final class DriveSession {
     private(set) var activeTripID: UUID?
     private(set) var routeSaveOffer: EndedDrive?
     private(set) var lastStartFailure: DriveStartFailure?
+    /// A start waiting for the driver to say which way; Siri and notifications have no screen of their own to ask on.
+    private(set) var directionQuestion: DriveDirectionQuestion?
 
     var isDriving: Bool { drive != nil }
     var guidance: GuidanceState { drive?.engine.guidanceState ?? .onRoute }
@@ -128,6 +130,7 @@ final class DriveSession {
         phase = .routing
         isCalculatingRoute = true
         lastStartFailure = nil
+        directionQuestion = nil
 
         let outcome = await resolveAndBegin(request, preview: preview, token: token)
 
@@ -136,8 +139,16 @@ final class DriveSession {
             isCalculatingRoute = false
             if phase == .routing { phase = .idle }
         }
-        if case .failed(let failure) = outcome { lastStartFailure = failure }
+        switch outcome {
+        case .failed(let failure): lastStartFailure = failure
+        case .needsDirection(let question): directionQuestion = question
+        case .started, .needsPreview, .busy: break
+        }
         return outcome
+    }
+
+    func dismissDirectionQuestion() {
+        directionQuestion = nil
     }
 
     /// Starts a route the driver picked on the preview screen.
@@ -160,6 +171,7 @@ final class DriveSession {
             guard let start = store.commuteStart(
                 id: id, direction: direction, location: fix, now: effects.now()
             ) else { return .failed(.notFound) }
+            if let question = start.question { return .needsDirection(question) }
             if let plan = start.savedPlan {
                 return await startSaved(
                     plan, context: start.context, preferences: start.preferences, fresh: true, token: token
@@ -319,6 +331,8 @@ final class DriveSession {
             zones: store.zones(for: context, routeID: plan.savedRouteID), startedAt: startedAt
         )
         recordRoute()
+        let usual = usualSeconds(for: context, startedAt: startedAt)
+        drive?.usualSeconds = usual
         location.startUpdating()
         location.enableNavigationMode()
         guide(engine, on: plan, isNewDrive: true)
@@ -369,6 +383,20 @@ final class DriveSession {
         )
     }
 
+    /// A resumed drive began where its recording does, not where the app came back.
+    private func usualSeconds(for context: DriveContext, startedAt: Date) -> TimeInterval? {
+        guard let commuteID = context.commuteID, let direction = context.direction, context.tripID == nil,
+              let start = recorder.points.first?.coordinate ?? location.currentLocation?.coordinate
+        else { return nil }
+        return store.usualSeconds(commuteID: commuteID, direction: direction, startingAt: start, now: startedAt)
+    }
+
+    private func usualDeltaMinutes(of drive: ActiveDrive) -> Int? {
+        guard let usual = drive.usualSeconds, drive.engine.etaSeconds > 0 else { return nil }
+        let expected = effects.now().timeIntervalSince(drive.startedAt) + drive.engine.etaSeconds
+        return Int(((expected - usual) / 60).rounded())
+    }
+
     private func observe() {
         guard let drive else { return }
         let models = store.models(for: drive.context)
@@ -402,7 +430,7 @@ final class DriveSession {
                 if !engine.isOffRoute, recovery.pendingEvent != nil, !recovery.isInFlight {
                     recovery.returnedToRoute()
                 }
-                activity.update(engine)
+                activity.update(engine, usualDeltaMinutes(of: drive))
                 touchArchive()
             }
         case .arrived:
@@ -535,7 +563,7 @@ final class DriveSession {
         phase = .arrived
         arrivedAt = effects.now()
         arrivedCoordinate = fix.coordinate
-        activity.update(drive.engine)
+        activity.update(drive.engine, nil)
         location.disableNavigationMode()
         effects.keepScreenAwake(false)
         recorder.markArrived(at: fix.timestamp)
