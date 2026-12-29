@@ -171,6 +171,22 @@ struct RoadConditionSnapshot: Sendable, Identifiable {
     }
 }
 
+// MARK: - Placing
+
+enum RoadConditionPin {
+    /// The spot on the driven line nearest to a tap. The warning is found along the line,
+    /// so a pin beside it would fire late or never.
+    static func place(_ tap: CLLocationCoordinate2D, on line: [CLLocationCoordinate2D]) -> CLLocationCoordinate2D? {
+        guard line.count >= 2 else { return nil }
+        var best: (snapped: CLLocationCoordinate2D, distance: Double)?
+        for i in 0..<(line.count - 1) {
+            let hit = RouteGeometry.projectOntoSegment(point: tap, segStart: line[i], segEnd: line[i + 1])
+            if hit.distance < best?.distance ?? .infinity { best = (hit.snapped, hit.distance) }
+        }
+        return best?.snapped
+    }
+}
+
 // MARK: - Lookahead
 
 /// Conditions on the road ahead, found by distance along the route.
@@ -182,13 +198,18 @@ final class RoadConditionLookahead {
     init(snapshots: [RoadConditionSnapshot], along polyline: [CLLocationCoordinate2D]) {
         let projector = RouteProjector(polyline: polyline)
         self.projector = projector
-        placed = snapshots.flatMap { snapshot in
-            RouteCorridor.passes(
+        placed = snapshots.flatMap { snapshot -> [(along: Double, snapshot: RoadConditionSnapshot)] in
+            let passes = RouteCorridor.passes(
                 of: snapshot.coordinate,
                 polyline: polyline,
                 cumulative: projector.cumulativeDistances,
                 within: Tuning.roadRadiusMeters
-            ).map { (along: $0.along, snapshot: snapshot) }
+            )
+            // A route can also run along the next street over; only the road the pin is on counts.
+            let nearest = passes.map(\.distance).min() ?? 0
+            return passes
+                .filter { $0.distance <= nearest + Tuning.sameRoadMeters }
+                .map { (along: $0.along, snapshot: snapshot) }
         }
         .sorted { $0.along < $1.along }
     }
@@ -212,6 +233,7 @@ private enum Tuning {
     static let roadRadiusMeters: Double = 60
     /// Room for GPS error, and less than the distance to the next street over.
     static let passedMeters: Double = 30
+    static let sameRoadMeters: Double = 15
     static let onRouteMeters: Double = 80
     static let shortestLeadMeters: Double = 100
     static let leadSeconds: Double = 10
