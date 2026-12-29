@@ -51,13 +51,9 @@ struct StatCard: View {
 /// Formatting helpers shared across analytics views.
 enum AnalyticsFormat {
 
-    /// "42 min" below an hour, "1h 12m" above.
+    /// A finished drive is rounded to the nearest minute; only time left counts up.
     static func duration(seconds: Double) -> String {
-        let totalMinutes = Int((seconds / 60).rounded())
-        if totalMinutes < 60 {
-            return "\(totalMinutes) min"
-        }
-        return "\(totalMinutes / 60)h \(String(format: "%02d", totalMinutes % 60))m"
+        NavigationAttributes.ContentState.duration(minutes: Int((seconds / 60).rounded()))
     }
 
     /// Compact minutes value without unit, e.g. "42".

@@ -246,7 +246,7 @@ struct CommuteDetailView: View {
                         badge("Offline", text: SteddiTheme.onAccent, fill: SteddiTheme.accentBrand)
                     }
                     if let duration = route.typicalDurationSeconds {
-                        Text("Usually \(Int((duration / 60).rounded())) min")
+                        Text("Usually \(NavigationAttributes.ContentState.duration(minutes: NavigationAttributes.ContentState.minutes(seconds: duration)))")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }

@@ -175,7 +175,7 @@ struct RoutePlannerView: View {
                         Image(systemName: "road.lanes")
                             .font(.caption)
                             .foregroundStyle(SteddiTheme.accent)
-                        Text(MeasurementUnit.current.formatDistance(meters: route.distance))
+                        Text(MeasurementUnit.current.formatNavDistance(meters: route.distance))
                             .font(SteddiTheme.mono(16))
                             .foregroundStyle(SteddiTheme.textPrimary)
                     }
@@ -184,7 +184,7 @@ struct RoutePlannerView: View {
                         Image(systemName: "clock")
                             .font(.caption)
                             .foregroundStyle(SteddiTheme.accent)
-                        Text("\(Int(ceil(route.duration / 60))) min")
+                        Text(NavigationAttributes.ContentState.duration(minutes: NavigationAttributes.ContentState.minutes(seconds: route.duration)))
                             .font(SteddiTheme.mono(16))
                             .foregroundStyle(SteddiTheme.textPrimary)
                     }

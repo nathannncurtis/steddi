@@ -401,6 +401,13 @@ struct NavControlsDisplayTests {
         #expect(NavDisplay.compassSector(current: nil, degrees: -90) == 6)
     }
 
+    @Test("A finished drive's length reads like every other time")
+    func finishedDrive() {
+        #expect(AnalyticsFormat.duration(seconds: 42 * 60) == "42 min")
+        #expect(AnalyticsFormat.duration(seconds: 72 * 60 + 10) == "1 hr 12 min")
+        #expect(AnalyticsFormat.duration(seconds: 0) == "0 min")
+    }
+
     @Test("Minutes against the usual time")
     func delta() {
         #expect(NavigationAttributes.ContentState.delta(minutes: 6) == "6 min over usual")
