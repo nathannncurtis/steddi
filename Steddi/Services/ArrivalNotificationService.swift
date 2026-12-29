@@ -114,11 +114,11 @@ final class ArrivalNotificationService {
         (userInfo[driveRecordIDKey] as? String).flatMap(UUID.init(uuidString:))
     }
 
-    /// Cancel any pending route prompt.
+    /// The offer was made in the app, so the prompt goes, also when it is already on the Lock Screen.
     func cancelPending() {
-        UNUserNotificationCenter.current().removePendingNotificationRequests(
-            withIdentifiers: [Self.notificationIdentifier]
-        )
+        let center = UNUserNotificationCenter.current()
+        center.removePendingNotificationRequests(withIdentifiers: [Self.notificationIdentifier])
+        center.removeDeliveredNotifications(withIdentifiers: [Self.notificationIdentifier])
     }
 
     /// Set up as the notification delegate to handle user tapping the notification.

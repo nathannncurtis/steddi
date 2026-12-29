@@ -52,10 +52,10 @@ struct CarPlayGuidanceTests {
 
     @Test("Rerouting shows only while a route is being fetched")
     func pauseReason() {
-        #expect(CarPlayGuidance.pause(engine: .onRoute, session: .rerouting) == nil)
-        #expect(CarPlayGuidance.pause(engine: .rerouting, session: .rerouting) == .rerouting)
-        #expect(CarPlayGuidance.pause(engine: .rerouting, session: .offRoute) == .offRoute)
-        #expect(CarPlayGuidance.pause(engine: .offRoute, session: .onRoute) == .offRoute)
+        #expect(CarPlayGuidance.pause(engine: .onRoute, session: .rerouting, locationProblem: nil) == nil)
+        #expect(CarPlayGuidance.pause(engine: .rerouting, session: .rerouting, locationProblem: nil) == .rerouting)
+        #expect(CarPlayGuidance.pause(engine: .rerouting, session: .offRoute, locationProblem: nil) == .offRoute)
+        #expect(CarPlayGuidance.pause(engine: .offRoute, session: .onRoute, locationProblem: nil) == .offRoute)
     }
 
     @Test("Distances follow the app's unit, in the steps the phone uses")
@@ -64,6 +64,36 @@ struct CarPlayGuidanceTests {
         #expect(CarPlayGuidance.displayDistance(meters: 1_609.34, unit: .miles) == Measurement(value: 1, unit: .miles))
         #expect(CarPlayGuidance.displayDistance(meters: 420, unit: .kilometers) == Measurement(value: 400, unit: .meters))
         #expect(CarPlayGuidance.displayDistance(meters: 12_400, unit: .kilometers).value == 12)
+    }
+
+    @Test("The whole trip's distance is the number the phone shows", arguments: [40.0, 159, 200, 290, 5_000, 15_450, 90_000])
+    func tripDistances(meters: Double) {
+        for unit in [MeasurementUnit.miles, .kilometers] {
+            let car = CarPlayGuidance.tripDistance(meters: meters, unit: unit)
+            let isShort = car.unit == UnitLength.feet || car.unit == UnitLength.meters
+            let number = isShort || car.value >= 10 ? "\(Int(car.value))" : String(format: "%.1f", car.value)
+            #expect("\(number) \(car.unit.symbol)" == unit.formatNavDistance(meters: meters))
+        }
+    }
+
+    @Test("A failed start says why: trying again is offered only for a real wait")
+    @MainActor
+    func startFailures() {
+        func text(_ access: LocationProblem?) -> String? {
+            CarPlayBrowser.messages(for: .noLocation, name: "Work", access: access).first
+        }
+        #expect(text(.off) == LocationProblem.off.message)
+        #expect(text(.notAsked) == LocationProblem.notAsked.message)
+        #expect(text(nil) == LocationProblem.waiting.message)
+    }
+
+    @Test("A position from before the last stop does not pick the direction")
+    @MainActor
+    func oldPosition() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let fix = DriveTestRoad.fix(east: 0, at: now)
+        #expect(CarPlayBrowser.recent(fix, now: now.addingTimeInterval(60)) != nil)
+        #expect(CarPlayBrowser.recent(fix, now: now.addingTimeInterval(600)) == nil)
     }
 
     @Test("An estimated limit is marked, a posted one is not")
@@ -120,6 +150,17 @@ struct CarPlayCommuteRowTests {
         let row = CarPlayCommuteRow(commute: commute, location: location(east: 10_000), now: Date())
         #expect(row.tap == .start(.destinationToOrigin))
         #expect(row.detail == "Work \u{2192} Home")
+    }
+
+    @Test("A long usual time reads in hours and minutes")
+    func longUsualTime() throws {
+        let (container, commute) = try makeCommute()
+        defer { withExtendedLifetime(container) {} }
+        commute.routes = [Route(
+            rank: 0, encodedPolyline: "", typicalDurationSeconds: 95 * 60, direction: .originToDestination
+        )]
+        let row = CarPlayCommuteRow(commute: commute, location: location(east: 0), now: Date())
+        #expect(row.detail == "Home \u{2192} Work, about 1 hr 35 min")
     }
 
     @Test("Halfway between with no schedule: the car asks which way")

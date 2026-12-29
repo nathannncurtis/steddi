@@ -1,9 +1,7 @@
 import SwiftUI
 import UserNotifications
 
-/// Settings section for smart commute notifications: global enable, weather
-/// sensitivity, WeatherKit budget display, and the thoughtful permission entry
-/// point (we ask here — never at launch).
+/// Settings section for commute alerts, and the place notification permission is asked for.
 struct CommuteNotificationsSettingsView: View {
     @AppStorage(CommuteNotificationService.globalEnabledKey) private var globalEnabled = true
     @AppStorage(CommuteNotificationService.weatherSensitivityKey) private var sensitivityRaw = WeatherSensitivity.harsh.rawValue
@@ -13,7 +11,6 @@ struct CommuteNotificationsSettingsView: View {
         (ThemeModeEx(rawValue: themeModeEx) ?? .dynamic).colorScheme
     }
 
-    /// Budget read straight from a weather service instance (UserDefaults-backed).
     @State private var weatherService = CommuteWeatherService()
     @State private var authStatus: UNAuthorizationStatus = .notDetermined
     @State private var showPermissionExplainer = false
@@ -47,7 +44,11 @@ struct CommuteNotificationsSettingsView: View {
                         }
                     }
 
-                    weatherBudgetRow
+                    if !weatherService.hasBudget {
+                        Text("No weather checks left. Alerts use traffic only until next month.")
+                            .font(.caption)
+                            .foregroundStyle(SteddiTheme.warmRedText)
+                    }
                 }
             }
         } header: {
@@ -92,30 +93,6 @@ struct CommuteNotificationsSettingsView: View {
             }
             .font(.subheadline)
             .padding(.top, 2)
-        }
-        .padding(.vertical, 2)
-    }
-
-    @ViewBuilder
-    private var weatherBudgetRow: some View {
-        let used = weatherService.budgetUsedFraction
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text("Weather checks this month")
-                    .font(.subheadline)
-                Spacer()
-                Text("\(Int(((1 - used) * 100).rounded()))% left")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
-            }
-            ProgressView(value: min(max(used, 0), 1))
-                .tint(used > 0.9 ? SteddiTheme.warmRed : SteddiTheme.accent)
-            if !weatherService.hasBudget {
-                Text("No weather checks left. Alerts use traffic only until next month.")
-                    .font(.caption)
-                    .foregroundStyle(SteddiTheme.warmRedText)
-            }
         }
         .padding(.vertical, 2)
     }

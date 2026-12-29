@@ -294,6 +294,16 @@ struct CheckCommuteETAReplyTests {
         #expect(CheckCommuteETAIntent.spokenDuration(minutes: 61) == "1 hour 1 minute")
     }
 
+    @Test("With location off, the answer names where the drive is counted from and says what to turn on")
+    func withoutLocation() {
+        let reply = CheckCommuteETAIntent.etaReply(
+            destination: "Office", start: "Home", seconds: 24.2 * 60, typicalSeconds: nil,
+            arrivalTime: "8:42 AM", problem: .off
+        )
+        #expect(reply == "Your drive from Home to Office is about 25 minutes right now. "
+            + "Leave now and you'll arrive around 8:42 AM. " + LocationProblem.off.message)
+    }
+
     @Test("Parked at the far side of a large lot still counts as being there")
     func nearbyEnd() throws {
         let (container, commute) = try makeScheduledCommute()
