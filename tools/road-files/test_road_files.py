@@ -1,5 +1,8 @@
 import json
+import os
 import re
+import shutil
+import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -180,23 +183,158 @@ def test_layers_match_the_app():
         assert line in source
 
 
-def test_every_tag_the_app_reads_is_kept():
-    read = set()
+def tag_readers():
+    files = {}
     for path in (REPO / "Steddi/Services").rglob("*.swift"):
-        read |= set(re.findall(r'\btags\??\["([a-z_:]+)"', path.read_text(encoding="utf-8")))
+        found = set(re.findall(r'\btags\??\["([a-z_:]+)"', path.read_text(encoding="utf-8")))
+        if found:
+            files[path.relative_to(REPO).as_posix()] = found
+    return files
+
+
+def test_every_tag_the_app_reads_is_kept():
+    read = set().union(*tag_readers().values())
     assert {"highway", "maxspeed", "tunnel"} <= read
     assert read - build.KEEP == set()
 
 
+def test_the_workflow_runs_when_a_file_read_here_changes():
+    workflow = (REPO / ".github/workflows/road-files.yml").read_text(encoding="utf-8")
+    listed = set(re.findall(r"^ +- (Steddi/\S+\.swift)$", workflow, re.MULTILINE))
+    assert listed == {*tag_readers(), "Steddi/Services/Routing/RoadTiles.swift"}
+
+
+NOW = datetime(2026, 3, 3, tzinfo=timezone.utc)
+
+
+def region(name, day, file):
+    return {"region": name, "south": 39.0, "west": -98.2, "dataDate": day,
+            "pack": {"file": f"{file}.roads"}, "index": {"file": f"{file}.index"}}
+
+
+def store(folder, *regions):
+    folder.mkdir(exist_ok=True)
+    for entry in regions:
+        (folder / f"{entry['pack']['file']}.region.json").write_text(json.dumps(entry))
+
+
 def test_manifest_carries_the_license(tmp_path):
-    region = {"south": 39.0, "west": -98.2, "pack": {"file": "a.roads"}}
-    (tmp_path / "a.region.json").write_text(json.dumps(region))
-    made = manifest.manifest(tmp_path, datetime(2026, 1, 2, tzinfo=timezone.utc))
-    assert made["regions"] == [region]
-    assert made["builtAt"] == "2026-01-02T00:00:00Z"
+    new = region("a", "2026-03-01", "new")
+    store(tmp_path, new)
+    made, _, problems = manifest.manifest(tmp_path, ["a"], None, NOW)
+    assert made["regions"] == [new]
+    assert made["builtAt"] == "2026-03-03T00:00:00Z"
     assert "OpenStreetMap" in made["attribution"] and "odbl" in made["licenseURL"]
+    assert problems == []
+
+
+def test_a_region_that_was_not_built_keeps_its_previous_files(tmp_path):
+    new, old = region("a", "2026-03-01", "new"), region("b", "2026-02-01", "old")
+    store(tmp_path, new)
+    previous = {"regions": [region("a", "2026-02-01", "older"), old, region("dropped", "2026-02-01", "x")]}
+    made, lines, problems = manifest.manifest(tmp_path, ["a", "b"], previous, NOW)
+    assert sorted(r["pack"]["file"] for r in made["regions"]) == ["new.roads", "old.roads"]
+    assert "previous files kept" in lines[1] and "previous files kept" not in lines[0]
+    assert problems == []
+
+
+@pytest.mark.parametrize("day, count", [("2026-01-02", 0), ("2026-01-01", 1)])
+def test_files_over_sixty_days_old_are_served_but_reported(tmp_path, day, count):
+    made, _, problems = manifest.manifest(tmp_path, ["a"], {"regions": [region("a", day, "old")]}, NOW)
+    assert len(made["regions"]) == 1
+    assert len(problems) == count
+
+
+def test_a_region_never_built_is_reported_and_the_rest_are_served(tmp_path):
+    store(tmp_path, region("a", "2026-03-01", "new"))
+    made, _, problems = manifest.manifest(tmp_path, ["a", "b"], None, NOW)
+    assert [r["region"] for r in made["regions"]] == ["a"]
+    assert problems == ["b has never been built"]
+
+
+def test_an_older_kept_download_never_replaces_newer_files(tmp_path):
+    store(tmp_path, region("a", "2026-01-20", "kept"))
+    made, _, _ = manifest.manifest(tmp_path, ["a"], {"regions": [region("a", "2026-02-01", "served")]}, NOW)
+    assert made["regions"][0]["pack"]["file"] == "served.roads"
 
 
 def test_an_empty_run_makes_no_manifest(tmp_path):
     with pytest.raises(SystemExit):
-        manifest.manifest(tmp_path, datetime.now(timezone.utc))
+        manifest.manifest(tmp_path, ["a"], None, NOW)
+
+
+# MARK: the scripts, with stand-ins for curl and gh
+
+
+GH = """#!/usr/bin/env bash
+set -euo pipefail
+case "$1 $2" in
+  "release list") [ ! -d "$RELEASE" ] || echo road-files ;;
+  "release create") mkdir "$RELEASE" ;;
+  "release view") ls "$RELEASE" ;;
+  "release download") cp "$RELEASE/manifest.json" "$7/" ;;
+  "release upload") shift 3; for file; do [ "$file" = --clobber ] || cp "$file" "$RELEASE/"; done ;;
+  "release delete-asset") rm "$RELEASE/$4" ;;
+  *) exit 9 ;;
+esac
+"""
+
+
+def script(tmp_path, name, *arguments, curl):
+    tools = tmp_path / "bin"
+    tools.mkdir(exist_ok=True)
+    for tool, text in {"gh": GH, "curl": "#!/usr/bin/env bash\n" + curl}.items():
+        (tools / tool).write_text(text)
+        (tools / tool).chmod(0o755)
+    repository = "someone/something"
+    return subprocess.run(
+        ["bash", str(REPO / "tools/road-files" / name), *map(str, arguments)],
+        capture_output=True, text=True, timeout=60,
+        env={**os.environ, "PATH": f"{tools}:{os.environ['PATH']}", "RELEASE": str(tmp_path / "release"),
+             "GITHUB_REPOSITORY": repository, "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
+             "ROAD_FILES_URL": f"https://github.com/{repository}/releases/download/road-files"})
+
+
+def publish(tmp_path, wanted, *built):
+    out = tmp_path / "out"
+    shutil.rmtree(out, ignore_errors=True)
+    store(out, *built)
+    for entry in built:
+        for part in ("pack", "index"):
+            (out / entry[part]["file"]).write_text("x")
+    (tmp_path / "regions").write_text("\n".join(wanted) + "\n")
+    return script(tmp_path, "publish.sh", out, tmp_path / "regions", curl="printf 206")
+
+
+def test_publishing_through_a_month_without_downloads(tmp_path):
+    today = datetime.now(timezone.utc).date().isoformat()
+    release, always = tmp_path / "release", {"manifest.json", "LICENSE-DATA.txt"}
+    first = publish(tmp_path, ["a", "b"], region("a", today, "a1"), region("b", today, "b1"))
+    assert first.returncode == 0, first.stderr
+    second = publish(tmp_path, ["a", "b"])
+    assert second.returncode == 0, second.stderr
+    assert "previous files kept" in (tmp_path / "summary").read_text()
+    assert {p.name for p in release.iterdir()} == always | {"a1.roads", "a1.index", "b1.roads", "b1.index"}
+    third = publish(tmp_path, ["a", "c"], region("a", today, "a2"))
+    assert third.returncode == 1
+    assert "::error::c has never been built" in third.stdout
+    assert [r["pack"]["file"] for r in json.loads((release / "manifest.json").read_text())["regions"]] == ["a2.roads"]
+
+
+def test_a_failed_download_leaves_the_kept_one(tmp_path):
+    kept = tmp_path / "downloads" / "some/region"
+    kept.mkdir(parents=True)
+    for name in ("map.osm.pbf", "md5", "area.poly"):
+        (kept / name).write_text("kept")
+    result = script(tmp_path, "fetch-region.sh", "some/region", tmp_path / "downloads", curl="exit 7")
+    assert result.returncode == 7
+    assert {p.name: p.read_text() for p in kept.iterdir()} == dict.fromkeys(("map.osm.pbf", "md5", "area.poly"), "kept")
+
+
+def test_a_region_without_any_download_is_left_out(tmp_path):
+    (tmp_path / "regions").write_text("some/region\n")
+    result = script(tmp_path, "build-part.sh", tmp_path / "regions", tmp_path / "downloads", tmp_path / "out",
+                    curl="exit 7")
+    assert result.returncode == 0, result.stderr
+    assert "Nothing was built" in result.stdout
+    assert list((tmp_path / "out").iterdir()) == []
