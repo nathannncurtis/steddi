@@ -293,10 +293,14 @@ struct CarPlayMapControllerTests {
 struct PhoneMapTests {
     @Test("The phone map draws only while someone can see it")
     func seen() {
-        #expect(SteddiMapContainer.isSeen(sceneState: .foregroundActive, isCarPlayActive: false))
-        #expect(!SteddiMapContainer.isSeen(sceneState: .foregroundActive, isCarPlayActive: true))
-        #expect(!SteddiMapContainer.isSeen(sceneState: .background, isCarPlayActive: false))
-        #expect(!SteddiMapContainer.isSeen(sceneState: nil, isCarPlayActive: false))
+        let inFront: Bool = SteddiMapContainer.isSeen(sceneState: .foregroundActive, isCarPlayActive: false)
+        let underTurnList: Bool = SteddiMapContainer.isSeen(sceneState: .foregroundActive, isCarPlayActive: true)
+        let inBackground: Bool = SteddiMapContainer.isSeen(sceneState: .background, isCarPlayActive: false)
+        let withoutScene: Bool = SteddiMapContainer.isSeen(sceneState: nil, isCarPlayActive: false)
+        #expect(inFront)
+        #expect(!underTurnList)
+        #expect(!inBackground)
+        #expect(!withoutScene)
     }
 
     @Test("The way back shows once the map is moved on Home, and never during a drive")
