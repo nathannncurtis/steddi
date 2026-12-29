@@ -15,7 +15,7 @@ site=https://download.geofabrik.de
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-fetch() { curl --fail --silent --show-error --location --proto '=https' --retry 3 --max-time 3600 -o "$2" "$1"; }
+fetch() { curl --fail --silent --show-error --location --proto '=https' --connect-timeout 20 --retry 6 --retry-delay 15 --retry-all-errors --max-time 3600 -o "$2" "$1"; }
 
 fetch "$site/$region.poly" "$work/area.poly"
 fetch "$site/$region-latest.osm.pbf" "$work/all.osm.pbf"
