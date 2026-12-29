@@ -290,6 +290,12 @@ final class CorridorLoader<Element: Codable & Sendable> {
         }.value
         guard let body else { return .rejected }
 
+        if let data = await hosted(piece),
+           let elements = try? await Task.detached(priority: .userInitiated, operation: { try source.parse(data) }).value {
+            if source.cachesEmpty || !elements.isEmpty { await save(elements, for: piece) }
+            return .loaded(elements)
+        }
+
         for endpoint in OverpassEndpoints.all {
             guard let url = URL(string: endpoint),
                   !refusals.isResting(endpoint, at: now()) else { continue }
@@ -310,13 +316,7 @@ final class CorridorLoader<Element: Codable & Sendable> {
                     continue
                 }
                 let elements = try await Task.detached(priority: .userInitiated) { try source.parse(data) }.value
-                if source.cachesEmpty || !elements.isEmpty {
-                    let saved = CachedCorridorPiece(version: source.version, elements: elements, fetchedAt: now())
-                    let directory = cacheDirectory
-                    await Task.detached(priority: .utility) {
-                        Self.write(saved, key: piece.key, in: directory)
-                    }.value
-                }
+                if source.cachesEmpty || !elements.isEmpty { await save(elements, for: piece) }
                 return .loaded(elements)
             } catch is CancellationError {
                 return .cancelled
@@ -325,6 +325,22 @@ final class CorridorLoader<Element: Codable & Sendable> {
             }
         }
         return .failed
+    }
+
+    /// Steddi's own road files hold limits and cameras too; nil sends the piece to the map servers.
+    private func hosted(_ piece: CorridorPiece) async -> Data? {
+        guard let files = RoadFiles.shared else { return nil }
+        if Element.self == SpeedLimitWay.self { return await files.limits(along: piece.points, radiusMeters: 35) }
+        if Element.self == SpeedCameraNode.self { return await files.cameras(along: piece.points, radiusMeters: 40) }
+        return nil
+    }
+
+    private func save(_ elements: [Element], for piece: CorridorPiece) async {
+        let saved = CachedCorridorPiece(version: source.version, elements: elements, fetchedAt: now())
+        let directory = cacheDirectory
+        await Task.detached(priority: .utility) {
+            Self.write(saved, key: piece.key, in: directory)
+        }.value
     }
 
     private nonisolated static func read(

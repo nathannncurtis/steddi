@@ -3,9 +3,7 @@ import Foundation
 import CoreLocation
 @testable import Steddi
 
-/// An invented interchange in meters east and north of a point in open country: a one-way
-/// freeway, a two-way frontage road 30 m south of it, an exit and an entrance ramp, a cross
-/// street, and a side street the frontage road may not turn right into.
+/// An invented interchange, in meters east and north of a point in open country.
 enum RoadFixture {
     static let origin = CLLocationCoordinate2D(latitude: 38.5, longitude: -98.5)
     static let freeway: OSMNodeID = 100

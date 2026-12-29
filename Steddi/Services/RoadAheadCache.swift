@@ -135,7 +135,9 @@ final class RoadAheadCache: RoadLookup {
         let servers: any RoadTileSource = OverpassRoadSource(
             transport: { try await URLSession.shared.data(for: $0) }, queue: .shared, refusals: .shared
         )
-        self.sources = sources ?? [servers]
+        // Steddi's own road files answer first when the app was built with their address.
+        let files: [any RoadTileSource] = RoadFiles.shared.map { [$0] } ?? []
+        self.sources = sources ?? files + [servers]
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
         store = RoadDataCache(directory: directory ?? caches.appendingPathComponent("RoadAhead", isDirectory: true))
