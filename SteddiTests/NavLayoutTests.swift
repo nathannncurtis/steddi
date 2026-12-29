@@ -188,6 +188,18 @@ struct NavLayoutTests {
         }
     }
 
+    @Test("Hours and minutes fit a stat tile, also on a 320 point wide screen", arguments: [320.0, 375, 440])
+    @MainActor
+    func statTileFits(width: Double) {
+        let tile = (width - 2 * 16 - 12) / 2 - 2 * Double(StatCard.padding)
+        for minutes in [95.0, 23 * 60 + 59, 130 * 60 + 15] {
+            let text = Text(AnalyticsFormat.duration(seconds: minutes * 60))
+                .font(.system(size: StatCard.valueSize * StatCard.smallestScale, weight: .bold, design: .monospaced))
+                .fixedSize()
+            #expect(Double(size(text).width) <= tile)
+        }
+    }
+
     @Test("Not there is a full-size target")
     @MainActor
     func cameraCardSize() {

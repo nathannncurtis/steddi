@@ -10,16 +10,16 @@ struct AggregateStatsCards: View {
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
                 StatCard(value: "\(stats.driveCount)", label: "Drives", icon: "car.fill")
                 StatCard(
-                    value: AnalyticsFormat.minutesValue(seconds: stats.averageDurationSeconds),
-                    label: "Avg drive", unit: "min", icon: "clock"
+                    value: AnalyticsFormat.duration(seconds: stats.averageDurationSeconds),
+                    label: "Avg drive", icon: "clock"
                 )
                 StatCard(
                     value: AnalyticsFormat.hoursValue(seconds: stats.totalDrivingSeconds),
                     label: "Time driving", unit: "hrs", icon: "steeringwheel"
                 )
                 StatCard(
-                    value: AnalyticsFormat.hoursValue(seconds: stats.totalTrafficSeconds),
-                    label: "In traffic", unit: "hrs", icon: "car.rear.waves.up",
+                    value: AnalyticsFormat.duration(seconds: stats.totalTrafficSeconds),
+                    label: "In traffic", icon: "car.rear.waves.up",
                     tint: stats.totalTrafficSeconds > 0 ? SteddiTheme.warmRedText : SteddiTheme.sageText
                 )
             }
@@ -65,12 +65,15 @@ struct AggregateStatsCards: View {
             Text(value)
                 .font(SteddiTheme.mono(17))
                 .foregroundStyle(tint)
+                .lineLimit(1)
+                .minimumScaleFactor(0.5)
             Text(label)
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(SteddiTheme.textSecondary)
                 .textCase(.uppercase)
                 .kerning(0.5)
         }
+        .padding(.horizontal, 4)
         .frame(maxWidth: .infinity)
     }
 }
