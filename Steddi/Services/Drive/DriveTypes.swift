@@ -149,7 +149,7 @@ enum DriveStartFailure: Equatable {
     @MainActor
     var message: String {
         switch self {
-        case .noLocation: return "Steddi can’t find your location yet. Check that location access is on, then try again."
+        case .noLocation: return LocationProblem.current().message
         case .noRoute(let gap, let name): return gap.message(to: name)
         case .notFound: return "That destination is no longer available."
         }
