@@ -105,6 +105,7 @@ struct HomeView: View {
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     private var isLandscape: Bool { verticalSizeClass == .compact }
 
+    @AppStorage("steddi.showNowPlayingBar") private var showNowPlayingBar = true
     @AppStorage("steddi.units") private var units = MeasurementUnit.miles.rawValue
 
     private func formattedDistance(to coord: CLLocationCoordinate2D) -> String? {
@@ -399,13 +400,17 @@ struct HomeView: View {
             }
 
             if let notice = session.tripArrival, !session.awaitingNextLeg {
-                TripArrivalCard(
-                    stopName: notice.arrivedStopName,
-                    nextStopName: notice.nextStopName,
-                    onTap: { tripArrivalCardTapped(notice) }
-                )
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                .padding(.top, isLandscape ? 16 : 130)
+                GeometryReader { space in
+                    let screen = NavScreen.live(size: space.size)
+                    let spot = arrivalCardSpot(notice, on: screen)
+                    TripArrivalCard(
+                        stopName: notice.arrivedStopName,
+                        nextStopName: notice.nextStopName,
+                        onTap: { tripArrivalCardTapped(notice) }
+                    )
+                    .frame(width: spot.width)
+                    .offset(x: spot.leading, y: spot.top)
+                }
                 .transition(.move(edge: .top).combined(with: .opacity))
             }
 
@@ -1423,6 +1428,20 @@ struct HomeView: View {
         }
     }
 
+    private func arrivalCardSpot(_ notice: TripArrivalNotice, on screen: NavScreen) -> TripArrivalCardSpot {
+        guard let drive = session.drive, !showsCompanion else { return .overHome(on: screen) }
+        let names = [notice.arrivedStopName, activeTrip?.currentStop?.name].compactMap { $0 }
+        let lines = names.map { NavDisplay.lineCount($0, perLine: screen.titleCharacters) }.max() ?? 1
+        let badges = RoutePreferences.resolve(commute: activeCommute).labels(for: drive.plan)
+        return .overDrive(
+            NavContent(
+                titleLines: min(lines, screen.titleLines), hasTrip: true, hasBadge: !badges.isEmpty,
+                hasNowPlaying: showNowPlayingBar && NowPlayingService.shared.hasNowPlaying
+            ),
+            on: screen
+        )
+    }
+
     // MARK: - Trip Context (Overlay + Live Activity)
 
     /// Leg counter + trip-aware remaining summary for the nav overlay.
@@ -2032,6 +2051,40 @@ extension PinnedLocation {
         DeletionRequest(
             id: id, title: "Delete \u{201C}\(name)\u{201D}?",
             message: deletionWarning ?? "No commute uses it. You can add it again from search or the map."
+        )
+    }
+}
+
+/// Where the arrival card goes so that it covers neither the turn banner nor Home's search field.
+struct TripArrivalCardSpot: Equatable {
+    var leading = 0.0
+    var top: Double
+    var width: Double
+
+    static func overHome(on screen: NavScreen) -> TripArrivalCardSpot {
+        guard screen.isLandscape else { return TripArrivalCardSpot(top: 130, width: screen.width) }
+        let sidePanel = 324.0
+        return TripArrivalCardSpot(
+            leading: sidePanel, top: 16, width: min(420, screen.width - sidePanel - Double(screen.insets.trailing))
+        )
+    }
+
+    /// Portrait: under the banner and the rows below it. Landscape: under the rows of the other column.
+    static func overDrive(_ content: NavContent, on screen: NavScreen) -> TripArrivalCardSpot {
+        var bannerOnly = content
+        bannerOnly.hasTrip = false
+        bannerOnly.hasBadge = false
+        bannerOnly.hasNowPlaying = false
+        let plan = NavLayout.plan(content, on: screen)
+        guard screen.isLandscape else {
+            let rows = plan.used - NavLayout.plan(bannerOnly, on: screen).used
+            let banner = NavLayout.bannerHeight(content, titleLines: plan.titleLines, on: screen)
+            return TripArrivalCardSpot(top: screen.top + banner + rows + 8, width: screen.width)
+        }
+        let leading = screen.leading + screen.bannerWidth + 12
+        let rows = (content.hasTrip ? screen.line(.street) + 26 : 0) + (content.hasBadge ? screen.line(.street) + 20 : 0)
+        return TripArrivalCardSpot(
+            leading: leading, top: screen.top + rows + 8, width: screen.width - screen.trailing - leading
         )
     }
 }

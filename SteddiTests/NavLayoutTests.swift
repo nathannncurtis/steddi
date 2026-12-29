@@ -66,6 +66,24 @@ struct NavLayoutTests {
         }
     }
 
+    @Test("The trip arrival card never covers the banner and stays on the screen", arguments: NavLayoutTests.screens)
+    func arrivalCardClearsBanner(screen: NavScreen) {
+        var content = NavContent(titleLines: screen.titleLines, hasTrip: true, hasBadge: true, hasNowPlaying: true)
+        for hasRows in [true, false] {
+            content.hasBadge = hasRows
+            content.hasNowPlaying = hasRows
+            let spot = TripArrivalCardSpot.overDrive(content, on: screen)
+            let lines = NavLayout.plan(content, on: screen).titleLines
+            let bannerBottom = screen.top + NavLayout.bannerHeight(content, titleLines: lines, on: screen)
+            let bannerRight = screen.leading + screen.bannerWidth
+            #expect(screen.isLandscape ? spot.leading > bannerRight : spot.top > bannerBottom)
+            #expect(spot.leading + spot.width <= screen.width)
+            #expect(spot.top + 60 <= screen.height)
+        }
+        let home = TripArrivalCardSpot.overHome(on: screen)
+        #expect(home.leading + home.width <= screen.width)
+    }
+
     @Test("Beside a wide banner the short card takes a second line instead of cutting text off")
     func shortCardWraps() {
         var small = Self.phones[3]
