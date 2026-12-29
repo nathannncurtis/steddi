@@ -35,6 +35,13 @@ final class PendingRouteSaveStore {
     }
 }
 
+protocol NotificationRemoving {
+    func removePendingNotificationRequests(withIdentifiers identifiers: [String])
+    func removeDeliveredNotifications(withIdentifiers identifiers: [String])
+}
+
+extension UNUserNotificationCenter: NotificationRemoving {}
+
 /// Schedules a local notification after arrival to offer saving a recorded route.
 /// Only fires if the commute doesn't already have a preferred route for that direction.
 final class ArrivalNotificationService {
@@ -115,8 +122,7 @@ final class ArrivalNotificationService {
     }
 
     /// The offer was made in the app, so the prompt goes, also when it is already on the Lock Screen.
-    func cancelPending() {
-        let center = UNUserNotificationCenter.current()
+    func cancelPending(in center: any NotificationRemoving = UNUserNotificationCenter.current()) {
         center.removePendingNotificationRequests(withIdentifiers: [Self.notificationIdentifier])
         center.removeDeliveredNotifications(withIdentifiers: [Self.notificationIdentifier])
     }

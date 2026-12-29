@@ -79,6 +79,20 @@ struct ComplianceTests {
         #expect(PhoneSceneDelegate().responds(to: #selector(UISceneDelegate.sceneDidBecomeActive(_:))))
     }
 
+    @Test("Once the app has made the offer, the notification goes, waiting or already on the Lock Screen")
+    func routePromptIsRemoved() {
+        final class Center: NotificationRemoving {
+            var pending: [String] = []
+            var delivered: [String] = []
+            func removePendingNotificationRequests(withIdentifiers identifiers: [String]) { pending += identifiers }
+            func removeDeliveredNotifications(withIdentifiers identifiers: [String]) { delivered += identifiers }
+        }
+        let center = Center()
+        ArrivalNotificationService.shared.cancelPending(in: center)
+        #expect(center.pending == [ArrivalNotificationService.notificationIdentifier])
+        #expect(center.delivered == [ArrivalNotificationService.notificationIdentifier])
+    }
+
     @Test("The save-route notification carries the drive it is about")
     func routePromptCarriesDrive() throws {
         let id = UUID()
