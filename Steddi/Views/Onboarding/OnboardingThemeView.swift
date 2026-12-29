@@ -115,7 +115,7 @@ struct OnboardingThemeView: View {
             }
 
             VStack(spacing: 14) {
-                sectionTitle("Choose your look", subtitle: "Light, dark, or match your device")
+                sectionTitle("Choose your look", subtitle: "Light, dark, or follow the sun and weather")
                 VStack(spacing: 12) {
                     ForEach(themeCards, id: \.mode) { card in
                         themeCard(card)

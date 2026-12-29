@@ -20,7 +20,9 @@ struct DonationView: View {
     ]
 
     @State private var products: [Product] = []
+    @State private var isLoadingProducts = true
     @State private var purchaseInProgress = false
+    @State private var purchaseFailed = false
     @State private var showThankYou = false
 
     /// A presented sheet gets its own presentation context and does not reliably
@@ -132,12 +134,16 @@ struct DonationView: View {
                     .transition(.scale.combined(with: .opacity))
                 } else {
                     VStack(spacing: 12) {
-                        if products.isEmpty {
-                            // Fallback display before products load
-                            ForEach(fallbackTips, id: \.label) { tip in
-                                tipButton(label: tip.label, price: tip.price) {
-                                    // Products not loaded yet
-                                }
+                        if isLoadingProducts {
+                            ProgressView("Loading tips")
+                                .tint(sheetTextSecondary)
+                                .foregroundStyle(sheetTextSecondary)
+                        } else if products.isEmpty {
+                            Text("Tips can't be loaded right now.")
+                                .font(.body)
+                                .foregroundStyle(sheetTextSecondary)
+                            tipButton(label: "Try again", price: "") {
+                                Task { await loadProducts() }
                             }
                         } else {
                             ForEach(products.sorted(by: { $0.price < $1.price })) { product in
@@ -175,6 +181,11 @@ struct DonationView: View {
             }
             .task {
                 await loadProducts()
+            }
+            .alert("The tip didn't go through", isPresented: $purchaseFailed) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text("Check your connection and try again.")
             }
         }
         // Cap Dynamic Type at the app-wide ceiling (.accessibility3 ==
@@ -219,20 +230,10 @@ struct DonationView: View {
         .disabled(purchaseInProgress)
     }
 
-    private var fallbackTips: [(label: String, price: String)] {
-        [
-            ("Small tip", "$1.99"),
-            ("Medium tip", "$4.99"),
-            ("Large tip", "$9.99")
-        ]
-    }
-
     private func loadProducts() async {
-        do {
-            products = try await Product.products(for: tipProductIDs)
-        } catch {
-            // Silently fail — fallback UI is fine
-        }
+        isLoadingProducts = true
+        defer { isLoadingProducts = false }
+        products = (try? await Product.products(for: tipProductIDs)) ?? []
     }
 
     private func purchase(_ product: Product) async {
@@ -263,7 +264,7 @@ struct DonationView: View {
                 break
             }
         } catch {
-            // Purchase failed — no aggressive error, just let them try again
+            purchaseFailed = true
         }
     }
 }
