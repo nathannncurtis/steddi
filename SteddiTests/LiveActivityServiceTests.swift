@@ -208,7 +208,7 @@ struct LiveActivityServiceTests {
     @Test("Ending halfway clears at once and never says arrived")
     func cancelledEnd() async {
         service.startActivity(destinationName: "Office", engine: engine)
-        service.endActivity()
+        service.endActivity(reason: .cancelled)
         await service.drain()
         #expect(client.ends.count == 1)
         #expect(client.ends[0].state == nil)
@@ -220,7 +220,7 @@ struct LiveActivityServiceTests {
         service.startActivity(destinationName: "Office", engine: engine)
         engine.hasArrived = true
         service.updateActivity(engine: engine)
-        service.endActivity()
+        service.endActivity(reason: .cancelled)
         await service.drain()
         #expect(client.ends.last?.state?.phase == .arrived)
         #expect(client.ends.last?.linger == LiveActivityService.arrivalLinger)
