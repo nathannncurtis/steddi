@@ -1,0 +1,6 @@
+The 50 states and the District of Columbia, widened by 0.03 degrees so that neighbors overlap, and simplified.
+../united-states.poly goes around all of them, a little further out. make-outlines.py makes both.
+
+Source: U.S. Census Bureau, 2025 TIGER/Line Shapefiles, tl_2025_us_state.
+https://www2.census.gov/geo/tiger/TIGER2025/STATE/
+A work of the United States Government, without copyright protection (17 U.S.C. 105).

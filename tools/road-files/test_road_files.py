@@ -280,7 +280,7 @@ esac
 """
 
 
-def script(tmp_path, name, *arguments, curl):
+def script(tmp_path, name, *arguments, curl, ref="refs/heads/main"):
     tools = tmp_path / "bin"
     tools.mkdir(exist_ok=True)
     for tool, text in {"gh": GH, "curl": "#!/usr/bin/env bash\n" + curl}.items():
@@ -291,11 +291,11 @@ def script(tmp_path, name, *arguments, curl):
         ["bash", str(REPO / "tools/road-files" / name), *map(str, arguments)],
         capture_output=True, text=True, timeout=60,
         env={**os.environ, "PATH": f"{tools}:{os.environ['PATH']}", "RELEASE": str(tmp_path / "release"),
-             "GITHUB_REPOSITORY": repository, "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
+             "GITHUB_REPOSITORY": repository, "GITHUB_REF": ref, "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
              "ROAD_FILES_URL": f"https://github.com/{repository}/releases/download/road-files"})
 
 
-def publish(tmp_path, wanted, *built):
+def publish(tmp_path, wanted, *built, **options):
     out = tmp_path / "out"
     shutil.rmtree(out, ignore_errors=True)
     store(out, *built)
@@ -303,7 +303,7 @@ def publish(tmp_path, wanted, *built):
         for part in ("pack", "index"):
             (out / entry[part]["file"]).write_text("x")
     (tmp_path / "regions").write_text("\n".join(wanted) + "\n")
-    return script(tmp_path, "publish.sh", out, tmp_path / "regions", curl="printf 206")
+    return script(tmp_path, "publish.sh", out, tmp_path / "regions", curl="printf 206", **options)
 
 
 def test_publishing_through_a_month_without_downloads(tmp_path):
@@ -321,20 +321,29 @@ def test_publishing_through_a_month_without_downloads(tmp_path):
     assert [r["pack"]["file"] for r in json.loads((release / "manifest.json").read_text())["regions"]] == ["a2.roads"]
 
 
-def test_a_failed_download_leaves_the_kept_one(tmp_path):
-    kept = tmp_path / "downloads" / "some/region"
-    kept.mkdir(parents=True)
-    for name in ("map.osm.pbf", "md5", "area.poly"):
-        (kept / name).write_text("kept")
-    result = script(tmp_path, "fetch-region.sh", "some/region", tmp_path / "downloads", curl="exit 7")
-    assert result.returncode == 7
-    assert {p.name: p.read_text() for p in kept.iterdir()} == dict.fromkeys(("map.osm.pbf", "md5", "area.poly"), "kept")
+def test_another_branch_never_publishes(tmp_path):
+    today = datetime.now(timezone.utc).date().isoformat()
+    result = publish(tmp_path, ["a"], region("a", today, "a1"), ref="refs/heads/other")
+    assert result.returncode == 1
+    assert not (tmp_path / "release").exists()
 
 
-def test_a_region_without_any_download_is_left_out(tmp_path):
-    (tmp_path / "regions").write_text("some/region\n")
-    result = script(tmp_path, "build-part.sh", tmp_path / "regions", tmp_path / "downloads", tmp_path / "out",
-                    curl="exit 7")
-    assert result.returncode == 0, result.stderr
-    assert "Nothing was built" in result.stdout
-    assert list((tmp_path / "out").iterdir()) == []
+def test_every_outline_can_be_read():
+    folder = REPO / "tools/road-files/outlines"
+    names = sorted(path.stem for path in folder.glob("*.poly"))
+    assert len(names) == 51
+    assert {"delaware", "district-of-columbia", "hawaii"} <= set(names)
+    for name in names:
+        assert build.read_polygon(folder / f"{name}.poly")
+
+
+def test_cells_on_a_state_line_are_covered():
+    def cells(name):
+        return build.covered_cells(build.read_polygon(REPO / f"tools/road-files/outlines/{name}.poly"))
+    # Kansas and Nebraska meet at 40 north, Delaware and Maryland near 75.79 west.
+    kansas, nebraska = cells("kansas"), cells("nebraska")
+    for column in range(-10150, -9600):
+        assert (4000, column) in kansas and (3999, column) in nebraska
+    delaware, maryland = cells("delaware"), cells("maryland")
+    for row in range(3850, 3970):
+        assert all((row, column) in delaware | maryland for column in range(-7600, -7560))

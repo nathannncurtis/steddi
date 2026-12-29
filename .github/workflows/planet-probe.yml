@@ -5,21 +5,43 @@ on:
 permissions:
   contents: read
 jobs:
-  probe:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: pip install -q -r tools/road-files/requirements.txt
+      - run: python3 -m pytest tools/road-files -q
+  getid:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: sudo apt-get update -q >/dev/null && sudo apt-get install -q -y osmium-tool >/dev/null
+      - run: |
+          cd tools/road-files
+          show() { local code=0; "$@" || code=$?; echo "exit $code"; }
+          osmium cat example/map.osm -t node -o n.pbf
+          osmium tags-filter -R -o r.pbf example/map.osm w/highway=primary,residential r/type=restriction
+          echo "== normal"; show osmium getid -v -o u.pbf -I r.pbf n.pbf
+          osmium fileinfo -e u.pbf | grep -A4 Number
+          echo "== disk full"; show osmium getid -v -O -o /dev/full -f pbf -I r.pbf n.pbf
+          head -c 5000 n.pbf > cut.pbf
+          echo "== damaged input"; show osmium getid -v -O -o u2.pbf -I r.pbf cut.pbf
+  measure:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: nproc; free -g; df -h; sudo apt-get update -q && sudo apt-get install -q -y osmium-tool time && osmium --version
-      - run: |
-          set -o pipefail
-          cd tools/road-files
-          osmium cat example/map.osm -f pbf -o - | bash cut-roads.sh example/area.poly example out
-          ls -la out
-          osmium fileinfo -e out/area.osm.pbf
+      - run: sudo apt-get update -q >/dev/null && sudo apt-get install -q -y osmium-tool time >/dev/null
       - run: |
           cd tools/road-files
           python3 planet.py find | tee planet.json
           time python3 planet.py read planet.json --limit 5000000000 > /dev/null
-          python3 planet.py read planet.json --limit 15000000000 | /usr/bin/time -v osmium extract --strategy simple -p united-states.poly -F pbf -f pbf,add_metadata=false,pbf_compression=none -o - - 2>time.txt | /usr/bin/time -v osmium cat -t node -F pbf -f pbf,add_metadata=false -o nodes.pbf - 2> time2.txt || true
-          cat time.txt time2.txt; ls -la nodes.pbf; df -h .
+      - name: Cut the first 15 GB, which ends early, so osmium reports a broken file at the end
+        shell: bash
+        run: |
+          set +e +o pipefail
+          cd tools/road-files
+          time { python3 planet.py read planet.json --limit 15000000000 | /usr/bin/time -v -o time.txt osmium extract --strategy simple -p united-states.poly -F pbf -f pbf,add_metadata=false,pbf_compression=none -o - - | /usr/bin/time -v -o time2.txt osmium cat -t node -F pbf -f pbf,add_metadata=false -o nodes.pbf -; }
+          grep -E "Maximum|Elapsed|Percent" time.txt time2.txt; ls -la nodes.pbf; df -h .
