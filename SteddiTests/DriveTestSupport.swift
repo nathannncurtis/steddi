@@ -1,5 +1,6 @@
 import Foundation
 import CoreLocation
+import SwiftData
 @testable import Steddi
 
 /// Invented straight road along latitude 40, heading east from longitude -100.
@@ -117,16 +118,37 @@ final class FakeFetcher: RouteFetching {
         if fails { throw TestFetchError() }
         return respond(origin, destination)
     }
+
+    private(set) var detours: [[CLLocationCoordinate2D]] = []
+
+    func route(through points: [CLLocationCoordinate2D], preferences: RoutePreferences) async throws -> DirectionsRoute {
+        detours.append(points)
+        if fails { throw TestFetchError() }
+        let distance = RouteGeometry.cumulativeDistances(points).last ?? 0
+        return DirectionsRoute(
+            encodedPolyline: PolylineEncoder.encode(points, precision: 6),
+            distance: distance, duration: distance / 13, legs: []
+        )
+    }
 }
 
 @MainActor
 final class FakeLocation: DriveLocationSource {
     var currentLocation: CLLocation?
-    private(set) var handler: ((CLLocation) -> Void)?
+    var onFix: ((CLLocation) -> Void)?
+    var state = LocationHealth.ok
+    var now: () -> Date = Date.init
     private(set) var navigationMode = false
     private(set) var permissionRequests = 0
 
-    func observeFixes(_ handler: @escaping (CLLocation) -> Void) { self.handler = handler }
+    func freshLocation(
+        maxAge: TimeInterval, maxAccuracy: CLLocationAccuracy, timeout: TimeInterval
+    ) async -> CLLocation? {
+        guard let fix = currentLocation, fix.horizontalAccuracy <= maxAccuracy,
+              now().timeIntervalSince(fix.timestamp) <= maxAge else { return nil }
+        return fix
+    }
+    func health(now: Date) -> LocationHealth { state }
     func requestPermission() { permissionRequests += 1 }
     func startUpdating() {}
     func enableNavigationMode() { navigationMode = true }
@@ -146,20 +168,11 @@ final class FakeWiring: DriveEngineWiring {
 @MainActor
 final class FakeArchive: DriveArchiving {
     private(set) var snapshot: DriveSnapshot?
-    private(set) var trace: [GPSPoint] = []
 
     func save(_ snapshot: DriveSnapshot) { self.snapshot = snapshot }
-    func appendTrace(_ newPoints: [GPSPoint], lastFixAt: Date) {
-        trace += newPoints
-        snapshot?.lastFixAt = lastFixAt
-    }
-    func load() -> (snapshot: DriveSnapshot, trace: [GPSPoint])? {
-        snapshot.map { ($0, trace) }
-    }
-    func clear() {
-        snapshot = nil
-        trace = []
-    }
+    func touch(lastFixAt: Date) { snapshot?.lastFixAt = lastFixAt }
+    func load() -> DriveSnapshot? { snapshot }
+    func clear() { snapshot = nil }
 }
 
 @MainActor
@@ -167,19 +180,22 @@ final class FakeStore: DriveDataStore {
     var commute: CommuteStart?
     var commuteRequests: [(id: UUID?, direction: CommuteDirection?, location: CLLocation?)] = []
     var loggedStarts = 0
-    var preferredRouteExists = true
+    var wantsRoute = false
+    var zoneList: [ZoneSnapshot] = []
     var savedPlans: [UUID: RoutePlan] = [:]
     var legs: [TripLeg] = []
     var legIndex = 0
     var pausedTrips = 0
-    private(set) var savedDrives: [EndedDrive] = []
 
     func commuteStart(id: UUID?, direction: CommuteDirection?, location: CLLocation?, now: Date) -> CommuteStart? {
         commuteRequests.append((id, direction, location))
         return commute
     }
     func logCommuteStart(commuteID: UUID, direction: CommuteDirection) { loggedStarts += 1 }
-    func hasPreferredRoute(commuteID: UUID, direction: CommuteDirection) -> Bool { preferredRouteExists }
+    func offersRouteSave(points: [GPSPoint], commuteID: UUID, direction: CommuteDirection) -> Bool { wantsRoute }
+    func zones(for context: DriveContext, routeID: UUID?) -> ZoneAvoidanceService {
+        ZoneAvoidanceService(zones: zoneList)
+    }
     func commuteName(id: UUID) -> String? { "Work" }
     func savedPlan(routeID: UUID) -> RoutePlan? { savedPlans[routeID] }
     func preferences(commuteID: UUID?) -> RoutePreferences {
@@ -200,11 +216,6 @@ final class FakeStore: DriveDataStore {
         return .nextLeg(arrivedStopName: name, next: legs[legIndex])
     }
     func pauseTrip(id: UUID, now: Date) { pausedTrips += 1 }
-    func saveDrive(_ drive: EndedDrive) -> UUID? {
-        guard drive.points.count >= 2 else { return nil }
-        savedDrives.append(drive)
-        return drive.id
-    }
     func models(for context: DriveContext) -> (commute: Commute?, trip: Trip?) { (nil, nil) }
 }
 
@@ -216,6 +227,10 @@ final class DriveHarness {
     let store = FakeStore()
     let wiring = FakeWiring()
     let archive: FakeArchive
+    let container: ModelContainer
+    let traceDirectory: URL
+    /// What guidance itself says; `spoken` is what the session says.
+    let guidanceSpeech = RecordingSpeech()
     let mirror = NavigationStateManager()
     let commuteStarts = PendingCommuteStartStore()
     let uiRoutes = PendingUIRouteStore()
@@ -224,30 +239,47 @@ final class DriveHarness {
     private(set) var haptics: [HapticEvent] = []
     private(set) var screenAwake: [Bool] = []
     private(set) var activity: [String] = []
-    private(set) var routeSavePrompts = 0
+    private(set) var activityUpdates = 0
+    private(set) var routeSavePrompts: [UUID] = []
+    private(set) var cancelledPrompts = 0
+    private(set) var reportedCameras: [(kind: CameraReportKind, heading: Double?)] = []
 
     private(set) var session: DriveSession!
 
-    init(archive: FakeArchive? = nil) {
-        let archive = archive ?? FakeArchive()
-        self.archive = archive
+    /// `relaunching` is the app after a kill: the same files and store, everything else new.
+    init(relaunching killed: DriveHarness? = nil) {
+        archive = killed?.archive ?? FakeArchive()
+        traceDirectory = killed?.traceDirectory ?? temporaryDirectory()
+        container = killed?.container ?? (try! ModelContainer(
+            for: ModelStoreLocator.schema,
+            configurations: ModelConfiguration(isStoredInMemoryOnly: true)
+        ))
         let clock = self.clock
+        let guidanceSpeech = self.guidanceSpeech
+        location.now = { clock.now }
         session = DriveSession(DriveSession.Dependencies(
             location: location,
             fetcher: fetcher,
             store: store,
             wiring: wiring,
             archive: archive,
+            recorder: DriveRecorder(trace: DriveTraceStore(directory: traceDirectory), container: container),
             activity: DriveActivity(
                 start: { [unowned self] name, _, _ in self.activity.append("start:\(name)") },
-                update: { _, _ in },
+                update: { [unowned self] _ in self.activityUpdates += 1 },
+                hold: { [unowned self] in self.activity.append("hold") },
                 end: { [unowned self] reason in self.activity.append("end:\(reason)") }
             ),
             effects: DriveEffects(
                 speak: { [unowned self] in self.spoken.append($0) },
                 haptic: { [unowned self] in self.haptics.append($0) },
                 keepScreenAwake: { [unowned self] in self.screenAwake.append($0) },
-                scheduleRouteSavePrompt: { [unowned self] _, _ in self.routeSavePrompts += 1 },
+                scheduleRouteSavePrompt: { [unowned self] _, _, id in self.routeSavePrompts.append(id) },
+                cancelRouteSavePrompt: { [unowned self] in self.cancelledPrompts += 1 },
+                reportCamera: { [unowned self] kind, _, heading in
+                    self.reportedCameras.append((kind, heading))
+                    return "report-\(self.reportedCameras.count)"
+                },
                 now: { clock.now },
                 sleep: { duration in
                     clock.advance(Double(duration.components.seconds) + Double(duration.components.attoseconds) / 1e18)
@@ -255,8 +287,18 @@ final class DriveHarness {
             ),
             mirror: mirror,
             commuteStarts: commuteStarts,
-            uiRoutes: uiRoutes
+            uiRoutes: uiRoutes,
+            makeEngine: { NavigationEngine(speech: guidanceSpeech, clock: { clock.now }) }
         ))
+    }
+
+    /// Drives in the store, oldest first.
+    var records: [DriveRecord] {
+        (try? container.mainContext.fetch(FetchDescriptor<DriveRecord>(sortBy: [SortDescriptor(\.startedAt)]))) ?? []
+    }
+
+    var traceFiles: [String] {
+        (try? FileManager.default.contentsOfDirectory(atPath: traceDirectory.path)) ?? []
     }
 
     var engine: NavigationEngine { session.drive!.engine }

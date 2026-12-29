@@ -25,6 +25,10 @@ struct RoutePlan {
     }
 
     var destination: CLLocationCoordinate2D? { polyline.last }
+
+    var zoneCandidate: ZoneCandidate {
+        ZoneCandidate(coordinates: polyline, duration: expectedTravelTime ?? 0)
+    }
 }
 
 struct FetchedRoute {
@@ -40,7 +44,27 @@ struct FetchedRoute {
     }
 
     var adhocPlan: RoutePlan {
-        RoutePlan(kind: .adhoc, polyline: polyline, steps: steps, expectedTravelTime: nil, mkRoute: mkRoute)
+        RoutePlan(
+            kind: .adhoc, polyline: polyline, steps: steps,
+            expectedTravelTime: expectedTravelTime > 0 ? expectedTravelTime : nil, mkRoute: mkRoute
+        )
+    }
+
+    var zoneCandidate: ZoneCandidate {
+        ZoneCandidate(coordinates: polyline, duration: expectedTravelTime)
+    }
+}
+
+extension FetchedRoute {
+    init(_ route: DirectionsRoute) {
+        self.init(
+            polyline: PolylineEncoder.decode(route.encodedPolyline, precision: 6),
+            steps: route.legs.flatMap(\.steps).map { SavedStep(from: $0).toNavStep },
+            expectedTravelTime: route.duration,
+            distance: route.distance,
+            name: "",
+            mkRoute: nil
+        )
     }
 }
 
@@ -74,8 +98,12 @@ struct ActiveDrive {
     let engine: NavigationEngine
     var plan: RoutePlan
     var context: DriveContext
+    /// Value copies: a zone deleted mid-drive must not be read.
+    var zones: ZoneAvoidanceService
     let startedAt: Date
 }
+
+typealias GuidanceStatus = GuidanceState
 
 enum DriveStartRequest {
     case commute(id: UUID?, direction: CommuteDirection?)
@@ -131,23 +159,12 @@ enum DrivePhase: Equatable {
     case betweenLegs
 }
 
-enum GuidanceStatus: Equatable {
-    case onRoute
-    case offRoute
-    case rerouting
-}
-
 struct EndedDrive: Identifiable {
     let id: UUID
     var points: [GPSPoint]
     var commuteID: UUID?
     var direction: CommuteDirection?
-    var routeID: UUID?
     var completed: Bool
-    var startedAt: Date
-    var endedAt: Date
-    var movingDurationSeconds: TimeInterval
-    var endCoordinate: CLLocationCoordinate2D?
     var recordID: UUID?
     var offersRouteSave: Bool
 }
@@ -184,7 +201,6 @@ enum TripArrivalResult {
 enum DriveActivityEnd: Equatable {
     case arrived
     case cancelled
-    case legHandoff
 }
 
 struct DriveSnapshot: Codable {
@@ -215,12 +231,23 @@ protocol RouteFetching: AnyObject {
         preferences: RoutePreferences,
         alternates: Bool
     ) async throws -> [FetchedRoute]
+
+    /// One route through every point, in order.
+    func route(
+        through points: [CLLocationCoordinate2D],
+        preferences: RoutePreferences
+    ) async throws -> DirectionsRoute
 }
 
 @MainActor
 protocol DriveLocationSource: AnyObject {
     var currentLocation: CLLocation? { get }
-    func observeFixes(_ handler: @escaping (CLLocation) -> Void)
+    /// Every accepted fix, in order.
+    var onFix: ((CLLocation) -> Void)? { get set }
+    func freshLocation(
+        maxAge: TimeInterval, maxAccuracy: CLLocationAccuracy, timeout: TimeInterval
+    ) async -> CLLocation?
+    func health(now: Date) -> LocationHealth
     func requestPermission()
     func startUpdating()
     func enableNavigationMode()
@@ -237,16 +264,34 @@ protocol DriveEngineWiring: AnyObject {
 @MainActor
 protocol DriveArchiving: AnyObject {
     func save(_ snapshot: DriveSnapshot)
-    func appendTrace(_ newPoints: [GPSPoint], lastFixAt: Date)
-    func load() -> (snapshot: DriveSnapshot, trace: [GPSPoint])?
+    func touch(lastFixAt: Date)
+    func load() -> DriveSnapshot?
     func clear()
+}
+
+/// The drive's GPS trace, kept on disk fix by fix, and the stored drive it becomes.
+@MainActor
+protocol DriveRecording: AnyObject {
+    var points: [GPSPoint] { get }
+    /// Called again with the same id, the recording carries on; a new route is noted.
+    func begin(id: UUID, commuteID: UUID?, direction: CommuteDirection?, routeID: UUID?, at date: Date)
+    /// Reopens a trace an app kill left behind.
+    func resume(id: UUID)
+    func append(_ fix: CLLocation)
+    func markArrived(at date: Date)
+    /// Stores the drive and returns its record's id; nil when there was nothing to store.
+    func finish() -> UUID?
+    /// Stores every trace left behind except the one being recorded.
+    func recoverInterrupted()
 }
 
 @MainActor
 protocol DriveDataStore: AnyObject {
     func commuteStart(id: UUID?, direction: CommuteDirection?, location: CLLocation?, now: Date) -> CommuteStart?
     func logCommuteStart(commuteID: UUID, direction: CommuteDirection)
-    func hasPreferredRoute(commuteID: UUID, direction: CommuteDirection) -> Bool
+    func offersRouteSave(points: [GPSPoint], commuteID: UUID, direction: CommuteDirection) -> Bool
+    /// The no-go zones for a drive: the route's own rules when it is a saved one.
+    func zones(for context: DriveContext, routeID: UUID?) -> ZoneAvoidanceService
     func commuteName(id: UUID) -> String?
     func savedPlan(routeID: UUID) -> RoutePlan?
     func preferences(commuteID: UUID?) -> RoutePreferences
@@ -254,14 +299,15 @@ protocol DriveDataStore: AnyObject {
     func currentTripLeg(id: UUID) -> TripLeg?
     func arriveAtTripStop(tripID: UUID, now: Date) -> TripArrivalResult
     func pauseTrip(id: UUID, now: Date)
-    func saveDrive(_ drive: EndedDrive) -> UUID?
     func models(for context: DriveContext) -> (commute: Commute?, trip: Trip?)
 }
 
 @MainActor
 struct DriveActivity {
     var start: (String, NavigationEngine, TripActivityContext?) -> Void
-    var update: (NavigationEngine, Bool) -> Void
+    var update: (NavigationEngine) -> Void
+    /// A trip stop was reached; the activity stays up for the next leg.
+    var hold: () -> Void
     var end: (DriveActivityEnd) -> Void
 }
 
@@ -270,7 +316,10 @@ struct DriveEffects {
     var speak: (String) -> Void
     var haptic: (HapticEvent) -> Void
     var keepScreenAwake: (Bool) -> Void
-    var scheduleRouteSavePrompt: (String, String) -> Void
+    var scheduleRouteSavePrompt: (String, String, UUID) -> Void
+    var cancelRouteSavePrompt: () -> Void
+    /// Saves the camera and returns the id its alerts carry.
+    var reportCamera: (CameraReportKind, CLLocationCoordinate2D, Double?) -> String?
     var now: () -> Date
     var sleep: (Duration) async -> Void
 }
@@ -278,15 +327,56 @@ struct DriveEffects {
 /// The one place a route is picked from fetched candidates, for a fresh start
 /// and for a reroute to the destination.
 enum DriveRouteChoice {
-    static func forStart(_ routes: [FetchedRoute]) -> FetchedRoute? {
-        routes.first
+    struct Start {
+        /// The route to drive, then the others that came back.
+        var routes: [FetchedRoute]
+        var isDetour = false
+        /// Set when even the best route runs through a no-go zone.
+        var warning: String?
     }
 
-    static func forReroute(_ routes: [FetchedRoute]) -> FetchedRoute? {
-        routes.min { a, b in
+    @MainActor
+    static func forStart(
+        _ routes: [FetchedRoute],
+        zones: ZoneAvoidanceService,
+        from origin: CLLocationCoordinate2D,
+        to destination: CLLocationCoordinate2D,
+        detour: @escaping ZoneAvoidanceService.DetourFetch
+    ) async -> Start? {
+        guard !routes.isEmpty else { return nil }
+        guard !zones.zones.isEmpty, let plan = await zones.plan(
+            routes.map(\.zoneCandidate), through: [origin, destination], detour: detour
+        ) else { return Start(routes: routes) }
+        if let detour = plan.detour {
+            return Start(routes: [FetchedRoute(detour)], isDetour: true, warning: plan.validation.warning)
+        }
+        var ordered = routes
+        ordered.insert(ordered.remove(at: plan.index), at: 0)
+        return Start(routes: ordered, warning: plan.validation.warning)
+    }
+
+    static func forReroute(_ routes: [FetchedRoute], zones: ZoneAvoidanceService, ends: ZoneTripEnds) -> FetchedRoute? {
+        zones.leastCrossing(routes.map(\.zoneCandidate), ends: ends).map { routes[$0.index] }.min { a, b in
             if a.beginsWithUTurn != b.beginsWithUTurn { return !a.beginsWithUTurn }
             return a.expectedTravelTime < b.expectedTravelTime
         }
+    }
+
+    /// Whether `route` is the same drive as `line`: about as long, and never far from it.
+    static func follows(_ route: [CLLocationCoordinate2D], _ line: [CLLocationCoordinate2D]) -> Bool {
+        guard route.count >= 2, line.count >= 2 else { return false }
+        let cumulative = RouteGeometry.cumulativeDistances(line)
+        guard let length = cumulative.last, length > 0 else { return false }
+        let other = RouteGeometry.cumulativeDistances(route).last ?? 0
+        guard abs(other - length) <= max(200, length * 0.05) else { return false }
+        let samples = 50
+        let near = (0...samples).filter { index in
+            let along = length * Double(index) / Double(samples)
+            guard let point = RouteGeometry.coordinate(atDistance: along, polyline: line, cumulative: cumulative)
+            else { return false }
+            return CommuteRouteCheck.distance(from: point, to: route) <= 60
+        }
+        return near.count >= samples - 2
     }
 }
 

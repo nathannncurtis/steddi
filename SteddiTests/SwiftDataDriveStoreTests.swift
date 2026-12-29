@@ -44,19 +44,10 @@ struct SwiftDataDriveStoreTests {
         return commute
     }
 
-    private func points(_ count: Int) -> [GPSPoint] {
-        (0..<count).map {
-            GPSPoint(from: DriveTestRoad.fix(east: Double($0) * 13, at: now.addingTimeInterval(Double($0))))
-        }
-    }
-
-    private func ended(id: UUID = UUID(), commuteID: UUID?, points: [GPSPoint]) -> EndedDrive {
-        EndedDrive(
-            id: id, points: points, commuteID: commuteID, direction: .originToDestination,
-            routeID: nil, completed: true,
-            startedAt: points.first?.timestamp ?? now, endedAt: points.last?.timestamp ?? now,
-            movingDurationSeconds: 0, endCoordinate: points.last?.coordinate,
-            recordID: nil, offersRouteSave: false
+    private func makeStore(_ container: ModelContainer) -> SwiftDataDriveStore {
+        SwiftDataDriveStore(
+            container: container,
+            offline: OfflineCacheService(directory: temporaryDirectory(), turnFinder: { _ in nil })
         )
     }
 
@@ -64,26 +55,24 @@ struct SwiftDataDriveStoreTests {
     func savedRouteStart() throws {
         let container = try makeContainer()
         let commute = try makeCommute(in: container, savedOutbound: true)
-        let store = SwiftDataDriveStore(container: container)
+        let store = makeStore(container)
 
         let start = store.commuteStart(id: commute.id, direction: .originToDestination, location: nil, now: now)
         #expect(start?.context.destinationName == "Work")
         #expect(start?.context.commuteID == commute.id)
         #expect(start?.savedPlan?.polyline.count == 101)
         #expect(start?.savedPlan?.isSaved == true)
-        #expect(store.hasPreferredRoute(commuteID: commute.id, direction: .originToDestination))
 
         let back = store.commuteStart(id: commute.id, direction: .destinationToOrigin, location: nil, now: now)
         #expect(back?.context.destinationName == "Home")
         #expect(back?.savedPlan == nil)
-        #expect(!store.hasPreferredRoute(commuteID: commute.id, direction: .destinationToOrigin))
     }
 
     @Test("No id means the first active commute; an unknown id means nothing")
     func firstActiveCommute() throws {
         let container = try makeContainer()
         let commute = try makeCommute(in: container, savedOutbound: false)
-        let store = SwiftDataDriveStore(container: container)
+        let store = makeStore(container)
         #expect(store.commuteStart(id: nil, direction: .originToDestination, location: nil, now: now)?
             .context.commuteID == commute.id)
         #expect(store.commuteStart(id: UUID(), direction: nil, location: nil, now: now) == nil)
@@ -93,29 +82,68 @@ struct SwiftDataDriveStoreTests {
     func directionFromPosition() throws {
         let container = try makeContainer()
         let commute = try makeCommute(in: container, savedOutbound: false)
-        let atWork = DriveTestRoad.fix(east: 10_000, speed: 0, at: now)
-        #expect(SwiftDataDriveStore.startDirection(commute: commute, location: atWork, now: now) == .destinationToOrigin)
-        let atHome = DriveTestRoad.fix(east: 0, speed: 0, at: now)
-        #expect(SwiftDataDriveStore.startDirection(commute: commute, location: atHome, now: now) == .originToDestination)
+        let store = makeStore(container)
+        func heading(from east: Double) -> CommuteDirection? {
+            let fix = DriveTestRoad.fix(east: east, speed: 0, at: now)
+            return store.commuteStart(id: commute.id, direction: nil, location: fix, now: now)?.context.direction
+        }
+        #expect(heading(from: 10_000) == .destinationToOrigin)
+        #expect(heading(from: 0) == .originToDestination)
     }
 
     @Test("No fix yet: the schedule decides, and with no schedule the commute heads out")
     func directionWithoutAFix() throws {
         let container = try makeContainer()
         let commute = try makeCommute(in: container, savedOutbound: false)
-        #expect(SwiftDataDriveStore.startDirection(commute: commute, location: nil, now: now) == .originToDestination)
+        let store = makeStore(container)
+        func heading() -> CommuteDirection? {
+            store.commuteStart(id: commute.id, direction: nil, location: nil, now: now)?.context.direction
+        }
+        #expect(heading() == .originToDestination)
 
         commute.scheduleToOriginDays = "1,2,3,4,5,6,7"
         commute.scheduleToOriginStartHour = 0
         commute.scheduleToOriginEndHour = 24
-        #expect(SwiftDataDriveStore.startDirection(commute: commute, location: nil, now: now) == .destinationToOrigin)
+        #expect(heading() == .destinationToOrigin)
+    }
+
+    @Test("Only a drive that went the whole way is offered as the commute's route")
+    func routeSaveOffer() throws {
+        let container = try makeContainer()
+        let commute = try makeCommute(in: container, savedOutbound: false)
+        let store = makeStore(container)
+        func offered(to end: Double) -> Bool {
+            let points = stride(from: 0, through: end, by: 26).enumerated().map { index, east in
+                GPSPoint(from: DriveTestRoad.fix(east: east, at: now.addingTimeInterval(Double(index) * 2)))
+            }
+            return store.offersRouteSave(points: points, commuteID: commute.id, direction: .originToDestination)
+        }
+        #expect(!offered(to: 3_000))
+        #expect(offered(to: 10_000))
+        #expect(!store.offersRouteSave(points: [], commuteID: UUID(), direction: .originToDestination))
+    }
+
+    @Test("A drive gets the zones everywhere rule and its own route's zones, unless the route opts out")
+    func zonesForADrive() throws {
+        let container = try makeContainer()
+        let commute = try makeCommute(in: container, savedOutbound: true)
+        let route = try #require(commute.preferredRoute(for: .originToDestination))
+        container.mainContext.insert(NoGoZone(
+            latitude: 40, longitude: -99.95, radiusMeters: 150, name: "School", isGlobal: true
+        ))
+        try container.mainContext.save()
+        let store = makeStore(container)
+        let context = DriveContext.place(name: "Work", coordinate: nil)
+        #expect(store.zones(for: context, routeID: route.id).zones.map(\.name) == ["School"])
+        route.overridesGlobalNoGoZones = true
+        #expect(store.zones(for: context, routeID: route.id).zones.isEmpty)
     }
 
     @Test("A deleted or unknown route gives no plan")
     func missingRouteHasNoPlan() throws {
         let container = try makeContainer()
         let commute = try makeCommute(in: container, savedOutbound: true)
-        let store = SwiftDataDriveStore(container: container)
+        let store = makeStore(container)
         let route = try #require(commute.preferredRoute(for: .originToDestination))
         let routeID = route.id
         #expect(store.savedPlan(routeID: routeID)?.savedRouteID == routeID)
@@ -139,7 +167,7 @@ struct SwiftDataDriveStoreTests {
             stop.trip = trip
         }
         try context.save()
-        let store = SwiftDataDriveStore(container: container)
+        let store = makeStore(container)
 
         let first = store.beginTrip(id: trip.id, now: now)
         #expect(first?.context.destinationName == "Bakery")
@@ -166,30 +194,11 @@ struct SwiftDataDriveStoreTests {
         }
     }
 
-    @Test("A drive is saved once, attached to its commute; a trace of one point is not a drive")
-    func driveIsSavedOnce() throws {
-        let container = try makeContainer()
-        let commute = try makeCommute(in: container, savedOutbound: false)
-        let store = SwiftDataDriveStore(container: container)
-        let drive = ended(commuteID: commute.id, points: points(40))
-
-        let recordID = store.saveDrive(drive)
-        #expect(recordID == drive.id)
-        #expect(store.saveDrive(drive) == drive.id)
-        #expect(store.saveDrive(ended(commuteID: nil, points: points(1))) == nil)
-
-        let records = try container.mainContext.fetch(FetchDescriptor<DriveRecord>())
-        #expect(records.count == 1)
-        #expect(records.first?.associatedCommute?.id == commute.id)
-        #expect(records.first?.rawGPSPoints.count == 40)
-        #expect(records.first?.startedAt == drive.startedAt)
-    }
-
     @Test("Starting a commute is logged for learning")
     func commuteStartIsLogged() throws {
         let container = try makeContainer()
         let commute = try makeCommute(in: container, savedOutbound: false)
-        let store = SwiftDataDriveStore(container: container)
+        let store = makeStore(container)
         store.logCommuteStart(commuteID: commute.id, direction: .destinationToOrigin)
         let trips = try container.mainContext.fetch(FetchDescriptor<CommuteTrip>())
         #expect(trips.count == 1)

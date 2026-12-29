@@ -14,7 +14,8 @@ struct OffRouteRecoveryControllerTests {
         var spoken: [String] = []
         var haptics = 0
         var live = true
-        var offCorridor = true
+        var offRoute = true
+        var zones = ZoneAvoidanceService(zones: [])
         private(set) var controller: OffRouteRecoveryController!
 
         init() {
@@ -45,9 +46,10 @@ struct OffRouteRecoveryControllerTests {
                 steps: plan.steps,
                 expectedTravelTime: plan.expectedTravelTime ?? 900,
                 preferences: RoutePreferences(avoidsTolls: true, avoidsHighways: false),
+                zones: zones,
                 position: { event.coordinate },
                 isLive: { [unowned self] in self.live },
-                isOffCorridor: { [unowned self] in self.offCorridor }
+                isOffRoute: { [unowned self] in self.offRoute }
             )
         }
 
@@ -135,21 +137,44 @@ struct OffRouteRecoveryControllerTests {
         #expect(rig.fetcher.calls.last?.alternates == true)
     }
 
-    @Test("Parked 100 m from the route: nothing is fetched until the car moves")
-    func parkedCarWaits() {
+    @Test("The rejoin count carries across the legs of a trip and clears for a new drive")
+    func budgetSpansTripLegs() async {
         let rig = Rig()
-        rig.controller.eventFired(rig.event(speed: 0))
-        for _ in 0..<30 {
-            rig.clock.advance(1)
-            #expect(!rig.controller.isAttemptDue(speedMPS: 0))
+        for _ in 0..<2 { _ = await rig.attempt(saved) }
+        rig.controller.reset(keepingBudget: true)
+        #expect(rig.controller.rejoinTimes.count == 2)
+        rig.controller.reset(keepingBudget: false)
+        #expect(rig.controller.rejoinTimes.isEmpty)
+    }
+
+    @Test("A reroute takes the slower road when the faster one runs through a no-go zone")
+    func rerouteAvoidsZones() async {
+        let rig = Rig()
+        rig.zones = ZoneAvoidanceService(zones: [ZoneSnapshot(
+            id: UUID(), name: "School",
+            geometry: .circle(center: DriveTestRoad.point(east: 6_000), radiusMeters: 200), timeWindow: nil
+        )])
+        rig.fetcher.respond = { origin, target in
+            let around = [origin, DriveTestRoad.point(east: 6_000, north: 1_000), target]
+            var slow = DriveTestRoad.fetched(from: origin, to: target, seconds: 900)
+            slow.polyline = around
+            return [DriveTestRoad.fetched(from: origin, to: target, seconds: 600), slow]
         }
-        #expect(rig.controller.isAttemptDue(speedMPS: 4))
+        let live = RoutePlan(
+            kind: .adhoc, polyline: saved.polyline, steps: saved.steps, expectedTravelTime: nil, mkRoute: nil
+        )
+        guard case .rerouted(let plan) = await rig.attempt(live) else {
+            Issue.record("expected a reroute")
+            return
+        }
+        #expect(plan.polyline.count == 3)
+        #expect(plan.expectedTravelTime == 900)
     }
 
     @Test("Back on the route before the fetch returns: the result is dropped and nothing is charged or spoken")
     func lateResultIsDropped() async {
         let rig = Rig()
-        rig.fetcher.onCall = { rig.offCorridor = false }
+        rig.fetcher.onCall = { rig.offRoute = false }
         guard case .dropped = await rig.attempt(saved) else {
             Issue.record("expected the late result to be dropped")
             return
@@ -177,7 +202,7 @@ struct OffRouteRecoveryControllerTests {
         rig.controller.eventFired(rig.event())
         var rounds = 0
         for _ in 0..<300 {
-            if rig.controller.isAttemptDue(speedMPS: 13) {
+            if rig.controller.isAttemptDue {
                 rounds += 1
                 _ = await rig.controller.attempt(rig.input(saved))
             }
@@ -186,7 +211,6 @@ struct OffRouteRecoveryControllerTests {
         #expect(rounds == 4)
         #expect(rig.spoken == [OffRouteRecoveryController.failureLine])
         #expect(rig.haptics == 1)
-        #expect(rig.controller.status == .offRoute)
     }
 
     @Test("A second miss right after a reroute is handled at once, with no cooldown")
@@ -199,7 +223,7 @@ struct OffRouteRecoveryControllerTests {
         _ = await rig.attempt(live)
         rig.clock.advance(4)
         rig.controller.eventFired(rig.event(east: 2_200))
-        #expect(rig.controller.isAttemptDue(speedMPS: 13))
+        #expect(rig.controller.isAttemptDue)
     }
 
     @Test("At speed the new route starts four seconds ahead of the car")

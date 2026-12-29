@@ -36,7 +36,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     /// The one drive session. It outlives every scene, so a locked phone,
     /// CarPlay alone or a rebuilt view never stops a drive.
     lazy var driveSession: DriveSession = DriveSession.live(
-        container: modelContainer, location: locationService
+        container: modelContainer, location: locationService, offline: offlineCacheService
     )
 
     func application(

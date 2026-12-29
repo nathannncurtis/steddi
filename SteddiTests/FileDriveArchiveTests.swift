@@ -16,49 +16,35 @@ struct FileDriveArchiveTests {
     }
 
     private func snapshot() -> DriveSnapshot {
-        DriveSnapshot(
+        var step = SavedStep(
+            instruction: "Turn left onto Street 1", distance: 500,
+            coordinate: DriveTestRoad.point(east: 0), maneuverSymbol: "arrow.turn.up.left"
+        )
+        step.duration = 45
+        return DriveSnapshot(
             driveID: UUID(), startedAt: now, lastFixAt: now,
             isSavedRoute: true, savedRouteID: UUID(),
             encodedPolyline: PolylineEncoder.encode(DriveTestRoad.line(lengthMeters: 1_000), precision: 6),
-            steps: [SavedStep(
-                instruction: "Turn left onto Street 1", distance: 500,
-                coordinate: DriveTestRoad.point(east: 0), maneuverSymbol: "arrow.turn.up.left"
-            )],
+            steps: [step],
             expectedTravelTime: 90, commuteID: UUID(), directionRaw: "originToDestination",
             tripID: nil, destinationName: "Work",
             destinationLatitude: 40, destinationLongitude: -99.99
         )
     }
 
-    private func points(_ range: Range<Int>) -> [GPSPoint] {
-        range.map { GPSPoint(from: DriveTestRoad.fix(east: Double($0) * 13, at: now.addingTimeInterval(Double($0)))) }
-    }
-
-    @Test("A drive and its trace come back as written, in order")
+    @Test("A drive comes back as written, with the time of its last fix")
     func roundTrip() {
         let (archive, directory) = makeArchive()
         defer { try? FileManager.default.removeItem(at: directory) }
         let saved = snapshot()
         archive.save(saved)
-        archive.appendTrace(points(0..<10), lastFixAt: now.addingTimeInterval(10))
-        archive.appendTrace(points(10..<25), lastFixAt: now.addingTimeInterval(25))
+        archive.touch(lastFixAt: now.addingTimeInterval(25))
 
-        let reopened = FileDriveArchive(directory: directory)
-        let loaded = reopened.load()
-        #expect(loaded?.snapshot.driveID == saved.driveID)
-        #expect(loaded?.snapshot.steps.first?.instruction == "Turn left onto Street 1")
-        #expect(loaded?.snapshot.lastFixAt == now.addingTimeInterval(25))
-        #expect(loaded?.trace == points(0..<25))
-    }
-
-    @Test("Saving the route again after a reroute keeps the trace")
-    func resaveKeepsTrace() {
-        let (archive, directory) = makeArchive()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        archive.save(snapshot())
-        archive.appendTrace(points(0..<5), lastFixAt: now)
-        archive.save(snapshot())
-        #expect(archive.load()?.trace.count == 5)
+        let loaded = FileDriveArchive(directory: directory).load()
+        #expect(loaded?.driveID == saved.driveID)
+        #expect(loaded?.steps.first?.instruction == "Turn left onto Street 1")
+        #expect(loaded?.steps.first?.duration == 45)
+        #expect(loaded?.lastFixAt == now.addingTimeInterval(25))
     }
 
     @Test("A cleared or never-written archive has nothing to resume")
@@ -67,7 +53,6 @@ struct FileDriveArchiveTests {
         defer { try? FileManager.default.removeItem(at: directory) }
         #expect(archive.load() == nil)
         archive.save(snapshot())
-        archive.appendTrace(points(0..<5), lastFixAt: now)
         archive.clear()
         #expect(archive.load() == nil)
     }

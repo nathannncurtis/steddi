@@ -12,9 +12,10 @@ final class OffRouteRecoveryController {
         let steps: [NavStep]
         let expectedTravelTime: TimeInterval
         let preferences: RoutePreferences
+        let zones: ZoneAvoidanceService
         let position: () -> CLLocationCoordinate2D?
         let isLive: () -> Bool
-        let isOffCorridor: () -> Bool
+        let isOffRoute: () -> Bool
     }
 
     enum Outcome {
@@ -26,7 +27,6 @@ final class OffRouteRecoveryController {
     }
 
     static let retryBackoff: [TimeInterval] = [30, 60, 120, 240]
-    static let minimumMovingSpeedMPS: Double = 2
     static let leadSeconds: Double = 4
     static let leadMinimumSpeedMPS: Double = 5
     static let failureLine = "Off route. Still looking for a way back."
@@ -55,11 +55,6 @@ final class OffRouteRecoveryController {
         self.now = now
     }
 
-    var status: GuidanceStatus {
-        if isInFlight { return .rerouting }
-        return pendingEvent == nil ? .onRoute : .offRoute
-    }
-
     /// A new engine: nothing pending, no backoff. `keepingBudget` holds the
     /// rejoin count across the legs of one trip.
     func reset(keepingBudget: Bool) {
@@ -86,9 +81,8 @@ final class OffRouteRecoveryController {
         announcedFailure = false
     }
 
-    func isAttemptDue(speedMPS: Double) -> Bool {
+    var isAttemptDue: Bool {
         guard pendingEvent != nil, !isInFlight else { return false }
-        guard speedMPS >= Self.minimumMovingSpeedMPS else { return false }
         if let nextAttemptAt, now() < nextAttemptAt { return false }
         return true
     }
@@ -130,12 +124,12 @@ final class OffRouteRecoveryController {
                 speak(Self.failureLine)
             }
         case .dropped:
-            if input.isLive(), !input.isOffCorridor() { returnedToRoute() }
+            if input.isLive(), !input.isOffRoute() { returnedToRoute() }
         }
     }
 
     private func missing(_ input: Input) -> Outcome {
-        input.isLive() && input.isOffCorridor() ? .failed : .dropped
+        input.isLive() && input.isOffRoute() ? .failed : .dropped
     }
 
     // MARK: - Saved route
@@ -179,10 +173,17 @@ final class OffRouteRecoveryController {
             return collected.sorted { $0.0 < $1.0 }
         }
 
-        guard input.isLive(), input.isOffCorridor() else { return .dropped }
+        guard input.isLive(), input.isOffRoute() else { return .dropped }
         guard !fetched.isEmpty else { return .failed }
 
-        let options = fetched.map { index, route in
+        let ends = ZoneTripEnds(origin: origin, destination: saved[saved.count - 1])
+        let allowed = input.zones.leastCrossing(fetched.map { index, route in
+            let along = candidates[index].alongDistance
+            let tail = saved[(cumulative.firstIndex { $0 >= along } ?? saved.count - 1)...]
+            return ZoneCandidate(coordinates: route.polyline + tail, duration: route.expectedTravelTime)
+        }, ends: ends).map { fetched[$0.index] }
+
+        let options = allowed.map { index, route in
             RecoveryOption(
                 candidateIndex: index,
                 etaSeconds: route.expectedTravelTime,
@@ -199,10 +200,10 @@ final class OffRouteRecoveryController {
             candidates: candidates, options: options, event: input.event,
             totalDistance: total, expectedTravelTime: input.expectedTravelTime
         )
-        let toDestination = fetched.first { candidates[$0.0].kind == .destination }?.1
+        let toDestination = allowed.first { candidates[$0.0].kind == .destination }?.1
 
         if case .rejoin(let index) = decision,
-           let route = fetched.first(where: { $0.0 == index })?.1,
+           let route = allowed.first(where: { $0.0 == index })?.1,
            let plan = Self.splicedPlan(
                recovery: route, onto: saved, cumulative: cumulative, at: candidates[index],
                steps: input.steps, alongs: alongs,
@@ -225,10 +226,13 @@ final class OffRouteRecoveryController {
         guard let destination = input.plan.destination else { return nil }
         let origin = Self.leadOrigin(event: input.event, position: input.position())
         let routes = (try? await fetcher.routes(
-            from: origin, to: destination, preferences: input.preferences, alternates: alternates
+            from: origin, to: destination, preferences: input.preferences,
+            alternates: alternates || !input.zones.zones.isEmpty
         )) ?? []
-        guard input.isLive(), input.isOffCorridor() else { return nil }
-        return DriveRouteChoice.forReroute(routes)?.adhocPlan
+        guard input.isLive(), input.isOffRoute() else { return nil }
+        return DriveRouteChoice.forReroute(
+            routes, zones: input.zones, ends: ZoneTripEnds(origin: origin, destination: destination)
+        )?.adhocPlan
     }
 
     // MARK: - Pure helpers

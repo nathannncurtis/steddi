@@ -8,9 +8,11 @@ import SwiftData
 final class SwiftDataDriveStore: DriveDataStore {
 
     private let context: ModelContext
+    private let offline: OfflineCacheService
 
-    init(container: ModelContainer) {
+    init(container: ModelContainer, offline: OfflineCacheService) {
         context = container.mainContext
+        self.offline = offline
     }
 
     // MARK: - Commutes
@@ -28,7 +30,9 @@ final class SwiftDataDriveStore: DriveDataStore {
             found = firstActiveCommute()
         }
         guard let commute = found else { return nil }
-        let resolved = direction ?? Self.startDirection(commute: commute, location: location, now: now)
+        let resolved = direction
+            ?? CommuteDirectionResolver.startDirection(commute: commute, currentLocation: location, now: now)
+            ?? .originToDestination
         let target = resolved == .originToDestination ? commute.destination : commute.origin
         let other = resolved == .originToDestination ? commute.origin : commute.destination
         guard let target else { return nil }
@@ -46,24 +50,10 @@ final class SwiftDataDriveStore: DriveDataStore {
                 preferences: preferences
             ),
             address: target.address,
-            savedPlan: commute.preferredRoute(for: resolved).flatMap(Self.plan(for:)),
+            savedPlan: commute.preferredRoute(for: resolved).flatMap(plan(for:)),
             skipsPreview: commute.skipRoutePreview == true,
             preferences: preferences
         )
-    }
-
-    /// Where the driver is decides first, then the schedule, then the next
-    /// scheduled window; with nothing to go on the commute heads out.
-    static func startDirection(commute: Commute, location: CLLocation?, now: Date) -> CommuteDirection {
-        if let location,
-           case .confident(let direction, _) = CommuteDirectionResolver.resolve(
-               commute: commute, currentLocation: location, now: now
-           ) {
-            return direction
-        }
-        return CommuteDirectionResolver.scheduledDirection(commute: commute, now: now)
-            ?? CommuteDirectionResolver.nextScheduledDirection(commute: commute, now: now)
-            ?? .originToDestination
     }
 
     func logCommuteStart(commuteID: UUID, direction: CommuteDirection) {
@@ -72,8 +62,9 @@ final class SwiftDataDriveStore: DriveDataStore {
         try? context.save()
     }
 
-    func hasPreferredRoute(commuteID: UUID, direction: CommuteDirection) -> Bool {
-        commute(id: commuteID)?.preferredRoute(for: direction) != nil
+    func offersRouteSave(points: [GPSPoint], commuteID: UUID, direction: CommuteDirection) -> Bool {
+        guard let commute = commute(id: commuteID) else { return false }
+        return CommuteRouteCheck.shouldOfferSave(points: points, commute: commute, direction: direction)
     }
 
     func commuteName(id: UUID) -> String? {
@@ -85,18 +76,26 @@ final class SwiftDataDriveStore: DriveDataStore {
     }
 
     func savedPlan(routeID: UUID) -> RoutePlan? {
-        NavigationStateManager.fetchLiveRoute(id: routeID, in: context).flatMap(Self.plan(for:))
+        NavigationStateManager.fetchLiveRoute(id: routeID, in: context).flatMap(plan(for:))
     }
 
-    static func plan(for route: Route) -> RoutePlan? {
-        let polyline = PolylineEncoder.decode(route.encodedPolyline, precision: 6)
-        guard polyline.count >= 2 else { return nil }
+    private func plan(for route: Route) -> RoutePlan? {
+        guard let guidance = offline.guidance(for: route) else { return nil }
         return RoutePlan(
             kind: .saved(routeID: route.id),
-            polyline: polyline,
-            steps: route.savedNavSteps ?? CustomRouteBuilder.buildSteps(from: polyline),
-            expectedTravelTime: route.typicalDurationSeconds,
+            polyline: guidance.coordinates,
+            steps: guidance.steps,
+            expectedTravelTime: guidance.expectedTravelTime,
             mkRoute: nil
+        )
+    }
+
+    func zones(for drive: DriveContext, routeID: UUID?) -> ZoneAvoidanceService {
+        ZoneAvoidanceService(
+            in: context,
+            route: routeID.flatMap { NavigationStateManager.fetchLiveRoute(id: $0, in: context) },
+            commute: drive.commuteID.flatMap { commute(id: $0) },
+            direction: drive.direction
         )
     }
 
@@ -158,37 +157,13 @@ final class SwiftDataDriveStore: DriveDataStore {
                 preferences: preferences
             ),
             address: stop.address,
-            savedPlan: stop.savedRoute.flatMap(Self.plan(for:)),
+            savedPlan: stop.savedRoute.flatMap(plan(for:)),
             preferences: preferences,
             isContinuous: trip.flowMode == .continuous
         )
     }
 
-    // MARK: - Drives
-
-    func saveDrive(_ drive: EndedDrive) -> UUID? {
-        guard drive.points.count >= 2 else { return nil }
-        let driveID = drive.id
-        var existing = FetchDescriptor<DriveRecord>(predicate: #Predicate { $0.id == driveID })
-        existing.fetchLimit = 1
-        if let record = (try? context.fetch(existing))?.first { return record.id }
-
-        let record = DriveRecord(startedAt: drive.startedAt)
-        record.id = drive.id
-        record.rawGPSPoints = drive.points
-        record.associatedCommute = drive.commuteID.flatMap { commute(id: $0) }
-        record.endedAt = drive.endedAt
-        record.finalizeSummary()
-        context.insert(record)
-        do {
-            // End of a drive is when the app is about to be suspended; autosave can lose it.
-            try context.save()
-            return record.id
-        } catch {
-            print("[STEDDI-NAV] failed to save drive record: \(error.localizedDescription)")
-            return nil
-        }
-    }
+    // MARK: - Models
 
     func models(for context: DriveContext) -> (commute: Commute?, trip: Trip?) {
         (context.commuteID.flatMap { commute(id: $0) }, context.tripID.flatMap { trip(id: $0) })

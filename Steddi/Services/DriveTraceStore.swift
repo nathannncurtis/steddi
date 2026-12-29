@@ -42,10 +42,11 @@ final class DriveTraceStore {
             ?? URL.applicationSupportDirectory.appending(path: "DriveTraces", directoryHint: .isDirectory)
     }
 
-    /// Starts a recording. A reroute or route switch on the same drive keeps the one already running.
-    func begin(commuteID: UUID?, direction: CommuteDirection?, routeID: UUID?, at date: Date = Date()) {
-        if let current, current.arrivedAt == nil,
-           current.header.commuteID == commuteID, current.header.direction == direction {
+    /// Starts a recording. A route switch on the same drive keeps the one already running.
+    func begin(
+        id: UUID, commuteID: UUID?, direction: CommuteDirection?, routeID: UUID?, at date: Date = Date()
+    ) {
+        if let current, current.arrivedAt == nil, current.header.id == id {
             if current.routeID != nil, current.routeID != routeID {
                 self.current?.routeID = nil
                 write(Entry(switchedRoute: true))
@@ -55,7 +56,7 @@ final class DriveTraceStore {
         try? handle?.close()
         handle = nil
 
-        let header = DriveTrace.Header(id: UUID(), startedAt: date, commuteID: commuteID, direction: direction, routeID: routeID)
+        let header = DriveTrace.Header(id: id, startedAt: date, commuteID: commuteID, direction: direction, routeID: routeID)
         current = DriveTrace(header: header, routeID: routeID)
 
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -67,6 +68,19 @@ final class DriveTraceStore {
         )
         handle = try? FileHandle(forWritingTo: url)
         write(header)
+    }
+
+    /// Reopens the recording a killed app left behind, so the drive goes on in the same file.
+    @discardableResult
+    func resume(id: UUID) -> Bool {
+        guard current == nil, let trace = read(fileURL(id)), trace.arrivedAt == nil,
+              let handle = try? FileHandle(forWritingTo: fileURL(id)) else { return false }
+        _ = try? handle.seekToEnd()
+        // A kill can cut the last line short; the next one must not join it.
+        try? handle.write(contentsOf: Data("\n".utf8))
+        self.handle = handle
+        current = trace
+        return true
     }
 
     func append(_ location: CLLocation) {
@@ -91,13 +105,6 @@ final class DriveTraceStore {
         guard let trace = current else { return nil }
         close()
         return try store(trace, in: context)
-    }
-
-    /// Drops the running recording, for drives that are not kept.
-    func discard() {
-        guard let id = current?.header.id else { return }
-        close()
-        try? FileManager.default.removeItem(at: fileURL(id))
     }
 
     /// Turns recordings left behind by a crash or a kill into stored drives.
