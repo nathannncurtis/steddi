@@ -53,6 +53,7 @@ extension NavigationAttributes.ContentState {
         var arrival: String? = nil
         var road: String? = nil
         var leg: String? = nil
+        var delta: String? = nil
     }
 
     func display(isStale: Bool) -> Display {
@@ -90,7 +91,8 @@ extension NavigationAttributes.ContentState {
                 distance: distanceRemaining.isEmpty ? nil : distanceRemaining,
                 arrival: arrivalTime.isEmpty ? nil : "Arrive \(arrivalTime)",
                 road: roadName.isEmpty ? nil : roadName,
-                leg: legText
+                leg: legText,
+                delta: usualDeltaMinutes.map(Self.delta(minutes:))
             )
         }
     }
@@ -102,6 +104,11 @@ extension NavigationAttributes.ContentState {
     private var legText: String? {
         guard let legIndex, let totalLegs else { return nil }
         return "Leg \(legIndex) of \(totalLegs)"
+    }
+
+    static func delta(minutes: Int) -> String {
+        if minutes == 0 { return "on time" }
+        return minutes > 0 ? "\(minutes) over usual" : "\(-minutes) under usual"
     }
 
     static func duration(minutes: Int) -> String {

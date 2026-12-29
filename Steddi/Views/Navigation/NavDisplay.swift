@@ -1,0 +1,507 @@
+import CoreLocation
+import Foundation
+
+/// What the driver can trust about the position on screen.
+enum NavGPS: Equatable {
+    case ok, waiting, weak, lost, off, imprecise
+
+    static func state(health: LocationHealth?, hasFix: Bool, isWeak: Bool) -> NavGPS {
+        switch health {
+        case .denied: return .off
+        case .lost: return hasFix ? .lost : .waiting
+        case .reduced: return .imprecise
+        case .weak: return hasFix ? .weak : .waiting
+        case .ok, nil:
+            guard hasFix else { return .waiting }
+            return isWeak ? .weak : .ok
+        }
+    }
+
+    @MainActor
+    static func current(engine: NavigationEngine, location: LocationService?) -> NavGPS {
+        guard !engine.hasArrived else { return .ok }
+        return state(health: location?.health(), hasFix: engine.currentCoordinate != nil, isWeak: engine.isGPSWeak)
+    }
+
+    var notice: String? {
+        switch self {
+        case .ok, .waiting: return nil
+        case .weak: return "Weak GPS signal"
+        case .lost: return "GPS signal lost"
+        case .off: return "Location is off in Settings"
+        case .imprecise: return "Precise Location is off in Settings"
+        }
+    }
+
+    /// The numbers on screen are old, not live.
+    var isStale: Bool { self == .waiting || self == .lost || self == .off }
+}
+
+/// One moment of a drive, copied out of the engine for the screen.
+struct NavReadout {
+    var instruction = ""
+    var symbol = "arrow.up"
+    var stepDistance = ""
+    var followOn = ""
+    var followOnSymbol = ""
+    /// Meters between the next maneuver and the one after it, when both are on screen.
+    var followOnGap: Double?
+    var guidance: GuidanceState = .onRoute
+    var isWrongWay = false
+    var hasArrived = false
+    var etaMinutes = 0
+    var distanceRemaining = ""
+    var arrivalTime = ""
+    var roadName = ""
+    var speedMph: Double = 0
+    var limitMph: Double?
+    var limitIsEstimated = false
+
+    init() {}
+
+    @MainActor
+    init(engine: NavigationEngine, session: GuidanceStatus?) {
+        instruction = engine.instruction
+        symbol = engine.maneuverType
+        stepDistance = engine.stepDistance
+        followOn = engine.followOnInstruction
+        followOnSymbol = engine.followOnManeuverSymbol
+        followOnGap = NavDisplay.followOnGap(
+            instruction: engine.instruction, followOn: engine.followOnInstruction, upcoming: engine.upcomingManeuvers
+        )
+        guidance = NavDisplay.guidance(engine: engine.guidanceState, session: session)
+        isWrongWay = engine.isWrongWay
+        hasArrived = engine.hasArrived
+        etaMinutes = engine.etaMinutes
+        distanceRemaining = engine.distanceRemaining
+        arrivalTime = engine.arrivalTime
+        roadName = engine.hasArrived ? "" : engine.roadName
+        speedMph = engine.currentSpeedMph
+        limitMph = engine.hasArrived ? nil : engine.speedLimitMph
+        limitIsEstimated = engine.speedLimitIsEstimated
+    }
+
+    @MainActor
+    init(mirror: NavigationStateManager) {
+        instruction = mirror.instruction
+        symbol = mirror.maneuverType
+        stepDistance = mirror.stepDistance
+        followOn = mirror.followOnInstruction
+        followOnSymbol = mirror.followOnManeuverSymbol
+        hasArrived = mirror.hasArrived
+        etaMinutes = mirror.etaMinutes
+        distanceRemaining = mirror.distanceRemaining
+        arrivalTime = mirror.arrivalTime
+        roadName = mirror.roadName
+        speedMph = mirror.currentSpeedMph
+        limitMph = mirror.speedLimitMph
+        // The mirror does not say whether the limit is a guess, so it never raises a warning.
+        limitIsEstimated = true
+    }
+}
+
+struct NavInstruction: Equatable {
+    var exit: String?
+    var action: String
+    var road: String?
+    var toward: String?
+}
+
+struct NavNextTurn: Equatable {
+    var symbol: String
+    var text: String
+    var spoken: String
+}
+
+struct NavBanner: Equatable {
+    var symbol: String
+    var headline: String
+    var title = ""
+    var road: String?
+    var exit: String?
+    var toward: String?
+    var notice: String?
+    var isDimmed = false
+    var next: NavNextTurn?
+    var spoken = ""
+}
+
+struct NavTrip: Equatable {
+    var value: String
+    var unit: String
+    var distance: String
+    var arrival: String
+    var spoken: String
+}
+
+struct NavCameraCard: Equatable {
+    var title: String
+    var distance: String
+    var isCompact: Bool
+    var canDismiss: Bool
+    var spoken: String
+}
+
+struct NavUpcomingRow: Identifiable, Equatable {
+    let id: Int
+    var symbol: String
+    var distance: String
+    var text: String
+    var isArrival: Bool
+}
+
+enum NavDisplay {
+
+    // MARK: - Route state
+
+    /// The session knows whether a new route is being fetched right now; the engine only that the car left the old one.
+    static func guidance(engine: GuidanceState, session: GuidanceStatus?) -> GuidanceState {
+        switch session {
+        case .rerouting: return .rerouting
+        case .offRoute: return .offRoute
+        case .onRoute, nil: return engine
+        }
+    }
+
+    static func followOnGap(instruction: String, followOn: String, upcoming: [Maneuver]) -> Double? {
+        guard upcoming.count >= 2, upcoming[0].display == instruction, upcoming[1].display == followOn else { return nil }
+        return upcoming[1].along - upcoming[0].along
+    }
+
+    // MARK: - Banner
+
+    static func banner(
+        _ readout: NavReadout,
+        gps: NavGPS = .ok,
+        destination: String? = nil,
+        simplified: Bool = false,
+        unit: MeasurementUnit = .current
+    ) -> NavBanner {
+        if readout.hasArrived {
+            let place = destination ?? ""
+            return NavBanner(
+                symbol: "flag.fill", headline: "You have arrived", title: place,
+                spoken: spoken(["You have arrived", place])
+            )
+        }
+        switch readout.guidance {
+        case .rerouting:
+            return stateBanner("Rerouting", "Finding a new way", gps: gps)
+        case .offRoute:
+            let detail = readout.isWrongWay ? "You are driving away from your route" : "Follow the road for now"
+            return stateBanner("Off route", detail, gps: gps)
+        case .onRoute:
+            break
+        }
+
+        let parts = parse(simplified ? DisplayModeService.simplifiedInstruction(readout.instruction) : readout.instruction)
+        var banner = NavBanner(symbol: readout.symbol, headline: readout.stepDistance)
+        banner.title = parts.action
+        banner.road = parts.road
+        banner.exit = parts.exit
+        banner.toward = parts.toward
+        banner.notice = gps.notice
+        banner.isDimmed = gps.isStale
+        if gps == .waiting {
+            banner.headline = "Waiting for GPS"
+        } else if banner.headline.isEmpty {
+            banner.headline = parts.action.isEmpty ? "Starting navigation" : parts.action
+            banner.title = ""
+        }
+        banner.next = nextTurn(readout, simplified: simplified, unit: unit)
+        banner.spoken = spoken([
+            banner.notice, gps == .waiting ? "Waiting for GPS" : readout.stepDistance, readout.instruction
+        ])
+        return banner
+    }
+
+    private static func stateBanner(_ headline: String, _ title: String, gps: NavGPS) -> NavBanner {
+        NavBanner(
+            symbol: "arrow.triangle.branch", headline: headline, title: title,
+            notice: gps.notice, spoken: spoken([gps.notice, headline, title])
+        )
+    }
+
+    private static func nextTurn(_ readout: NavReadout, simplified: Bool, unit: MeasurementUnit) -> NavNextTurn? {
+        guard !readout.followOn.isEmpty else { return nil }
+        let parts = parse(simplified ? DisplayModeService.simplifiedInstruction(readout.followOn) : readout.followOn)
+        var action = parts.action
+        if let exit = parts.exit {
+            if action == "Take the exit" {
+                action = "Exit \(exit)"
+            } else if action.hasPrefix("Exit ") {
+                action = "Exit \(exit) \(action.dropFirst(5))"
+            } else {
+                action = "Exit \(exit), \(action)"
+            }
+        }
+        let lead = readout.followOnGap.map { "Then in \(unit.formatManeuverDistance(meters: $0))" } ?? "Then"
+        return NavNextTurn(
+            symbol: readout.followOnSymbol, text: "\(lead): \(action)", spoken: "\(lead), \(readout.followOn)"
+        )
+    }
+
+    static func spoken(_ parts: [String?]) -> String {
+        parts.compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ". ")
+    }
+
+    // MARK: - Instruction wording
+
+    private static let towardMarks = [", follow signs for ", " follow signs for ", ", following signs for ", " towards ", " toward "]
+
+    /// Splits "Keep right to take exit 12B onto US-95 S toward Rockport" into the pieces a road sign shows.
+    static func parse(_ instruction: String) -> NavInstruction {
+        var action = instruction.trimmingCharacters(in: .whitespacesAndNewlines)
+        var toward: String?
+        let marks = towardMarks.compactMap { action.range(of: $0, options: .caseInsensitive) }
+        if let mark = marks.min(by: { $0.lowerBound < $1.lowerBound }) {
+            let rest = action[mark.upperBound...].trimmingCharacters(in: .whitespaces)
+            toward = rest.isEmpty ? nil : rest.replacingOccurrences(
+                of: " towards? ", with: ", ", options: [.regularExpression, .caseInsensitive]
+            )
+            action = String(action[..<mark.lowerBound]).trimmingCharacters(in: CharacterSet(charactersIn: " ,"))
+        }
+
+        let road = ManeuverText.roadAfter(action)
+        var exit: String?
+        // A roundabout's exit is a count, not a number on a sign.
+        let isRoundabout = action.range(of: "roundabout|rotary", options: [.regularExpression, .caseInsensitive]) != nil
+        if !isRoundabout,
+           let found = action.range(
+               of: #"\bexit\s+[0-9]+[a-z]?(-[0-9]*[a-z]?)?\b"#, options: [.regularExpression, .caseInsensitive]
+           ) {
+            exit = String(action[found].drop(while: { !$0.isNumber })).uppercased()
+            let rest = action.replacingOccurrences(
+                of: #"(,?\s*\b(to take|and take|take|at|to|via|using))?(\s+the)?\s*\bexit\s+[0-9]+[a-z]?(-[0-9]*[a-z]?)?\b"#,
+                with: "", options: [.regularExpression, .caseInsensitive]
+            ).trimmingCharacters(in: CharacterSet(charactersIn: " ,"))
+            if rest.isEmpty {
+                action = "Take the exit"
+            } else if rest.lowercased().hasPrefix("onto ") {
+                action = "Exit " + rest
+            } else {
+                action = rest
+            }
+        }
+        return NavInstruction(exit: exit, action: action, road: road, toward: toward)
+    }
+
+    private static let shortForms = [
+        "Street": "St", "Avenue": "Ave", "Boulevard": "Blvd", "Highway": "Hwy", "Parkway": "Pkwy",
+        "Expressway": "Expy", "Freeway": "Fwy", "Turnpike": "Tpke", "Road": "Rd", "Drive": "Dr", "Lane": "Ln"
+    ]
+
+    static func abbreviated(_ text: String) -> String {
+        text.split(separator: " ").map { shortForms[String($0)] ?? String($0) }.joined(separator: " ")
+    }
+
+    static func lineCount(_ text: String, perLine: Int) -> Int {
+        guard perLine > 0 else { return Int.max }
+        var lines = 0
+        var used = 0
+        for word in text.split(separator: " ") {
+            let length = word.count
+            if lines > 0, used + 1 + length <= perLine {
+                used += 1 + length
+            } else {
+                let extra = (max(1, length) - 1) / perLine
+                lines += 1 + extra
+                used = length - extra * perLine
+            }
+        }
+        return lines
+    }
+
+    /// The fullest wording that fits. The arrow already shows the turn, so the road name outlives the verb.
+    static func fitted(_ text: String, road: String?, perLine: Int, maxLines: Int) -> String {
+        var choices = [text, abbreviated(text)]
+        if let road { choices += [road, abbreviated(road)] }
+        return choices.first { lineCount($0, perLine: perLine) <= maxLines } ?? choices[choices.count - 1]
+    }
+
+    // MARK: - Time and distance left
+
+    static func trip(_ readout: NavReadout) -> NavTrip {
+        let minutes = readout.etaMinutes
+        guard minutes > 0 else {
+            return NavTrip(
+                value: "--", unit: "min", distance: readout.distanceRemaining,
+                arrival: readout.arrivalTime, spoken: "Arrival time not known yet"
+            )
+        }
+        let text = NavigationAttributes.ContentState.duration(minutes: minutes)
+        let split = text.lastIndex(of: " ") ?? text.endIndex
+        return NavTrip(
+            value: String(text[..<split]),
+            unit: text[split...].trimmingCharacters(in: .whitespaces),
+            distance: readout.distanceRemaining,
+            arrival: readout.arrivalTime,
+            spoken: spoken([
+                "\(text) left",
+                readout.distanceRemaining,
+                readout.arrivalTime.isEmpty ? nil : "Arriving at \(readout.arrivalTime)"
+            ])
+        )
+    }
+
+    // MARK: - Cameras
+
+    static func cameraCard(
+        _ alert: SpeedCameraAlert, hasRerouteCard: Bool, unit: MeasurementUnit = .current
+    ) -> NavCameraCard {
+        let distance = unit.formatManeuverDistance(meters: alert.distanceMeters)
+        let isCompact = hasRerouteCard || alert.alertClass == .iconOnly
+        return NavCameraCard(
+            title: "\(alert.kind.displayName) ahead",
+            distance: distance,
+            isCompact: isCompact,
+            canDismiss: !isCompact && reportID(alertID: alert.alertID) != nil,
+            spoken: "\(alert.kind.spokenName) ahead, \(distance)"
+        )
+    }
+
+    /// Only the driver's own reports can be taken back; mapped cameras belong to the map data.
+    static func reportID(alertID: String) -> UUID? {
+        guard alertID.hasPrefix("report-") else { return nil }
+        return UUID(uuidString: String(alertID.dropFirst("report-".count)))
+    }
+
+    // MARK: - Turn list
+
+    static func upcomingRows(
+        _ maneuvers: [Maneuver], instruction: String, stepDistance: String,
+        guidance: GuidanceState, unit: MeasurementUnit = .current
+    ) -> [NavUpcomingRow] {
+        guard guidance == .onRoute, let first = maneuvers.first else { return [] }
+        // On a long stretch the banner says which road to stay on, so the turn itself heads the list.
+        let bannerShowsFirst = first.display == instruction
+        return maneuvers.dropFirst(bannerShowsFirst ? 1 : 0).map { maneuver in
+            NavUpcomingRow(
+                id: maneuver.id,
+                symbol: maneuver.symbol,
+                distance: maneuver.id == first.id ? stepDistance : unit.formatManeuverDistance(meters: maneuver.leadDistance),
+                text: maneuver.kind == .arrive ? "Arrive at destination" : maneuver.display,
+                isArrival: maneuver.kind == .arrive
+            )
+        }
+    }
+
+    // MARK: - Compass
+
+    /// 45-degree sector, 0 = north. It changes only 9 degrees past a boundary, so the letter cannot flicker.
+    static func compassSector(current: Int?, degrees: Double) -> Int {
+        let bearing = RouteGeometry.normalizeBearing(degrees)
+        if let current, RouteGeometry.angleBetween(Double(current) * 45, bearing) <= 31.5 { return current }
+        return Int((bearing + 22.5) / 45) % 8
+    }
+}
+
+/// Whether the speed readout warns. It holds steady around the limit instead of flashing.
+struct SpeedWarning: Equatable {
+    enum Level: Int { case none, over, wellOver }
+
+    private(set) var level = Level.none
+    private var limit: Double?
+
+    mutating func update(speedMph: Double, limitMph: Double?, isEstimated: Bool) {
+        guard let limitMph, !isEstimated else {
+            self = SpeedWarning()
+            return
+        }
+        if limit != limitMph {
+            limit = limitMph
+            level = .none
+        }
+        let over = speedMph - limitMph
+        switch level {
+        case .none:
+            level = over > 8 ? .wellOver : over >= 1.5 ? .over : .none
+        case .over:
+            level = over > 8 ? .wellOver : over < 0.5 ? .none : .over
+        case .wellOver:
+            level = over < 0.5 ? .none : over < 6 ? .over : .wellOver
+        }
+    }
+}
+
+struct NavSpeed: Equatable {
+    var value: String
+    var unit: String
+    var limit: String?
+    var gauge: Double
+    var spoken: String
+
+    static func display(
+        _ readout: NavReadout, gps: NavGPS, level: SpeedWarning.Level, unit: MeasurementUnit = .current
+    ) -> NavSpeed {
+        let unitName = unit.spokenName.plural + " per hour"
+        let limitValue = readout.limitMph.map { unit.speedValue(mph: $0) }
+        let speed = gps.isStale ? nil : unit.speedValue(mph: readout.speedMph)
+        return NavSpeed(
+            value: speed.map { "\($0)" } ?? "--",
+            unit: unit.speedAbbreviation,
+            limit: limitValue.map { readout.limitIsEstimated ? "~\($0)" : "\($0)" },
+            gauge: gps.isStale ? 0 : min(1, max(0, readout.speedMph) / max(1, (readout.limitMph ?? 65) * 1.3)),
+            spoken: NavDisplay.spoken([
+                speed.map { "Current speed \($0) \(unitName)" } ?? "Current speed not known",
+                limitValue.map { "\(readout.limitIsEstimated ? "Estimated speed limit" : "Speed limit") \($0)" },
+                level == .none ? nil : "Over the limit"
+            ])
+        )
+    }
+}
+
+/// The first tap asks, a second within the window ends the drive. After arrival one tap is enough.
+struct EndConfirmation: Equatable {
+    static let window: TimeInterval = 4
+    /// VoiceOver needs time to read the question.
+    static let spokenWindow: TimeInterval = 10
+
+    private(set) var armedUntil: Date?
+
+    /// True when the drive should end now.
+    mutating func tap(at now: Date, hasArrived: Bool, window: TimeInterval = EndConfirmation.window) -> Bool {
+        if hasArrived { return true }
+        if let armedUntil, now < armedUntil {
+            self.armedUntil = nil
+            return true
+        }
+        armedUntil = now.addingTimeInterval(window)
+        return false
+    }
+
+    mutating func disarm() { armedUntil = nil }
+
+    func label(hasArrived: Bool) -> String {
+        hasArrived ? "Done" : armedUntil == nil ? "End" : "End?"
+    }
+}
+
+/// Where the car was when Report was opened. The hazard is there, not where the car is once a row is tapped.
+struct ReportSpot {
+    let coordinate: CLLocationCoordinate2D
+    let heading: Double?
+
+    static func resolve(opened: ReportSpot?, now: ReportSpot?) -> ReportSpot? { opened ?? now }
+
+    @MainActor
+    init?(engine: NavigationEngine) {
+        guard let coordinate = engine.currentCoordinate else { return nil }
+        self.init(coordinate: coordinate, heading: engine.headingDegrees)
+    }
+
+    init(coordinate: CLLocationCoordinate2D, heading: Double?) {
+        self.coordinate = coordinate
+        self.heading = heading
+    }
+}
+
+struct NavToast: Equatable {
+    let id: Int
+    let text: String
+    let isFailure: Bool
+
+    static func reported(_ label: String, hasSpot: Bool, id: Int) -> NavToast {
+        NavToast(id: id, text: hasSpot ? "\(label) reported" : "No GPS position, not saved", isFailure: !hasSpot)
+    }
+}
