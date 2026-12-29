@@ -1,22 +1,22 @@
 import SwiftUI
 
-/// Says why a start that no screen was waiting for did not happen.
-struct UnattendedStartAlert: ViewModifier {
+/// Says why a drive did not start, whoever asked for it.
+struct FailedStartAlert: ViewModifier {
     @Environment(DriveSession.self) private var session
     var isHidden = false
-    var retry: (DriveStartRequest) -> Void = { _ in }
+    var retry: (DriveStartRequest, DrivePreviewPolicy) -> Void = { _, _ in }
 
     func body(content: Content) -> some View {
         content.alert(
             "Couldn’t Start Navigation",
             isPresented: Binding(
-                get: { session.unattendedFailure != nil && !isHidden },
-                set: { if !$0 { session.dismissUnattendedFailure() } }
+                get: { session.failedStart != nil && !isHidden },
+                set: { if !$0 { session.dismissFailedStart() } }
             ),
-            presenting: session.unattendedFailure
+            presenting: session.failedStart
         ) { failed in
-            if let request = failed.retry {
-                Button("Retry") { retry(request) }
+            if let request = failed.request {
+                Button("Retry") { retry(request, failed.preview) }
                 Button("Cancel", role: .cancel) {}
             } else {
                 Button("OK", role: .cancel) {}

@@ -52,14 +52,6 @@ struct HomeView: View {
     @State private var showRoadConditionReconfirm = false
 
     @State private var preview: DrivePreview?
-    @State private var lastStart: StartAttempt?
-    @State private var startFailure: DriveStartFailure?
-
-    private struct StartAttempt {
-        let request: DriveStartRequest
-        let preview: DrivePreviewPolicy
-    }
-
     // Camera state
     @State private var is3DNav = true
 
@@ -165,24 +157,7 @@ struct HomeView: View {
             guard !Task.isCancelled else { return }
             withAnimation(.easeOut(duration: 0.3)) { session.dismissTripArrival() }
         }
-        .modifier(UnattendedStartAlert(isHidden: startFailure != nil || session.awaitingNextLeg) {
-            run($0, preview: .never)
-        })
-        .alert(
-            "Couldn’t Start Navigation",
-            isPresented: Binding(
-                get: { startFailure != nil },
-                set: { if !$0 { startFailure = nil } }
-            )
-        ) {
-            Button("Retry") {
-                startFailure = nil
-                if let lastStart { run(lastStart.request, preview: lastStart.preview) }
-            }
-            Button("Cancel", role: .cancel) { startFailure = nil }
-        } message: {
-            Text(Self.message(for: startFailure))
-        }
+        .modifier(FailedStartAlert(isHidden: session.awaitingNextLeg) { run($0, preview: $1) })
         .confirmationDialog(
             session.directionQuestion?.commuteName ?? "",
             isPresented: Binding(
@@ -271,7 +246,7 @@ struct HomeView: View {
                         _ = session.end(.userEnded)
                     }
                 )
-                .modifier(UnattendedStartAlert())
+                .modifier(FailedStartAlert())
                 .presentationDetents([.medium, .large])
             }
         }
@@ -439,14 +414,11 @@ struct HomeView: View {
     // MARK: - Navigation
 
     private func run(_ request: DriveStartRequest, preview policy: DrivePreviewPolicy) {
-        lastStart = StartAttempt(request: request, preview: policy)
         Task {
             switch await session.start(request, preview: policy) {
             case .needsPreview(let routes):
                 preview = routes
-            case .failed(let failure):
-                startFailure = failure
-            case .started, .busy, .needsDirection:
+            case .started, .busy, .needsDirection, .failed:
                 break
             }
         }
@@ -471,17 +443,6 @@ struct HomeView: View {
         var context = preview.context
         context.preferences = preview.preferences
         session.begin(plan: chosen.adhocPlan, context: context)
-    }
-
-    private static func message(for failure: DriveStartFailure?) -> String {
-        switch failure {
-        case .noLocation:
-            return "Steddi can’t find your location yet. Check that location access is on, then try again."
-        case .noRoute(let gap, let name):
-            return gap.message(to: name)
-        case .notFound, .none:
-            return "That destination is no longer available."
-        }
     }
 
     /// Mirrors the session's drive into what only this screen shows: map
@@ -1501,6 +1462,10 @@ struct HomeView: View {
             Text("Finding your route...")
                 .font(SteddiTheme.heading(16))
                 .foregroundStyle(SteddiTheme.textPrimary)
+            Button("Cancel") { _ = session.end(.userEnded) }
+                .font(SteddiTheme.body(16))
+                .foregroundStyle(SteddiTheme.accent)
+                .frame(minWidth: 88, minHeight: 44)
         }
         .padding(32)
         .background {
