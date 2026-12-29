@@ -54,6 +54,8 @@ struct DataEraser {
             folders: [
                 URL.documentsDirectory.appending(path: "DownloadedRoutes"),
                 DriveTraceStore.folder,
+                caches.appending(path: "RoadAhead"),
+                caches.appending(path: "RoadFiles"),
                 caches.appending(path: "SteadyRouteCache"),
                 caches.appending(path: "SpeedLimits"),
                 caches.appending(path: "SpeedCameras"),
@@ -64,6 +66,8 @@ struct DataEraser {
             widgetDefaults: UserDefaults(suiteName: ModelStoreLocator.appGroupIdentifier),
             emergencyContact: .shared,
             clearLiveState: {
+                await RoadAheadCache.shared.forget()
+                await RoadFiles.shared?.forget()
                 ArrivalNotificationService.shared.cancelPending()
                 await CommuteNotificationCenter.shared.cancelAllCommuteAlerts()
                 _ = PendingCommuteStartStore.shared.consume()

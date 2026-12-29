@@ -70,21 +70,6 @@ final class NavigationEngine {
     /// True while fixes are too imprecise to match; the position coasts along the route.
     private(set) var isGPSWeak = false
 
-    /// Current GPS speed as a whole number in the user's velocity unit.
-    var currentSpeedValue: Int { MeasurementUnit.current.speedValue(mph: currentSpeedMph) }
-
-    /// Speed limit as a whole number in the user's velocity unit, or nil when none is known.
-    var speedLimitValue: Int? { speedLimitMph.map { MeasurementUnit.current.speedValue(mph: $0) } }
-
-    var speedUnitLabel: String { MeasurementUnit.current.speedAbbreviation }
-
-    var spokenSpeedUnit: String {
-        switch MeasurementUnit.current {
-        case .miles: return "miles per hour"
-        case .kilometers: return "kilometers per hour"
-        }
-    }
-
     /// The enforcement camera currently being approached, for the overlay banner.
     var approachingCamera: SpeedCameraAlert? = nil
     /// The nearest remembered condition ahead, cleared once passed.
@@ -1143,25 +1128,6 @@ final class NavigationEngine {
         MapKitStepAdapter.navSteps(from: route)
     }
 
-    /// Arc-length position of each step's maneuver along the polyline, each searched forward of
-    /// the one before it. nil entries mark a polyline too short to measure.
-    nonisolated static func computeStepAlongDistances(
-        steps: [NavStep],
-        polyline: [CLLocationCoordinate2D]
-    ) -> [Double?] {
-        guard polyline.count >= 2 else { return Array(repeating: nil, count: steps.count) }
-        let cumulative = RouteGeometry.cumulativeDistances(polyline)
-        var previous = 0.0
-        return steps.map { step in
-            let expected = step.distance > 0 ? previous + step.distance : nil
-            let along = RouteGeometry.alongDistance(
-                of: step.coordinate, polyline: polyline, cumulative: cumulative,
-                notBefore: previous, expected: expected
-            )?.along ?? previous
-            previous = along
-            return along
-        }
-    }
     // MARK: - Geometry
 
     nonisolated static func haversineDistance(from a: CLLocationCoordinate2D, to b: CLLocationCoordinate2D) -> Double {
@@ -1173,10 +1139,6 @@ final class NavigationEngine {
         var coords = [CLLocationCoordinate2D](repeating: CLLocationCoordinate2D(), count: count)
         polyline.getCoordinates(&coords, range: NSRange(location: 0, length: count))
         return coords
-    }
-
-    nonisolated static func polylineDistance(_ coords: [CLLocationCoordinate2D]) -> Double {
-        RouteGeometry.cumulativeDistances(coords).last ?? 0
     }
 
     // MARK: - Formatting
@@ -1224,7 +1186,7 @@ final class NavigationEngine {
     /// Typical speed in mph for a road, from its name. Used to weight the planned-time curve only.
     nonisolated static func estimateSpeedLimit(from instruction: String) -> Double {
         let lower = instruction.lowercased()
-        // Road name before maneuver, so "Merge onto I-215" classifies by the road.
+        // Road name before maneuver, so "Merge onto I-900" classifies by the road.
         if lower.contains("i-") || lower.contains("interstate") || lower.contains("freeway") || lower.contains("motorway") || lower.contains("us-") || lower.contains("ca-") || lower.contains("sr-") || lower.contains("highway") { return 65 }
         if lower.contains("state route") || lower.contains("expressway") || lower.contains("pkwy") || lower.contains("parkway") || lower.contains("blvd") || lower.contains("boulevard") { return 45 }
         // Word-boundary matched so "Way" lands here while "Parkway" and "Broadway" do not.
@@ -1232,18 +1194,6 @@ final class NavigationEngine {
         if lower.contains("ave") || lower.contains("avenue") || lower.contains("street") || lower.contains("road") || lower.contains("drive") || lower.range(of: #"\b(st|rd|dr)\b"#, options: .regularExpression) != nil { return 35 }
         if lower.contains("ramp") || lower.contains("merge") { return 40 }
         return 30
-    }
-
-    nonisolated static func extractRoadName(from instruction: String) -> String {
-        if let ontoRange = instruction.range(of: "onto ", options: .caseInsensitive) {
-            let name = String(instruction[ontoRange.upperBound...]).trimmingCharacters(in: .whitespaces)
-            if !name.isEmpty { return name }
-        }
-        if let onRange = instruction.range(of: " on ", options: .caseInsensitive) {
-            let name = String(instruction[onRange.upperBound...]).trimmingCharacters(in: .whitespaces)
-            if !name.isEmpty { return name }
-        }
-        return ""
     }
 }
 

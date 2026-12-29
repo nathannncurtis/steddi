@@ -160,7 +160,7 @@ struct RoadLoadingReplayTests {
         let directory = roadLoadingDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let source = RoadGraphSource(transport: { request in
-            guard request.url?.host == "overpass-api.de", let url = request.url,
+            guard request.url?.host == "overpass.private.coffee", let url = request.url,
                   let refusal = HTTPURLResponse(url: url, statusCode: 406, httpVersion: nil, headerFields: nil) else {
                 return reply(street, to: request)
             }

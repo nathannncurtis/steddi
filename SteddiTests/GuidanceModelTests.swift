@@ -176,9 +176,6 @@ struct GuidanceRouteTests {
         #expect(route.invariantViolations().isEmpty)
         #expect(abs(route.maneuvers[2].along - 600) < 3)
 
-        let alongs = NavigationEngine.computeStepAlongDistances(steps: steps, polyline: polyline)
-        #expect((alongs[2] ?? 0) > 550)
-
         let (engine, _, clock) = DriveReplay.makeEngine()
         engine.startNavigation(polyline: polyline, steps: steps)
         DriveReplay(polyline: polyline).drive(engine, clock: clock, speed: 10, to: 250) { _ in

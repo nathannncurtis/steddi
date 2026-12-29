@@ -37,6 +37,7 @@ actor RoadFiles: RoadTileSource {
     private var held: [Part: Data] = [:]
     private var heldOrder: [Part] = []
     private var heldBytes = 0
+    private var erases = 0
 
     init(
         address: URL,
@@ -318,6 +319,19 @@ actor RoadFiles: RoadTileSource {
         }
     }
 
+    /// Drops everything read so far, on disk too, and stops what is on its way.
+    func forget() {
+        erases += 1
+        manifestTask?.cancel()
+        indexTasks.values.forEach { $0.cancel() }
+        manifest = nil
+        indexes = [:]
+        held = [:]
+        heldOrder = []
+        heldBytes = 0
+        removeIndexes(except: [])
+    }
+
     // MARK: - Manifest and indexes
 
     private func currentManifest() async -> RoadFileManifest? {
@@ -332,8 +346,10 @@ actor RoadFiles: RoadTileSource {
             return fresh
         }
         manifestTask = task
+        let asked = erases
         let answer = await task.value
         manifestTask = nil
+        guard asked == erases else { return nil }
         guard let fresh = answer else {
             restingUntil = now().addingTimeInterval(Self.restSeconds)
             return manifest?.value
@@ -350,21 +366,26 @@ actor RoadFiles: RoadTileSource {
         if let index = indexes[file.file] { return index }
         if let task = indexTasks[file.file] { return await task.value }
         let saved = directory.appendingPathComponent(file.file)
-        let folder = directory
+        let asked = erases
         let task = Task.detached(priority: .userInitiated) { () -> RoadFileIndex? in
             if let data = try? Data(contentsOf: saved), RoadBlock.fullChecksum(data) == file.sha256,
                let index = RoadFileIndex(data) { return index }
             guard case .success(let data) = await self.get(file.file),
                   RoadBlock.fullChecksum(data) == file.sha256, let index = RoadFileIndex(data) else { return nil }
-            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            try? data.write(to: saved, options: .atomic)
+            await self.save(data, to: saved, asked: asked)
             return index
         }
         indexTasks[file.file] = task
         let index = await task.value
         indexTasks[file.file] = nil
-        indexes[file.file] = index
+        if asked == erases { indexes[file.file] = index }
         return index
+    }
+
+    private func save(_ data: Data, to file: URL, asked: Int) {
+        guard asked == erases else { return }
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try? data.write(to: file, options: .atomic)
     }
 
     private func removeIndexes(except current: Set<String>) {

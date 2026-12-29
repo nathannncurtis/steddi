@@ -34,31 +34,31 @@ struct ClassifyLegsTests {
 
     @Test("Freeway instructions classify as macro")
     func freewayIsMacro() {
-        #expect(RouteRecoveryEngine.isMacroStep(step("Merge onto I-10 West", distance: 300, lat: 33)))
-        #expect(RouteRecoveryEngine.isMacroStep(step("Take the ramp toward CA-91", distance: 200, lat: 33)))
+        #expect(RouteRecoveryEngine.isMacroStep(step("Merge onto I-900 West", distance: 300, lat: 33)))
+        #expect(RouteRecoveryEngine.isMacroStep(step("Take the ramp toward SR-900", distance: 200, lat: 33)))
     }
 
     @Test("Short surface turns are micro")
     func surfaceTurnIsMicro() {
-        #expect(!RouteRecoveryEngine.isMacroStep(step("Turn left onto Elm St", distance: 200, lat: 33)))
+        #expect(!RouteRecoveryEngine.isMacroStep(step("Turn left onto Quill St", distance: 200, lat: 33)))
     }
 
     @Test("A street whose name begins like ramp is not a freeway ramp")
     func rampartIsMicro() {
-        #expect(!RouteRecoveryEngine.isMacroStep(step("Turn right onto Rampart St", distance: 200, lat: 33)))
-        #expect(ManeuverText.kind(of: "Turn right onto Rampart St") == .turn)
-        #expect(ManeuverText.kind(of: "Take the ramp onto I-10 W") == .rampOn)
+        #expect(!RouteRecoveryEngine.isMacroStep(step("Turn right onto Rampside St", distance: 200, lat: 33)))
+        #expect(ManeuverText.kind(of: "Turn right onto Rampside St") == .turn)
+        #expect(ManeuverText.kind(of: "Take the ramp onto I-900 W") == .rampOn)
     }
 
     @Test("A step that knows its kind is not read from its words")
     func kindBeatsWords() {
         var built = NavStep(
-            instruction: "Keep right toward Main St", distance: 200,
+            instruction: "Keep right toward Quill St", distance: 200,
             coordinate: .init(latitude: 33, longitude: -117), maneuverSymbol: "arrow.up.right", kind: .exit
         )
         #expect(RouteRecoveryEngine.isMacroStep(built))
         built = NavStep(
-            instruction: "Turn right onto Merge Ln", distance: 200,
+            instruction: "Turn right onto Merge Hollow Ln", distance: 200,
             coordinate: .init(latitude: 33, longitude: -117), maneuverSymbol: "arrow.turn.up.right", kind: .turn
         )
         #expect(!RouteRecoveryEngine.isMacroStep(built))
@@ -73,8 +73,8 @@ struct ClassifyLegsTests {
     func consecutiveMerge() {
         let steps = [
             step("Head north", distance: 400, lat: 33.000),
-            step("Merge onto I-215 N", distance: 3000, lat: 33.004),
-            step("Continue on I-215 N", distance: 4000, lat: 33.031),
+            step("Merge onto I-900 N", distance: 3000, lat: 33.004),
+            step("Continue on I-900 N", distance: 4000, lat: 33.031),
             step("Exit toward Main St", distance: 300, lat: 33.067),
             step("Turn right onto Main St", distance: 200, lat: 33.070),
         ]
@@ -83,7 +83,7 @@ struct ClassifyLegsTests {
         // merge + continue + exit are one contiguous macro run
         #expect(legs.count == 1)
         #expect(legs[0].entryAlongDistance == 444.0)
-        #expect(legs[0].name.contains("I-215"))
+        #expect(legs[0].name.contains("I-900"))
     }
 }
 
@@ -110,7 +110,7 @@ struct RejoinCandidatesTests {
 
     @Test("Macro leg entry ahead beats intervening micro steps")
     func macroLegPreferred() {
-        let legs = [MacroLeg(entryCoordinate: .init(latitude: 33.06, longitude: -117), entryAlongDistance: 6666, exitAlongDistance: 9500, name: "Merge onto I-10")]
+        let legs = [MacroLeg(entryCoordinate: .init(latitude: 33.06, longitude: -117), entryAlongDistance: 6666, exitAlongDistance: 9500, name: "Merge onto I-900")]
         let steps = (0..<9).map { step("Turn \($0)", distance: 1000, lat: 33.0 + Double($0) * 0.01) }
         let alongs = (0..<9).map { Double($0) * 1111.0 }
         let candidates = RouteRecoveryEngine.rejoinCandidates(
