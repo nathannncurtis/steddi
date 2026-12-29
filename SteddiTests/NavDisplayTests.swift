@@ -334,16 +334,20 @@ struct NavControlsDisplayTests {
         let start = Date(timeIntervalSince1970: 1_800_000_000)
         var button = EndConfirmation()
         #expect(button.label(hasArrived: false) == "End")
-        #expect(!button.tap(at: start, hasArrived: false))
+        let first = button.tap(at: start, hasArrived: false)
+        #expect(!first)
         #expect(button.label(hasArrived: false) == "End?")
-        #expect(button.tap(at: start.addingTimeInterval(3), hasArrived: false))
+        let second = button.tap(at: start.addingTimeInterval(3), hasArrived: false)
+        #expect(second)
 
-        #expect(!button.tap(at: start, hasArrived: false))
-        #expect(!button.tap(at: start.addingTimeInterval(5), hasArrived: false))
+        let again = button.tap(at: start, hasArrived: false)
+        let tooLate = button.tap(at: start.addingTimeInterval(5), hasArrived: false)
+        #expect(!again && !tooLate)
 
         var arrived = EndConfirmation()
         #expect(arrived.label(hasArrived: true) == "Done")
-        #expect(arrived.tap(at: start, hasArrived: true))
+        let done = arrived.tap(at: start, hasArrived: true)
+        #expect(done)
     }
 
     @Test("A report belongs to where Report was opened")
