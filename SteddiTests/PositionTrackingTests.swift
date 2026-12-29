@@ -91,7 +91,7 @@ struct EnginePositionTrackingTests {
         return { events }
     }
 
-    @Test("Imprecise fixes far to the side move nothing and raise no reroute")
+    @Test("Imprecise fixes far to the side neither pull the car off its line nor raise a reroute")
     func weakFixesAreNotBelieved() {
         let (engine, _, clock) = DriveReplay.makeEngine()
         engine.startNavigation(polyline: straight, steps: [])
@@ -99,7 +99,6 @@ struct EnginePositionTrackingTests {
         let replay = DriveReplay(polyline: straight)
         DriveReplay.feed(replay.fixes(speed: 13, to: 300), to: engine, clock: clock)
         let stepBefore = engine.currentStepIndex
-        let coordinateBefore = engine.currentCoordinate
 
         var time = clock.now
         for index in 1...8 {
@@ -112,13 +111,39 @@ struct EnginePositionTrackingTests {
         }
         #expect(events().isEmpty)
         #expect(engine.currentStepIndex == stepBefore)
-        #expect(engine.currentCoordinate?.latitude == coordinateBefore?.latitude)
+        #expect(engine.currentCoordinate?.latitude == engine.navPose?.snappedCoordinate.latitude)
         // The position coasted along the route at the last good speed.
         #expect(abs((engine.navPose?.distanceAlongRoute ?? 0) - (300 + 8 * 13)) < 30)
 
         time = time.addingTimeInterval(1)
         DriveReplay.feed([replay.fix(at: 420, speed: 13, time: time)], to: engine, clock: clock)
         #expect(!engine.isGPSWeak)
+        engine.stopNavigation()
+    }
+
+    @Test("A long stretch of poor fixes keeps the car moving near where it is", arguments: [true, false])
+    func longPoorStretch(reportsSpeed: Bool) {
+        let (engine, _, clock) = DriveReplay.makeEngine()
+        engine.startNavigation(polyline: straight, steps: [])
+        let events = countEvents(engine)
+        let replay = DriveReplay(polyline: straight)
+        DriveReplay.feed(replay.fixes(speed: 13, to: 300), to: engine, clock: clock)
+        var time = clock.now
+        for index in 1...90 {
+            time = time.addingTimeInterval(1)
+            let along = 300 + Double(index) * 13
+            let raw = replay.fix(at: along, speed: 13, time: time, offset: index % 2 == 0 ? 45 : -45, accuracy: 90)
+            let fix = CLLocation(
+                coordinate: raw.coordinate, altitude: 0, horizontalAccuracy: 90, verticalAccuracy: 50,
+                course: reportsSpeed ? raw.course : -1, courseAccuracy: reportsSpeed ? 10 : -1,
+                speed: reportsSpeed ? 13 : -1, speedAccuracy: reportsSpeed ? 1 : -1, timestamp: time
+            )
+            DriveReplay.feed([fix], to: engine, clock: clock)
+            #expect(engine.isGPSWeak)
+            #expect(abs((engine.navPose?.distanceAlongRoute ?? 0) - along) < 40)
+            #expect(engine.currentCoordinate?.latitude == engine.navPose?.snappedCoordinate.latitude)
+        }
+        #expect(events().isEmpty)
         engine.stopNavigation()
     }
 

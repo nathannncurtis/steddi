@@ -49,7 +49,8 @@ struct OffRouteRecoveryControllerTests {
                 zones: zones,
                 position: { event.coordinate },
                 isLive: { [unowned self] in self.live },
-                isOffRoute: { [unowned self] in self.offRoute }
+                isOffRoute: { [unowned self] in self.offRoute },
+                wayBack: { nil }
             )
         }
 

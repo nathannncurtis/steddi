@@ -10,19 +10,43 @@ struct NavStep {
     let maneuverSymbol: String
     /// Planned seconds for the lead-up leg, when the producer knows it.
     let duration: TimeInterval?
+    /// Set by producers that know the maneuver itself; nil means it is read from the wording.
+    let kind: ManeuverKind?
+    let side: ManeuverSide?
+    let roadAfter: String?
 
     init(
         instruction: String,
         distance: Double,
         coordinate: CLLocationCoordinate2D,
         maneuverSymbol: String,
-        duration: TimeInterval? = nil
+        duration: TimeInterval? = nil,
+        kind: ManeuverKind? = nil,
+        side: ManeuverSide? = nil,
+        roadAfter: String? = nil
     ) {
         self.instruction = instruction
         self.distance = distance
         self.coordinate = coordinate
         self.maneuverSymbol = maneuverSymbol
         self.duration = duration
+        self.kind = kind
+        self.side = side
+        self.roadAfter = roadAfter
+    }
+
+    func moved(to coordinate: CLLocationCoordinate2D) -> NavStep {
+        NavStep(
+            instruction: instruction, distance: distance, coordinate: coordinate, maneuverSymbol: maneuverSymbol,
+            duration: duration, kind: kind, side: side, roadAfter: roadAfter
+        )
+    }
+
+    func lengthened(by meters: Double) -> NavStep {
+        NavStep(
+            instruction: instruction, distance: distance + meters, coordinate: coordinate,
+            maneuverSymbol: maneuverSymbol, duration: duration, kind: kind, side: side, roadAfter: roadAfter
+        )
     }
 }
 
@@ -82,7 +106,7 @@ enum ManeuverText {
         if lower.contains("roundabout") || lower.contains("rotary") { return .roundabout }
         if lower.contains("exit") { return .exit }
         if lower.contains("merge") { return .merge }
-        if lower.contains("ramp") { return .rampOn }
+        if lower.range(of: #"\bramp\b"#, options: .regularExpression) != nil { return .rampOn }
         if lower.contains("keep left") || lower.contains("keep right") || lower.contains("fork") { return .fork }
         if lower.contains("sharp") { return .sharp }
         if lower.contains("bear ") || lower.contains("slight") { return .bear }
@@ -210,7 +234,10 @@ struct GuidanceRoute {
                 distance: $0.leadDistance,
                 coordinate: $0.coordinate,
                 maneuverSymbol: $0.symbol,
-                duration: $0.plannedLeadSeconds
+                duration: $0.plannedLeadSeconds,
+                kind: $0.kind,
+                side: $0.side,
+                roadAfter: $0.roadAfter
             )
         }
     }
@@ -254,6 +281,7 @@ struct GuidanceRoute {
         var kind: ManeuverKind
         var side: ManeuverSide
         var text: String
+        var roadAfter: String?
         var duration: TimeInterval?
     }
 
@@ -279,7 +307,7 @@ struct GuidanceRoute {
                 carriedDistance += step.distance
                 continue
             }
-            let parsed = ManeuverText.kind(of: text, symbol: step.maneuverSymbol)
+            let parsed = step.kind ?? ManeuverText.kind(of: text, symbol: step.maneuverSymbol)
             let kind: ManeuverKind = parsed == .depart && !drafts.isEmpty ? .continueOn : parsed
             let lead = step.distance + carriedDistance
             carriedDistance = 0
@@ -305,15 +333,19 @@ struct GuidanceRoute {
             }
             along = min(max(along, previousAlong), total)
 
-            let draft = Draft(along: along, kind: kind, side: ManeuverText.side(of: text), text: text, duration: carriedDuration)
+            let draft = Draft(
+                along: along, kind: kind, side: step.side ?? ManeuverText.side(of: text), text: text,
+                roadAfter: step.kind == nil ? ManeuverText.roadAfter(text) : step.roadAfter,
+                duration: carriedDuration
+            )
             carriedDuration = 0
             // The arrival never takes the place of a turn just before it, however short the last leg.
             if kind != .arrive, let last = drafts.last, along - last.along < minimumSeparation {
                 // Two maneuvers at one point: keep the one that names a road.
                 if last.kind != .depart,
-                   ManeuverText.roadAfter(text) != nil || ManeuverText.roadAfter(last.text) == nil {
+                   draft.roadAfter != nil || last.roadAfter == nil {
                     drafts[drafts.count - 1] = Draft(
-                        along: last.along, kind: kind, side: draft.side, text: text,
+                        along: last.along, kind: kind, side: draft.side, text: text, roadAfter: draft.roadAfter,
                         duration: (last.duration ?? 0) + (draft.duration ?? 0)
                     )
                 }
@@ -367,7 +399,7 @@ struct GuidanceRoute {
                 side: draft.side,
                 bearingIn: bearingIn,
                 bearingOut: bearingOut,
-                roadAfter: draft.kind == .arrive ? nil : ManeuverText.roadAfter(draft.text),
+                roadAfter: draft.kind == .arrive ? nil : draft.roadAfter,
                 display: draft.text,
                 spoken: SpokenText.normalize(draft.text),
                 symbol: ManeuverText.symbol(kind: draft.kind, side: draft.side),

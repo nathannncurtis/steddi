@@ -78,7 +78,7 @@ final class RouteProviderSelector {
 
 @MainActor
 enum RouteProviderFactory {
-    static let sharedGraphSource = RoadGraphSource()
+    static let sharedGraphSource = RoadGraphSource(queue: .shared, refusals: .shared)
 
     static func makeSelector(
         directionsService: DirectionsService = DirectionsService()

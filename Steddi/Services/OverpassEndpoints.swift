@@ -4,8 +4,8 @@ import Network
 /// The only OpenStreetMap servers a route is ever sent to, tried in order.
 enum OverpassEndpoints {
     static let all = [
-        "https://overpass-api.de/api/interpreter",
         "https://overpass.private.coffee/api/interpreter",
+        "https://overpass-api.de/api/interpreter",
     ]
     /// Public instances answer 406 to generic agents.
     static let userAgent = "Steddi/1.0 (steddi.io)"

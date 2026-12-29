@@ -70,21 +70,6 @@ final class NavigationEngine {
     /// True while fixes are too imprecise to match; the position coasts along the route.
     private(set) var isGPSWeak = false
 
-    /// Current GPS speed as a whole number in the user's velocity unit.
-    var currentSpeedValue: Int { MeasurementUnit.current.speedValue(mph: currentSpeedMph) }
-
-    /// Speed limit as a whole number in the user's velocity unit, or nil when none is known.
-    var speedLimitValue: Int? { speedLimitMph.map { MeasurementUnit.current.speedValue(mph: $0) } }
-
-    var speedUnitLabel: String { MeasurementUnit.current.speedAbbreviation }
-
-    var spokenSpeedUnit: String {
-        switch MeasurementUnit.current {
-        case .miles: return "miles per hour"
-        case .kilometers: return "kilometers per hour"
-        }
-    }
-
     /// The enforcement camera currently being approached, for the overlay banner.
     var approachingCamera: SpeedCameraAlert? = nil
     /// The nearest remembered condition ahead, cleared once passed.
@@ -149,6 +134,12 @@ final class NavigationEngine {
     nonisolated static let restartGraceSeconds: TimeInterval = 3
     nonisolated static let coastSeconds: TimeInterval = 30
     nonisolated static let missedLimitLookupsBeforeClear = 3
+    /// The car is drawn on a matched road only when the matcher is at least this sure of it.
+    nonisolated static let placementConfidence = 0.8
+    /// Share of the gap to where a weak fix puts the car closed by each such fix.
+    nonisolated static let weakFixPull = 0.2
+    /// A fix less precise than this says nothing about where the car is.
+    nonisolated static let roughAccuracyMeters = 200.0
     /// Alerts and heading stop trusting the matched position this far off the line.
     private let offRouteDistance: CLLocationDistance = 80
     private let headingSmoothingSeconds: Double = 2.3
@@ -181,10 +172,15 @@ final class NavigationEngine {
     @ObservationIgnored private var offRouteSeconds: TimeInterval?
     @ObservationIgnored private var offCorridorSeconds: TimeInterval = 0
     @ObservationIgnored private var wrongWaySeconds: TimeInterval = 0
+    @ObservationIgnored private var roadVerdict = RoadVerdict.undecided
     @ObservationIgnored private var leavingSeconds: TimeInterval = 0
     @ObservationIgnored private var isOffCorridor = false
     /// A reported deviation the car has not driven back from, with or without a fetch running.
     @ObservationIgnored private var isDeviationOpen = false
+    /// The open deviation was read from the roads, so only the roads can say it is over.
+    @ObservationIgnored private var isRoadDeviation = false
+    @ObservationIgnored private var roadDetector: RoadDeviationDetector?
+    @ObservationIgnored private var isPlacedOnRoad = false
     @ObservationIgnored private var headingFollowsCourse = false
     @ObservationIgnored private var maneuversShown: Set<Int> = []
     @ObservationIgnored private var lostPromptKeys: Set<String> = []
@@ -281,6 +277,9 @@ final class NavigationEngine {
         isOffCorridor = false
         isOffRouteLatched = false
         isDeviationOpen = false
+        isRoadDeviation = false
+        roadDetector = nil
+        isPlacedOnRoad = false
         isWrongWay = false
         isGPSWeak = false
         headingFollowsCourse = false
@@ -398,6 +397,9 @@ final class NavigationEngine {
         isOffCorridor = false
         isOffRouteLatched = false
         isDeviationOpen = false
+        isRoadDeviation = false
+        roadDetector = nil
+        isPlacedOnRoad = false
         isWrongWay = false
         isGPSWeak = false
         headingFollowsCourse = false
@@ -413,8 +415,40 @@ final class NavigationEngine {
         isOffRouteLatched = false
         offRouteSeconds = nil
         wrongWaySeconds = 0
+        roadDetector?.rearm()
         updateGuidanceState()
         publishBanner()
+    }
+
+    /// Better turns for the route already being driven. Position, pace and alerts carry on.
+    func replaceSteps(_ steps: [NavStep]) {
+        guard isNavigating, !hasArrived else { return }
+        let newRoute = GuidanceRoute(
+            polyline: route.polyline, steps: steps, expectedTravelTime: originalExpectedTravelTime, spans: route.spans
+        )
+        route = newRoute
+        self.steps = newRoute.navSteps
+        progress = GuidanceProgress(route: newRoute)
+        announcer = GuidanceAnnouncer()
+        isRestart = true
+        maneuversShown.removeAll()
+        lostPromptKeys.removeAll()
+        tripETA.rebase(plan: newRoute.plan)
+        if let lastAlong {
+            progress.update(route: newRoute, along: lastAlong, speed: nil, time: clock(), mayAdvance: true)
+        }
+        publishBanner()
+    }
+
+    /// The roads under the route, handed over again as more of them load. Where they are not known,
+    /// distance and course alone decide whether the car has left it.
+    func useRoads(_ track: RouteRoadTrack) {
+        guard isNavigating else { return }
+        if roadDetector == nil {
+            roadDetector = RoadDeviationDetector(track: track)
+        } else {
+            roadDetector?.extend(with: track)
+        }
     }
 
     /// Say that a new route is being found. It waits its turn behind a maneuver prompt, and the
@@ -458,7 +492,8 @@ final class NavigationEngine {
 
     // MARK: - Location Updates
 
-    func updateLocation(_ location: CLLocation) {
+    /// - Parameter road: what the road matcher said about this fix.
+    func updateLocation(_ location: CLLocation, road: RoadReading = .unavailable) {
         guard isNavigating else { return }
 
         let now = clock()
@@ -476,7 +511,7 @@ final class NavigationEngine {
         currentSpeedMph = speedMPS * 2.23694
 
         if verdict == .weak {
-            coast(to: fixTime, dt: dt)
+            coast(on: location, road: road, dt: dt)
             return
         }
         isGPSWeak = false
@@ -503,7 +538,15 @@ final class NavigationEngine {
 
         var holdGuidance = false
         if let projection, !hasArrived {
-            holdGuidance = evaluateRouteState(projection, location: location, speed: speed, course: course, time: fixTime, dt: dt)
+            holdGuidance = evaluateRouteState(
+                projection, location: location, road: road, speed: speed, course: course, time: fixTime, dt: dt
+            )
+        }
+        if holdGuidance || isOffRoute, let spot = placement(on: road, of: location) {
+            currentCoordinate = spot
+            isPlacedOnRoad = true
+        } else {
+            isPlacedOnRoad = false
         }
 
         updateHeading(course: course, speedMPS: speedMPS, dt: dt)
@@ -564,23 +607,124 @@ final class NavigationEngine {
         )
     }
 
-    /// A fix too imprecise to match: carry the position along the route at the last good speed.
-    private func coast(to time: Date, dt: Double) {
-        isGPSWeak = true
-        guard !hasArrived, guidanceState == .onRoute, let last = lastGood,
-              time.timeIntervalSince(last.time) <= Self.coastSeconds,
-              let projection = projector?.projection(atDistance: last.along + last.speed * time.timeIntervalSince(last.time))
-        else {
-            etaAtLastFix = max(0, etaAtLastFix - dt)
-            etaSeconds = etaAtLastFix
-            return
+    /// The matched road position to draw the car at, or nil when its own fix is the better guess.
+    private func placement(on road: RoadReading, of location: CLLocation) -> CLLocationCoordinate2D? {
+        guard case .road(let position, _) = road, position.confidence >= Self.placementConfidence,
+              position.distanceMeters <= min(80, max(20, 1.5 * location.horizontalAccuracy)),
+              roadVerdict != .setAside || guidanceState != .onRoute else { return nil }
+        guard location.speed >= courseMinimumSpeedMPS, location.course >= 0 else {
+            return isPlacedOnRoad ? position.coordinate : nil
         }
-        publishPose(projection, speed: last.speed, time: time, course: nil, accuracy: nil)
+        return RouteGeometry.angularDifference(location.course, position.bearing) <= 45 ? position.coordinate : nil
+    }
+
+    /// A fix too imprecise to match on its own still moves the car. On the route it is carried
+    /// along the line at its speed; off it, along its course. Either is drawn a little toward the
+    /// matched road, or toward the fix itself, so the guess cannot run away from the car.
+    private func coast(on location: CLLocation, road: RoadReading, dt: Double) {
+        isGPSWeak = true
+        etaAtLastFix = max(0, etaAtLastFix - dt)
+        etaSeconds = etaAtLastFix
+        guard !hasArrived else { return }
+        if guidanceState == .onRoute {
+            coastAlongRoute(on: location, road: road)
+        } else {
+            coastOffRoute(on: location, road: road, dt: dt)
+        }
+        updateHeading(
+            course: location.course >= 0 && location.courseAccuracy >= 0 ? location.course : nil,
+            speedMPS: max(0, location.speed), dt: dt
+        )
+    }
+
+    private func coastAlongRoute(on location: CLLocation, road: RoadReading) {
+        let time = location.timestamp
+        guard let last = lastGood else { return }
+        let elapsed = max(0, time.timeIntervalSince(last.time))
+        let reportedSpeed = Self.reportedSpeed(of: location)
+        let expected = last.along + last.speed * elapsed
+        let seen = roughPosition(of: location, road: road, near: last.along, expected: expected)
+        if seen != nil || reportedSpeed != nil {
+            let pull = reportedSpeed.map { $0 < courseMinimumSpeedMPS } == true ? 0 : Self.weakFixPull
+            let along = expected + pull * ((seen ?? expected) - expected)
+            let farthest = last.along + 2 * last.speed * elapsed + 10
+            lastGood = (min(max(last.along, along), farthest), reportedSpeed ?? last.speed, time)
+        }
+        guard let last = lastGood, time.timeIntervalSince(last.time) <= Self.coastSeconds,
+              let projection = projector?.projection(atDistance: last.along + last.speed * time.timeIntervalSince(last.time))
+        else { return }
+        publishPose(projection, speed: last.speed, time: time, course: nil, accuracy: location.horizontalAccuracy)
+        currentCoordinate = projection.snappedCoordinate
+        isPlacedOnRoad = false
         let along = projection.distanceAlongRoute
         lastAlong = along
-        stepDistanceRaw = max(0, (currentManeuver?.along ?? along) - along)
-        stepDistance = MeasurementUnit.current.formatManeuverDistance(meters: stepDistanceRaw)
+        if seen != nil, let target = currentManeuver {
+            progress.update(
+                route: route, along: along, speed: last.speed, time: time,
+                mayAdvance: along >= target.along + location.horizontalAccuracy
+            )
+            roadName = route.road(at: along)
+            publishBanner()
+            announce(along: along)
+        } else {
+            stepDistanceRaw = max(0, (currentManeuver?.along ?? along) - along)
+            stepDistance = MeasurementUnit.current.formatManeuverDistance(meters: stepDistanceRaw)
+        }
         publishDistanceAndETA(along: along, eta: tripETA.remaining(along: along))
+    }
+
+    private func coastOffRoute(on location: CLLocation, road: RoadReading, dt: Double) {
+        guard let shown = currentCoordinate else { return }
+        let speed = Self.reportedSpeed(of: location) ?? 0
+        let reach = speed * dt + 60
+        var next = shown
+        if let spot = placement(on: road, of: location),
+           RouteGeometry.haversineDistance(from: shown, to: spot) <= reach {
+            next = spot
+            isPlacedOnRoad = true
+        } else {
+            isPlacedOnRoad = false
+            if speed >= courseMinimumSpeedMPS, location.course >= 0 {
+                next = RouteGeometry.offsetCoordinate(
+                    shown, distanceMeters: speed * min(dt, 10), bearingDegrees: location.course
+                )
+            }
+            if location.horizontalAccuracy <= Self.roughAccuracyMeters {
+                next = RouteGeometry.interpolate(from: next, to: location.coordinate, t: Self.weakFixPull)
+            }
+        }
+        guard let projection = projector?.project(
+            next, course: nil, speed: speed, timestamp: location.timestamp, accuracy: location.horizontalAccuracy
+        ) else { return }
+        currentCoordinate = next
+        publishPose(
+            projection, speed: speed, time: location.timestamp,
+            course: location.course >= 0 ? location.course : nil, accuracy: location.horizontalAccuracy
+        )
+    }
+
+    private static func reportedSpeed(of location: CLLocation) -> Double? {
+        location.speed >= 0 && location.speedAccuracy >= 0 ? min(location.speed, 60) : nil
+    }
+
+    /// How far along the route a weak fix puts the car: by the matched road when that is sure and
+    /// on the route, else by the fix itself when the route lies within its accuracy.
+    private func roughPosition(
+        of location: CLLocation, road: RoadReading, near along: Double, expected: Double
+    ) -> Double? {
+        func onLine(_ point: CLLocationCoordinate2D, within meters: Double) -> Double? {
+            RouteGeometry.alongDistance(
+                of: point, polyline: route.polyline, cumulative: route.cumulative,
+                notBefore: max(0, along - 100), expected: expected
+            ).flatMap { $0.perpendicular <= meters ? $0.along : nil }
+        }
+        if case .road(let position, _) = road, position.confidence >= Self.placementConfidence,
+           let track = roadDetector?.track, track.place(of: position, near: along) == .onRoute,
+           let matched = onLine(position.coordinate, within: 40) {
+            return matched
+        }
+        guard location.horizontalAccuracy <= Self.roughAccuracyMeters else { return nil }
+        return onLine(location.coordinate, within: location.horizontalAccuracy)
     }
 
     // MARK: - Route State
@@ -600,6 +744,7 @@ final class NavigationEngine {
     private func evaluateRouteState(
         _ projection: RouteProjection,
         location: CLLocation,
+        road: RoadReading,
         speed: Double?,
         course: Double?,
         time: Date,
@@ -620,9 +765,19 @@ final class NavigationEngine {
             && (previousAlong.map { projection.distanceAlongRoute <= $0 + 1 } ?? true)
         let inGrace = firstFixTime.map { time.timeIntervalSince($0) < offRouteGrace - timeEpsilon } ?? true
         let nearDestination = isNearDestination(location.coordinate) && v < 8
+        roadVerdict = roadDetector?.update(
+            RoadFix(
+                coordinate: location.coordinate, accuracy: location.horizontalAccuracy,
+                timestamp: time, speed: speed, course: course
+            ),
+            reading: road, along: projection.distanceAlongRoute, offLine: offLine,
+            mayReport: !inGrace && !nearDestination
+        ) ?? .undecided
+        let roadsClearCar = roadVerdict == .onRoute || roadVerdict == .setAside
         offCorridorSeconds = outside ? offCorridorSeconds + dt : 0
         // Starting from a driveway or parking near the end is not "off route".
-        isOffCorridor = outside && !inGrace && !nearDestination && offCorridorSeconds >= 2 - timeEpsilon
+        isOffCorridor = outside && !roadsClearCar && !inGrace && !nearDestination
+            && offCorridorSeconds >= 2 - timeEpsilon
 
         // The map turns with the car, not the route, as soon as the car is clearly leaving it.
         let leaving = offLine > max(15, 1.5 * location.horizontalAccuracy) && (courseDelta ?? 0) > 25
@@ -631,14 +786,38 @@ final class NavigationEngine {
         headingFollowsCourse = offLine > 40 || leavingSeconds >= 2 - timeEpsilon
             || wrongWaySeconds >= 2 - timeEpsilon || isWrongWay
 
-        let deviating = (outside || diverging || backward) && !nearDestination
-        if !deviating {
+        var deviating = (outside || diverging || backward) && !nearDestination
+        var roadDeviation: RoadDeviation?
+        switch roadVerdict {
+        case .onRoute, .setAside:
+            deviating = false
+        case .offRoute(let kind) where !nearDestination:
+            deviating = true
+            roadDeviation = kind
+        case .offRoute, .undecided:
+            break
+        }
+
+        let isBack: Bool
+        if isRoadDeviation, road != .unavailable {
+            isBack = roadVerdict == .onRoute
+        } else {
+            isBack = !deviating && (roadDetector == nil || road == .unavailable || roadVerdict != .undecided)
+        }
+        if isBack {
             isDeviationOpen = false
+            isRoadDeviation = false
             isWrongWay = false
         }
 
-        if isOffRouteLatched {
-            if !deviating {
+        if let roadDeviation, !isOffRouteLatched, !inGrace {
+            isRoadDeviation = true
+            report(
+                location, course: course, speed: v, along: projection.distanceAlongRoute,
+                isWrongWay: roadDeviation == .wrongWay
+            )
+        } else if isOffRouteLatched {
+            if isBack {
                 isOffRouteLatched = false
                 offRouteSeconds = nil
             }
@@ -649,24 +828,28 @@ final class NavigationEngine {
             let elapsed = offRouteSeconds.map { $0 + dt } ?? 0
             offRouteSeconds = elapsed
             if elapsed >= Self.offRouteConfirmSeconds - timeEpsilon {
-                projector?.resetWindow()
-                isOffRouteLatched = true
-                isDeviationOpen = true
-                isWrongWay = backward
-                offRouteSeconds = nil
-                updateGuidanceState()
-                onOffRoute?(OffRouteEvent(
-                    coordinate: location.coordinate,
-                    courseDegrees: course,
-                    speedMPS: v,
-                    distanceAlongRoute: projection.distanceAlongRoute,
-                    currentStepIndex: progress.targetIndex
-                ))
+                report(location, course: course, speed: v, along: projection.distanceAlongRoute, isWrongWay: backward)
             }
         }
 
         updateGuidanceState()
-        return outside || isDeviationOpen
+        return (outside && roadVerdict != .onRoute) || isDeviationOpen
+    }
+
+    private func report(_ location: CLLocation, course: Double?, speed: Double, along: Double, isWrongWay: Bool) {
+        projector?.resetWindow()
+        isOffRouteLatched = true
+        isDeviationOpen = true
+        self.isWrongWay = isWrongWay
+        offRouteSeconds = nil
+        updateGuidanceState()
+        onOffRoute?(OffRouteEvent(
+            coordinate: location.coordinate,
+            courseDegrees: course,
+            speedMPS: speed,
+            distanceAlongRoute: along,
+            currentStepIndex: progress.targetIndex
+        ))
     }
 
     private func updateGuidanceState() {
@@ -945,25 +1128,6 @@ final class NavigationEngine {
         MapKitStepAdapter.navSteps(from: route)
     }
 
-    /// Arc-length position of each step's maneuver along the polyline, each searched forward of
-    /// the one before it. nil entries mark a polyline too short to measure.
-    nonisolated static func computeStepAlongDistances(
-        steps: [NavStep],
-        polyline: [CLLocationCoordinate2D]
-    ) -> [Double?] {
-        guard polyline.count >= 2 else { return Array(repeating: nil, count: steps.count) }
-        let cumulative = RouteGeometry.cumulativeDistances(polyline)
-        var previous = 0.0
-        return steps.map { step in
-            let expected = step.distance > 0 ? previous + step.distance : nil
-            let along = RouteGeometry.alongDistance(
-                of: step.coordinate, polyline: polyline, cumulative: cumulative,
-                notBefore: previous, expected: expected
-            )?.along ?? previous
-            previous = along
-            return along
-        }
-    }
     // MARK: - Geometry
 
     nonisolated static func haversineDistance(from a: CLLocationCoordinate2D, to b: CLLocationCoordinate2D) -> Double {
@@ -975,10 +1139,6 @@ final class NavigationEngine {
         var coords = [CLLocationCoordinate2D](repeating: CLLocationCoordinate2D(), count: count)
         polyline.getCoordinates(&coords, range: NSRange(location: 0, length: count))
         return coords
-    }
-
-    nonisolated static func polylineDistance(_ coords: [CLLocationCoordinate2D]) -> Double {
-        RouteGeometry.cumulativeDistances(coords).last ?? 0
     }
 
     // MARK: - Formatting
@@ -1026,7 +1186,7 @@ final class NavigationEngine {
     /// Typical speed in mph for a road, from its name. Used to weight the planned-time curve only.
     nonisolated static func estimateSpeedLimit(from instruction: String) -> Double {
         let lower = instruction.lowercased()
-        // Road name before maneuver, so "Merge onto I-215" classifies by the road.
+        // Road name before maneuver, so "Merge onto I-900" classifies by the road.
         if lower.contains("i-") || lower.contains("interstate") || lower.contains("freeway") || lower.contains("motorway") || lower.contains("us-") || lower.contains("ca-") || lower.contains("sr-") || lower.contains("highway") { return 65 }
         if lower.contains("state route") || lower.contains("expressway") || lower.contains("pkwy") || lower.contains("parkway") || lower.contains("blvd") || lower.contains("boulevard") { return 45 }
         // Word-boundary matched so "Way" lands here while "Parkway" and "Broadway" do not.
@@ -1034,18 +1194,6 @@ final class NavigationEngine {
         if lower.contains("ave") || lower.contains("avenue") || lower.contains("street") || lower.contains("road") || lower.contains("drive") || lower.range(of: #"\b(st|rd|dr)\b"#, options: .regularExpression) != nil { return 35 }
         if lower.contains("ramp") || lower.contains("merge") { return 40 }
         return 30
-    }
-
-    nonisolated static func extractRoadName(from instruction: String) -> String {
-        if let ontoRange = instruction.range(of: "onto ", options: .caseInsensitive) {
-            let name = String(instruction[ontoRange.upperBound...]).trimmingCharacters(in: .whitespaces)
-            if !name.isEmpty { return name }
-        }
-        if let onRange = instruction.range(of: " on ", options: .caseInsensitive) {
-            let name = String(instruction[onRange.upperBound...]).trimmingCharacters(in: .whitespaces)
-            if !name.isEmpty { return name }
-        }
-        return ""
     }
 }
 

@@ -1,0 +1,135 @@
+name: road-files
+
+on:
+  pull_request:
+    paths:
+      - tools/road-files/**
+      - .github/workflows/road-files.yml
+      # The Swift files that test_road_files.py reads.
+      - Steddi/Services/OSMSpeedLimitService.swift
+      - Steddi/Services/SpeedCameraService.swift
+      - Steddi/Services/Routing/OSMTagParsing.swift
+      - Steddi/Services/Routing/RoadFiles.swift
+      - Steddi/Services/Routing/RoadGraphBuilder.swift
+      - Steddi/Services/Routing/RoadTiles.swift
+      - Steddi/Services/Routing/TurnRule.swift
+  schedule:
+    - cron: "17 9 3 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: road-files-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  example:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.13"
+      - run: pip install -r tools/road-files/requirements.txt
+      - run: python -m pytest tools/road-files -q
+      - run: shellcheck -S warning tools/road-files/*.sh tools/road-files/example/*.sh
+      - run: sudo apt-get update -q && sudo apt-get install -q -y osmium-tool
+      - name: Build the example kept in the repository
+        run: |
+          set -o pipefail
+          bash tools/road-files/example/prepare.sh downloads
+          { echo "### Example"; echo; } >> "$GITHUB_STEP_SUMMARY"
+          bash tools/road-files/build-region.sh example downloads out | tee -a "$GITHUB_STEP_SUMMARY"
+          echo example > regions
+          python tools/road-files/manifest.py out regions
+          cat out/manifest.json
+
+  plan:
+    if: github.event_name != 'pull_request' && vars.ROAD_REGIONS != '' && vars.ROAD_FILES_URL != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      parts: ${{ steps.p.outputs.parts }}
+      regions: ${{ steps.p.outputs.regions }}
+    steps:
+      - id: p
+        env:
+          REGIONS: ${{ vars.ROAD_REGIONS }}
+        run: |
+          regions=$(tr -s ', \n' '\n' <<<"$REGIONS" | grep . | sort -u)
+          count=$(wc -l <<<"$regions")
+          parts=$(( count < 10 ? count : 10 ))
+          echo "parts=$(seq 0 $(( parts - 1 )) | jq -cs .)" >> "$GITHUB_OUTPUT"
+          { echo "regions<<END"; echo "$regions"; echo END; } >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      max-parallel: 3
+      matrix:
+        part: ${{ fromJSON(needs.plan.outputs.parts) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.13"
+      - run: pip install -r tools/road-files/requirements.txt
+      - run: sudo apt-get update -q && sudo apt-get install -q -y osmium-tool
+      - name: Bring back the kept downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/road-files/restore-downloads.sh "downloads-${{ matrix.part }}" downloads
+      - name: Build this part's regions
+        env:
+          REGIONS: ${{ needs.plan.outputs.regions }}
+          PART: ${{ matrix.part }}
+          PARTS: ${{ strategy.job-total }}
+        run: |
+          set -o pipefail
+          awk -v n="$PARTS" -v p="$PART" '(NR - 1) % n == p' <<<"$REGIONS" > regions
+          bash tools/road-files/build-part.sh regions downloads out | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: downloads-${{ matrix.part }}
+          path: downloads
+          retention-days: 45
+          compression-level: 0
+          overwrite: true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: roads-${{ matrix.part }}
+          path: out
+          retention-days: 1
+          compression-level: 0
+          overwrite: true
+
+  publish:
+    needs: [plan, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: roads-*
+          path: out
+          merge-multiple: true
+      - env:
+          REGIONS: ${{ needs.plan.outputs.regions }}
+          GH_TOKEN: ${{ github.token }}
+          ROAD_FILES_URL: ${{ vars.ROAD_FILES_URL }}
+        run: |
+          echo "$REGIONS" > regions
+          bash tools/road-files/publish.sh out regions

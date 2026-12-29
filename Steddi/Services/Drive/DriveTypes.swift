@@ -317,6 +317,9 @@ protocol DriveDataStore: AnyObject {
         commuteID: UUID, direction: CommuteDirection, startingAt start: CLLocationCoordinate2D, now: Date
     ) -> TimeInterval?
     func savedPlan(routeID: UUID) -> RoutePlan?
+    /// Whether a saved route's turns did not yet come from the roads it runs on.
+    func needsRoadTurns(routeID: UUID) -> Bool
+    func saveRoadTurns(_ turns: [Maneuver], routeID: UUID)
     func preferences(commuteID: UUID?) -> RoutePreferences
     func beginTrip(id: UUID, now: Date) -> TripLeg?
     func currentTripLeg(id: UUID) -> TripLeg?

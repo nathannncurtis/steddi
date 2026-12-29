@@ -25,8 +25,8 @@ private func makeScheduledCommute() throws -> (ModelContainer, Commute) {
     commute.scheduleToOriginEndHour = 19
 
     // Preferred routes per direction with distinct typical durations.
-    let toWork = Route(rank: 0, encodedPolyline: "", typicalDurationSeconds: 1200, direction: .originToDestination)  // 20 min
-    let toHome = Route(rank: 0, encodedPolyline: "", typicalDurationSeconds: 1800, direction: .destinationToOrigin)  // 30 min
+    let toWork = Route(rank: 0, encodedPolyline: "out", typicalDurationSeconds: 1200, direction: .originToDestination)  // 20 min
+    let toHome = Route(rank: 0, encodedPolyline: "back", typicalDurationSeconds: 1800, direction: .destinationToOrigin)  // 30 min
     commute.routes = [toWork, toHome]
 
     context.insert(commute)
@@ -78,6 +78,7 @@ struct CommuteETASnapshotTests {
         #expect(ep.startCoordinate.latitude == 34.05)
         #expect(ep.destinationCoordinate.latitude == 34.10)
         #expect(ep.typicalDurationSeconds == 1200)
+        #expect(ep.savedLine == "out")
     }
 
     @Test("Endpoints for to-origin flip start/destination and use the to-home duration")
@@ -91,6 +92,7 @@ struct CommuteETASnapshotTests {
         #expect(ep.startCoordinate.latitude == 34.10)
         #expect(ep.destinationCoordinate.latitude == 34.05)
         #expect(ep.typicalDurationSeconds == 1800)
+        #expect(ep.savedLine == "back")
     }
 }
 

@@ -76,6 +76,12 @@ final class NavigationStateManager {
         }
     }
 
+    /// A reroute found on the phone is being checked against live traffic; one answer at a time.
+    @ObservationIgnored
+    var holdsSuggestions = false {
+        didSet { if holdsSuggestions { rerouteSuggestion = nil } }
+    }
+
     @ObservationIgnored
     var suggestionLifetime: Duration = .seconds(RerouteCardView.displaySeconds)
     @ObservationIgnored
@@ -331,7 +337,7 @@ final class NavigationStateManager {
         // would silently kill the feature for a short commute. Only once the first
         // full candidate evaluation has landed (baseline fetched) does it settle
         // to the steady interval.
-        if let commute, let direction {
+        if commute != nil, direction != nil {
             rerouteTask = Task { @MainActor [weak self] in
                 let directionsService = DirectionsService()
                 let initialDelay = Self.rerouteInitialDelay
@@ -369,7 +375,7 @@ final class NavigationStateManager {
                     // suggestion is currently pending.
                     self.rerouteEvaluationCount += 1
 
-                    guard self.rerouteSuggestion == nil else { continue }
+                    guard self.rerouteSuggestion == nil, !self.holdsSuggestions else { continue }
 
                     guard let engine = self.activeEngine,
                           engine.isNavigating,
@@ -477,7 +483,7 @@ final class NavigationStateManager {
                        let liveEngine = self.activeEngine,
                        liveEngine === engine,
                        liveEngine.isNavigating,
-                       !self.hasArrived,
+                       !self.hasArrived, !self.holdsSuggestions,
                        let liveRoute = Self.fetchLiveRoute(id: result.routeID, in: self.rerouteModelContext) {
                         // Capture a Sendable VALUE snapshot NOW, while `liveRoute`
                         // is valid — including its display `name`. The card reads

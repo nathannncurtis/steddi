@@ -490,6 +490,8 @@ struct HomeView: View {
             presentRouteSave()
             return
         }
+        postArrivalDrive = nil
+        showRoadConditionReconfirm = false
         guard let routeID = drive.plan.savedRouteID,
               let route = NavigationStateManager.fetchLiveRoute(id: routeID, in: modelContext) else {
             activeRoadConditions = []
@@ -516,7 +518,7 @@ struct HomeView: View {
     /// After the save-route sheet closes, offer to reconfirm any condition on
     /// the route just driven that is past its 14-day window.
     private func presentRoadConditionReconfirmIfNeeded() {
-        guard let routeID = drivenSavedRouteID,
+        guard session.phase == .idle || session.phase == .arrived, let routeID = drivenSavedRouteID,
               let route = NavigationStateManager.fetchLiveRoute(id: routeID, in: modelContext) else { return }
         drivenSavedRouteID = nil
         let stale = RoadConditionService.shared.staleConditionsOnRoute(route)
@@ -982,32 +984,27 @@ struct HomeView: View {
         }
     }
 
-    /// Whether a `Route` model is still safe to read; a deleted one traps.
-    nonisolated static func isSwitchableRoute(_ route: Route) -> Bool {
-        !route.isDeleted && route.modelContext != nil
-    }
-
-    /// Legacy planned routes carry durations inflated by the old chained
-    /// per-leg planner. Recompute one that fails the sanity bound as a single
-    /// via-route pinned to the saved geometry. Idempotent.
+    /// The old planner added up its legs and saved times far too long. One that fails the sanity
+    /// bound gets Apple's time along the saved line.
     private func migrateInflatedPlannedDuration(_ savedRoute: Route, coords: [CLLocationCoordinate2D]) {
         guard savedRoute.source == .planned,
               let saved = savedRoute.typicalDurationSeconds, saved > 0,
               let origin = coords.first, let destination = coords.last else { return }
 
+        let id = savedRoute.id
+        let planned = DirectionsRoute(
+            encodedPolyline: savedRoute.encodedPolyline, distance: savedRoute.distanceMeters ?? 0, duration: saved, legs: []
+        )
         Task {
             let service = DirectionsService()
             guard let direct = try? await service.fetchDirectETA(from: origin, to: destination),
                   NavigationEngine.exceedsSanityBound(saved: saved, directEstimate: direct) else { return }
 
-            // Follow the saved polyline: spike-cleaned, evenly sampled vias
-            let vias = DirectionsService.sampledViaPoints(from: RouteGeometry.removeSpikes(coords))
-            guard let recomputed = try? await service.fetchViaRoute(points: vias),
-                  recomputed.duration > 0, recomputed.duration < saved else { return }
-
-            print("[STEDDI-NAV] migrated inflated planned duration \(Int(saved))s -> \(Int(recomputed.duration))s")
-            savedRoute.typicalDurationSeconds = recomputed.duration
-            savedRoute.distanceMeters = recomputed.distance
+            guard let timed = await service.withTrafficTime(planned),
+                  timed.duration > 0, timed.duration < saved,
+                  let route = NavigationStateManager.fetchLiveRoute(id: id, in: modelContext),
+                  route.encodedPolyline == planned.encodedPolyline else { return }
+            route.typicalDurationSeconds = timed.duration
             try? modelContext.save()
         }
     }

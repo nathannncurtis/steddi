@@ -1,10 +1,8 @@
 import Foundation
 import CoreLocation
 
-/// Turns a recorded drive into a road route.
-///
-/// The public OSRM match endpoint takes only about ten points per request, so the drive is rebuilt by
-/// routing through a few of its own points and adding more wherever the result strays from the trace.
+/// Turns a recorded drive into a road route: matched on the phone against cached roads, or, when
+/// no roads could be had, rebuilt by routing through a few of the drive's own points.
 final class MapMatchingService {
     typealias Transport = (URLRequest) async throws -> (Data, URLResponse)
     typealias TurnFinder = ([CLLocationCoordinate2D]) async throws -> DirectionsRoute
@@ -19,20 +17,29 @@ final class MapMatchingService {
     private let transport: Transport
     private let turnFinder: TurnFinder
     private let pause: Pause
+    private let roads: (any RoadLookup)?
     /// Kept so that Retry carries on from where the server stopped answering.
     private var answers: [URL: ViaRouteResponse.Route] = [:]
 
     init(
         transport: @escaping Transport = { try await URLSession.shared.data(for: $0) },
         turnFinder: @escaping TurnFinder = { try await DirectionsService().fetchViaRoute(points: $0) },
-        pause: @escaping Pause = { try await Task.sleep(for: .seconds($0)) }
+        pause: @escaping Pause = { try await Task.sleep(for: .seconds($0)) },
+        roads: (any RoadLookup)? = nil
     ) {
         self.transport = transport
         self.turnFinder = turnFinder
         self.pause = pause
+        self.roads = roads
     }
 
-    func matchTrace(_ points: [GPSPoint]) async throws -> MatchedRoute {
+    /// Hints are lines the drive probably followed; evidence is what else the same drive recorded.
+    func matchTrace(
+        _ points: [GPSPoint],
+        hints: [[CLLocationCoordinate2D]] = [],
+        evidence: DriveEvidence? = nil
+    ) async throws -> MatchedRoute {
+        if let matched = await matchOnRoads(points, hints: hints, evidence: evidence) { return matched }
         let trace = Trace(points)
         guard trace.samples.count >= 2, trace.length > 0 else { throw MapMatchingError.insufficientPoints }
 
@@ -70,6 +77,43 @@ final class MapMatchingService {
             steps: turns?.legs.flatMap(\.steps) ?? [],
             unmatchedMeters: result.fit.error,
             gapMeters: trace.gapMeters
+        )
+    }
+
+    private func matchOnRoads(
+        _ points: [GPSPoint],
+        hints: [[CLLocationCoordinate2D]],
+        evidence: DriveEvidence?
+    ) async -> MatchedRoute? {
+        guard let roads, points.count >= 2 else { return nil }
+        let line = points.map(\.coordinate)
+        guard let graph = await roads.roads(along: line, download: true) else { return nil }
+        // Hand-drawn strokes carry no speed and made-up times.
+        let fixes = points.map { point in
+            RoadFix(
+                coordinate: point.coordinate,
+                accuracy: point.horizontalAccuracy,
+                timestamp: point.speed >= 0 ? point.timestamp : nil,
+                speed: point.speed >= 0 ? point.speed : nil
+            )
+        }
+        let motion = evidence?.motion ?? []
+        let coarse = (evidence?.coarse ?? []).map {
+            RoadFix(coordinate: $0.coordinate, accuracy: $0.horizontalAccuracy, timestamp: $0.timestamp)
+        }
+        let match = await Task.detached(priority: .userInitiated) {
+            RoadMatcher.match(fixes, on: graph, hints: hints, motion: motion, coarse: coarse)
+        }.value
+        let length = RouteGeometry.cumulativeDistances(line).last ?? 0
+        guard let match, match.line.count >= 2, match.offRoadMeters <= max(200, length * 0.1) else { return nil }
+        let turns = await namedTurns(along: match.line)
+        return MatchedRoute(
+            encodedPolyline: PolylineEncoder.encode(match.line),
+            coordinates: match.line,
+            distanceMeters: match.distanceMeters,
+            steps: turns?.legs.flatMap(\.steps) ?? [],
+            unmatchedMeters: match.offRoadMeters,
+            gapMeters: match.uncertainMeters
         )
     }
 

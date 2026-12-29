@@ -68,7 +68,10 @@ struct GeneratedRoute: Sendable, Equatable {
                 maneuverSymbol: step.maneuverType.isEmpty
                     ? NavigationEngine.sfSymbolFromInstruction(step.instructions)
                     : step.maneuverType,
-                duration: step.duration
+                duration: step.duration,
+                kind: step.kind,
+                side: step.side,
+                roadAfter: step.roadAfter
             )
         }
         if steps.count < 2 {

@@ -90,121 +90,51 @@ final class CustomRouter: RouteProvider {
 
     // MARK: - Search + synthesize (pure, off-main)
 
-    /// Run one A* per leg between consecutive stops and stitch the legs into a
-    /// single synthesis. Any leg with no path aborts the whole route (nil) so the
-    /// caller falls back. Pure over its inputs — unit-testable on in-memory graphs.
+    /// Nil when any leg has no path, so the caller falls back.
     nonisolated static func searchAndSynthesize(
         stops: [CLLocationCoordinate2D],
         graph: RoadGraph,
         search: AStarSearch,
         cost: SearchCost
     ) -> StepSynthesizer.Synthesis? {
-        guard stops.count >= 2 else { return nil }
-
-        var stitchedCoords: [CLLocationCoordinate2D] = []
-        var stitchedSteps: [NavStep] = []
-        var freeFlowSeconds: TimeInterval = 0
-        // Lead-up length of a stripped intermediate arrival, waiting for the next kept step.
-        var carriedDistance: Double = 0
-
-        guard let legs = LegSearch.solve(stops: stops, in: graph, search: search, cost: cost) else { return nil }
-        for i in legs.indices {
-            guard let synthesis = StepSynthesizer.synthesize(legs[i], in: graph) else { return nil }
-            freeFlowSeconds += synthesis.freeFlowSeconds
-
-            // Stitch geometry, deduping the shared junction vertex between legs.
-            if let last = stitchedCoords.last, let first = synthesis.coordinates.first,
-               RouteGeometry.haversineDistance(from: last, to: first) < 5 {
-                stitchedCoords.append(contentsOf: synthesis.coordinates.dropFirst())
-            } else {
-                stitchedCoords.append(contentsOf: synthesis.coordinates)
-            }
-
-            // Waypoints are pass-throughs: an intermediate leg's arrival and the next leg's
-            // departure are dropped, and the arrival's lead-up joins the next kept step.
-            var legSteps = synthesis.steps
-            if i > 0 {
-                while let first = legSteps.first, isDeparture(first) {
-                    carriedDistance += first.distance
-                    legSteps.removeFirst()
-                }
-            }
-            var trailing = 0.0
-            if i < stops.count - 2 {
-                while let last = legSteps.last, isArrival(last) {
-                    trailing += last.distance
-                    legSteps.removeLast()
-                }
-            }
-            if carriedDistance > 0, let first = legSteps.first {
-                legSteps[0] = withDistance(first, first.distance + carriedDistance)
-                carriedDistance = 0
-            }
-            carriedDistance += trailing
-            stitchedSteps.append(contentsOf: legSteps)
-        }
-
-        if carriedDistance > 0, let last = stitchedSteps.last {
-            stitchedSteps[stitchedSteps.count - 1] = withDistance(last, last.distance + carriedDistance)
-            carriedDistance = 0
-        }
-
-        guard stitchedCoords.count >= 2 else { return nil }
-        return StepSynthesizer.Synthesis(
-            coordinates: stitchedCoords,
-            steps: stitchedSteps,
-            freeFlowSeconds: freeFlowSeconds + LegSearch.delaySeconds(legs, in: graph)
-        )
-    }
-
-    private nonisolated static func isArrival(_ step: NavStep) -> Bool {
-        step.maneuverSymbol == "flag.fill"
-            || step.instruction.lowercased().contains("arrive")
-    }
-
-    private nonisolated static func isDeparture(_ step: NavStep) -> Bool {
-        step.maneuverSymbol == "location.fill"
-            || step.instruction.lowercased().hasPrefix("head ")
-    }
-
-    private nonisolated static func withDistance(_ step: NavStep, _ distance: Double) -> NavStep {
-        NavStep(
-            instruction: step.instruction,
-            distance: distance,
-            coordinate: step.coordinate,
-            maneuverSymbol: step.maneuverSymbol,
-            duration: step.duration
-        )
+        guard stops.count >= 2,
+              let legs = LegSearch.solve(stops: stops, in: graph, search: search, cost: cost),
+              var synthesis = StepSynthesizer.synthesize(legs, in: graph) else { return nil }
+        synthesis.freeFlowSeconds += LegSearch.delaySeconds(legs, in: graph)
+        return synthesis
     }
 
     // MARK: - Context mapping
 
-    /// Map a `RouteRequest` onto the cost model's `RoutingContext`: preferences
-    /// drive toll/highway avoidance, the departure hour drives rush weighting, and
-    /// active no-go zones are resolved to `RoutedZone`s and split into hard
-    /// exclusions vs soft "rather avoid" penalties.
     nonisolated static func routingContext(for request: RouteRequest) -> RoutingContext {
-        var context = RoutingContext()
-        context.avoidsTolls = request.preferences.avoidsTolls
-        context.avoidsHighways = request.preferences.avoidsHighways
-        context.departureHour = Calendar.current.component(.hour, from: request.departureDate)
+        routingContext(
+            preferences: request.preferences, zones: request.noGoZones.map(\.snapshot),
+            from: request.origin, to: request.destination, departing: request.departureDate
+        )
+    }
 
-        let active = request.noGoZones.filter { $0.isActive(now: request.departureDate) }
-        // Today's product semantics are hard exclusion (§5.3); soft zones are a
-        // future toggle, so every active zone resolves to a hard exclusion here.
-        // A zone around either end cannot be avoided: excluding it would leave no route at all.
-        context.hardZones = active.filter { zone in
-            guard let shape = ZoneShape(zone.geometry) else { return false }
-            return !shape.contains(request.origin) && !shape.contains(request.destination)
-        }.compactMap { Self.routedZone(from: $0) }
+    /// Every zone active at departure is shut to the search, except one around either end:
+    /// excluding that would leave no route at all.
+    nonisolated static func routingContext(
+        preferences: RoutePreferences,
+        zones: [ZoneSnapshot],
+        from origin: CLLocationCoordinate2D,
+        to destination: CLLocationCoordinate2D,
+        departing date: Date
+    ) -> RoutingContext {
+        var context = RoutingContext()
+        context.avoidsTolls = preferences.avoidsTolls
+        context.avoidsHighways = preferences.avoidsHighways
+        context.departureHour = Calendar.current.component(.hour, from: date)
+        context.hardZones = zones.filter { zone in
+            guard zone.timeWindow?.isActive(now: date) ?? true, let shape = ZoneShape(zone.geometry) else { return false }
+            return !shape.contains(origin) && !shape.contains(destination)
+        }.compactMap { Self.routedZone(from: $0.geometry) }
         return context
     }
 
-    /// Convert a `NoGoZone` (SwiftData model) into a pure `RoutedZone` the cost
-    /// model can test geometry against — decoding its polyline/circle once so the
-    /// hot cost path does pure geometry, never JSON (§5.3).
-    nonisolated static func routedZone(from zone: NoGoZone) -> RoutedZone? {
-        switch zone.geometry {
+    nonisolated static func routedZone(from geometry: ZoneGeometry) -> RoutedZone? {
+        switch geometry {
         case let .circle(center, radiusMeters):
             return RoutedZone(shape: .circle(center: center, radiusMeters: radiusMeters))
         case let .corridor(encodedPolyline, bufferMeters):

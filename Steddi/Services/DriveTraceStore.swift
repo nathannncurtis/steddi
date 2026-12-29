@@ -16,6 +16,17 @@ struct DriveTrace {
     var arrivedAt: Date?
     /// Nil once the drive has used more than one route.
     var routeID: UUID?
+    /// Fixes too loose to draw a line through, kept because they still say roughly where the car was.
+    var coarse: [GPSPoint] = []
+    var motion: [RoadMotion] = []
+}
+
+/// What a drive recorded besides its good fixes, kept for building its road line later.
+struct DriveEvidence: Codable, Equatable {
+    var motion: [RoadMotion] = []
+    var coarse: [GPSPoint] = []
+
+    var isEmpty: Bool { motion.isEmpty && coarse.isEmpty }
 }
 
 /// Writes a drive to disk one fix at a time, so a crash or a kill keeps everything up to the last fix.
@@ -25,21 +36,37 @@ final class DriveTraceStore {
 
     /// Loose fixes are kept with their accuracy; route building weighs them by it.
     static let maximumAccuracy: CLLocationAccuracy = 50
+    static let coarseAccuracy: CLLocationAccuracy = 200
+    static let evidenceLife: TimeInterval = 60 * 24 * 3600
+    static let evidenceFiles = 60
+
+    static let folder = URL.applicationSupportDirectory.appending(path: "DriveTraces", directoryHint: .isDirectory)
 
     private(set) var current: DriveTrace?
 
     private let directory: URL
+    private let motionSource: (any DriveMotionSource)?
     private var handle: FileHandle?
+    private var motionStartsOver = false
 
     private struct Entry: Codable {
         var point: GPSPoint?
         var arrivedAt: Date?
         var switchedRoute: Bool?
+        var coarse: GPSPoint?
+        var motion: RoadMotion?
     }
 
-    init(directory: URL? = nil) {
+    init(directory: URL? = nil, motionSource: (any DriveMotionSource)? = nil) {
         self.directory = directory
-            ?? URL.applicationSupportDirectory.appending(path: "DriveTraces", directoryHint: .isDirectory)
+            ?? Self.folder
+        if let motionSource {
+            self.motionSource = motionSource
+        } else if directory == nil {
+            self.motionSource = DriveMotionRecorder()
+        } else {
+            self.motionSource = nil
+        }
     }
 
     /// Starts a recording. A route switch on the same drive keeps the one already running.
@@ -68,6 +95,7 @@ final class DriveTraceStore {
         )
         handle = try? FileHandle(forWritingTo: url)
         write(header)
+        recordMotion()
     }
 
     /// Reopens the recording a killed app left behind, so the drive goes on in the same file.
@@ -80,16 +108,62 @@ final class DriveTraceStore {
         try? handle.write(contentsOf: Data("\n".utf8))
         self.handle = handle
         current = trace
+        recordMotion()
         return true
+    }
+
+    /// The count of turning starts over with each launch, which reads as the phone having been moved.
+    private func recordMotion() {
+        motionStartsOver = current?.motion.isEmpty == false
+        motionSource?.start { [weak self] sample in
+            guard let self else { return }
+            var sample = sample
+            if self.motionStartsOver { sample.isSteady = false }
+            self.motionStartsOver = false
+            self.append(sample)
+        }
     }
 
     func append(_ location: CLLocation) {
         guard let trace = current, trace.arrivedAt == nil,
-              location.horizontalAccuracy >= 0, location.horizontalAccuracy <= Self.maximumAccuracy else { return }
-        if let last = trace.points.last, location.timestamp <= last.timestamp { return }
+              location.horizontalAccuracy >= 0, location.horizontalAccuracy <= Self.coarseAccuracy else { return }
         let point = GPSPoint(from: location)
+        if location.horizontalAccuracy > Self.maximumAccuracy {
+            if let last = trace.coarse.last, location.timestamp <= last.timestamp { return }
+            current?.coarse.append(point)
+            write(Entry(coarse: point))
+            return
+        }
+        if let last = trace.points.last, location.timestamp <= last.timestamp { return }
         current?.points.append(point)
         write(Entry(point: point))
+    }
+
+    /// One second of turning and standing still, kept through the whole drive so that a stretch
+    /// without GPS can be rebuilt from how the car moved.
+    func append(_ sample: RoadMotion) {
+        guard let trace = current, trace.arrivedAt == nil else { return }
+        if let last = trace.motion.last, sample.timestamp <= last.timestamp { return }
+        current?.motion.append(sample)
+        write(Entry(motion: sample))
+    }
+
+    /// Turning, stops and loose fixes recorded over the same time as these fixes, if any were kept.
+    func evidence(for points: [GPSPoint]) -> DriveEvidence? {
+        guard let first = points.first?.timestamp, let last = points.last?.timestamp else { return nil }
+        if let trace = current, let start = trace.points.first?.timestamp, start <= last,
+           (trace.points.last?.timestamp ?? start) >= first {
+            let found = DriveEvidence(motion: trace.motion, coarse: trace.coarse)
+            return found.isEmpty ? nil : found
+        }
+        let files = (try? FileManager.default.contentsOfDirectory(at: evidenceDirectory, includingPropertiesForKeys: nil)) ?? []
+        for url in files {
+            guard let span = Self.span(of: url), span.lowerBound <= last, span.upperBound >= first,
+                  let data = try? Data(contentsOf: url),
+                  let found = try? JSONDecoder().decode(DriveEvidence.self, from: data) else { continue }
+            return found
+        }
+        return nil
     }
 
     /// Ends the recording at the destination, so parking and walking stay out of it.
@@ -97,12 +171,14 @@ final class DriveTraceStore {
         guard current != nil, current?.arrivedAt == nil else { return }
         current?.arrivedAt = date
         write(Entry(arrivedAt: date))
+        motionSource?.stop()
     }
 
     /// Stores the running drive. The file is removed only after the record is safely saved.
     @discardableResult
     func finish(in context: ModelContext) throws -> DriveRecord? {
         guard let trace = current else { return nil }
+        motionSource?.stop()
         close()
         return try store(trace, in: context)
     }
@@ -156,8 +232,43 @@ final class DriveTraceStore {
             )
         }
         try context.save()
+        keepEvidence(of: trace, from: first.timestamp, to: last.timestamp)
         try? FileManager.default.removeItem(at: fileURL(id))
         return record
+    }
+
+    private var evidenceDirectory: URL {
+        directory.appending(path: "Evidence", directoryHint: .isDirectory)
+    }
+
+    private static func span(of url: URL) -> ClosedRange<Date>? {
+        let parts = url.deletingPathExtension().lastPathComponent.split(separator: "_")
+        guard parts.count == 3, let start = Double(parts[0]), let end = Double(parts[1]), start <= end else { return nil }
+        return Date(timeIntervalSince1970: start)...Date(timeIntervalSince1970: end)
+    }
+
+    /// A deleted drive takes what it felt and its loose fixes with it.
+    func forgetEvidence(of id: UUID) {
+        let files = (try? FileManager.default.contentsOfDirectory(at: evidenceDirectory, includingPropertiesForKeys: nil)) ?? []
+        for url in files where url.deletingPathExtension().lastPathComponent.hasSuffix(id.uuidString) {
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+
+    private func keepEvidence(of trace: DriveTrace, from start: Date, to end: Date) {
+        let evidence = DriveEvidence(motion: trace.motion, coarse: trace.coarse)
+        guard !evidence.isEmpty, let data = try? JSONEncoder().encode(evidence) else { return }
+        try? FileManager.default.createDirectory(at: evidenceDirectory, withIntermediateDirectories: true)
+        let name = "\(Int(start.timeIntervalSince1970))_\(Int(end.timeIntervalSince1970.rounded(.up)))_\(trace.header.id.uuidString).json"
+        try? data.write(to: evidenceDirectory.appending(path: name), options: .atomic)
+
+        let files = (try? FileManager.default.contentsOfDirectory(at: evidenceDirectory, includingPropertiesForKeys: nil)) ?? []
+        let dated = files.compactMap { url in Self.span(of: url).map { (url: url, end: $0.upperBound) } }
+            .sorted { $0.end > $1.end }
+        for (index, file) in dated.enumerated()
+        where index >= Self.evidenceFiles || end.timeIntervalSince(file.end) > Self.evidenceLife {
+            try? FileManager.default.removeItem(at: file.url)
+        }
     }
 
     private func read(_ url: URL) -> DriveTrace? {
@@ -169,6 +280,8 @@ final class DriveTraceStore {
         for line in lines.dropFirst() {
             guard let entry = try? decoder.decode(Entry.self, from: Data(line)) else { continue }
             if let point = entry.point { trace.points.append(point) }
+            if let coarse = entry.coarse { trace.coarse.append(coarse) }
+            if let motion = entry.motion { trace.motion.append(motion) }
             if let arrivedAt = entry.arrivedAt { trace.arrivedAt = arrivedAt }
             if entry.switchedRoute == true { trace.routeID = nil }
         }

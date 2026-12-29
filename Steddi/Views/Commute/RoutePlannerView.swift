@@ -111,7 +111,10 @@ struct RoutePlannerView: View {
                     Spacer()
 
                     Button("Save") {
-                        if model.save(name: routeName, preferred: saveAsPreferred, in: modelContext) { dismiss() }
+                        if model.save(name: routeName, preferred: saveAsPreferred, in: modelContext) {
+                            if let route = model.savedRoute { Task { await SavedRouteTurns.live.update(route) } }
+                            dismiss()
+                        }
                     }
                         .font(.body.weight(.semibold))
                         .foregroundStyle(model.canSave ? SteddiTheme.accent : SteddiTheme.textMuted)

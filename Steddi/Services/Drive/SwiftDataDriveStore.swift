@@ -111,6 +111,16 @@ final class SwiftDataDriveStore: DriveDataStore {
         NavigationStateManager.fetchLiveRoute(id: routeID, in: context).flatMap(plan(for:))
     }
 
+    func needsRoadTurns(routeID: UUID) -> Bool {
+        NavigationStateManager.fetchLiveRoute(id: routeID, in: context)
+            .map { $0.roadTurnsVersion != SavedStep.roadTurns } ?? false
+    }
+
+    func saveRoadTurns(_ turns: [Maneuver], routeID: UUID) {
+        guard let route = NavigationStateManager.fetchLiveRoute(id: routeID, in: context) else { return }
+        route.useRoadTurns(turns)
+    }
+
     private func plan(for route: Route) -> RoutePlan? {
         guard let guidance = offline.guidance(for: route) else { return nil }
         return RoutePlan(

@@ -16,7 +16,7 @@ struct PostArrivalSheet: View {
     @AppStorage(ThemeModeEx.defaultsKey) private var themeModeEx = ThemeModeEx.dynamic.rawValue
 
     @State private var phase: Phase = .matching
-    @State private var matcher = MapMatchingService()
+    @State private var matcher = MapMatchingService(roads: RoadAheadCache.shared)
     @State private var saveFailed = false
     @State private var lineToConfirm: MatchedRoute?
     @State private var routeName = ""
@@ -77,6 +77,12 @@ struct PostArrivalSheet: View {
             recordedPoints,
             target: direction.flatMap { commute?.targetPlace(for: $0) }?.coordinate
         )
+    }
+
+    /// Routes already saved for this commute and direction, which settle a tie between two roads.
+    private var plannedLines: [[CLLocationCoordinate2D]] {
+        guard let commute, let direction else { return [] }
+        return commute.orderedRoutes(for: direction).map { PolylineEncoder.decode($0.encodedPolyline, precision: 6) }
     }
 
     private var resolvedColorScheme: ColorScheme? {
@@ -366,7 +372,9 @@ struct PostArrivalSheet: View {
             return
         }
         do {
-            phase = .review(try await matcher.matchTrace(points))
+            phase = .review(try await matcher.matchTrace(
+                points, hints: plannedLines, evidence: DriveTraceStore.shared.evidence(for: points)
+            ))
         } catch is CancellationError {
             return
         } catch {
@@ -405,6 +413,7 @@ struct PostArrivalSheet: View {
             try? modelContext.save()
         }
 
+        Task { await SavedRouteTurns.live.update(route) }
         dismiss()
     }
 

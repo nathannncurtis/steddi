@@ -1,37 +1,13 @@
 import Foundation
 import CoreLocation
 
-/// Turns an A* edge path into turn-by-turn `NavStep`s.
-///
-/// The custom router knows more than the geometric `CustomRouteBuilder` (it has
-/// the actual graph edges, their road classes, and the turn at every node), so it
-/// synthesizes steps directly from the maneuver at each graph node rather than
-/// re-detecting turns by RDP-simplifying a bare polyline. Crucially it emits the
-/// **exact instruction grammar** `DirectionsService.instruction`/`turnPhrase` and
-/// `CustomRouteBuilder.turnDescription` already use ("Turn left", "Bear right",
-/// "Continue straight", "Make a U-turn", "Head <cardinal>", "Arrive at your
-/// destination"), so `NavigationEngine.sfSymbolFromInstruction` classifies the
-/// symbol identically and the voice layer speaks it unchanged (§7.1, Phase-5
-/// risk: step phrasing drift).
-///
-/// Pure and static — no graph mutation, no I/O — so it unit-tests like the rest
-/// of the routing core. If synthesis degrades (too few maneuvers for a non-trivial
-/// route), the caller falls back to `CustomRouteBuilder.buildSteps` on the stitched
-/// polyline, the guaranteed geometric baseline.
+/// Turns searched road paths into a route: one line, its turns and its time without traffic.
 enum StepSynthesizer {
 
-    /// Stitched output: the full route polyline, the synthesized steps, and the
-    /// edge-derived free-flow travel time. `freeFlowSeconds` sums each traversed
-    /// edge's `lengthMeters / freeFlowSpeedMPS` (prorating the partial
-    /// leading/trailing edges by their fractions), so a motorway leg reports a
-    /// realistic duration instead of a flat urban baseline — see
-    /// `CustomRouter.freeFlowDuration`.
     struct Synthesis: Sendable, Equatable {
         let coordinates: [CLLocationCoordinate2D]
         let steps: [NavStep]
-        /// Edge-speed-based free-flow travel time in seconds for this synthesis.
-        /// 0 when no edge carried a usable speed (the caller falls back to a flat
-        /// baseline over the geometry distance).
+        /// 0 when no road carried a usable speed.
         var freeFlowSeconds: TimeInterval = 0
 
         static func == (lhs: Synthesis, rhs: Synthesis) -> Bool {
@@ -47,23 +23,27 @@ enum StepSynthesizer {
         }
     }
 
-    /// Stitch the edge path's geometry into one polyline and synthesize steps.
-    /// Returns `nil` only when the path is empty or yields no geometry — the
-    /// caller treats that as "fall back to MapKit".
     static func synthesize(_ result: SearchResult, in graph: RoadGraph) -> Synthesis? {
-        let coordinates = stitchedPolyline(result, in: graph)
-        guard coordinates.count >= 2 else { return nil }
+        synthesize([result], in: graph)
+    }
 
-        let freeFlow = freeFlowSeconds(result, in: graph)
-        let steps = buildSteps(result, polyline: coordinates, in: graph)
-        // Degrade guard: a multi-edge route that produced fewer than 2 steps lost
-        // its maneuvers; let the caller fall back to the geometric builder.
-        if steps.count < 2 && result.edgePath.count > 1 {
-            let geometric = CustomRouteBuilder.buildSteps(from: coordinates)
-            guard geometric.count >= 2 else { return nil }
-            return Synthesis(coordinates: coordinates, steps: geometric, freeFlowSeconds: freeFlow)
+    /// One leg per pair of stops. Plot points between legs are passed through, never arrived at.
+    /// Nil when any leg has no line to draw.
+    static func synthesize(_ legs: [SearchResult], in graph: RoadGraph) -> Synthesis? {
+        var coordinates: [CLLocationCoordinate2D] = []
+        for leg in legs {
+            let line = stitchedPolyline(leg, in: graph)
+            guard line.count >= 2 else { return nil }
+            let joinsUp = coordinates.last.map { RouteGeometry.haversineDistance(from: $0, to: line[0]) < 5 } ?? false
+            coordinates.append(contentsOf: joinsUp ? line.dropFirst() : line[...])
         }
-        return Synthesis(coordinates: coordinates, steps: steps, freeFlowSeconds: freeFlow)
+        guard coordinates.count >= 2 else { return nil }
+        let turns = RoadTurnBuilder.maneuvers(along: RoadPath(legs: legs, in: graph), in: graph, line: coordinates)
+        return Synthesis(
+            coordinates: coordinates,
+            steps: turns?.map(\.navStep) ?? CustomRouteBuilder.buildSteps(from: coordinates),
+            freeFlowSeconds: legs.reduce(0) { $0 + freeFlowSeconds($1, in: graph) }
+        )
     }
 
     /// Edge-speed free-flow travel time over the whole edge path: the sum of each
@@ -148,67 +128,6 @@ enum StepSynthesizer {
             }
         }
         return out
-    }
-
-    // MARK: - Step synthesis
-
-    /// One step per maneuver: a "Head <cardinal>" departure at the start, a turn at every graph
-    /// node where the heading changes, and the arrival. Each step sits on its maneuver point and
-    /// carries the length of the leg leading up to it.
-    static func buildSteps(_ result: SearchResult, polyline: [CLLocationCoordinate2D], in graph: RoadGraph) -> [NavStep] {
-        let edges = result.edgePath
-        guard !edges.isEmpty, polyline.count >= 2 else { return [] }
-
-        let headBearing = RouteGeometry.bearing(from: polyline[0], to: polyline[1])
-        var steps: [NavStep] = [NavStep(
-            instruction: "Head \(CustomRouteBuilder.cardinalDirection(headBearing))",
-            distance: 0,
-            coordinate: polyline[0],
-            maneuverSymbol: "location.fill"
-        )]
-        var leadDistance = edgeLength(at: 0, result: result, in: graph)
-
-        for i in 1..<edges.count {
-            let incoming = graph.edges[Int(edges[i - 1])]
-            let outgoing = graph.edges[Int(edges[i])]
-            let turn = DefaultCostModel.classifyTurn(from: incoming, to: outgoing, in: graph)
-            let edgeLen = edgeLength(at: i, result: result, in: graph)
-
-            if let phrase = instruction(for: turn) {
-                steps.append(NavStep(
-                    instruction: phrase,
-                    distance: leadDistance,
-                    coordinate: graph.nodes[Int(incoming.to)].coordinate,
-                    maneuverSymbol: NavigationEngine.sfSymbolFromInstruction(phrase)
-                ))
-                leadDistance = edgeLen
-            } else {
-                leadDistance += edgeLen
-            }
-        }
-
-        if let last = polyline.last {
-            steps.append(NavStep(
-                instruction: "Arrive at your destination",
-                distance: leadDistance,
-                coordinate: last,
-                maneuverSymbol: "flag.fill"
-            ))
-        }
-        return steps
-    }
-
-    /// Maneuver phrase for a turn, in the existing grammar. nil for straight
-    /// (no maneuver — the leg folds into the previous step).
-    static func instruction(for turn: TurnDirection) -> String? {
-        switch turn {
-        case .straight: return nil
-        case .slightLeft: return "Bear left"
-        case .slightRight: return "Bear right"
-        case .left: return "Turn left"
-        case .right: return "Turn right"
-        case .uTurn: return "Make a U-turn"
-        }
     }
 
     // MARK: - Helpers

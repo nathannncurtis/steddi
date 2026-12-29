@@ -52,8 +52,7 @@ enum RouteRecoveryEngine {
 
     /// Instruction patterns that read as highway/freeway intent.
     private static let macroPatterns = [
-        "merge", "freeway", "fwy", "highway", "hwy", "interstate",
-        "i-", "ca-", "sr-", "us-", "ramp", "exit",
+        "freeway", "fwy", "highway", "hwy", "interstate", "i-", "ca-", "sr-", "us-",
     ]
     /// Steps at least this long carry macro intent regardless of wording
     /// (covers nameless CustomRouteBuilder geometry steps).
@@ -61,6 +60,8 @@ enum RouteRecoveryEngine {
 
     static func isMacroStep(_ step: NavStep) -> Bool {
         if step.distance >= macroDistanceFloor { return true }
+        let kind = step.kind ?? ManeuverText.kind(of: step.instruction, symbol: step.maneuverSymbol)
+        if kind == .merge || kind == .rampOn || kind == .exit { return true }
         let lower = step.instruction.lowercased()
         return macroPatterns.contains { lower.contains($0) }
     }

@@ -278,6 +278,7 @@ struct CommuteDetailView: View {
         }
         do {
             try offlineCacheService.downloadRoute(route)
+            Task { await SavedRouteTurns.live.update(route) }
         } catch {
             problem = "Steddi couldn't save this route for offline use. Check that your iPhone has free space."
         }

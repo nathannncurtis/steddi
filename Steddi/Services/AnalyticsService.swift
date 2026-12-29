@@ -271,6 +271,7 @@ final class AnalyticsService {
 
     /// Deletes one drive and refreshes every number that included it.
     func delete(_ drive: DriveRecord, context: ModelContext) throws {
+        let id = drive.id
         context.delete(drive)
         do {
             try context.save()
@@ -278,6 +279,7 @@ final class AnalyticsService {
             context.rollback()
             throw error
         }
+        DriveTraceStore.shared.forgetEvidence(of: id)
         guard let last = lastLoad else { return }
         aggregate(window: last.window, context: context, now: last.now)
     }

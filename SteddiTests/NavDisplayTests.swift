@@ -67,6 +67,16 @@ struct NavBannerTests {
         #expect(banner.spoken.hasPrefix("GPS signal lost"))
     }
 
+    @Test("A no-go zone ahead is named on the banner, and lost GPS is named first")
+    func zoneWarning() {
+        let named = NavDisplay.banner(driving("Turn right"), zoneWarning: "Passes through School")
+        #expect(named.notice == "Passes through School")
+        #expect(named.noticeSymbol == "exclamationmark.triangle.fill")
+        let lost = NavDisplay.banner(driving("Turn right"), gps: .lost, zoneWarning: "Passes through School")
+        #expect(lost.notice == "GPS signal lost")
+        #expect(lost.noticeSymbol == "location.slash.fill")
+    }
+
     @Test("Before the first fix the banner waits instead of counting down")
     func waiting() {
         let banner = NavDisplay.banner(driving("Head north on Elm St"), gps: .waiting)

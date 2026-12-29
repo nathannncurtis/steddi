@@ -86,6 +86,8 @@ final class Route {
 /// A maneuver saved with the route. JSON-encodable for storage.
 struct SavedStep: Codable {
     static let currentVersion = 2
+    /// Raise when the turns built from roads get better, so saved routes are rebuilt.
+    static let roadTurns = 1
 
     let instruction: String
     let distance: Double
@@ -96,6 +98,12 @@ struct SavedStep: Codable {
     var duration: Double?
     /// 2: the maneuver happens at the coordinate and `distance` is its lead-up. Absent on older blobs.
     var v: Int?
+    /// Raw values, so one written by a later version reads as unknown instead of losing the route's turns.
+    var kind: String?
+    var side: String?
+    var roadAfter: String?
+    /// `roadTurns` when the turns were built from the roads themselves.
+    var roads: Int?
 
     var coordinate: CLLocationCoordinate2D {
         CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
@@ -104,8 +112,21 @@ struct SavedStep: Codable {
     var toNavStep: NavStep {
         NavStep(
             instruction: instruction, distance: distance, coordinate: coordinate,
-            maneuverSymbol: maneuverSymbol, duration: duration
+            maneuverSymbol: maneuverSymbol, duration: duration,
+            kind: kind.flatMap(ManeuverKind.init(rawValue:)), side: side.flatMap(ManeuverSide.init(rawValue:)),
+            roadAfter: roadAfter
         )
+    }
+
+    init(_ step: NavStep) {
+        self.init(
+            instruction: step.instruction, distance: step.distance,
+            coordinate: step.coordinate, maneuverSymbol: step.maneuverSymbol
+        )
+        duration = step.duration
+        kind = step.kind?.rawValue
+        side = step.side?.rawValue
+        roadAfter = step.roadAfter
     }
 
     init(from directionsStep: DirectionsStep) {
@@ -115,6 +136,9 @@ struct SavedStep: Codable {
         self.longitude = directionsStep.coordinate.longitude
         self.maneuverSymbol = directionsStep.maneuverType
         self.duration = directionsStep.duration
+        self.kind = directionsStep.kind?.rawValue
+        self.side = directionsStep.side?.rawValue
+        self.roadAfter = directionsStep.roadAfter
         self.v = Self.currentVersion
     }
 
@@ -142,9 +166,39 @@ extension Route {
         return steps.isEmpty ? nil : steps
     }
 
+    /// Which version of the road-built turns this route carries; nil for turns from anywhere else.
+    var roadTurnsVersion: Int? {
+        guard let data = encodedSteps?.data(using: .utf8) else { return nil }
+        return (try? JSONDecoder().decode([SavedStep].self, from: data))?.first?.roads
+    }
+
     /// Encode steps as JSON for storage.
     static func encodeSteps(_ directionsSteps: [DirectionsStep]) -> String? {
-        let saved = directionsSteps.map { SavedStep(from: $0) }
+        encode(directionsSteps.map { SavedStep(from: $0) })
+    }
+
+    static func encodeRoadTurns(_ maneuvers: [Maneuver]) -> String? {
+        encode(maneuvers.map {
+            var step = SavedStep($0.navStep)
+            step.roads = SavedStep.roadTurns
+            return step
+        })
+    }
+
+    /// Keeps the turns it has when the new ones cannot be stored.
+    func useRoadTurns(_ turns: [Maneuver]) {
+        guard let encoded = Self.encodeRoadTurns(turns) else { return }
+        let previous = encodedSteps
+        encodedSteps = encoded
+        do {
+            try modelContext?.save()
+        } catch {
+            encodedSteps = previous
+            print("[STEDDI-ROUTES] could not store turns: \(error.localizedDescription)")
+        }
+    }
+
+    private static func encode(_ saved: [SavedStep]) -> String? {
         guard let data = try? JSONEncoder().encode(saved) else { return nil }
         return String(data: data, encoding: .utf8)
     }
@@ -243,16 +297,12 @@ enum SavedStepMigration {
         var result: [NavStep] = []
         var carried = 0.0
         for (index, step) in steps.enumerated() {
-            if index < steps.count - 1, ManeuverText.kind(of: step.instruction, symbol: step.maneuverSymbol) == .arrive {
+            if index < steps.count - 1,
+               (step.kind ?? ManeuverText.kind(of: step.instruction, symbol: step.maneuverSymbol)) == .arrive {
                 carried += step.distance
                 continue
             }
-            result.append(carried > 0
-                ? NavStep(
-                    instruction: step.instruction, distance: step.distance + carried,
-                    coordinate: step.coordinate, maneuverSymbol: step.maneuverSymbol, duration: step.duration
-                )
-                : step)
+            result.append(carried > 0 ? step.lengthened(by: carried) : step)
             carried = 0
         }
         return result
