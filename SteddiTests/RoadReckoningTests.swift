@@ -37,6 +37,27 @@ struct RoadReckoningTests {
         #expect(match.uncertainMeters == 0)
     }
 
+    @Test("Loose fixes 85 m off inside the gap do not pull the line off the roads the car turned onto")
+    func looseFixesWeighButDoNotLead() throws {
+        let inGap: (Double, Double) -> Bool = { east, north in (east > 1500 && east < 2500) || north < -40 }
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        let loose = RoadFixture.walk(spur, speed: 13).enumerated().compactMap { index, spot -> RoadFix? in
+            guard inGap(spot.east, spot.north), index.isMultiple(of: 8) else { return nil }
+            return RoadFix(
+                coordinate: RoadFixture.at(spot.east + 60, spot.north + 60), accuracy: 120,
+                timestamp: start.addingTimeInterval(spot.time)
+            )
+        }
+        let match = try #require(RoadMatcher.match(
+            RoadFixture.fixes(spur, speed: 13, skipping: inGap), on: RoadFixture.graph,
+            motion: RoadFixture.motion(spur, speed: 13), coarse: loose
+        ))
+        #expect(loose.count > 10)
+        #expect(RoadFixture.wayIDs(of: match) == [RoadFixture.frontage, RoadFixture.crossStreet, RoadFixture.frontage])
+        #expect(RoadFixture.furthest(match.line, from: spur) <= 3)
+        #expect(match.uncertainMeters == 0)
+    }
+
     @Test("An exit and a corner driven with no GPS follow the ramp and the corner the car turned at")
     func exitWithMotion() throws {
         let fixes = RoadFixture.fixes(exitToCrossStreet, speed: 20) { east, north in east > 600 && north > -300 }
