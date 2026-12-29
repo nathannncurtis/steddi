@@ -65,11 +65,6 @@ enum AnalyticsFormat {
         "\(Int((seconds / 60).rounded()))"
     }
 
-    /// Hours with one decimal, e.g. "3.5".
-    static func hoursValue(seconds: Double) -> String {
-        String(format: "%.1f", seconds / 3600)
-    }
-
     /// Speed in the user's units (mph or km/h), rounded.
     static func speedValue(mps: Double, unit: MeasurementUnit) -> String {
         switch unit {

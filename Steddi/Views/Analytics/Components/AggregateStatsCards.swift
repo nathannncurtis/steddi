@@ -14,8 +14,8 @@ struct AggregateStatsCards: View {
                     label: "Avg drive", icon: "clock"
                 )
                 StatCard(
-                    value: AnalyticsFormat.hoursValue(seconds: stats.totalDrivingSeconds),
-                    label: "Time driving", unit: "hrs", icon: "steeringwheel"
+                    value: AnalyticsFormat.duration(seconds: stats.totalDrivingSeconds),
+                    label: "Time driving", icon: "steeringwheel"
                 )
                 StatCard(
                     value: AnalyticsFormat.duration(seconds: stats.totalTrafficSeconds),
