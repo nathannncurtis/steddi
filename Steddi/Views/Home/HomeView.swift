@@ -93,7 +93,7 @@ struct HomeView: View {
     /// True from when Emergency slides in until it has slid out again.
     @State private var emergencyIsOnScreen = false
 
-    private func afterEmergency<Item>(_ presented: Binding<Item?>) -> Binding<Item?> {
+    private func itemAfterEmergency<Item>(_ presented: Binding<Item?>) -> Binding<Item?> {
         presented.waiting { emergency.visit != nil || emergencyIsOnScreen }
     }
 
@@ -249,7 +249,7 @@ struct HomeView: View {
             )
             .presentationDetents([.medium, .large])
         }
-        .sheet(item: afterEmergency($openedList)) { list in
+        .sheet(item: itemAfterEmergency($openedList)) { list in
             switch list {
             case .commutes: NavigationStack { CommuteListView() }
             case .newCommute: NewCommuteSheet()
@@ -309,7 +309,7 @@ struct HomeView: View {
                 Button("Cancel", role: .cancel) {}
             }
         }
-        .sheet(item: afterEmergency($postArrivalDrive), onDismiss: {
+        .sheet(item: itemAfterEmergency($postArrivalDrive), onDismiss: {
             session.clearRouteSaveOffer()
             presentRoadConditionReconfirmIfNeeded()
         }) { drive in
