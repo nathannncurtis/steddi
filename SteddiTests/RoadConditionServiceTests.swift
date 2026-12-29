@@ -35,125 +35,14 @@ private func makeCondition(
     RoadCondition(kind: kind, coordinate: coordinate, route: nil, status: status, createdAt: createdAt)
 }
 
-private let day: TimeInterval = 86_400
-
-// MARK: - Spatial grid index
-
-@Suite("RoadConditionGridIndex spatial lookup")
-struct RoadConditionGridIndexTests {
-
-    @Test("A condition is found from its own cell")
-    func findsInOwnCell() {
-        let condition = makeCondition(at: downtown)
-        let index = RoadConditionGridIndex(conditions: [condition])
-        let found = index.candidates(near: downtown)
-        #expect(found.contains { $0.id == condition.id })
-    }
-
-    @Test("A condition one cell over is still a candidate via neighbor search")
-    func findsAcrossCellBoundary() {
-        // ~150m north lands in (or adjacent to) the next ~222m cell; the
-        // center-plus-8-neighbors query must still surface it.
-        let near = north(of: downtown, meters: 150)
-        let condition = makeCondition(at: near)
-        let index = RoadConditionGridIndex(conditions: [condition])
-        let found = index.candidates(near: downtown)
-        #expect(found.contains { $0.id == condition.id })
-    }
-
-    @Test("A far-away condition is not returned as a candidate")
-    func excludesFarCondition() {
-        // ~5km north is many cells away — outside the 3x3 neighbor window.
-        let far = north(of: downtown, meters: 5_000)
-        let condition = makeCondition(at: far)
-        let index = RoadConditionGridIndex(conditions: [condition])
-        let found = index.candidates(near: downtown)
-        #expect(found.isEmpty)
-    }
-
-    @Test("Co-located conditions share one occupied cell")
-    func coLocatedShareCell() {
-        let a = makeCondition(at: downtown)
-        let b = makeCondition(at: north(of: downtown, meters: 10))
-        let index = RoadConditionGridIndex(conditions: [a, b])
-        #expect(index.occupiedCellCount == 1)
-        #expect(index.candidates(near: downtown).count == 2)
-    }
-
-    @Test("Distant conditions occupy distinct cells")
-    func distantConditionsDistinctCells() {
-        let a = makeCondition(at: downtown)
-        let b = makeCondition(at: north(of: downtown, meters: 1_000))
-        let index = RoadConditionGridIndex(conditions: [a, b])
-        #expect(index.occupiedCellCount == 2)
-    }
-
-    @Test("cellIndex floors negative coordinates correctly")
-    func cellIndexFloorsNegatives() {
-        // -118.2437 / 0.002 ≈ -59121.85 → floor → -59122 (not truncation -59121).
-        #expect(RoadConditionGridIndex.cellIndex(-118.2437) == -59122)
-        #expect(RoadConditionGridIndex.cellIndex(0.0) == 0)
-        #expect(RoadConditionGridIndex.cellIndex(0.0021) == 1)
-    }
-
-    @Test("A condition within the radius due east is found at a high latitude")
-    func findsHighLatitudeEastCondition() {
-        // Anchorage (~61°N): a 0.002° cell is only ~108m wide E/W, so a fixed 3×3
-        // scan guarantees coverage to just ~108m — under the 100m radius once the
-        // query point sits near the cell's east edge. A condition ~90m due east
-        // must still surface via the latitude-robust ring.
-        let anchorage = CLLocationCoordinate2D(latitude: 61.2181, longitude: -149.9003)
-        let cond = makeCondition(at: east(of: anchorage, meters: 90))
-        // Sanity: it really is inside the 100m radius.
-        #expect(RouteGeometry.haversineDistance(from: anchorage, to: cond.coordinate) <= 100)
-        let index = RoadConditionGridIndex(conditions: [cond])
-        let found = index.candidates(near: anchorage, radiusMeters: 100)
-        #expect(found.contains { $0.id == cond.id })
-    }
-
-    @Test("High-latitude condition near a cell boundary surfaces from the worst-case offset")
-    func findsHighLatitudeBoundaryCondition() {
-        // Pin the query point hard against the eastern edge of its cell — the
-        // worst case for the ring — then a condition ~95m further east must still
-        // be reachable.
-        let baseLat = 61.0
-        let cellWidthLon = RoadConditionGridIndex.cellSizeDegrees
-        let cellLon = floor(-150.0 / cellWidthLon)
-        let query = CLLocationCoordinate2D(
-            latitude: baseLat,
-            longitude: (cellLon + 1) * cellWidthLon - 0.0000001
-        )
-        let cond = makeCondition(at: east(of: query, meters: 95))
-        #expect(RouteGeometry.haversineDistance(from: query, to: cond.coordinate) <= 100)
-        let index = RoadConditionGridIndex(conditions: [cond])
-        #expect(index.candidates(near: query, radiusMeters: 100).contains { $0.id == cond.id })
-    }
-
-    @Test("cellSearchRadius grows with latitude to keep the radius covered")
-    func cellSearchRadiusLatitudeRobust() {
-        let r = 100.0
-        let socal = RoadConditionGridIndex.cellSearchRadius(forMaxDistanceMeters: r, atLatitude: 34.0)
-        let anchorage = RoadConditionGridIndex.cellSearchRadius(forMaxDistanceMeters: r, atLatitude: 61.0)
-        // Always at least the original 3×3 behavior, and never shrinking as the
-        // cell narrows toward the pole.
-        #expect(socal >= 1)
-        #expect(anchorage >= socal)
-        // The guaranteed-covered distance (ring cells × E/W meters-per-cell) must
-        // reach the radius at the high latitude.
-        let metersPerCellAnchorage = RoadConditionGridIndex.cellSizeDegrees * 111_320.0 * cos(61.0 * .pi / 180)
-        #expect(Double(anchorage) * metersPerCellAnchorage >= r)
-    }
-
-    @Test("A far-away high-latitude condition is still excluded by the ring")
-    func excludesFarHighLatitudeCondition() {
-        // The radius-aware ring must not over-collect: a condition ~5km east is
-        // far outside a 100m radius and must not be a candidate.
-        let anchorage = CLLocationCoordinate2D(latitude: 61.2181, longitude: -149.9003)
-        let far = makeCondition(at: east(of: anchorage, meters: 5_000))
-        let index = RoadConditionGridIndex(conditions: [far])
-        #expect(index.candidates(near: anchorage, radiusMeters: 100).isEmpty)
-    }
+private func makeSnapshot(
+    kind: RoadConditionKind = .pothole,
+    at coordinate: CLLocationCoordinate2D = downtown
+) -> RoadConditionSnapshot {
+    RoadConditionSnapshot(kind: kind, coordinate: coordinate)
 }
+
+private let day: TimeInterval = 86_400
 
 // MARK: - Drive-past proximity detection
 
@@ -162,7 +51,7 @@ struct RoadConditionProximityTests {
 
     @Test("Returns the condition when inside the threshold")
     func firesWithinThreshold() {
-        let condition = makeCondition(at: north(of: downtown, meters: 50))
+        let condition = makeSnapshot(at: north(of: downtown, meters: 50))
         let hit = RoadConditionService.checkProximityToConditions(
             currentCoord: downtown,
             routeConditions: [condition],
@@ -173,18 +62,7 @@ struct RoadConditionProximityTests {
 
     @Test("Returns nil when outside the threshold")
     func silentBeyondThreshold() {
-        let condition = makeCondition(at: north(of: downtown, meters: 250))
-        let hit = RoadConditionService.checkProximityToConditions(
-            currentCoord: downtown,
-            routeConditions: [condition],
-            proximityThresholdMeters: 100
-        )
-        #expect(hit == nil)
-    }
-
-    @Test("Skips expired conditions even when in range")
-    func ignoresExpiredInRange() {
-        let condition = makeCondition(at: north(of: downtown, meters: 20), status: .expired)
+        let condition = makeSnapshot(at: north(of: downtown, meters: 250))
         let hit = RoadConditionService.checkProximityToConditions(
             currentCoord: downtown,
             routeConditions: [condition],
@@ -196,8 +74,8 @@ struct RoadConditionProximityTests {
     @Test("Higher-priority kind wins when two are in range")
     func priorityWinsOverDistance() {
         // Construction is closer, but a pothole in range must announce first.
-        let construction = makeCondition(kind: .construction, at: north(of: downtown, meters: 20))
-        let pothole = makeCondition(kind: .pothole, at: north(of: downtown, meters: 80))
+        let construction = makeSnapshot(kind: .construction, at: north(of: downtown, meters: 20))
+        let pothole = makeSnapshot(kind: .pothole, at: north(of: downtown, meters: 80))
         let hit = RoadConditionService.checkProximityToConditions(
             currentCoord: downtown,
             routeConditions: [construction, pothole],
@@ -208,8 +86,8 @@ struct RoadConditionProximityTests {
 
     @Test("Among same-priority kinds, the closer one wins")
     func closerWinsAtEqualPriority() {
-        let nearPothole = makeCondition(kind: .pothole, at: north(of: downtown, meters: 30))
-        let farPothole = makeCondition(kind: .pothole, at: north(of: downtown, meters: 90))
+        let nearPothole = makeSnapshot(kind: .pothole, at: north(of: downtown, meters: 30))
+        let farPothole = makeSnapshot(kind: .pothole, at: north(of: downtown, meters: 90))
         let hit = RoadConditionService.checkProximityToConditions(
             currentCoord: downtown,
             routeConditions: [farPothole, nearPothole],
@@ -220,7 +98,7 @@ struct RoadConditionProximityTests {
 
     @Test("Empty condition list returns nil")
     func emptyListReturnsNil() {
-        let empty: [RoadCondition] = []
+        let empty: [RoadConditionSnapshot] = []
         let hit = RoadConditionService.checkProximityToConditions(
             currentCoord: downtown,
             routeConditions: empty,
@@ -400,30 +278,10 @@ struct RoadConditionServiceLifecycleTests {
         #expect(try context.fetch(FetchDescriptor<RoadCondition>()).count == 1)
     }
 
-    @Test("Grid-indexed checkProximity finds an active condition on the route")
-    func indexedProximityOnRoute() throws {
-        let (service, context) = try makeService(now: { Date() })
-        let route = Route(rank: 0, encodedPolyline: "abc")
-        context.insert(route)
-
-        let condition = try #require(service.createCondition(
-            kind: .pothole,
-            coordinate: north(of: downtown, meters: 40),
-            route: route
-        ))
-        let hit = service.checkProximity(currentCoord: downtown, on: route, proximityThresholdMeters: 100)
-        #expect(hit?.id == condition.id)
-
-        let miss = service.checkProximity(currentCoord: downtown, on: route, proximityThresholdMeters: 25)
-        #expect(miss == nil)
-    }
 }
 
 // MARK: - Adversarial edge cases
 
-/// Boundary and degradation cases the happy-path suites don't cover: exclusive
-/// proximity threshold, raw-value forward-compat, clock skew, exact-window
-/// reconfirm, priority ties at equal distance, and grid-index status filtering.
 @Suite("RoadCondition adversarial edges")
 struct RoadConditionAdversarialTests {
 
@@ -457,7 +315,7 @@ struct RoadConditionAdversarialTests {
     func exactThresholdIsExclusive() {
         // Place the condition exactly 100m north and query with a 100m threshold.
         // The check uses strict `<`, so the boundary point must not fire.
-        let condition = makeCondition(at: north(of: downtown, meters: 100))
+        let condition = makeSnapshot(at: north(of: downtown, meters: 100))
         let hit = RoadConditionService.checkProximityToConditions(
             currentCoord: downtown,
             routeConditions: [condition],
@@ -468,7 +326,7 @@ struct RoadConditionAdversarialTests {
 
     @Test("A condition fractionally inside the threshold fires")
     func justInsideThresholdFires() {
-        let condition = makeCondition(at: north(of: downtown, meters: 99))
+        let condition = makeSnapshot(at: north(of: downtown, meters: 99))
         let exact = RouteGeometry.haversineDistance(from: downtown, to: condition.coordinate)
         let hit = RoadConditionService.checkProximityToConditions(
             currentCoord: downtown,
@@ -478,25 +336,13 @@ struct RoadConditionAdversarialTests {
         #expect(hit?.id == condition.id)
     }
 
-    @Test("All-expired list in range still returns nil")
-    func allExpiredInRangeReturnsNil() {
-        let a = makeCondition(kind: .pothole, at: north(of: downtown, meters: 10), status: .expired)
-        let b = makeCondition(kind: .construction, at: north(of: downtown, meters: 20), status: .archived)
-        let hit = RoadConditionService.checkProximityToConditions(
-            currentCoord: downtown,
-            routeConditions: [a, b],
-            proximityThresholdMeters: 100
-        )
-        #expect(hit == nil)
-    }
-
     @Test("Equal priority and equal distance resolves deterministically without trapping")
     func equalPriorityEqualDistanceIsStable() {
         // Two potholes at the identical coordinate: the comparator must form a
         // valid ordering (no precondition trap) and return one of them.
         let coord = north(of: downtown, meters: 40)
-        let a = makeCondition(kind: .pothole, at: coord)
-        let b = makeCondition(kind: .pothole, at: coord)
+        let a = makeSnapshot(kind: .pothole, at: coord)
+        let b = makeSnapshot(kind: .pothole, at: coord)
         let hit = RoadConditionService.checkProximityToConditions(
             currentCoord: downtown,
             routeConditions: [a, b],
@@ -537,42 +383,6 @@ struct RoadConditionAdversarialTests {
         let now = Date()
         let condition = makeCondition(status: .archived, createdAt: now.addingTimeInterval(-60 * day))
         #expect(condition.needsReconfirmation(now: now) == false)
-    }
-
-    // MARK: Grid index status filtering
-
-    @MainActor
-    @Test("Grid-indexed proximity ignores an expired condition sitting on the route")
-    func gridProximityIgnoresExpired() throws {
-        let config = ModelConfiguration(isStoredInMemoryOnly: true)
-        let container = try ModelContainer(for: ModelStoreLocator.schema, configurations: [config])
-        let service = RoadConditionService(now: { Date() })
-        service.configure(container: container)
-        let context = try #require(service.testContext)
-        let route = Route(rank: 0, encodedPolyline: "abc")
-        context.insert(route)
-
-        let condition = try #require(service.createCondition(
-            kind: .pothole,
-            coordinate: north(of: downtown, meters: 30),
-            route: route
-        ))
-        // Expire it; the index must be invalidated and the next query must miss.
-        service.expireCondition(condition)
-        let hit = service.checkProximity(currentCoord: downtown, on: route, proximityThresholdMeters: 100)
-        #expect(hit == nil)
-    }
-
-    @Test("Co-located conditions across a kind mix still cluster into one cell")
-    func coLocatedMixedKindsOneCell() {
-        let coord = downtown
-        let index = RoadConditionGridIndex(conditions: [
-            makeCondition(kind: .pothole, at: coord),
-            makeCondition(kind: .debris, at: coord),
-            makeCondition(kind: .construction, at: coord)
-        ])
-        #expect(index.occupiedCellCount == 1)
-        #expect(index.candidates(near: coord).count == 3)
     }
 }
 
@@ -712,5 +522,79 @@ struct RoadConditionMidDriveDeletionTests {
         }
 
         #expect(announced == [condition.id], "Snapshot path announces the pre-deletion condition once, no crash")
+    }
+}
+
+// MARK: - Road ahead
+
+@Suite("Road conditions ahead on the route")
+@MainActor
+struct RoadConditionLookaheadTests {
+
+    private let route = (0...20).map { north(of: downtown, meters: Double($0) * 100) }
+
+    private func announcements(
+        of conditions: [RoadConditionSnapshot], speed: Double, step: Double
+    ) -> [(id: UUID, at: Double)] {
+        let lookahead = RoadConditionLookahead(snapshots: conditions, along: route)
+        var heard: [(id: UUID, at: Double)] = []
+        for along in stride(from: 0.0, through: 1_900, by: step) {
+            for alert in lookahead.conditions(ahead: north(of: downtown, meters: along), speedMPS: speed)
+            where !heard.contains(where: { $0.id == alert.id }) {
+                heard.append((alert.id, along))
+            }
+        }
+        return heard
+    }
+
+    @Test("A pothole and a construction zone 60 m apart are both announced before they are reached")
+    func closePairBothAnnounced() {
+        let pothole = makeSnapshot(kind: .pothole, at: north(of: downtown, meters: 1_000))
+        let construction = makeSnapshot(kind: .construction, at: north(of: downtown, meters: 1_060))
+        let heard = announcements(of: [construction, pothole], speed: 13, step: 13)
+        #expect(heard.map { $0.id } == [pothole.id, construction.id])
+        #expect(heard.first.map { $0.at < 1_000 } == true)
+        #expect(heard.last.map { $0.at < 1_060 } == true)
+    }
+
+    @Test("At 70 mph the warning comes about ten seconds ahead")
+    func leadGrowsWithSpeed() throws {
+        let pothole = makeSnapshot(at: north(of: downtown, meters: 1_000))
+        let heard = announcements(of: [pothole], speed: 31.3, step: 10)
+        let first = try #require(heard.first)
+        #expect(1_000 - first.at > 290)
+        #expect(1_000 - first.at < 320)
+    }
+
+    @Test("Nothing is said about a condition already passed or on another road")
+    func behindAndAsideStaySilent() {
+        let conditions = [
+            makeSnapshot(at: north(of: downtown, meters: 460)),
+            makeSnapshot(at: east(of: north(of: downtown, meters: 540), meters: 90)),
+        ]
+        let lookahead = RoadConditionLookahead(snapshots: conditions, along: route)
+        #expect(lookahead.conditions(ahead: north(of: downtown, meters: 500), speedMPS: 13).isEmpty)
+    }
+
+    @Test("An approaching condition is decided as a spoken alert")
+    func alertClassIsSpoken() {
+        let lookahead = RoadConditionLookahead(
+            snapshots: [makeSnapshot(at: north(of: downtown, meters: 550))], along: route
+        )
+        let alerts = lookahead.conditions(ahead: north(of: downtown, meters: 500), speedMPS: 13)
+        #expect(alerts.map(\.alertClass) == [.speak])
+    }
+
+    @Test("Expired conditions never reach the drive")
+    func snapshotsSkipExpired() throws {
+        let service = RoadConditionService()
+        service.configure(container: try inMemoryContainer())
+        let context = try #require(service.testContext)
+        let savedRoute = Route(rank: 0, encodedPolyline: "abc")
+        context.insert(savedRoute)
+        let condition = try #require(service.createCondition(kind: .pothole, coordinate: downtown, route: savedRoute))
+        #expect(RoadConditionService.conditionSnapshots(on: savedRoute).count == 1)
+        service.expireCondition(condition)
+        #expect(RoadConditionService.conditionSnapshots(on: savedRoute).isEmpty)
     }
 }

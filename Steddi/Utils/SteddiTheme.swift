@@ -1,5 +1,4 @@
 import SwiftUI
-import CoreLocation
 import MapKit
 
 /// Steddi's visual identity — warm, steady, confident.
@@ -684,7 +683,6 @@ enum ThemeMode: String, CaseIterable {
         }
     }
 
-    /// Resolve the current color scheme based on mode and time of day
     var colorScheme: ColorScheme? {
         switch self {
         case .dark: return .dark
@@ -701,59 +699,8 @@ enum ThemeMode: String, CaseIterable {
         }
     }
 
-    /// Calculate whether the sun is up using the user's actual location and solar math.
-    /// Falls back to 7am-7pm only when no real location is available.
-    static var isDaytime: Bool {
-        // Prefer the process-wide last-known fix the live location feed
-        // publishes (LastKnownLocation) — a freshly-created CLLocationManager's
-        // `.location` read cold is almost always nil, which is what silently
-        // killed the accurate solar check and forced the clock fallback. A cold
-        // manager can still occasionally return CoreLocation's process cache, so
-        // try it as a secondary source before falling back to the clock.
-        let coord = LastKnownLocation.current ?? CLLocationManager().location?.coordinate
-        guard let coord else {
-            // No real location anywhere — fall back to simple time check.
-            let hour = Calendar.current.component(.hour, from: Date())
-            return hour >= 7 && hour < 19
-        }
-        return sunIsUp(at: coord, date: Date())
-    }
-
-    /// Solar calculation — determines if the sun is above the horizon at a given coordinate and time.
-    /// Uses UTC time + longitude to derive local solar time — independent of device timezone.
-    static func sunIsUp(at coordinate: CLLocationCoordinate2D, date: Date) -> Bool {
-        var utcCal = Calendar(identifier: .gregorian)
-        utcCal.timeZone = TimeZone(identifier: "UTC") ?? TimeZone(secondsFromGMT: 0) ?? .gmt
-
-        let dayOfYear = Double(utcCal.ordinality(of: .day, in: .year, for: date) ?? 1)
-        let lat = coordinate.latitude
-        let lon = coordinate.longitude
-
-        // Solar declination
-        let declination = -23.44 * cos(2.0 * .pi / 365.0 * (dayOfYear + 10))
-
-        // Hour angle at sunrise/sunset
-        let latRad = lat * .pi / 180.0
-        let decRad = declination * .pi / 180.0
-        let cosHourAngle = -tan(latRad) * tan(decRad)
-
-        // Handle polar day/night
-        if cosHourAngle < -1 { return true }   // Midnight sun
-        if cosHourAngle > 1 { return false }   // Polar night
-
-        let hourAngle = acos(cosHourAngle) * 180.0 / .pi
-        let sunriseOffset = hourAngle / 15.0  // degrees to hours
-
-        // Local solar time from UTC + longitude (15° per hour)
-        let utcHour = Double(utcCal.component(.hour, from: date)) + Double(utcCal.component(.minute, from: date)) / 60.0
-        var localSolarHour = (utcHour + lon / 15.0).truncatingRemainder(dividingBy: 24.0)
-        if localSolarHour < 0 { localSolarHour += 24.0 }
-
-        let sunrise = 12.0 - sunriseOffset
-        let sunset = 12.0 + sunriseOffset
-
-        return localSolarHour >= sunrise && localSolarHour < sunset
-    }
+    /// True while Dynamic shows its light side. `.steddiThemeModeChanged` is posted when it flips.
+    static var isDaytime: Bool { !ThemeEngine.snapshot.prefersDarkChrome }
 }
 
 extension SteddiTheme {
