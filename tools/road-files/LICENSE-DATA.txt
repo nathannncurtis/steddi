@@ -10,4 +10,5 @@ https://opendatacommons.org/licenses/dbcl/1-0/
 
 You may copy, share and adapt them if you credit OpenStreetMap, keep adapted databases under the same
 license, and keep them open. The program that makes them is in tools/road-files of the Steddi repository,
-and reads the extracts at https://download.geofabrik.de/.
+and reads the planet file from "OpenStreetMap on AWS", https://registry.opendata.aws/osm/. The outlines of
+the states come from the U.S. Census Bureau.

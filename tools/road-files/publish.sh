@@ -13,6 +13,10 @@ if [ "${ROAD_FILES_URL%/}" != "$address" ]; then
   echo "::error::ROAD_FILES_URL must be $address, where this job publishes"
   exit 1
 fi
+if [ "$GITHUB_REF" != refs/heads/main ]; then
+  echo "::error::Files are only published from main"
+  exit 1
+fi
 mkdir -p "$folder"
 
 too_large=$(find "$folder" -name '*.roads' -size +2047M)

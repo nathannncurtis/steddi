@@ -1,10 +1,11 @@
-"""Turns one OpenStreetMap extract into a pack of road blocks, an index and a manifest entry."""
+"""Turns the roads of one outline into a pack of road blocks, an index and a manifest entry."""
 
 import argparse
 import hashlib
 import json
 import math
 import re
+import resource
 import sys
 from collections import defaultdict
 from pathlib import Path
@@ -301,7 +302,6 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("--region", required=True, help="the name the manifest lists it under")
     parser.add_argument("--data-date", required=True, help="date of the OpenStreetMap data, YYYY-MM-DD")
-    parser.add_argument("--source-bytes", type=int, default=0)
     options = parser.parse_args()
     if not re.fullmatch(r"\d{4}-\d\d-\d\d", options.data_date):
         parser.error("--data-date must be YYYY-MM-DD")
@@ -342,11 +342,12 @@ def main():
         print(f"| {name} | {blocks} | {megabytes(sizes[layer])} |")
     print(f"| index | {len(entries)} listed | {megabytes(index.stat().st_size)} |")
     print(f"| **total** | | **{megabytes(pack.stat().st_size + index.stat().st_size)}** |")
-    if options.source_bytes:
-        print(f"| source extract | | {megabytes(options.source_bytes)} |")
     largest = max(e.length for e in entries)
+    # Linux counts this in kilobytes.
+    memory = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1e6
     print(f"\n{len(roads.ways)} roads, {ways} counting each block, {len(roads.restrictions)} turn restrictions, "
-          f"{len(roads.cameras)} cameras. Largest block {largest / 1e3:.0f} KB.")
+          f"{len(roads.cameras)} cameras. Largest block {largest / 1e3:.0f} KB. "
+          f"{memory:.1f} GB of memory.")
 
 
 if __name__ == "__main__":

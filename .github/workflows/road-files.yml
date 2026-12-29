@@ -35,48 +35,23 @@ jobs:
         with:
           python-version: "3.13"
       - run: pip install -r tools/road-files/requirements.txt
-      - run: python -m pytest tools/road-files -q
-      - run: shellcheck -S warning tools/road-files/*.sh tools/road-files/example/*.sh
       - run: sudo apt-get update -q && sudo apt-get install -q -y osmium-tool
-      - name: Build the example kept in the repository
+      - run: python -m pytest tools/road-files -q
+      - run: shellcheck -S warning tools/road-files/*.sh
+      - name: Cut and build the example kept in the repository
         run: |
           set -o pipefail
-          bash tools/road-files/example/prepare.sh downloads
-          { echo "### Example"; echo; } >> "$GITHUB_STEP_SUMMARY"
-          bash tools/road-files/build-region.sh example downloads out | tee -a "$GITHUB_STEP_SUMMARY"
-          echo example > regions
-          python tools/road-files/manifest.py out regions
+          cd tools/road-files
+          osmium cat example/map.osm -f pbf -o - | bash cut-roads.sh example/dover.poly example cut
+          echo dover > regions
+          bash build-part.sh regions example cut 2026-12-29 out | tee -a "$GITHUB_STEP_SUMMARY"
+          python manifest.py out regions
           cat out/manifest.json
 
-  plan:
-    if: github.event_name != 'pull_request' && vars.ROAD_REGIONS != '' && vars.ROAD_FILES_URL != ''
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      parts: ${{ steps.p.outputs.parts }}
-      regions: ${{ steps.p.outputs.regions }}
-    steps:
-      - id: p
-        env:
-          REGIONS: ${{ vars.ROAD_REGIONS }}
-        run: |
-          regions=$(tr -s ', \n' '\n' <<<"$REGIONS" | grep . | sort -u)
-          count=$(wc -l <<<"$regions")
-          parts=$(( count < 10 ? count : 10 ))
-          echo "parts=$(seq 0 $(( parts - 1 )) | jq -cs .)" >> "$GITHUB_OUTPUT"
-          { echo "regions<<END"; echo "$regions"; echo END; } >> "$GITHUB_OUTPUT"
-
-  build:
-    needs: plan
+  cut:
+    if: github.event_name != 'pull_request' && vars.ROAD_FILES_URL != ''
     runs-on: ubuntu-latest
     timeout-minutes: 350
-    permissions:
-      contents: read
-      actions: read
-    strategy:
-      max-parallel: 3
-      matrix:
-        part: ${{ fromJSON(needs.plan.outputs.parts) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
@@ -84,37 +59,62 @@ jobs:
           python-version: "3.13"
       - run: pip install -r tools/road-files/requirements.txt
       - run: sudo apt-get update -q && sudo apt-get install -q -y osmium-tool
-      - name: Bring back the kept downloads
+      - name: Read the planet file once and keep the roads of each state
+        run: |
+          set -o pipefail
+          cd tools/road-files
+          mkdir cut
+          while sleep 60; do echo "$(free -m | awk '/^Mem/ {print $2 - $7}') MB of memory used, $(df -h --output=avail . | tail -1) of disk free"; done &
+          python3 planet.py find | tee cut/planet.json
+          python3 planet.py read cut/planet.json | bash cut-roads.sh united-states.poly outlines cut
+          kill $!
+          ls -lS cut
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cut
+          path: tools/road-files/cut
+          retention-days: 3
+          compression-level: 0
+          overwrite: true
+
+  build:
+    needs: cut
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      matrix:
+        part: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.13"
+      - run: pip install -r tools/road-files/requirements.txt
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: cut
+          path: cut
+      - name: Build this part's states
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash tools/road-files/restore-downloads.sh "downloads-${{ matrix.part }}" downloads
-      - name: Build this part's regions
-        env:
-          REGIONS: ${{ needs.plan.outputs.regions }}
           PART: ${{ matrix.part }}
           PARTS: ${{ strategy.job-total }}
         run: |
           set -o pipefail
-          awk -v n="$PARTS" -v p="$PART" '(NR - 1) % n == p' <<<"$REGIONS" > regions
-          bash tools/road-files/build-part.sh regions downloads out | tee -a "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() }}
-        with:
-          name: downloads-${{ matrix.part }}
-          path: downloads
-          retention-days: 45
-          compression-level: 0
-          overwrite: true
+          # Largest first, so each part gets its share of the large ones.
+          (cd cut && ls -S -- *.osm.pbf) | sed 's/\.osm\.pbf$//' | awk -v n="$PARTS" -v p="$PART" '(NR - 1) % n == p' > regions
+          bash tools/road-files/build-part.sh regions tools/road-files/outlines cut "$(jq -r .date cut/planet.json)" out |
+            tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: roads-${{ matrix.part }}
           path: out
-          retention-days: 1
+          retention-days: 3
           compression-level: 0
           overwrite: true
 
   publish:
-    needs: [plan, build]
+    if: github.ref == 'refs/heads/main'
+    needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 120
     permissions:
@@ -127,9 +127,8 @@ jobs:
           path: out
           merge-multiple: true
       - env:
-          REGIONS: ${{ needs.plan.outputs.regions }}
           GH_TOKEN: ${{ github.token }}
           ROAD_FILES_URL: ${{ vars.ROAD_FILES_URL }}
         run: |
-          echo "$REGIONS" > regions
+          (cd tools/road-files/outlines && ls -- *.poly) | sed 's/\.poly$//' > regions
           bash tools/road-files/publish.sh out regions
