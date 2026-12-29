@@ -110,7 +110,7 @@ struct NavLayoutTests {
     }
 
     @Test("The round buttons fold up as room runs out", arguments: [
-        (300.0, NavControlsShape.column), (228, .column), (227, .grid), (108, .grid), (107, .row), (48, .row)
+        (300.0, NavControlsShape.column), (288, .column), (287, .grid), (108, .grid), (107, .row), (48, .row)
     ])
     func controls(height: Double, shape: NavControlsShape) {
         #expect(NavLayout.controls(height: height, button: 48, isFreeLook: false) == shape)
@@ -122,11 +122,29 @@ struct NavLayoutTests {
         #expect(NavLayout.controls(height: 170, button: 48, isFreeLook: true) == .grid)
     }
 
-    @Test("Every control is at least 44 points and four fit across the banner", arguments: NavLayoutTests.screens)
+    @Test("Every control is at least 44 points and all five fit across the banner", arguments: NavLayoutTests.screens)
     func controlSizes(screen: NavScreen) {
         #expect(screen.buttonSize >= 44)
-        #expect(4 * screen.buttonSize + 3 * NavLayout.controlGap <= screen.bannerWidth)
+        #expect(screen.rowButtonSize >= 44)
+        #expect(5 * screen.rowButtonSize + 4 * NavLayout.controlGap <= screen.bannerWidth + 0.001)
+        #expect(3 * screen.buttonSize + 2 * NavLayout.controlGap <= screen.bannerWidth)
         #expect(NavLayout.rerouteButtonHeight(on: screen) >= 52)
+    }
+
+    @Test("The smallest system text leaves the five controls full size", arguments: NavLayoutTests.phones)
+    func smallTextControls(phone: NavScreen) {
+        var screen = phone
+        screen.typeScale = 0.82
+        #expect(screen.rowButtonSize == screen.buttonSize)
+        #expect(5 * screen.buttonSize + 4 * NavLayout.controlGap <= screen.bannerWidth)
+    }
+
+    @Test("Beside CarPlay, speed, Emergency and End fit on one line", arguments: NavLayoutTests.screens)
+    func companionBar(screen: NavScreen) {
+        #expect(screen.companionButtonSize >= 44)
+        let width = screen.isLandscape ? (screen.width - screen.leading - screen.trailing - 32 - 12) / 2 : screen.width - 32
+        let end = screen.points(.button) * 2.6 + 2 * 28
+        #expect(min(screen.speedometer, 64) + 8 + screen.companionButtonSize + end <= width)
     }
 
     @Test("Text grows with the setting and stops at its cap", arguments: NavText.allCases)

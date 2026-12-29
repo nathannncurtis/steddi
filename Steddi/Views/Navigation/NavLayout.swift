@@ -58,11 +58,14 @@ struct NavScreen: Equatable {
     var bannerPadding: Double { isLandscape ? 12 : 16 }
     var bannerWidth: Double {
         guard isLandscape else { return width - 32 }
-        return min(300 * min(textScale * typeScale, 1.4), (width - leading - trailing) * 0.6)
+        return min(300 * min(max(textScale * typeScale, 1), 1.4), (width - leading - trailing) * 0.6)
     }
     var bannerIcon: Double { isLandscape ? min(50 * iconScale, 60) : min(72 * iconScale, 84) }
     var titleLines: Int { isLandscape ? 2 : 3 }
     var buttonSize: Double { min((isLandscape ? 50 : 48) * iconScale, 66) }
+    /// Five in one row, smaller only where the full size would run off a narrow phone.
+    var rowButtonSize: Double { min(buttonSize, (bannerWidth - 4 * NavLayout.controlGap) / 5) }
+    var companionButtonSize: Double { min(buttonSize, speedometer) }
     var speedometer: Double { min((isLandscape ? 48 : 64) * iconScale, isLandscape ? 60 : 84) }
 
     private var titleCharacter: Double { points(.title) * 0.55 }
@@ -181,9 +184,9 @@ enum NavLayout {
         }
     }
 
-    /// The four round buttons take a column when there is room and fold up when there is not.
+    /// The five round buttons take a column when there is room and fold up when there is not.
     static func controls(height: Double, button: Double, isFreeLook: Bool) -> NavControlsShape {
-        if height >= 4 * button + 3 * controlGap { return .column }
+        if height >= 5 * button + 4 * controlGap { return .column }
         let pill = isFreeLook ? pillHeight + 8 : 0
         return height >= 2 * button + controlGap + pill ? .grid : .row
     }

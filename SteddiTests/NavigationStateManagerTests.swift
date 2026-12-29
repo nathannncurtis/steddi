@@ -1313,6 +1313,25 @@ struct NavigationStateManagerRerouteDismissTests {
         #expect(manager.isRerouteSuppressed(routeID: routeID, savingsSeconds: 5 * 60) == false)
     }
 
+    @Test("The card counts down to the moment the suggestion itself ends, however late it is first seen")
+    func cardSharesTheDeadline() throws {
+        let manager = NavigationStateManager()
+        let before = Date()
+        manager.rerouteSuggestion = NavigationStateManager.RerouteSuggestionSnapshot(
+            routeID: UUID(), routeName: "Faster", savingsMinutes: 5, savingsPercentage: 0.2)
+        let after = Date()
+
+        let deadline = try #require(manager.suggestionExpiresAt)
+        #expect(deadline >= before.addingTimeInterval(RerouteCardView.displaySeconds))
+        #expect(deadline <= after.addingTimeInterval(RerouteCardView.displaySeconds))
+        let suggestion = try #require(manager.rerouteSuggestion)
+        let card = RerouteCardView(suggestion: suggestion, navState: manager, onSwitch: nil)
+        #expect(card.expiresAt == deadline)
+
+        manager.expireRerouteSuggestion()
+        #expect(manager.suggestionExpiresAt == nil)
+    }
+
     @Test("Deliberate Stay clears the suggestion AND arms the 10-minute suppression")
     func deliberateStaySuppresses() throws {
         let context = try makeContext()
