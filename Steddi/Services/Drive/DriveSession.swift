@@ -72,7 +72,9 @@ final class DriveSession {
     @ObservationIgnored private var arrivedAt: Date?
     @ObservationIgnored private var routingToken: UUID?
     @ObservationIgnored private var housekeepingTask: Task<Void, Never>?
-    @ObservationIgnored private var autoAdvanceTask: Task<Void, Never>?
+    @ObservationIgnored private(set) var autoAdvanceTask: Task<Void, Never>?
+    @ObservationIgnored private(set) var recoveryTask: Task<Void, Never>?
+    @ObservationIgnored private(set) var pendingStartTask: Task<Void, Never>?
     @ObservationIgnored private var didCheckResume = false
     @ObservationIgnored private var isAttached = false
 
@@ -381,7 +383,7 @@ final class DriveSession {
 
     // MARK: - Off-route recovery
 
-    private func offRouteFired(_ event: OffRouteEvent, engine: NavigationEngine) {
+    func offRouteFired(_ event: OffRouteEvent, engine: NavigationEngine) {
         guard let drive, drive.engine === engine, phase == .active else { return }
         offCorridor = true
         recovery.eventFired(event)
@@ -407,7 +409,7 @@ final class DriveSession {
             },
             isOffCorridor: { [weak self] in self?.offCorridor ?? false }
         )
-        Task { @MainActor [weak self] in
+        recoveryTask = Task { @MainActor [weak self] in
             guard let self else { return }
             let outcome = await self.recovery.attempt(input)
             self.apply(outcome, to: engine, driveID: driveID)
@@ -756,7 +758,7 @@ final class DriveSession {
         }
     }
 
-    private func drainPendingStarts() {
+    func drainPendingStarts() {
         let now = effects.now()
         if let action = commuteStarts.consume(now: now) {
             let request: DriveStartRequest
@@ -766,11 +768,11 @@ final class DriveSession {
             case .firstActive:
                 request = .commute(id: nil, direction: nil)
             }
-            Task { @MainActor [weak self] in await self?.start(request) }
+            pendingStartTask = Task { @MainActor [weak self] in _ = await self?.start(request) }
         }
         if let place = uiRoutes.consumeNavigation(now: now) {
-            Task { @MainActor [weak self] in
-                await self?.start(.place(name: place.name, coordinate: place.coordinate, address: nil))
+            pendingStartTask = Task { @MainActor [weak self] in
+                _ = await self?.start(.place(name: place.name, coordinate: place.coordinate, address: nil))
             }
         }
     }
