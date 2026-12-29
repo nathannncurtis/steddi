@@ -2,7 +2,7 @@ import Foundation
 import CoreLocation
 
 /// Maps a location to historical temperature norms — 65°F is warm in Anchorage
-/// and cool in San Diego, and temperature tinting must know the difference.
+/// and cool in Miami, and temperature tinting must know the difference.
 ///
 /// Pragmatic, fully offline strategy: named climate-zone boxes (checked first,
 /// they capture coast/desert/mountain microclimates the bands miss), then
@@ -59,16 +59,6 @@ struct LocalNormsProvider {
     }
 
     // MARK: - Lookups
-
-    /// Typical high for the month (1–12) at a coordinate.
-    func getTypicalHigh(at coordinate: CLLocationCoordinate2D, forMonth month: Int) -> Double {
-        norm(at: coordinate, month: month).typicalHighF
-    }
-
-    /// Typical low for the month (1–12) at a coordinate.
-    func getTypicalLow(at coordinate: CLLocationCoordinate2D, forMonth month: Int) -> Double {
-        norm(at: coordinate, month: month).typicalLowF
-    }
 
     /// Norm for the current calendar month at a coordinate.
     func getNormForToday(at coordinate: CLLocationCoordinate2D) -> TemperatureNorm {

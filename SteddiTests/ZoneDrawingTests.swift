@@ -163,13 +163,13 @@ struct NamedRoadZoneTests {
 
     @Test("Typed names match map names and route numbers", arguments: [
         ("Main St", "North Main Street", nil, true),
-        ("I-91", "", "I 91;US 5", true),
-        ("Interstate 91", "", "I 91", true),
-        ("the 60", "", "CA 60", true),
-        ("CA-60", "", "CA 60", true),
-        ("Route 15", "", "US 15", true),
-        ("I-91", "", "US 91", false),
-        ("I-91", "", "I 191", false),
+        ("I-87", "", "I 87;US 9", true),
+        ("Interstate 87", "", "I 87", true),
+        ("the 85", "", "CA 85", true),
+        ("CA-1", "", "CA 1", true),
+        ("Route 17", "", "US 17", true),
+        ("I-87", "", "US 87", false),
+        ("I-87", "", "I 187", false),
         ("42nd St", "", "NY 42", false),
         ("5 Mile Road", "", "US 5", false),
         ("Main St", "Maple Street", nil, false),
@@ -234,6 +234,24 @@ struct ZoneDraftTests {
         let tookAfterModeChange = draft.accept(long, for: latest)
         #expect(!tookAfterModeChange)
         #expect(draft.geometry == nil)
+    }
+
+    @Test("The editor can't be swiped away while drawing or with something drawn")
+    func swipeKeepsTheDrawing() {
+        var draft = ZoneDraft()
+        #expect(!draft.keepsEditorOpen)
+        draft.select(.freehandDraw)
+        #expect(draft.keepsEditorOpen)
+        draft.select(.polygonDraw)
+        #expect(!draft.keepsEditorOpen)
+        _ = draft.tap(at(0, 0))
+        #expect(draft.keepsEditorOpen)
+        draft.clear()
+        #expect(!draft.keepsEditorOpen)
+        draft.select(.namedRoad)
+        let found = draft.accept(.corridor(encodedPolyline: "road", bufferMeters: 30), for: draft.revision)
+        #expect(found)
+        #expect(draft.keepsEditorOpen)
     }
 
     @Test("The radius slider resizes the pinned zone")

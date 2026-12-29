@@ -89,12 +89,12 @@ struct DriveDetailView: View {
         let columns = [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
         return LazyVGrid(columns: columns, spacing: 12) {
             StatCard(
-                value: AnalyticsFormat.minutesValue(seconds: detail.durationSeconds),
-                label: "Duration", unit: "min", icon: "clock"
+                value: AnalyticsFormat.duration(seconds: detail.durationSeconds),
+                label: "Duration", icon: "clock"
             )
             StatCard(
-                value: AnalyticsFormat.minutesValue(seconds: detail.trafficSeconds),
-                label: "In traffic", unit: "min", icon: "car.rear.waves.up",
+                value: AnalyticsFormat.duration(seconds: detail.trafficSeconds),
+                label: "In traffic", icon: "car.rear.waves.up",
                 // Value is drawn AS TEXT on a surface, so use the surface-adaptive
                 // legible variants (not the raw fill hues, which fail AA in
                 // light/grey) — matches AggregateStatsCards and StatCard's preview.

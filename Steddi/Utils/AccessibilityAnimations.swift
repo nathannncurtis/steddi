@@ -19,25 +19,6 @@ enum SteddiMotion {
     static func resolve(_ animation: Animation) -> Animation? {
         shouldAnimate ? animation : nil
     }
-
-    /// Run `body` inside `withAnimation(resolve(animation))`, so the change is
-    /// instant under Reduce Motion and animated otherwise.
-    static func withMotion<Result>(
-        _ animation: Animation,
-        _ body: () throws -> Result
-    ) rethrows -> Result {
-        try withAnimation(resolve(animation), body)
-    }
-}
-
-// MARK: - View modifiers
-
-extension View {
-    /// Apply an animation that is automatically gated by Reduce Motion.
-    /// Equivalent to `.animation(SteddiMotion.resolve(animation), value:)`.
-    func steddiAnimation<V: Equatable>(_ animation: Animation, value: V) -> some View {
-        self.animation(SteddiMotion.resolve(animation), value: value)
-    }
 }
 
 /// Button style giving a Reduce-Motion-aware press-scale feedback. The scale is

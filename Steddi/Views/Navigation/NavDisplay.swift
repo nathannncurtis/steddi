@@ -28,8 +28,8 @@ enum NavGPS: Equatable {
         case .ok, .waiting: return nil
         case .weak: return "Weak GPS signal"
         case .lost: return "GPS signal lost"
-        case .off: return "Location is off in Settings"
-        case .imprecise: return "Precise Location is off in Settings"
+        case .off: return LocationProblem.off.shortMessage
+        case .imprecise: return LocationProblem.approximate.shortMessage
         }
     }
 

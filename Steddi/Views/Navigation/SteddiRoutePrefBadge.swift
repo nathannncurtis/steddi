@@ -1,4 +1,5 @@
 import SwiftUI
+import MapKit
 
 extension RoutePreferences {
     /// What is true of one route. "Avoiding" needs the route to be known clear; pass nil when unknown.
@@ -15,6 +16,11 @@ extension RoutePreferences {
             labels.append("Avoiding highways")
         }
         return labels
+    }
+
+    /// Only Apple's own routes say whether they have tolls or highways.
+    func labels(for plan: RoutePlan?) -> [String] {
+        labels(hasTolls: plan?.mkRoute?.hasTolls, hasHighways: plan?.mkRoute?.hasHighways)
     }
 }
 

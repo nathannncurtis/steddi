@@ -21,7 +21,8 @@ struct NowPlayingMiniBar: View {
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(accessibilityText)
             Spacer(minLength: 6)
-            playPauseButton
+            // Only Apple Music can be controlled; with another app playing, Play would start it on top.
+            if service.hasReliableMetadata { playPauseButton }
         }
         .padding(.horizontal, compact ? 10 : 12)
         .frame(height: height)

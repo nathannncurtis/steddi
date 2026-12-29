@@ -412,15 +412,24 @@ final class CommuteNotificationService {
         guard let snapshot = nextCommuteSnapshot(now: now) else { return }
         let seconds = await currentETA(for: snapshot)?.duration ?? snapshot.typicalDurationSeconds
         guard let seconds, seconds > 0 else { return }
-        let minutes = max(1, Int((seconds / 60).rounded()))
+        let minutes = NavigationAttributes.ContentState.minutes(seconds: seconds)
         await idleETASink(snapshot.name, snapshot.destinationName, minutes)
     }
 
     private func nextCommuteSnapshot(now: Date) -> DirectionSnapshot? {
         let context = ModelContext(modelContainer)
         let (commutes, trips) = activeCommutes(in: context)
-        guard let next = nextDeparture(commutes: commutes, trips: trips, now: now) else { return nil }
-        return snapshot(of: next.commute, direction: next.direction, departures: [next.window])
+        if let next = nextDeparture(commutes: commutes, trips: trips, now: now) {
+            return snapshot(of: next.commute, direction: next.direction, departures: [next.window])
+        }
+        // No schedule and no habit yet: the oldest commute, from the end the phone is nearer to.
+        guard let commute = commutes.filter({ !$0.needsPlace }).min(by: { $0.createdAt < $1.createdAt })
+        else { return nil }
+        let position = locationProvider().map { CLLocation(latitude: $0.latitude, longitude: $0.longitude) }
+        let direction = CommuteDirectionResolver.startDirection(
+            commute: commute, currentLocation: position, now: now
+        ) ?? .originToDestination
+        return snapshot(of: commute, direction: direction, departures: [])
     }
 
     // MARK: - Departure Times

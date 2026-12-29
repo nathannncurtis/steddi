@@ -82,6 +82,9 @@ final class NavigationStateManager {
         didSet { if holdsSuggestions { rerouteSuggestion = nil } }
     }
 
+    /// When the waiting suggestion ends, for every screen that shows it.
+    private(set) var suggestionExpiresAt: Date?
+
     @ObservationIgnored
     var suggestionLifetime: Duration = .seconds(RerouteCardView.displaySeconds)
     @ObservationIgnored
@@ -185,11 +188,6 @@ final class NavigationStateManager {
     var activeEngine: NavigationEngine? = nil
     /// Route coordinates for map rendering
     var activeRouteCoords: [CLLocationCoordinate2D] = []
-
-    /// Set by the drive session so an end raised here (the active trip was
-    /// deleted) runs the session's one teardown.
-    @ObservationIgnored
-    var sessionEnder: (() -> Void)?
 
     // MARK: - Task Storage
 
@@ -887,18 +885,6 @@ final class NavigationStateManager {
         }
     }
 
-    /// The active trip was deleted out from under navigation. The drive
-    /// session ends it; with no session attached the manager stands down alone.
-    func endActiveTripSession() {
-        if let sessionEnder {
-            sessionEnder()
-            return
-        }
-        activeEngine?.stopNavigation()
-        stopObserving()
-        LiveActivityService.shared.endActivity(reason: .cancelled)
-    }
-
     /// The driver DELIBERATELY tapped "Stay". Clear the visible suggestion AND
     /// remember the declined route + its rejected savings so the reroute loop
     /// won't re-surface the same route on the next cycle within the cooldown
@@ -931,7 +917,11 @@ final class NavigationStateManager {
     private func scheduleSuggestionExpiry() {
         suggestionExpiryTask?.cancel()
         suggestionExpiryTask = nil
-        guard rerouteSuggestion != nil else { return }
+        guard rerouteSuggestion != nil else {
+            suggestionExpiresAt = nil
+            return
+        }
+        suggestionExpiresAt = Date().addingTimeInterval(suggestionLifetime / Duration.seconds(1))
         suggestionExpiryTask = Task { [weak self, suggestionLifetime] in
             try? await Task.sleep(for: suggestionLifetime)
             guard !Task.isCancelled else { return }
@@ -1104,6 +1094,11 @@ final class NavigationStateManager {
     /// since the next sync immediately repopulates the live values.
     func reconcileWidgetSessionAtLaunch() {
         guard !isNavigating else { return }
+        clearLiveWidget()
+    }
+
+    /// The app is closing: nothing will update the widget's drive again.
+    func clearLiveWidget() {
         guard widgetDefaults?.bool(forKey: Self.kIsNavigating) == true else { return }
         clearWidgetSession()
     }

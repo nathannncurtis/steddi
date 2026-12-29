@@ -73,3 +73,43 @@ struct NowPlayingServiceTests {
         #expect(service.hasNowPlaying == (service.isPlaying || service.hasReliableMetadata))
     }
 }
+
+@Suite("Whose audio is playing")
+struct NowPlayingJudgeTests {
+    private let start = Date(timeIntervalSince1970: 1_780_000_000)
+
+    @Test("Another app plays while Apple Music holds a paused track: the bar does not offer to start Apple Music")
+    func otherAppOverPausedTrack() {
+        var judge = NowPlayingJudge()
+        let source = judge.source(hasTrack: true, isMusicPlaying: false, isOtherAudio: true, now: start)
+        #expect(source == .otherApp)
+    }
+
+    @Test("Pausing Apple Music keeps its button while the system still reports audio")
+    func pauseKeepsButton() {
+        var judge = NowPlayingJudge()
+        _ = judge.source(hasTrack: true, isMusicPlaying: true, isOtherAudio: true, now: start)
+        let tail = judge.source(hasTrack: true, isMusicPlaying: false, isOtherAudio: true, now: start.addingTimeInterval(200))
+        #expect(tail == .appleMusic)
+        let quiet = judge.source(hasTrack: true, isMusicPlaying: false, isOtherAudio: false, now: start.addingTimeInterval(203))
+        #expect(quiet == .appleMusic)
+    }
+
+    @Test("A podcast that pauses for a spoken turn keeps the bar, and one that stops takes it away")
+    func otherAppStops() {
+        var judge = NowPlayingJudge()
+        _ = judge.source(hasTrack: false, isMusicPlaying: false, isOtherAudio: true, now: start)
+        let spoken = judge.source(hasTrack: false, isMusicPlaying: false, isOtherAudio: false, now: start.addingTimeInterval(5))
+        #expect(spoken == .otherApp)
+        let stopped = judge.source(hasTrack: false, isMusicPlaying: false, isOtherAudio: false, now: start.addingTimeInterval(11))
+        #expect(stopped == .none)
+    }
+
+    @Test("Starting Apple Music takes the bar over at once")
+    func musicTakesOver() {
+        var judge = NowPlayingJudge()
+        _ = judge.source(hasTrack: true, isMusicPlaying: false, isOtherAudio: true, now: start)
+        let source = judge.source(hasTrack: true, isMusicPlaying: true, isOtherAudio: true, now: start.addingTimeInterval(1))
+        #expect(source == .appleMusic)
+    }
+}

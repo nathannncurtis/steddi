@@ -226,6 +226,22 @@ struct LiveActivityServiceTests {
         #expect(client.ends.last?.linger == LiveActivityService.arrivalLinger)
     }
 
+    @Test("Arriving with the phone locked: the arrival takes itself down, with no later call from the app")
+    func arrivalEndsAtOnce() async {
+        service.startActivity(destinationName: "Office", engine: engine)
+        engine.hasArrived = true
+        service.updateActivity(engine: engine)
+        await service.drain()
+        #expect(client.log == ["request", "end"])
+        #expect(client.ends.last?.state?.phase == .arrived)
+        #expect(client.ends.last?.linger == LiveActivityService.arrivalLinger)
+
+        service.endActivity(reason: .arrived)
+        service.restoreIfNeeded()
+        await service.drain()
+        #expect(client.log == ["request", "end"])
+    }
+
     // MARK: - Pacing and staleness
 
     @Test("A minute of unchanged ticks without a new fix pushes nothing")
@@ -344,5 +360,14 @@ struct LiveActivityDisplayTests {
         #expect(LiveActivityService.glanceDistance(meters: 104, unit: .miles) == "350 ft")
         #expect(LiveActivityService.glanceDistance(meters: 104, unit: .kilometers) == "100 m")
         #expect(LiveActivityService.glanceDistance(meters: 805, unit: .miles) == "0.5 mi")
+        #expect(LiveActivityService.glanceDistance(meters: 5, unit: .miles) == "50 ft")
+        #expect(LiveActivityService.glanceDistance(meters: 0, unit: .kilometers) == "10 m")
+    }
+
+    @Test("The distance to the turn is the one on the driving screen", arguments: [170.0, 200, 290, 700, 4_000])
+    func sameAsDrivingScreen(meters: Double) {
+        for unit in [MeasurementUnit.miles, .kilometers] {
+            #expect(LiveActivityService.glanceDistance(meters: meters, unit: unit) == unit.formatManeuverDistance(meters: meters))
+        }
     }
 }

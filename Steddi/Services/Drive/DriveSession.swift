@@ -102,6 +102,7 @@ final class DriveSession {
     @ObservationIgnored private(set) var timeRefreshTask: Task<Void, Never>?
     @ObservationIgnored private(set) var pendingStartTask: Task<Void, Never>?
     @ObservationIgnored private var didCheckResume = false
+    @ObservationIgnored private var resumedDriveID: UUID?
     @ObservationIgnored private var isAttached = false
 
     init(_ dependencies: Dependencies) {
@@ -127,13 +128,11 @@ final class DriveSession {
         )
     }
 
-    /// Connects the session to the fix stream, the queued start requests and
-    /// the manager's external end. Called once, at launch.
+    /// Connects the session to the fix stream and the queued start requests. Called once, at launch.
     func attach() {
         guard !isAttached else { return }
         isAttached = true
         location.onFix = { [weak self] fix in self?.ingest(fix) }
-        mirror.sessionEnder = { [weak self] in _ = self?.end(.tripDeleted) }
         watchPendingStarts()
         drainPendingStarts()
     }
@@ -1105,6 +1104,26 @@ final class DriveSession {
         ))
     }
 
+    enum AppClose {
+        case now
+        /// iOS had already stopped the app, so it only hears of the swipe at the next launch.
+        case beforeThisLaunch
+    }
+
+    /// The driver swiped the app away, which ends the drive. A drive started since that swipe goes on.
+    func appWasClosed(_ close: AppClose) {
+        switch close {
+        case .now:
+            if phase != .idle { _ = end(.userEnded) }
+        case .beforeThisLaunch:
+            if let drive {
+                if drive.id == resumedDriveID { _ = end(.userEnded) }
+            } else {
+                archive.clear()
+            }
+        }
+    }
+
     /// Picks an interrupted drive back up. Runs once per launch, from the
     /// first scene to connect.
     func resumeInterruptedDrive() {
@@ -1147,6 +1166,7 @@ final class DriveSession {
         recorder.resume(id: snapshot.driveID)
         recovery.reset(keepingBudget: false)
         activeTripID = tripID
+        resumedDriveID = snapshot.driveID
         install(plan: plan, context: context, id: snapshot.driveID, startedAt: snapshot.startedAt)
         if snapshot.lacksLiveTraffic == true { beginLiveCheck() }
         warnOfZones(on: plan, isNewRoute: false)

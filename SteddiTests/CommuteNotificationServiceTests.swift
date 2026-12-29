@@ -808,6 +808,55 @@ struct ServiceIdleETAExtractionTests {
     }
 }
 
+@Suite("CommuteNotificationService idle ETA without a schedule")
+struct ServiceUnscheduledIdleETATests {
+
+    @MainActor
+    private final class Shown {
+        var values: [String] = []
+    }
+
+    /// A new driver: one commute, no schedule, no trips. Home is 50 km west of the office.
+    @MainActor
+    private func shown(phoneAt position: CLLocationCoordinate2D?) async throws -> [String] {
+        let container = try inMemoryContainer()
+        let context = ModelContext(container)
+        let home = DriveTestRoad.point(east: 0)
+        let office = DriveTestRoad.point(east: 50_000)
+        context.insert(Commute(
+            name: "Work",
+            origin: PinnedLocation(name: "Home", latitude: home.latitude, longitude: home.longitude),
+            destination: PinnedLocation(name: "Office", latitude: office.latitude, longitude: office.longitude)
+        ))
+        try context.save()
+
+        let shown = Shown()
+        let service = CommuteNotificationService(
+            modelContainer: container,
+            fetchETA: { _, _, _ in RouteETA(duration: 34.2 * 60, isPathAware: false) },
+            locationProvider: { position },
+            defaults: freshDefaults(),
+            isNavigating: { false },
+            idleETASink: { name, destination, minutes in shown.values = [name, destination, "\(minutes)"] }
+        )
+        await service.refreshIdleCommuteETA(now: try at(hour: 7))
+        return shown.values
+    }
+
+    @Test("Opening the app fills the widget for a commute with no schedule and no trips yet")
+    @MainActor
+    func fillsWithoutSchedule() async throws {
+        #expect(try await shown(phoneAt: nil) == ["Work", "Office", "35"])
+        #expect(try await shown(phoneAt: DriveTestRoad.point(east: 10)) == ["Work", "Office", "35"])
+    }
+
+    @Test("At the office, the unscheduled commute shown is the one home")
+    @MainActor
+    func goesHomeFromTheFarEnd() async throws {
+        #expect(try await shown(phoneAt: DriveTestRoad.point(east: 49_900)) == ["Work", "Home", "35"])
+    }
+}
+
 // MARK: - CommuteTrip Cascade Delete
 
 @Suite("Commute cascade-deletes its trips")

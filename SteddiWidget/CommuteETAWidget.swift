@@ -36,9 +36,37 @@ struct CommuteETAEntry: TimelineEntry {
         return date.timeIntervalSince(updated) > etaFreshnessWindow
     }
 
-    /// The minutes worth showing. What was left of a drive that died is not the next commute's time.
+    /// The minutes worth showing. What was left of a drive that died is not the next commute's time,
+    /// and "as of 5:10 PM" would read as today's when it is from another day.
     var shownMinutes: Int? {
-        isNavigating && !isLiveNavigating ? nil : etaMinutes
+        if isNavigating && !isLiveNavigating { return nil }
+        if isStale, let updated = etaUpdatedAt, !Calendar.current.isDate(updated, inSameDayAs: date) { return nil }
+        return etaMinutes
+    }
+
+    /// A drive to a place that is not a commute has no commute name.
+    var title: String {
+        if !commuteName.isEmpty { return commuteName }
+        return isLiveNavigating ? "Navigating" : "Commute"
+    }
+
+    /// The place belongs to the time shown; without one it is where the last drive went.
+    var shownDestination: String? {
+        guard !destinationName.isEmpty, isLiveNavigating || shownMinutes != nil else { return nil }
+        return destinationName
+    }
+
+    /// Shown in place of the drive time.
+    var emptyText: String {
+        isLiveNavigating ? "On the way" : "Open Steddi for the drive time"
+    }
+
+    /// A live drive is read again when it would turn stale: the app keeps the time it was written
+    /// current, but asks for a new timeline only when the minutes change.
+    var nextRefresh: Date {
+        let usual = date.addingTimeInterval(15 * 60)
+        guard isLiveNavigating, let updated = etaUpdatedAt else { return usual }
+        return min(usual, updated.addingTimeInterval(navigatingStalenessWindow + 1))
     }
 
     var durationText: String? {
@@ -90,8 +118,8 @@ struct CommuteETAProvider: TimelineProvider {
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<CommuteETAEntry>) -> Void) {
         let entry = currentEntry()
-        let nextUpdate = entry.date.addingTimeInterval(15 * 60)
-        completion(Timeline(entries: entry.timeline(until: nextUpdate), policy: .after(nextUpdate)))
+        let end = entry.date.addingTimeInterval(15 * 60)
+        completion(Timeline(entries: entry.timeline(until: end), policy: .after(entry.nextRefresh)))
     }
 
     private func currentEntry() -> CommuteETAEntry {
@@ -100,7 +128,7 @@ struct CommuteETAProvider: TimelineProvider {
 
         return CommuteETAEntry(
             date: .now,
-            commuteName: defaults?.string(forKey: WidgetKeys.commuteName) ?? "Commute",
+            commuteName: defaults?.string(forKey: WidgetKeys.commuteName) ?? "",
             // 0 is the writer's "cleared" value.
             etaMinutes: eta > 0 ? eta : nil,
             destinationName: defaults?.string(forKey: WidgetKeys.destinationName) ?? "",
@@ -135,11 +163,11 @@ struct CommuteETAView: View {
                 Image(systemName: "car.fill")
                     .foregroundStyle(SharedAccent.color)
                     .accessibilityHidden(true)
-                Text(entry.commuteName)
+                Text(entry.title)
                     .foregroundStyle(.white.opacity(0.8))
                     .lineLimit(1)
                 Spacer(minLength: 0)
-                if entry.isLiveNavigating, family == .systemMedium {
+                if entry.isLiveNavigating, !entry.commuteName.isEmpty, family == .systemMedium {
                     Text("Navigating")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(.white)
@@ -160,7 +188,7 @@ struct CommuteETAView: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.6)
             } else {
-                Text("Open Steddi for the drive time")
+                Text(entry.emptyText)
                     .font(.system(size: 15, weight: .medium))
                     .foregroundStyle(.white.opacity(0.8))
             }
@@ -171,8 +199,8 @@ struct CommuteETAView: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
 
-            if !entry.destinationName.isEmpty {
-                Text("to \(entry.destinationName)")
+            if let destination = entry.shownDestination {
+                Text("to \(destination)")
                     .font(.system(size: 13))
                     .foregroundStyle(.white.opacity(0.7))
                     .lineLimit(1)

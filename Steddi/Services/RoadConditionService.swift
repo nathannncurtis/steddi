@@ -103,6 +103,18 @@ final class RoadConditionService {
             .sorted { $0.lastConfirmedAt < $1.lastConfirmedAt }
     }
 
+    /// The same, leaving out what the drive never reached: the driver may have ended early or left the route.
+    func staleConditions(on route: Route, passedBy drive: DriveRecord) -> [RoadCondition] {
+        let trace = drive.rawGPSPoints.map(\.coordinate)
+        return staleConditionsOnRoute(route).filter { condition in
+            zip(trace, trace.dropFirst()).contains { start, end in
+                RouteGeometry.projectOntoSegment(
+                    point: condition.coordinate, segStart: start, segEnd: end
+                ).distance <= Tuning.passedMeters
+            }
+        }
+    }
+
     // MARK: - Alerts
 
     /// Copies the drive can hold on to: a condition deleted mid-drive traps if it is read.
@@ -198,6 +210,8 @@ final class RoadConditionLookahead {
 
 private enum Tuning {
     static let roadRadiusMeters: Double = 60
+    /// Room for GPS error, and less than the distance to the next street over.
+    static let passedMeters: Double = 30
     static let onRouteMeters: Double = 80
     static let shortestLeadMeters: Double = 100
     static let leadSeconds: Double = 10

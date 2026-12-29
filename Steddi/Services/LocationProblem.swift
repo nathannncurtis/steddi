@@ -51,10 +51,10 @@ enum LocationProblem: Equatable {
     /// For a turn card or a narrow alert.
     var shortMessage: String {
         switch self {
-        case .off: return "Location is off. Turn it on in iPhone Settings."
+        case .off: return "Location is off on iPhone"
         case .restricted: return "Location is blocked. Check Screen Time on iPhone."
         case .notAsked: return "Allow location in Steddi on your iPhone."
-        case .approximate: return "Turn on Precise Location in iPhone Settings."
+        case .approximate: return "Precise Location is off"
         case .waiting: return "No location yet. Try again."
         }
     }

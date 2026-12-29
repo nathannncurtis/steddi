@@ -17,7 +17,7 @@ struct HourRangePicker: View {
                 Spacer()
                 Picker("Start", selection: $start) {
                     ForEach(0..<24, id: \.self) { hour in
-                        Text(Self.hourLabel(hour)).tag(hour)
+                        Text(TimeWindow.hourLabel(hour)).tag(hour)
                     }
                 }
                 .pickerStyle(.menu)
@@ -31,7 +31,7 @@ struct HourRangePicker: View {
                 Spacer()
                 Picker("End", selection: $end) {
                     ForEach(1..<25, id: \.self) { hour in
-                        Text(Self.hourLabel(hour)).tag(hour)
+                        Text(TimeWindow.hourLabel(hour)).tag(hour)
                     }
                 }
                 .pickerStyle(.menu)
@@ -44,17 +44,6 @@ struct HourRangePicker: View {
                     .foregroundStyle(SteddiTheme.textMuted)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-        }
-    }
-
-    /// 12-hour clock label for an hour 0...24 (24 shown as midnight).
-    static func hourLabel(_ hour: Int) -> String {
-        let h = hour % 24
-        switch h {
-        case 0: return "12 AM"
-        case 12: return "12 PM"
-        case 1...11: return "\(h) AM"
-        default: return "\(h - 12) PM"
         }
     }
 }

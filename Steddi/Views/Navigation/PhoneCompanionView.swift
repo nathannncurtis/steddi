@@ -1,7 +1,7 @@
 import SwiftUI
 import CoreLocation
 
-/// The phone while CarPlay shows the map: the next turn, the turns after it, arrival, speed and End.
+/// The phone while CarPlay shows the map: the next turn, the turns after it, arrival, speed, Emergency and End.
 struct PhoneCompanionView: View {
     @Environment(NavigationStateManager.self) private var navState
     @Environment(DriveSession.self) private var session: DriveSession?
@@ -11,8 +11,8 @@ struct PhoneCompanionView: View {
     @AppStorage("steddi.units") private var units: String = MeasurementUnit.miles.rawValue
     @AppStorage(ThemeModeEx.defaultsKey) private var themeModeEx: String = ThemeModeEx.dynamic.rawValue
 
+    @State private var emergency = DriveEmergencyScreen.shared
     @State private var gps = NavGPS.ok
-    @State private var rerouteExpiresAt: Date?
 
     var onSwitchRoute: ((UUID) -> Void)? = nil
 
@@ -68,8 +68,7 @@ struct PhoneCompanionView: View {
                     }
                     if !readout.hasArrived, let suggestion = navState.rerouteSuggestion {
                         RerouteCardView(
-                            suggestion: suggestion, expiresAt: rerouteExpiresAt,
-                            navState: navState, onSwitch: onSwitchRoute
+                            suggestion: suggestion, navState: navState, onSwitch: onSwitchRoute
                         )
                         .id(suggestion.routeID)
                     }
@@ -79,9 +78,6 @@ struct PhoneCompanionView: View {
             }
         }
         .preferredColorScheme((ThemeModeEx(rawValue: themeModeEx) ?? .dynamic).colorScheme)
-        .onChange(of: navState.rerouteSuggestion, initial: true) { _, suggestion in
-            rerouteExpiresAt = suggestion == nil ? nil : Date().addingTimeInterval(RerouteCardView.displaySeconds)
-        }
         .task {
             while !Task.isCancelled {
                 let state = engine.map { NavGPS.current(engine: $0, location: location) } ?? .ok
@@ -217,11 +213,27 @@ struct PhoneCompanionView: View {
                 readout: readout, gps: gps, size: min(screen.speedometer, 64), highContrast: highContrast
             )
             Spacer()
+            emergencyButton(screen.companionButtonSize)
+            Spacer()
             NavEndButton(hasArrived: isDone, fontSize: screen.points(.button), horizontalPadding: 28) {
                 _ = session?.end(.userEnded)
             }
         }
         .padding(.vertical, 10)
+    }
+
+    private func emergencyButton(_ size: Double) -> some View {
+        Button { emergency.open() } label: {
+            Image(systemName: "sos")
+                .font(.system(size: size * 0.4, weight: .medium))
+                .foregroundStyle(SteddiTheme.warmRedText)
+                .frame(width: size, height: size)
+                .background(SteddiTheme.surfaceElevated, in: Circle())
+                .contentShape(Circle())
+        }
+        .buttonStyle(.steddiPress)
+        .accessibilityLabel("Emergency")
+        .accessibilityHint(DriveEmergencyScreen.buttonHint)
     }
 }
 

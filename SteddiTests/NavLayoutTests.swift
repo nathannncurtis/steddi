@@ -66,6 +66,24 @@ struct NavLayoutTests {
         }
     }
 
+    @Test("The trip arrival card never covers the banner and stays on the screen", arguments: NavLayoutTests.screens)
+    func arrivalCardClearsBanner(screen: NavScreen) {
+        var content = NavContent(titleLines: screen.titleLines, hasTrip: true, hasBadge: true, hasNowPlaying: true)
+        for hasRows in [true, false] {
+            content.hasBadge = hasRows
+            content.hasNowPlaying = hasRows
+            let spot = TripArrivalCardSpot.overDrive(content, on: screen)
+            let lines = NavLayout.plan(content, on: screen).titleLines
+            let bannerBottom = screen.top + NavLayout.bannerHeight(content, titleLines: lines, on: screen)
+            let bannerRight = screen.leading + screen.bannerWidth
+            #expect(screen.isLandscape ? spot.leading > bannerRight : spot.top > bannerBottom)
+            #expect(spot.leading + spot.width <= screen.width)
+            #expect(spot.top + 60 <= screen.height)
+        }
+        let home = TripArrivalCardSpot.overHome(on: screen)
+        #expect(home.leading + home.width <= screen.width)
+    }
+
     @Test("Beside a wide banner the short card takes a second line instead of cutting text off")
     func shortCardWraps() {
         var small = Self.phones[3]
@@ -110,7 +128,7 @@ struct NavLayoutTests {
     }
 
     @Test("The round buttons fold up as room runs out", arguments: [
-        (300.0, NavControlsShape.column), (228, .column), (227, .grid), (108, .grid), (107, .row), (48, .row)
+        (300.0, NavControlsShape.column), (288, .column), (287, .grid), (108, .grid), (107, .row), (48, .row)
     ])
     func controls(height: Double, shape: NavControlsShape) {
         #expect(NavLayout.controls(height: height, button: 48, isFreeLook: false) == shape)
@@ -122,11 +140,29 @@ struct NavLayoutTests {
         #expect(NavLayout.controls(height: 170, button: 48, isFreeLook: true) == .grid)
     }
 
-    @Test("Every control is at least 44 points and four fit across the banner", arguments: NavLayoutTests.screens)
+    @Test("Every control is at least 44 points and all five fit across the banner", arguments: NavLayoutTests.screens)
     func controlSizes(screen: NavScreen) {
         #expect(screen.buttonSize >= 44)
-        #expect(4 * screen.buttonSize + 3 * NavLayout.controlGap <= screen.bannerWidth)
+        #expect(screen.rowButtonSize >= 44)
+        #expect(5 * screen.rowButtonSize + 4 * NavLayout.controlGap <= screen.bannerWidth + 0.001)
+        #expect(3 * screen.buttonSize + 2 * NavLayout.controlGap <= screen.bannerWidth)
         #expect(NavLayout.rerouteButtonHeight(on: screen) >= 52)
+    }
+
+    @Test("The smallest system text leaves the five controls full size", arguments: NavLayoutTests.phones)
+    func smallTextControls(phone: NavScreen) {
+        var screen = phone
+        screen.typeScale = 0.82
+        #expect(screen.rowButtonSize == screen.buttonSize)
+        #expect(5 * screen.buttonSize + 4 * NavLayout.controlGap <= screen.bannerWidth)
+    }
+
+    @Test("Beside CarPlay, speed, Emergency and End fit on one line", arguments: NavLayoutTests.screens)
+    func companionBar(screen: NavScreen) {
+        #expect(screen.companionButtonSize >= 44)
+        let width = screen.isLandscape ? (screen.width - screen.leading - screen.trailing - 32 - 12) / 2 : screen.width - 32
+        let end = screen.points(.button) * 2.6 + 2 * 28
+        #expect(min(screen.speedometer, 64) + 8 + screen.companionButtonSize + end <= width)
     }
 
     @Test("Text grows with the setting and stops at its cap", arguments: NavText.allCases)
@@ -156,6 +192,30 @@ struct NavLayoutTests {
         let host = UIHostingController(rootView: view)
         host.view.layoutIfNeeded()
         return host.sizeThatFits(in: CGSize(width: 400, height: 900))
+    }
+
+    @Test("A driver without usable GPS reads why at the full size of the banner's small text", arguments: NavLayoutTests.screens)
+    @MainActor
+    func gpsNoticeFits(screen: NavScreen) {
+        for gps in [NavGPS.off, .imprecise, .lost, .weak] {
+            let banner = NavDisplay.banner(NavReadout(), gps: gps)
+            let label = Label(banner.notice ?? "", systemImage: banner.noticeSymbol)
+                .font(.system(size: CGFloat(screen.points(.detail)), weight: .semibold))
+                .fixedSize()
+            #expect(Double(size(label).width) <= screen.bannerWidth - 2 * screen.bannerPadding)
+        }
+    }
+
+    @Test("Hours and minutes fit a stat tile, also on a 320 point wide screen", arguments: [320.0, 375, 440])
+    @MainActor
+    func statTileFits(width: Double) {
+        let tile = (width - 2 * 16 - 12) / 2 - 2 * Double(StatCard.padding)
+        for minutes in [95.0, 23 * 60 + 59, 130 * 60 + 15] {
+            let text = Text(AnalyticsFormat.duration(seconds: minutes * 60))
+                .font(.system(size: StatCard.valueSize * StatCard.smallestScale, weight: .bold, design: .monospaced))
+                .fixedSize()
+            #expect(Double(size(text).width) <= tile)
+        }
     }
 
     @Test("Not there is a full-size target")

@@ -34,10 +34,6 @@
 	</array>
 	<key>CFBundleVersion</key>
 	<string>1</string>
-	<key>LSApplicationQueriesSchemes</key>
-	<array>
-		<string>music</string>
-	</array>
 	<key>NSAppleMusicUsageDescription</key>
 	<string>Steddi shows what is playing and lets you control it while you drive.</string>
 	<key>NSLocationTemporaryUsageDescriptionDictionary</key>

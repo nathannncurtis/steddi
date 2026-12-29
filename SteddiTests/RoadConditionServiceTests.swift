@@ -151,6 +151,36 @@ struct RoadConditionServiceLifecycleTests {
         #expect(service.fetchConditionsOnRoute(route).isEmpty)
     }
 
+    @Test("After a drive, only the old conditions it really passed are asked about")
+    func onlyPassedConditions() throws {
+        let now = Date()
+        let service = RoadConditionService(now: { now })
+        service.configure(container: try inMemoryContainer())
+        let context = try #require(service.testContext)
+        let route = Route(rank: 0, encodedPolyline: "abc")
+        context.insert(route)
+        func add(_ coordinate: CLLocationCoordinate2D, daysOld: Double) throws -> UUID {
+            let condition = try #require(service.createCondition(kind: .pothole, coordinate: coordinate, route: route))
+            condition.lastConfirmedAt = now.addingTimeInterval(-daysOld * day)
+            return condition.id
+        }
+        let passed = try add(north(of: downtown, meters: 315), daysOld: 20)
+        _ = try add(north(of: downtown, meters: 400), daysOld: 2)
+        _ = try add(north(of: downtown, meters: 1_500), daysOld: 20)
+        _ = try add(east(of: north(of: downtown, meters: 500), meters: 50), daysOld: 20)
+
+        let drive = DriveRecord()
+        drive.rawGPSPoints = stride(from: 0.0, through: 1_000, by: 30).map { meters in
+            let spot = north(of: downtown, meters: meters)
+            return GPSPoint(
+                latitude: spot.latitude, longitude: spot.longitude, altitude: 0, horizontalAccuracy: 5,
+                timestamp: now, speed: 15
+            )
+        }
+        #expect(service.staleConditions(on: route, passedBy: drive).map(\.id) == [passed])
+        #expect(service.staleConditions(on: route, passedBy: DriveRecord()).isEmpty)
+    }
+
     @Test("staleConditionsOnRoute returns only conditions past the 14-day window, oldest first")
     func staleOrdering() throws {
         let now = Date()

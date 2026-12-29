@@ -56,7 +56,9 @@ struct CarPlayCommuteRow: Equatable {
     }
 
     private static func minutes(_ commute: Commute, _ direction: CommuteDirection) -> String? {
-        commute.preferredRoute(for: direction)?.typicalDurationSeconds.map { "about \(Int(ceil($0 / 60))) min" }
+        commute.preferredRoute(for: direction)?.typicalDurationSeconds.map {
+            "about " + NavigationAttributes.ContentState.duration(minutes: NavigationAttributes.ContentState.minutes(seconds: $0))
+        }
     }
 
     static func active(in context: ModelContext, location: CLLocation?, now: Date = Date()) -> [CarPlayCommuteRow] {
@@ -79,6 +81,7 @@ final class CarPlayBrowser {
     private let container: ModelContainer
     private let session: DriveSession
     private let location: () -> CLLocation?
+    private let locationProblem: () -> LocationProblem?
     private let showPreview: (DrivePreview) -> Void
     private var isStarting = false
 
@@ -87,12 +90,14 @@ final class CarPlayBrowser {
         container: ModelContainer,
         session: DriveSession,
         location: @escaping () -> CLLocation?,
+        locationProblem: @escaping () -> LocationProblem?,
         showPreview: @escaping (DrivePreview) -> Void
     ) {
         self.interfaceController = interfaceController
         self.container = container
         self.session = session
         self.location = location
+        self.locationProblem = locationProblem
         self.showPreview = showPreview
         watchFailedStarts()
     }
@@ -244,7 +249,7 @@ final class CarPlayBrowser {
                 self.showError("Pick a direction for \(name).")
             case .failed(let failure):
                 self.session.dismissFailedStart()
-                self.showError(failure.message)
+                self.showError(Self.messages(for: failure, name: name, access: self.locationProblem()))
             }
         }
     }
@@ -256,23 +261,41 @@ final class CarPlayBrowser {
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in self?.watchFailedStarts() }
         }
-        if let failed, failed.isUnattended, failed.request != nil { showError(failed.failure.message) }
+        guard let failed, failed.isUnattended, failed.request != nil else { return }
+        showError(Self.messages(for: failed.failure, name: nil, access: locationProblem()))
     }
 
-    private func showError(_ message: String) {
+    /// Longest first; the car shows the longest that fits.
+    static func messages(for failure: DriveStartFailure, name: String?, access: LocationProblem?) -> [String] {
+        switch failure {
+        case .noLocation:
+            let problem = access ?? .waiting
+            return [problem.message, problem.shortMessage]
+        case .noRoute: return [failure.message]
+        case .notFound: return [name.map { "\($0) is no longer saved." } ?? failure.message]
+        }
+    }
+
+    private func showError(_ message: String) { showError([message]) }
+
+    private func showError(_ variants: [String]) {
         guard interfaceController.presentedTemplate == nil else { return }
         let done = CPAlertAction(title: "OK", style: .default) { [weak self] _ in
             self?.session.dismissFailedStart()
             self?.interfaceController.dismissTemplate(animated: true) { _, _ in }
         }
         interfaceController.presentTemplate(
-            CPAlertTemplate(titleVariants: [message], actions: [done]), animated: true
+            CPAlertTemplate(titleVariants: variants, actions: [done]), animated: true
         ) { _, _ in }
     }
 
     /// An old position could pick the wrong direction.
     private func freshLocation() -> CLLocation? {
-        location().flatMap { Date().timeIntervalSince($0.timestamp) <= Self.maxLocationAge ? $0 : nil }
+        Self.recent(location(), now: Date())
+    }
+
+    static func recent(_ location: CLLocation?, now: Date) -> CLLocation? {
+        location.flatMap { now.timeIntervalSince($0.timestamp) <= maxLocationAge ? $0 : nil }
     }
 
     private static func icon(_ name: String) -> UIImage? {

@@ -12,8 +12,8 @@ struct RerouteCardView: View {
     let onStay: () -> Void
     /// The time ran out, which is not a decline.
     var onAutoDismiss: (() -> Void)? = nil
-    /// When the offer ends. Held by the caller, so turning the phone does not restart it.
-    var expiresAt: Date? = nil
+    /// When the offer itself ends, which can be sooner than 30 seconds after the card is first seen.
+    let expiresAt: Date
 
     @AppStorage("accentColor") private var accentColor = "lavender"
     @AppStorage("steddi.passengerMode") private var isPassengerMode: Bool = false
@@ -22,7 +22,6 @@ struct RerouteCardView: View {
 
     @State private var isVisible = true
     @State private var didSpringIn = false
-    @State private var ownDeadline = Date().addingTimeInterval(RerouteCardView.displaySeconds)
     @State private var now = Date()
 
     private let ticker = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
@@ -37,7 +36,7 @@ struct RerouteCardView: View {
     private var highContrast: Bool { DisplayModeService.shared.useHighContrast }
 
     private var secondsRemaining: Int {
-        Self.secondsRemaining(until: expiresAt ?? ownDeadline, now: now)
+        Self.secondsRemaining(until: expiresAt, now: now)
     }
 
     static func secondsRemaining(until deadline: Date, now: Date) -> Int {
@@ -56,7 +55,7 @@ struct RerouteCardView: View {
                 .onReceive(ticker) { time in
                     guard isVisible else { return }
                     withAnimation(SteddiMotion.resolve(.linear(duration: 1))) { now = time }
-                    if Self.secondsRemaining(until: expiresAt ?? ownDeadline, now: time) == 0 {
+                    if Self.secondsRemaining(until: expiresAt, now: time) == 0 {
                         hide()
                         (onAutoDismiss ?? onStay)()
                     }
@@ -72,7 +71,7 @@ struct RerouteCardView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Faster route available")
                         .font(SteddiTheme.body(screen.base(.card), highContrast: highContrast).weight(.semibold))
-                    Text("Save ~\(timeSavingsMinutes) min (\(percentageSavings)%)")
+                    Text("Save ~\(NavigationAttributes.ContentState.duration(minutes: timeSavingsMinutes)) (\(percentageSavings)%)")
                         .font(SteddiTheme.heading(screen.base(.savings)))
                     if !routeName.isEmpty {
                         Text(routeName)
@@ -155,7 +154,6 @@ struct RerouteCardView: View {
 extension RerouteCardView {
     init(
         suggestion: NavigationStateManager.RerouteSuggestionSnapshot,
-        expiresAt: Date?,
         navState: NavigationStateManager,
         onSwitch: ((UUID) -> Void)?
     ) {
@@ -169,7 +167,7 @@ extension RerouteCardView {
             },
             onStay: { navState.dismissRerouteSuggestion() },
             onAutoDismiss: { navState.expireRerouteSuggestion() },
-            expiresAt: expiresAt
+            expiresAt: navState.suggestionExpiresAt ?? Date()
         )
     }
 }
@@ -182,7 +180,8 @@ extension RerouteCardView {
             timeSavingsMinutes: 7,
             percentageSavings: 23,
             onSwitch: {},
-            onStay: {}
+            onStay: {},
+            expiresAt: Date().addingTimeInterval(RerouteCardView.displaySeconds)
         )
         .padding(.bottom, 40)
     }

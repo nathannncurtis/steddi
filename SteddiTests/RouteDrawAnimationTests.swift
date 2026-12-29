@@ -1,6 +1,7 @@
 import Testing
 import Foundation
 import CoreLocation
+import MapKit
 @testable import Steddi
 
 // MARK: - RouteDrawGeometry (draw-on partial-path math)
@@ -315,5 +316,60 @@ struct TransitionKitTests {
     @Test("Floating button entrance trails the banner")
     func floatingButtonTrailsBanner() {
         #expect(TransitionKit.floatingButtonDelay > TransitionKit.bannerDelay)
+    }
+}
+
+@Suite("First screen route line")
+@MainActor
+struct HeroDrawTests {
+    /// Progress and completion after ticks 0.1 seconds apart, with a renderer from `rendererAt` on.
+    private func run(rendererAt: Double, until end: Double) -> HeroDrawTiming {
+        var timing = HeroDrawTiming()
+        for step in 0...Int((end * 10).rounded()) {
+            let now = Double(step) / 10
+            timing.tick(at: 100 + now, hasRenderer: now >= rendererAt)
+        }
+        return timing
+    }
+
+    @Test("The line draws from its start whenever the renderer arrives", arguments: [0.0, 0.5, 1.9])
+    func drawsFromRenderer(rendererAt: Double) {
+        let early = run(rendererAt: rendererAt, until: rendererAt)
+        #expect(early.progress == 0)
+        #expect(!early.isDone)
+        let middle = run(rendererAt: rendererAt, until: rendererAt + 1)
+        #expect(middle.progress > 0 && middle.progress < 1)
+        let late = run(rendererAt: rendererAt, until: rendererAt + HeroDrawTiming.duration + 0.2)
+        #expect(late.progress == 1)
+        #expect(late.isDone)
+    }
+
+    @Test("With no renderer the Next button still comes, and a later renderer shows the whole line")
+    func neverHoldsTheButton() {
+        let timing = run(rendererAt: .infinity, until: HeroDrawTiming.longestWait + 0.2)
+        #expect(timing.isDone)
+        #expect(timing.progress == 1)
+    }
+
+    @Test("With Reduce Motion a renderer made after the screen shows the whole line")
+    func reduceMotion() throws {
+        let coordinator = OnboardingHeroMap.Coordinator(onAnimationComplete: {})
+        let route = OnboardingHeroMap.demoRoute
+        let polyline = MKPolyline(coordinates: route, count: route.count)
+        coordinator.routePolyline = polyline
+        coordinator.startDrawOn(reduceMotion: true)
+        let renderer = try #require(
+            coordinator.mapView(HeroMapView(), rendererFor: polyline) as? RouteDrawRenderer
+        )
+        #expect(renderer.animationProgress == 1)
+    }
+
+    @Test("The route keeps most of the screen, upright and on its side", arguments: [
+        CGSize(width: 375, height: 667), CGSize(width: 667, height: 375)
+    ])
+    func padding(size: CGSize) {
+        let padding = HeroMapView.padding(for: size)
+        #expect(padding.top + padding.bottom < size.height / 2)
+        #expect(padding.left + padding.right < size.width / 2)
     }
 }

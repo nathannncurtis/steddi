@@ -283,7 +283,7 @@ struct NoGoZoneMigrationTests {
         let encoded = PolylineEncoder.encode(coords, precision: 6)
         let zone = NoGoZone(
             geometry: .corridor(encodedPolyline: encoded, bufferMeters: 40),
-            name: "I-91"
+            name: "I-87"
         )
         context.insert(zone)
         try context.save()

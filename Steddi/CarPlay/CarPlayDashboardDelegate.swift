@@ -23,6 +23,11 @@ class CarPlayDashboardDelegate: UIResponder, CPTemplateApplicationDashboardScene
 
     private var session: DriveSession? { DriveSession.shared }
 
+    private var locationProblem: LocationProblem? {
+        guard let location = (UIApplication.shared.delegate as? AppDelegate)?.locationService else { return nil }
+        return LocationProblem.access(location.authorizationStatus, isReducedAccuracy: location.isReducedAccuracy)
+    }
+
     func templateApplicationDashboardScene(
         _ templateApplicationDashboardScene: CPTemplateApplicationDashboardScene,
         didConnect dashboardController: CPDashboardController,
@@ -83,19 +88,26 @@ class CarPlayDashboardDelegate: UIResponder, CPTemplateApplicationDashboardScene
         } else if session.drive == nil || session.phase == .arrived {
             map?.stopNavigation()
         }
-        let next = Self.buttons(for: session, accent: SteddiTheme.currentAccentOption.rawValue)
+        let next = Self.buttons(
+            for: session, accent: SteddiTheme.currentAccentOption.rawValue, locationProblem: locationProblem
+        )
         guard next != shown else { return }
         shown = next
         controller.shortcutButtons = make(next.kind)
     }
 
-    static func buttons(for session: DriveSession, accent: String) -> Buttons {
+    static func buttons(for session: DriveSession, accent: String, locationProblem: LocationProblem?) -> Buttons {
         guard session.phase == .active, let engine = session.drive?.engine else {
             return Buttons(kind: .shortcuts, accent: accent)
         }
+        let pause = CarPlayGuidance.pause(
+            engine: engine.guidanceState, session: session.guidance, locationProblem: locationProblem
+        )
         return Buttons(
             kind: .driving(
-                instruction: engine.instruction, eta: "\(engine.etaMinutes) min", distance: engine.distanceRemaining
+                instruction: pause?.text ?? engine.instruction,
+                eta: NavigationAttributes.ContentState.duration(minutes: engine.etaMinutes),
+                distance: engine.distanceRemaining
             ),
             accent: accent
         )
@@ -134,7 +146,10 @@ class CarPlayDashboardDelegate: UIResponder, CPTemplateApplicationDashboardScene
     /// Starts from here when the direction and route are known; otherwise the main screen asks.
     private func startCommute() {
         guard let app = UIApplication.shared.delegate as? AppDelegate else { return }
-        let rows = CarPlayCommuteRow.active(in: app.modelContainer.mainContext, location: map?.currentUserLocation)
+        let rows = CarPlayCommuteRow.active(
+            in: app.modelContainer.mainContext,
+            location: CarPlayBrowser.recent(map?.currentUserLocation, now: Date())
+        )
         guard let row = rows.first, case .start(let direction) = row.tap else {
             openMainScreen(.startCommute)
             return

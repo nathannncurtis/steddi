@@ -69,3 +69,56 @@ struct HomeSheetTabTapTargetTests {
         #expect(size.height >= 44)
     }
 }
+
+@MainActor
+@Suite("Home sheets while Emergency is open")
+struct HomeSheetsBehindEmergencyTests {
+
+    private final class Screen {
+        var emergencyIsOpen = false
+        var asksNextLeg = false
+        var drive: String?
+    }
+
+    @Test("Start Next Leg waits for Emergency to close, and the trip is not taken as paused")
+    func questionWaits() {
+        let screen = Screen()
+        let sheet = Binding(get: { screen.asksNextLeg }, set: { screen.asksNextLeg = $0 })
+            .waiting { screen.emergencyIsOpen }
+        screen.emergencyIsOpen = true
+        screen.asksNextLeg = true
+        #expect(!sheet.wrappedValue)
+        sheet.wrappedValue = false
+        #expect(screen.asksNextLeg)
+
+        screen.emergencyIsOpen = false
+        #expect(sheet.wrappedValue)
+        sheet.wrappedValue = false
+        #expect(!screen.asksNextLeg)
+    }
+
+    @Test("The save-route sheet waits too and still has its drive")
+    func itemWaits() {
+        let screen = Screen()
+        let sheet = Binding<String?>(get: { screen.drive }, set: { screen.drive = $0 })
+            .waiting { screen.emergencyIsOpen }
+        screen.emergencyIsOpen = true
+        screen.drive = "Work"
+        #expect(sheet.wrappedValue == nil)
+        sheet.wrappedValue = nil
+        screen.emergencyIsOpen = false
+        #expect(sheet.wrappedValue == "Work")
+    }
+}
+
+@Suite("Adding a place at the current location")
+struct CurrentLocationProblemTests {
+    @Test("Each cause is named, and Settings is offered only where it helps", arguments: [
+        (LocationProblem.off, true), (.approximate, true), (.restricted, false), (.waiting, false)
+    ])
+    func causes(cause: LocationProblem, offersSettings: Bool) {
+        let problem = HomeProblem.noPosition(cause)
+        #expect(problem.message == cause.message)
+        #expect(problem.isFixedInSettings == offersSettings)
+    }
+}

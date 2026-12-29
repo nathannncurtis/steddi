@@ -157,12 +157,6 @@ final class LocationService {
         locationManager.startUpdatingHeading()
     }
 
-    func stopUpdating() {
-        updatingSince = nil
-        locationManager.stopUpdatingLocation()
-        locationManager.stopUpdatingHeading()
-    }
-
     /// Point the heading reference frame at the device's physical orientation.
     /// Flat or unknown orientations keep the last known frame.
     private func updateHeadingOrientation() {
@@ -215,10 +209,6 @@ final class LocationService {
     }
 
     // MARK: - Fix Quality
-
-    func lastFixAge(now: Date = Date()) -> TimeInterval? {
-        lastFixAt.map { max(0, now.timeIntervalSince($0)) }
-    }
 
     func health(now: Date = Date()) -> LocationHealth {
         LocationHealth.evaluate(

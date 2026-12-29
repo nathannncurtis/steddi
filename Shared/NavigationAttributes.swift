@@ -108,7 +108,12 @@ extension NavigationAttributes.ContentState {
 
     static func delta(minutes: Int) -> String {
         if minutes == 0 { return "on time" }
-        return minutes > 0 ? "\(minutes) over usual" : "\(-minutes) under usual"
+        return minutes > 0 ? "\(duration(minutes: minutes)) over usual" : "\(duration(minutes: -minutes)) under usual"
+    }
+
+    /// Time left counts up to the next whole minute, as the driving screen does.
+    static func minutes(seconds: TimeInterval) -> Int {
+        max(1, Int((seconds / 60).rounded(.up)))
     }
 
     static func duration(minutes: Int) -> String {

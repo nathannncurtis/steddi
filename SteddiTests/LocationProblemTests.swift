@@ -22,10 +22,8 @@ struct LocationProblemTests {
     @Test("Only a real wait says to try again; the rest say what to do on the iPhone")
     func wording() {
         for problem in [LocationProblem.off, .restricted, .notAsked, .approximate] {
-            for text in [problem.message, problem.shortMessage] {
-                #expect(text.contains("iPhone"))
-                #expect(!text.lowercased().contains("try again"))
-            }
+            #expect(problem.message.contains("iPhone"))
+            #expect(!(problem.message + problem.shortMessage).lowercased().contains("try again"))
             #expect(problem.shortMessage.count < problem.message.count)
         }
         #expect(LocationProblem.waiting.message == "Your location is not available yet. Try again in a moment.")

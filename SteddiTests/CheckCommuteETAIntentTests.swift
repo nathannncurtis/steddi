@@ -294,6 +294,35 @@ struct CheckCommuteETAReplyTests {
         #expect(CheckCommuteETAIntent.spokenDuration(minutes: 61) == "1 hour 1 minute")
     }
 
+    @Test("Asked hours after arriving with the phone locked, Siri no longer talks about that drive")
+    @MainActor
+    func arrivalGoesOutOfDate() async {
+        let h = DriveHarness()
+        h.useSavedCommute(lengthMeters: 1_000)
+        _ = await h.session.start(.commute(id: nil, direction: .originToDestination))
+        h.drive(from: 0, to: 950)
+        h.arrive(lengthMeters: 1_000)
+        h.mirror.hasArrived = true
+
+        h.clock.advance(60)
+        let justArrived = CheckCommuteETAIntent.runningDriveReply(session: h.session, drive: h.mirror)
+        #expect(justArrived?.hasPrefix("You've arrived at") == true)
+
+        h.clock.advance(8 * 3600)
+        #expect(CheckCommuteETAIntent.runningDriveReply(session: h.session, drive: h.mirror) == nil)
+        #expect(h.session.phase == .idle)
+    }
+
+    @Test("With location off, the answer names where the drive is counted from and says what to turn on")
+    func withoutLocation() {
+        let reply = CheckCommuteETAIntent.etaReply(
+            destination: "Office", start: "Home", seconds: 24.2 * 60, typicalSeconds: nil,
+            arrivalTime: "8:42 AM", problem: .off
+        )
+        #expect(reply == "Your drive from Home to Office is about 25 minutes right now. "
+            + "Leave now and you'll arrive around 8:42 AM. " + LocationProblem.off.message)
+    }
+
     @Test("Parked at the far side of a large lot still counts as being there")
     func nearbyEnd() throws {
         let (container, commute) = try makeScheduledCommute()
