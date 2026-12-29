@@ -116,7 +116,8 @@ struct DataEraserTests {
 
         let personal = [
             CommuteNotificationCenter.cooldownKey(commuteId: commute.id),
-            CommuteETABaseline.key(commuteId: commute.id, direction: .originToDestination)
+            CommuteETABaseline.key(commuteId: commute.id, direction: .originToDestination),
+            PendingRouteSaveStore.key
         ]
         personal.forEach { fixture.defaults.set("value", forKey: $0) }
         fixture.vault.value = "555-010-0199"
@@ -133,6 +134,16 @@ struct DataEraserTests {
         for key in personal { #expect(fixture.defaults.object(forKey: key) == nil, "\(key) is still stored") }
         #expect(fixture.widgetDefaults.object(forKey: NavigationStateManager.kCommuteName) == nil)
         #expect(fixture.defaults.string(forKey: "steddi.units") == "kilometers")
+    }
+
+    @Test("The recording and the route of a drive the app was killed in are on the list to delete")
+    func coversTheUnfinishedDrive() throws {
+        let fixture = try Fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.directory) }
+        let support = URL.applicationSupportDirectory
+        let paths = Set(DataEraser.live(context: fixture.container.mainContext).folders.map(\.path))
+        #expect(paths.contains(support.appending(path: "ActiveDrive").path))
+        #expect(paths.contains(support.appending(path: "DriveTraces").path))
     }
 }
 

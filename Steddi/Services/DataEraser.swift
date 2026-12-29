@@ -23,7 +23,8 @@ struct DataEraser {
     }
 
     static let personalKeys = [
-        "steddi.commuteNotificationLastSchedule"
+        "steddi.commuteNotificationLastSchedule",
+        PendingRouteSaveStore.key
     ]
     static let personalKeyPrefixes = [
         CommuteNotificationCenter.cooldownKeyPrefix,
@@ -53,6 +54,8 @@ struct DataEraser {
             context: context,
             folders: [
                 URL.documentsDirectory.appending(path: "DownloadedRoutes"),
+                URL.applicationSupportDirectory.appending(path: "ActiveDrive"),
+                URL.applicationSupportDirectory.appending(path: "DriveTraces"),
                 caches.appending(path: "SteadyRouteCache"),
                 caches.appending(path: "SpeedLimits"),
                 caches.appending(path: "SpeedCameras"),
@@ -67,6 +70,7 @@ struct DataEraser {
                 await CommuteNotificationCenter.shared.cancelAllCommuteAlerts()
                 _ = PendingCommuteStartStore.shared.consume()
                 _ = PendingUIRouteStore.shared.consume()
+                _ = PendingRouteSaveStore.shared.consume()
                 SpeedCameraService.shared.loadOSMCameras([], routeKey: "")
                 WidgetCenter.shared.reloadAllTimelines()
             }
