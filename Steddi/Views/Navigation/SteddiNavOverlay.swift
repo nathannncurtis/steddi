@@ -137,7 +137,6 @@ struct SteddiNavOverlay: View {
             .presentationDetents(verticalSizeClass == .compact ? [.height(230), .large] : [.medium, .large])
             .presentationDragIndicator(.visible)
         }
-        .modifier(DriveEmergencySheet(isHost: !navState.isCarPlayActive))
         .onAppear {
             VoiceGuidanceService.shared.enabled = isVoiceOn
             nowPlaying.startObserving()

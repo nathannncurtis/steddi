@@ -87,6 +87,18 @@ struct HomeView: View {
 
     @State private var dismissedResumeBanners: Set<UUID> = []
 
+    @State private var emergency = DriveEmergencyScreen.shared
+    /// True from when Emergency slides in until it has slid out again.
+    @State private var emergencyIsOnScreen = false
+
+    private func afterEmergency<Item>(_ presented: Binding<Item?>) -> Binding<Item?> {
+        presented.waiting { emergency.visit != nil || emergencyIsOnScreen }
+    }
+
+    private func afterEmergency(_ presented: Binding<Bool>) -> Binding<Bool> {
+        presented.waiting { emergency.visit != nil || emergencyIsOnScreen }
+    }
+
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     private var isLandscape: Bool { verticalSizeClass == .compact }
@@ -182,10 +194,10 @@ struct HomeView: View {
         }
         .confirmationDialog(
             session.directionQuestion?.commuteName ?? "",
-            isPresented: Binding(
+            isPresented: afterEmergency(Binding(
                 get: { session.directionQuestion != nil },
                 set: { if !$0 { session.dismissDirectionQuestion() } }
-            ),
+            )),
             titleVisibility: .visible,
             presenting: session.directionQuestion
         ) { question in
@@ -196,10 +208,10 @@ struct HomeView: View {
             }
             Button("Cancel", role: .cancel) {}
         }
-        .fullScreenCover(isPresented: Binding(
+        .fullScreenCover(isPresented: afterEmergency(Binding(
             get: { preview != nil },
             set: { if !$0 { preview = nil } }
-        )) {
+        ))) {
             if let preview, let first = preview.routes.first?.mkRoute {
                 RoutePreviewView(
                     route: first,
@@ -215,20 +227,20 @@ struct HomeView: View {
                 )
             }
         }
-        .sheet(isPresented: $showSettings) {
+        .sheet(isPresented: afterEmergency($showSettings)) {
             SettingsView()
         }
-        .sheet(isPresented: $showMilestoneDonation, onDismiss: {
+        .sheet(isPresented: afterEmergency($showMilestoneDonation), onDismiss: {
             milestoneDonationDismissCount += 1
             lastMilestoneShown = Date().timeIntervalSince1970
         }) {
             DonationView()
         }
-        .sheet(isPresented: $showAddLocation) {
+        .sheet(isPresented: afterEmergency($showAddLocation)) {
             AddLocationSheet(coordinate: longPressCoordinate)
                 .presentationDetents([.medium])
         }
-        .sheet(isPresented: $showAddPlaceFlow) {
+        .sheet(isPresented: afterEmergency($showAddPlaceFlow)) {
             AddLocationSheet(
                 coordinate: addPlaceCoordinate,
                 prefilledAddress: addPlaceAddress,
@@ -237,20 +249,20 @@ struct HomeView: View {
             )
             .presentationDetents([.medium, .large])
         }
-        .sheet(isPresented: $showCommuteList) {
+        .sheet(isPresented: afterEmergency($showCommuteList)) {
             NavigationStack {
                 CommuteListView()
             }
         }
-        .sheet(isPresented: $showTripList) {
+        .sheet(isPresented: afterEmergency($showTripList)) {
             NavigationStack {
                 TripListView()
             }
         }
-        .sheet(isPresented: Binding(
+        .sheet(isPresented: afterEmergency(Binding(
             get: { session.awaitingNextLeg },
             set: { if !$0, session.awaitingNextLeg { _ = session.end(.tripPaused) } }
-        )) {
+        ))) {
             if let trip = activeTrip, let nextStop = trip.currentStop {
                 TripArrivalPromptSheet(
                     arrivedStopName: session.tripArrival?.arrivedStopName,
@@ -273,7 +285,7 @@ struct HomeView: View {
         }
         .confirmationDialog(
             "Where are you headed?",
-            isPresented: $showDirectionPicker,
+            isPresented: afterEmergency($showDirectionPicker),
             titleVisibility: .visible
         ) {
             if let commute = directionPickerCommute {
@@ -286,7 +298,7 @@ struct HomeView: View {
                 Button("Cancel", role: .cancel) {}
             }
         }
-        .sheet(item: $postArrivalDrive, onDismiss: {
+        .sheet(item: afterEmergency($postArrivalDrive), onDismiss: {
             session.clearRouteSaveOffer()
             presentRoadConditionReconfirmIfNeeded()
         }) { drive in
@@ -298,25 +310,32 @@ struct HomeView: View {
             })
             .presentationDetents([.large])
         }
-        .sheet(isPresented: $showRoadConditionReconfirm) {
+        .sheet(isPresented: afterEmergency($showRoadConditionReconfirm)) {
             RoadConditionReconfirmSheet(conditions: reconfirmConditions)
                 .presentationDetents([.medium])
         }
-        .fullScreenCover(isPresented: $showRoutePlanner) {
+        .fullScreenCover(isPresented: afterEmergency($showRoutePlanner)) {
             if let commute = routePlannerCommute {
                 RoutePlannerView(commute: commute)
             }
         }
         .alert(
             "Couldn’t Open Link",
-            isPresented: Binding(
+            isPresented: afterEmergency(Binding(
                 get: { placeLinkErrorMessage != nil },
                 set: { if !$0 { placeLinkErrorMessage = nil } }
-            )
+            ))
         ) {
             Button("OK", role: .cancel) { placeLinkErrorMessage = nil }
         } message: {
             Text(placeLinkErrorMessage ?? "")
+        }
+        .sheet(
+            item: Binding(get: { emergency.visit }, set: { if $0 == nil { emergency.close() } }),
+            onDismiss: { emergencyIsOnScreen = false }
+        ) { _ in
+            EmergencyView()
+                .onAppear { emergencyIsOnScreen = true }
         }
     }
 
@@ -586,7 +605,7 @@ struct HomeView: View {
                 }
                 .accessibilityLabel("Settings")
 
-                EmergencyButton()
+                emergencyButton
                     .buttonStyle(MapCircleButtonStyle(diameter: 44, font: .body.weight(.medium)))
             }
         }
@@ -594,7 +613,12 @@ struct HomeView: View {
         .padding(.top, 8)
     }
 
-    // MARK: - Bottom Sheet
+    private var emergencyButton: some View {
+        Button { emergency.open() } label: {
+            Label("Emergency", systemImage: "sos")
+        }
+        .accessibilityHint("Share your location or call for help.")
+    }
 
     // MARK: - Portrait Layout
 
@@ -722,7 +746,7 @@ struct HomeView: View {
                             }
                             .accessibilityLabel("Settings")
 
-                            EmergencyButton()
+                            emergencyButton
                                 .buttonStyle(MapCircleButtonStyle(diameter: 36, font: .caption))
                         }
                     }
@@ -1971,6 +1995,24 @@ private struct AddLocationSheet: View {
 private struct PlaceDeletion {
     let place: PinnedLocation
     let warning: String
+}
+
+/// Something else is on screen: what is asked for now shows once that is gone, and is not taken as dismissed.
+@MainActor
+extension Binding {
+    func waiting<Item>(while isBlocked: @escaping @MainActor () -> Bool) -> Binding<Item?> where Value == Item? {
+        Binding<Item?>(
+            get: { isBlocked() ? nil : wrappedValue },
+            set: { if !isBlocked() { wrappedValue = $0 } }
+        )
+    }
+
+    func waiting(while isBlocked: @escaping @MainActor () -> Bool) -> Binding<Bool> where Value == Bool {
+        Binding<Bool>(
+            get: { !isBlocked() && wrappedValue },
+            set: { if !isBlocked() { wrappedValue = $0 } }
+        )
+    }
 }
 
 /// The round glass control beside the search field, for a button that brings its own label.

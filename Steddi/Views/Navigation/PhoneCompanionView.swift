@@ -79,7 +79,6 @@ struct PhoneCompanionView: View {
                 .padding(.bottom, 100)
             }
         }
-        .modifier(DriveEmergencySheet(isHost: navState.isCarPlayActive))
         .preferredColorScheme((ThemeModeEx(rawValue: themeModeEx) ?? .dynamic).colorScheme)
         .onChange(of: navState.rerouteSuggestion, initial: true) { _, suggestion in
             rerouteExpiresAt = suggestion == nil ? nil : Date().addingTimeInterval(RerouteCardView.displaySeconds)
