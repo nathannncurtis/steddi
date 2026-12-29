@@ -1416,7 +1416,8 @@ struct HomeView: View {
         guard let drive = session.drive, !showsCompanion else { return .overHome(on: screen) }
         let names = [notice.arrivedStopName, activeTrip?.currentStop?.name].compactMap { $0 }
         let lines = names.map { NavDisplay.lineCount($0, perLine: screen.titleCharacters) }.max() ?? 1
-        let badges = RoutePreferences.resolve(commute: activeCommute).labels(for: drive.plan)
+        let badges = RoutePreferences.resolve(commute: activeCommute)
+            .labels(for: drive.plan, lacksLiveTraffic: session.lacksLiveTraffic)
         return .overDrive(
             NavContent(
                 titleLines: min(lines, screen.titleLines), hasTrip: true, hasBadge: !badges.isEmpty,
@@ -1602,19 +1603,11 @@ struct HomeView: View {
         isResolvingCurrentLocation = true
         Task {
             defer { isResolvingCurrentLocation = false }
-            if locationService.authorizationStatus == .notDetermined { locationService.requestPermission() }
-            // Time spent reading the permission question is not time spent looking for a position.
-            for _ in 0..<300 where locationService.authorizationStatus == .notDetermined {
-                try? await Task.sleep(for: .milliseconds(200))
-            }
-            if let blocked = LocationProblem.access(
-                locationService.authorizationStatus, isReducedAccuracy: locationService.isReducedAccuracy
-            ) {
-                problem = .noPosition(blocked)
-                return
-            }
+            if locationService.wasNeverAsked { locationService.requestPermission() }
             guard let location = await locationService.freshLocation(maxAge: 60) else {
-                problem = .noPosition(.waiting)
+                problem = .noPosition(LocationProblem.access(
+                    locationService.authorizationStatus, isReducedAccuracy: locationService.isReducedAccuracy
+                ) ?? .waiting)
                 return
             }
 

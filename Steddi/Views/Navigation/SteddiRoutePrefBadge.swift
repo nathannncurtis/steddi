@@ -19,12 +19,13 @@ extension RoutePreferences {
     }
 
     /// Only Apple's own routes say whether they have tolls or highways.
-    func labels(for plan: RoutePlan?) -> [String] {
-        labels(hasTolls: plan?.mkRoute?.hasTolls, hasHighways: plan?.mkRoute?.hasHighways)
+    func labels(for plan: RoutePlan?, lacksLiveTraffic: Bool) -> [String] {
+        (lacksLiveTraffic ? [SteddiRoutePrefBadge.noTraffic] : [])
+            + labels(hasTolls: plan?.mkRoute?.hasTolls, hasHighways: plan?.mkRoute?.hasHighways)
     }
 }
 
-/// Toll and highway facts about the route being driven.
+/// Traffic, toll and highway facts about the route being driven.
 struct SteddiRoutePrefBadge: View {
     let labels: [String]
     var textScale: Double = 1
