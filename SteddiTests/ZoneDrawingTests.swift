@@ -24,38 +24,92 @@ private actor RequestLog {
 
 @Suite("Drawn zones")
 struct DrawnZoneTests {
-    private let stroke = [at(0, 0), at(0, 0.009)]
+    /// Three kilometers due east.
+    private let stroke = [at(0, 0), at(0, 0.027)]
 
+    /// A server whose answer for a list of stops is whatever `drive` returns.
     private func service(
-        matchings: [([CLLocationCoordinate2D], Double)], log: RequestLog = RequestLog()
-    ) throws -> ZoneDrawingService {
-        let body = try JSONSerialization.data(withJSONObject: [
-            "code": "Ok",
-            "matchings": matchings.map { ["geometry": encoded($0.0), "distance": $0.1] as [String: Any] },
-        ] as [String: Any])
-        return ZoneDrawingService(roads: ZoneRoadService(transport: { request in
+        log: RequestLog = RequestLog(),
+        drive: @escaping @Sendable ([CLLocationCoordinate2D]) throws -> [CLLocationCoordinate2D]
+    ) -> ZoneDrawingService {
+        ZoneDrawingService(roads: ZoneRoadService(transport: { request in
             await log.add(request)
-            return body
-        }))
+            let stops = try #require(request.url).lastPathComponent.split(separator: ";").map { pair in
+                let parts = pair.split(separator: ",").compactMap { Double($0) }
+                return at(parts[1], parts[0])
+            }
+            let body: [String: Any] = [
+                "code": "Ok",
+                "routes": [["geometry": encoded(try drive(stops)), "legs": [[String: Any]]()] as [String: Any]],
+            ]
+            return try JSONSerialization.data(withJSONObject: body)
+        }, pause: {}))
     }
 
-    @Test("A stroke matched in two pieces keeps both")
-    func keepsEveryPiece() async throws {
+    /// Joins the stops, going 330 m north of any leg longer than `longest` degrees.
+    private static func bypassing(
+        legsOver longest: Double, _ stops: [CLLocationCoordinate2D]
+    ) -> [CLLocationCoordinate2D] {
+        var line = [stops[0]]
+        for (from, to) in zip(stops, stops.dropFirst()) {
+            if abs(to.longitude - from.longitude) > longest {
+                line.append(at(0.003, (from.longitude + to.longitude) / 2))
+            }
+            line.append(to)
+        }
+        return line
+    }
+
+    @Test("Where the route leaves the stroke, more points pull it back")
+    func followsStroke() async throws {
         let log = RequestLog()
-        let drawing = try service(
-            matchings: [([at(0, 0), at(0, 0.004)], 445), ([at(0, 0.005), at(0, 0.009)], 445)], log: log)
+        let drawing = service(log: log) { Self.bypassing(legsOver: 0.006, $0) }
         let snapped = line(of: try await drawing.snapFreehandStroke(stroke))
+        #expect(snapped.allSatisfy { abs($0.latitude) < 1e-5 })
         #expect(abs((snapped.first?.longitude ?? 1) - 0) < 1e-5)
-        #expect(abs((snapped.last?.longitude ?? 0) - 0.009) < 1e-5)
-
-        let url = try #require(await log.urls.first?.absoluteString)
-        #expect(url.contains("radiuses="))
-        #expect(!url.contains("timestamps"))
+        #expect(abs((snapped.last?.longitude ?? 0) - 0.027) < 1e-5)
+        #expect(await log.urls.count == 2)
     }
 
-    @Test("A stroke that is mostly off the road is rejected")
-    func rejectsPartialMatch() async throws {
-        let drawing = try service(matchings: [([at(0, 0), at(0, 0.002)], 222)])
+    @Test("A long stroke asks for routes with few points, never the match service")
+    func requestsStaySmall() async throws {
+        let log = RequestLog()
+        let drawing = service(log: log) { $0 }
+        _ = try await drawing.snapFreehandStroke([at(0, 0), at(0, 1)])
+        let urls = await log.urls
+        #expect(!urls.isEmpty)
+        #expect(urls.allSatisfy { $0.path.contains("/route/v1/driving/") })
+        #expect(urls.allSatisfy { $0.lastPathComponent.split(separator: ";").count <= 40 })
+    }
+
+    @Test("A point that landed on a side street is dropped")
+    func dropsWrongRoad() async throws {
+        let drawing = service { stops in
+            stops.enumerated().flatMap { index, stop in
+                index == 1 && abs(stop.longitude - 0.0089) < 0.0005
+                    ? [stop, at(0.002, stop.longitude), at(0.002, stop.longitude + 0.001), stop]
+                    : [stop]
+            }
+        }
+        let snapped = line(of: try await drawing.snapFreehandStroke(stroke))
+        #expect(snapped.allSatisfy { abs($0.latitude) < 1e-5 })
+    }
+
+    @Test("A one-way road drawn backwards still becomes a zone")
+    func drawnAgainstOneWay() async throws {
+        let drawing = service { stops in
+            guard let first = stops.first, let last = stops.last, first.longitude < last.longitude else {
+                throw ZoneDrawingError.snapFailed
+            }
+            return stops
+        }
+        let snapped = line(of: try await drawing.snapFreehandStroke(Array(stroke.reversed())))
+        #expect(snapped.count >= 2)
+    }
+
+    @Test("A stroke no road follows is rejected")
+    func rejectsStrayingRoute() async throws {
+        let drawing = service { Self.bypassing(legsOver: 0, $0) }
         await #expect(throws: ZoneDrawingError.partialMatch) {
             try await drawing.snapFreehandStroke(stroke)
         }
@@ -63,7 +117,7 @@ struct DrawnZoneTests {
 
     @Test("Strokes are evenly spaced and long ones stay within a few requests")
     func resampling() {
-        let short = ZoneRoadService.resample(stroke)
+        let short = ZoneRoadService.resample([at(0, 0), at(0, 0.009)])
         #expect(short.count == 42)
         #expect(ZoneRoadService.resample([at(0, 0), at(0, 2)]).count == 496)
         #expect(ZoneRoadService.resample([at(0, 0), at(0, 0)]).isEmpty)
