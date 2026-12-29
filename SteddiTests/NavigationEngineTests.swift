@@ -28,14 +28,14 @@ struct NavigationEngineSFSymbolTests {
         #expect(NavigationEngine.sfSymbolFromInstruction("Make a sharp right") == "arrow.turn.up.right")
     }
 
-    @Test("Slight left returns arrow.turn.up.left")
+    @Test("Slight left returns arrow.up.left")
     func slightLeft() {
-        #expect(NavigationEngine.sfSymbolFromInstruction("Slight left onto I-10") == "arrow.turn.up.left")
+        #expect(NavigationEngine.sfSymbolFromInstruction("Slight left onto I-10") == "arrow.up.left")
     }
 
-    @Test("Bear right returns arrow.turn.up.right")
+    @Test("Bear right returns arrow.up.right")
     func bearRight() {
-        #expect(NavigationEngine.sfSymbolFromInstruction("Bear right onto US-60") == "arrow.turn.up.right")
+        #expect(NavigationEngine.sfSymbolFromInstruction("Bear right onto US-60") == "arrow.up.right")
     }
 
     @Test("U-turn returns arrow.uturn.down")
@@ -98,14 +98,14 @@ struct NavigationEngineSFSymbolTests {
         #expect(NavigationEngine.sfSymbolFromInstruction("Enter the rotary") == "arrow.triangle.2.circlepath")
     }
 
-    @Test("Keep left returns arrow.turn.up.left")
+    @Test("Keep left returns arrow.up.left")
     func keepLeft() {
-        #expect(NavigationEngine.sfSymbolFromInstruction("Keep left at the fork") == "arrow.turn.up.left")
+        #expect(NavigationEngine.sfSymbolFromInstruction("Keep left at the fork") == "arrow.up.left")
     }
 
-    @Test("Keep right returns arrow.turn.up.right")
+    @Test("Keep right returns arrow.up.right")
     func keepRight() {
-        #expect(NavigationEngine.sfSymbolFromInstruction("Keep right at the fork") == "arrow.turn.up.right")
+        #expect(NavigationEngine.sfSymbolFromInstruction("Keep right at the fork") == "arrow.up.right")
     }
 }
 

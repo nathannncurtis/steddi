@@ -1013,8 +1013,8 @@ final class NavigationEngine {
         if lower.contains("ramp") { return "arrow.up.right" }
         if lower.contains("sharp left") { return "arrow.turn.up.left" }
         if lower.contains("sharp right") { return "arrow.turn.up.right" }
-        if lower.contains("bear left") || lower.contains("slight left") || lower.contains("keep left") { return "arrow.turn.up.left" }
-        if lower.contains("bear right") || lower.contains("slight right") || lower.contains("keep right") { return "arrow.turn.up.right" }
+        if lower.contains("bear left") || lower.contains("slight left") || lower.contains("keep left") { return "arrow.up.left" }
+        if lower.contains("bear right") || lower.contains("slight right") || lower.contains("keep right") { return "arrow.up.right" }
         if lower.contains("turn left") || lower.hasPrefix("left") { return "arrow.turn.up.left" }
         if lower.contains("turn right") || lower.hasPrefix("right") { return "arrow.turn.up.right" }
         return "arrow.up"
