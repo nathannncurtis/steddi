@@ -5,39 +5,23 @@ import CoreLocation
 
 /// Full-screen route planner — map takes priority, details in a bottom card.
 struct RoutePlannerView: View {
-    let commute: Commute
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
     @AppStorage("accentColor") private var accentColor = "lavender"
     @AppStorage(ThemeModeEx.defaultsKey) private var themeModeEx: String = ThemeModeEx.dynamic.rawValue
 
-    /// A presented full-screen cover gets its own presentation context and does
-    /// not inherit the presenter's `.preferredColorScheme`, so pin the app theme
-    /// here too — otherwise the system TextField/Toggle chrome renders in the
-    /// device appearance and mismatches the theme-colored card when the chosen
-    /// theme differs from the device.
     private var resolvedColorScheme: ColorScheme? {
         (ThemeModeEx(rawValue: themeModeEx) ?? .dynamic).colorScheme
     }
 
-    @State private var direction: CommuteDirection = .originToDestination
+    @State private var model: RoutePlannerModel
     @State private var routeName = ""
-    @State private var isCalculating = false
-    @State private var calculatedPolyline: String?
-    @State private var calculatedDistance: Double?
-    @State private var calculatedDuration: Double?
-    @State private var calculatedSteps: [DirectionsStep] = []
     @State private var saveAsPreferred = true
     @State private var showDetails = false
-    @State private var waypoints: [CLLocationCoordinate2D] = []
     @State private var plannerMapView: MKMapView?
 
-    private var originLocation: PinnedLocation? {
-        direction == .originToDestination ? commute.origin : commute.destination
-    }
-
-    private var destLocation: PinnedLocation? {
-        direction == .originToDestination ? commute.destination : commute.origin
+    init(commute: Commute) {
+        _model = State(initialValue: RoutePlannerModel(commute: commute))
     }
 
     var body: some View {
@@ -45,23 +29,15 @@ struct RoutePlannerView: View {
         ZStack {
             // Full-screen map
             RoutePlannerMap(
-                origin: originLocation?.coordinate,
-                destination: destLocation?.coordinate,
-                waypoints: waypoints,
-                polyline: calculatedPolyline,
-                onTapMap: { coord in
-                    waypoints.append(coord)
-                    Task { await calculateRoute() }
-                },
+                origin: model.start?.coordinate,
+                destination: model.target?.coordinate,
+                waypoints: model.waypoints,
+                polyline: model.route?.encodedPolyline,
+                onTapMap: { model.addWaypoint($0) },
                 mapViewRef: $plannerMapView
             )
             .ignoresSafeArea()
 
-            // Zoom buttons — right side. Float over the live tap-to-add-waypoint
-            // map, so route through the shared `steddiGlass` treatment (like the
-            // NoGoZone editor / nav HUD): translucent Liquid Glass normally, but a
-            // SOLID surface fallback under Reduce Transparency / Increase Contrast
-            // so the cartography can't bleed through behind the glyph.
             VStack(spacing: 8) {
                 Button {
                     guard let mv = plannerMapView else { return }
@@ -74,10 +50,6 @@ struct RoutePlannerView: View {
                         .font(.system(size: 18, weight: .semibold))
                         .foregroundStyle(SteddiTheme.textPrimary)
                         .frame(width: 44, height: 44)
-                        // Theme-aware over-map scrim behind the glass (same shape),
-                        // like the NoGoZone editor / nav HUD — in DARK theme the
-                        // light frost would otherwise wash the glyph out over the
-                        // map. Suppressed when glass is off (the fallback is opaque).
                         .mapGlassScrim(in: RoundedRectangle(cornerRadius: 12))
                         .steddiGlass(interactive: true, in: RoundedRectangle(cornerRadius: 12))
                 }
@@ -93,9 +65,6 @@ struct RoutePlannerView: View {
                         .font(.system(size: 18, weight: .semibold))
                         .foregroundStyle(SteddiTheme.textPrimary)
                         .frame(width: 44, height: 44)
-                        // Theme-aware over-map scrim behind the glass (same shape) —
-                        // matches the + button / NoGoZone editor so the glyph stays
-                        // legible over a dark map in DARK theme.
                         .mapGlassScrim(in: RoundedRectangle(cornerRadius: 12))
                         .steddiGlass(interactive: true, in: RoundedRectangle(cornerRadius: 12))
                 }
@@ -108,22 +77,10 @@ struct RoutePlannerView: View {
             // Top bar
             VStack {
                 HStack {
-                    // Keep the compact capsule visuals but route each control through
-                    // the shared `steddiGlass` treatment (SOLID surface fallback
-                    // under Reduce Transparency / Increase Contrast so the map can't
-                    // bleed through the labels) and expand each hit region to Apple's
-                    // 44pt minimum (contentShape so the padded area still takes the
-                    // tap) — these float over the tap-to-add-waypoint map, so a
-                    // sub-44pt near-miss would otherwise fall through and add an
-                    // unwanted waypoint. Matches the NoGoZone editor / TripPlanner.
                     Button("Cancel") { dismiss() }
                         .font(.body.weight(.medium))
                         .foregroundStyle(SteddiTheme.textPrimary)
                         .padding(10)
-                        // Theme-aware over-map scrim behind the glass (same shape),
-                        // like the NoGoZone editor — in DARK theme the light frost
-                        // would otherwise wash the label out over the map. Drawn
-                        // before `.steddiGlass`; suppressed when glass is off.
                         .mapGlassScrim(in: Capsule())
                         .steddiGlass(interactive: true, in: Capsule())
                         .frame(minWidth: 44, minHeight: 44)
@@ -133,25 +90,18 @@ struct RoutePlannerView: View {
 
                     // Direction toggle
                     Button {
-                        direction = direction == .originToDestination ? .destinationToOrigin : .originToDestination
-                        waypoints = []
-                        Task { await calculateRoute() }
+                        model.flipDirection()
                     } label: {
                         HStack(spacing: 6) {
                             Image(systemName: "arrow.left.arrow.right")
                                 .font(.caption)
-                            Text(direction == .originToDestination
-                                 ? "\(commute.origin?.name ?? "A") → \(commute.destination?.name ?? "B")"
-                                 : "\(commute.destination?.name ?? "B") → \(commute.origin?.name ?? "A")")
+                            Text("\(model.start?.name ?? "A") → \(model.target?.name ?? "B")")
                                 .font(SteddiTheme.body(13))
                                 .lineLimit(1)
                         }
                         .foregroundStyle(SteddiTheme.textPrimary)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
-                        // Theme-aware over-map scrim behind the glass (same shape) so
-                        // the direction labels stay legible over a dark map in DARK
-                        // theme, matching the Cancel/Save capsules.
                         .mapGlassScrim(in: Capsule())
                         .steddiGlass(interactive: true, in: Capsule())
                         .frame(minHeight: 44)
@@ -160,17 +110,17 @@ struct RoutePlannerView: View {
 
                     Spacer()
 
-                    Button("Save") { saveRoute() }
+                    Button("Save") {
+                        if model.save(name: routeName, preferred: saveAsPreferred, in: modelContext) { dismiss() }
+                    }
                         .font(.body.weight(.semibold))
-                        .foregroundStyle(calculatedPolyline != nil ? SteddiTheme.accent : SteddiTheme.textMuted)
+                        .foregroundStyle(model.canSave ? SteddiTheme.accent : SteddiTheme.textMuted)
                         .padding(10)
-                        // Theme-aware over-map scrim behind the glass (same shape) so
-                        // the Save label stays legible over a dark map in DARK theme.
                         .mapGlassScrim(in: Capsule())
                         .steddiGlass(interactive: true, in: Capsule())
                         .frame(minWidth: 44, minHeight: 44)
                         .contentShape(Capsule())
-                        .disabled(calculatedPolyline == nil)
+                        .disabled(!model.canSave)
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
@@ -181,22 +131,17 @@ struct RoutePlannerView: View {
                 bottomCard
             }
 
-            // Loading overlay — floats over the live map, so the shared glass
-            // treatment (SOLID fallback under Reduce Transparency / Increase
-            // Contrast) instead of a translucent fill the cartography bleeds through.
-            if isCalculating {
+            if model.isCalculating {
                 ProgressView()
                     .tint(SteddiTheme.accent)
                     .scaleEffect(x: 1.2, y: 1.2)
                     .frame(width: 56, height: 56)
-                    // Theme-aware over-map scrim behind the glass (same shape) so the
-                    // spinner reads over a dark map in DARK theme.
                     .mapGlassScrim(in: RoundedRectangle(cornerRadius: 14))
                     .steddiGlass(in: RoundedRectangle(cornerRadius: 14))
             }
         }
         .preferredColorScheme(resolvedColorScheme)
-        .task { await calculateRoute() }
+        .task { model.calculate() }
     }
 
     // MARK: - Bottom Card
@@ -209,13 +154,13 @@ struct RoutePlannerView: View {
     private var bottomCard: some View {
         VStack(spacing: 12) {
             // Stats row
-            if let dist = calculatedDistance, let dur = calculatedDuration {
+            if let route = model.route {
                 HStack(spacing: 24) {
                     HStack(spacing: 6) {
                         Image(systemName: "road.lanes")
                             .font(.caption)
                             .foregroundStyle(SteddiTheme.accent)
-                        Text(String(format: "%.1f mi", dist / 1609.34))
+                        Text(MeasurementUnit.current.formatDistance(meters: route.distance))
                             .font(SteddiTheme.mono(16))
                             .foregroundStyle(SteddiTheme.textPrimary)
                     }
@@ -224,7 +169,7 @@ struct RoutePlannerView: View {
                         Image(systemName: "clock")
                             .font(.caption)
                             .foregroundStyle(SteddiTheme.accent)
-                        Text("\(Int(ceil(dur / 60))) min")
+                        Text("\(Int(ceil(route.duration / 60))) min")
                             .font(SteddiTheme.mono(16))
                             .foregroundStyle(SteddiTheme.textPrimary)
                     }
@@ -232,11 +177,11 @@ struct RoutePlannerView: View {
                     Spacer()
 
                     // Waypoint count
-                    if !waypoints.isEmpty {
+                    if !model.waypoints.isEmpty {
                         HStack(spacing: 4) {
                             Image(systemName: "mappin.and.ellipse")
                                 .font(.caption2)
-                            Text("\(waypoints.count) waypoint\(waypoints.count == 1 ? "" : "s")")
+                            Text("\(model.waypoints.count) waypoint\(model.waypoints.count == 1 ? "" : "s")")
                                 .font(SteddiTheme.body(12))
                         }
                         .foregroundStyle(SteddiTheme.textMuted)
@@ -244,8 +189,20 @@ struct RoutePlannerView: View {
                 }
             }
 
-            // Tap hint
-            if waypoints.isEmpty && calculatedPolyline != nil {
+            if let message = model.message {
+                VStack(spacing: 4) {
+                    Text(message)
+                        .font(SteddiTheme.body(14))
+                        .foregroundStyle(SteddiTheme.textPrimary)
+                        .multilineTextAlignment(.center)
+                    Button("Try again") { model.calculate() }
+                        .font(SteddiTheme.body(14))
+                        .foregroundStyle(SteddiTheme.accent)
+                        .frame(minHeight: 44)
+                }
+            }
+
+            if model.waypoints.isEmpty && model.route != nil {
                 Text("Tap the map to add waypoints and shape your route")
                     .font(SteddiTheme.body(13))
                     .foregroundStyle(SteddiTheme.textMuted)
@@ -271,14 +228,10 @@ struct RoutePlannerView: View {
                 }
             }
 
-            // Toggle details / undo waypoints. Compact 13pt labels, floored to the
-            // 44pt minimum height (contentShape so the whole row takes the tap) —
-            // Apple's minimum tap target.
             HStack {
-                if !waypoints.isEmpty {
+                if !model.waypoints.isEmpty {
                     Button {
-                        waypoints.removeLast()
-                        Task { await calculateRoute() }
+                        model.undoWaypoint()
                     } label: {
                         Label("Undo", systemImage: "arrow.uturn.backward")
                             .font(SteddiTheme.body(13))
@@ -303,116 +256,10 @@ struct RoutePlannerView: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity)
-        // Floats over the live map — shared glass treatment so the card falls back
-        // to a SOLID surface under Reduce Transparency / Increase Contrast instead
-        // of a translucent fill the cartography bleeds through. The theme-aware
-        // over-map scrim (same shape, behind the glass) stops the card content from
-        // washing out in DARK theme, exactly like the NoGoZone editor / nav HUD.
         .mapGlassScrim(in: bottomCardShape)
         .steddiGlass(in: bottomCardShape)
         .clipShape(bottomCardShape)
-        // Lift the card off the map (kept from the prior look). Applied outside the
-        // glass so the shadow sits behind the surface, not on top of its content.
         .shadow(color: .black.opacity(0.3), radius: 16, y: -4)
-    }
-
-    // MARK: - Calculate Route
-
-    private func calculateRoute() async {
-        guard let origin = originLocation, let dest = destLocation else { return }
-
-        isCalculating = true
-
-        let service = DirectionsService()
-
-        // Build waypoints list: origin + user waypoints + destination
-        let allPoints = [origin.coordinate] + waypoints + [dest.coordinate]
-
-        // Custom routing seam: when the developer flag is on, generate through the
-        // selector (custom road-graph router, auto-falling-back to MapKit). When
-        // off, the existing MapKit/OSRM path runs verbatim so behavior is
-        // unchanged. The selector returns nil only if MapKit itself also failed.
-        if CustomRoutingFlag.isEnabled() {
-            let request = RouteRequest(
-                origin: origin.coordinate,
-                destination: dest.coordinate,
-                waypoints: waypoints,
-                preferences: RoutePreferences.resolve(commute: commute)
-            )
-            if let generated = await RouteProviderFactory.makeSelector().generateRoute(request) {
-                apply(generated.asDirectionsRoute())
-                isCalculating = false
-                return
-            }
-        }
-
-        do {
-            if waypoints.isEmpty {
-                // Single destination: Apple routing
-                let route = try await service.fetchRoute(from: origin.coordinate, to: dest.coordinate)
-                apply(route)
-            } else {
-                // Plot points are pass-through vias, not stops. One OSRM
-                // via-route request yields a single through-route — one
-                // distance, one duration, no per-leg arrival spurs.
-                do {
-                    let route = try await service.fetchViaRoute(points: allPoints)
-                    apply(route)
-                } catch {
-                    // OSRM unreachable: chain MKDirections legs, then trim the
-                    // per-leg stop artifacts out of the stitched result.
-                    var legs: [DirectionsRoute] = []
-                    for i in 0..<(allPoints.count - 1) {
-                        legs.append(try await service.fetchRoute(from: allPoints[i], to: allPoints[i + 1]))
-                    }
-                    if let stitched = DirectionsService.stitchTrimmedLegs(legs) {
-                        apply(stitched)
-                    }
-                }
-            }
-        } catch {}
-
-        isCalculating = false
-    }
-
-    private func apply(_ route: DirectionsRoute) {
-        calculatedPolyline = route.encodedPolyline
-        calculatedDistance = route.distance
-        calculatedDuration = route.duration
-        calculatedSteps = route.legs.flatMap { $0.steps }
-    }
-
-    // MARK: - Save
-
-    private func saveRoute() {
-        guard let polyline = calculatedPolyline else { return }
-
-        let existingRoutes = commute.orderedRoutes(for: direction)
-        let rank: Int
-
-        if saveAsPreferred {
-            for route in existingRoutes { route.rank += 1 }
-            rank = 0
-        } else {
-            rank = existingRoutes.count
-        }
-
-        let route = Route(
-            rank: rank,
-            encodedPolyline: polyline,
-            name: routeName.isEmpty ? nil : routeName,
-            distanceMeters: calculatedDistance,
-            typicalDurationSeconds: calculatedDuration,
-            source: .planned,
-            direction: direction
-        )
-        route.encodedSteps = Route.encodeSteps(calculatedSteps)
-        route.commute = commute
-        if commute.routes == nil { commute.routes = [] }
-        commute.routes?.append(route)
-        modelContext.insert(route)
-        try? modelContext.save()
-        dismiss()
     }
 }
 
@@ -425,8 +272,6 @@ struct RoutePlannerMap: UIViewRepresentable {
     let polyline: String?
     let onTapMap: (CLLocationCoordinate2D) -> Void
     @Binding var mapViewRef: MKMapView?
-    /// Only fit camera on first route load, not on waypoint updates
-    private var shouldFitCamera: Bool { waypoints.isEmpty }
 
     func makeUIView(context: Context) -> MKMapView {
         let mapView = MKMapView(frame: .zero)
@@ -464,11 +309,12 @@ struct RoutePlannerMap: UIViewRepresentable {
             mapView.addOverlay(overlay, level: .aboveRoads)
 
             // Only fit camera on initial route, not after adding waypoints
-            if shouldFitCamera {
+            if waypoints.isEmpty, context.coordinator.fittedLine != polyline {
+                context.coordinator.fittedLine = polyline
                 let padding = UIEdgeInsets(top: 80, left: 40, bottom: 200, right: 40)
                 mapView.setVisibleMapRect(overlay.boundingMapRect, edgePadding: padding, animated: false)
             }
-        } else if let origin, shouldFitCamera {
+        } else if let origin, context.coordinator.fittedLine == nil {
             let region = MKCoordinateRegion(center: origin, latitudinalMeters: 5000, longitudinalMeters: 5000)
             mapView.setRegion(region, animated: false)
         }
@@ -489,6 +335,8 @@ struct RoutePlannerMap: UIViewRepresentable {
     class Coordinator: NSObject, MKMapViewDelegate {
         weak var mapView: MKMapView?
         var onTapMap: ((CLLocationCoordinate2D) -> Void)?
+        /// The camera moves once per new route, never under the driver's finger.
+        var fittedLine: String?
 
         @objc func handleTap(_ gesture: UITapGestureRecognizer) {
             guard let mapView, gesture.state == .ended else { return }
