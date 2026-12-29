@@ -176,6 +176,18 @@ struct NavLayoutTests {
         return host.sizeThatFits(in: CGSize(width: 400, height: 900))
     }
 
+    @Test("A driver without usable GPS reads why at the full size of the banner's small text", arguments: NavLayoutTests.screens)
+    @MainActor
+    func gpsNoticeFits(screen: NavScreen) {
+        for gps in [NavGPS.off, .imprecise, .lost, .weak] {
+            let banner = NavDisplay.banner(NavReadout(), gps: gps)
+            let label = Label(banner.notice ?? "", systemImage: banner.noticeSymbol)
+                .font(.system(size: CGFloat(screen.points(.detail)), weight: .semibold))
+                .fixedSize()
+            #expect(Double(size(label).width) <= screen.bannerWidth - 2 * screen.bannerPadding)
+        }
+    }
+
     @Test("Not there is a full-size target")
     @MainActor
     func cameraCardSize() {

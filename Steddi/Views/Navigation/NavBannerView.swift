@@ -35,7 +35,7 @@ struct NavBannerView: View {
                     .foregroundStyle(SteddiTheme.textPrimary)
                     .legibleOverMap()
                     .lineLimit(1)
-                    .minimumScaleFactor(0.6)
+                    .minimumScaleFactor(0.7)
             }
         }
         .padding(screen.bannerPadding)
