@@ -124,11 +124,14 @@ private struct RoadReplay {
                     distanceMeters: try Self.number(words[11]), confidence: try Self.number(words[12])
                 )
             }
+            let seconds = try Self.number(words[1])
+            var course: Double?
+            if words[5] != "-" { course = try Self.number(words[5]) }
             rows.append(Row(
                 fix: RoadFix(
                     coordinate: try Self.point(words[2]), accuracy: try Self.number(words[3]),
-                    timestamp: Date(timeIntervalSince1970: 1_800_000_000 + (try Self.number(words[1]))),
-                    speed: try Self.number(words[4]), course: words[5] == "-" ? nil : try Self.number(words[5])
+                    timestamp: Date(timeIntervalSince1970: 1_800_000_000 + seconds),
+                    speed: try Self.number(words[4]), course: course
                 ),
                 position: position,
                 along: try Self.number(words[6]), offLine: try Self.number(words[7])
