@@ -24,12 +24,15 @@ struct CarPlayEstimate: Equatable {
         let arrivalMinute: Int
     }
 
-    init(meters: Double, seconds: TimeInterval, unit: MeasurementUnit, now: Date) {
+    /// `isTrip` is the distance to the destination, which the phone rounds differently from the one to a turn.
+    init(meters: Double, seconds: TimeInterval, unit: MeasurementUnit, now: Date, isTrip: Bool = false) {
         let meters = max(0, meters)
         let seconds = max(0, seconds)
         self.meters = meters
         self.seconds = seconds
-        display = CarPlayGuidance.displayDistance(meters: meters, unit: unit)
+        display = isTrip
+            ? CarPlayGuidance.tripDistance(meters: meters, unit: unit)
+            : CarPlayGuidance.displayDistance(meters: meters, unit: unit)
         shown = Shown(
             display: display,
             minutes: Int((seconds / 60).rounded(.up)),
@@ -43,6 +46,17 @@ enum CarPlayPause: Equatable {
     case offRoute
     case arrived(String)
     case loadingLeg(String)
+    case noPosition(LocationProblem)
+
+    var text: String {
+        switch self {
+        case .rerouting: return "Rerouting"
+        case .offRoute: return "Off route"
+        case .arrived(let name): return "Arrived at \(name)"
+        case .loadingLeg(let name): return "Finding the route to \(name)"
+        case .noPosition(let problem): return problem.shortMessage
+        }
+    }
 }
 
 enum CarPlayAlert: Equatable {
@@ -119,7 +133,11 @@ enum CarPlayGuidance {
     }
 
     /// The engine keeps saying "rerouting" between attempts; the session knows whether one is running.
-    static func pause(engine: GuidanceState, session: GuidanceStatus) -> CarPlayPause? {
+    /// Without access to the position no turn can be trusted, so that comes first.
+    static func pause(
+        engine: GuidanceState, session: GuidanceStatus, locationProblem: LocationProblem?
+    ) -> CarPlayPause? {
+        if let locationProblem { return .noPosition(locationProblem) }
         guard engine != .onRoute else { return nil }
         switch session {
         case .rerouting: return .rerouting
@@ -154,6 +172,20 @@ enum CarPlayGuidance {
         return Measurement(
             value: tenths < 10 ? tenths : long.rounded(),
             unit: unit == .miles ? .miles : .kilometers
+        )
+    }
+
+    /// The same number as `formatNavDistance`, which the phone shows for the whole trip.
+    static func tripDistance(meters: Double, unit: MeasurementUnit) -> Measurement<UnitLength> {
+        if meters < 160 {
+            return unit == .miles
+                ? Measurement(value: (meters * 3.281).rounded(.down), unit: .feet)
+                : Measurement(value: meters.rounded(), unit: .meters)
+        }
+        let long = meters / unit.metersPerUnit
+        let tenths = (long * 10).rounded() / 10
+        return Measurement(
+            value: tenths < 10 ? tenths : long.rounded(), unit: unit == .miles ? .miles : .kilometers
         )
     }
 

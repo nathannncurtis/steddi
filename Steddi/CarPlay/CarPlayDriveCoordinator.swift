@@ -36,6 +36,7 @@ final class CarPlayDriveCoordinator {
     private let session: DriveSession
     private let mirror: NavigationStateManager
     private weak var surface: CarPlaySurface?
+    private let locationProblem: () -> LocationProblem?
     private let unit: () -> MeasurementUnit
     private let now: () -> Date
     private let sleep: (Duration) async -> Void
@@ -59,6 +60,7 @@ final class CarPlayDriveCoordinator {
         session: DriveSession,
         mirror: NavigationStateManager,
         surface: CarPlaySurface,
+        locationProblem: @escaping () -> LocationProblem?,
         unit: @escaping () -> MeasurementUnit = { .current },
         now: @escaping () -> Date = { Date() },
         sleep: @escaping (Duration) async -> Void = { duration in _ = try? await Task.sleep(for: duration) }
@@ -66,6 +68,7 @@ final class CarPlayDriveCoordinator {
         self.session = session
         self.mirror = mirror
         self.surface = surface
+        self.locationProblem = locationProblem
         self.unit = unit
         self.now = now
         self.sleep = sleep
@@ -178,10 +181,12 @@ final class CarPlayDriveCoordinator {
             unit: unit, now: now()
         )
         let trip = CarPlayEstimate(
-            meters: engine.distanceRemainingMeters, seconds: engine.etaSeconds, unit: unit, now: now()
+            meters: engine.distanceRemainingMeters, seconds: engine.etaSeconds, unit: unit, now: now(), isTrip: true
         )
 
-        let reason = CarPlayGuidance.pause(engine: engine.guidanceState, session: session.guidance)
+        let reason = CarPlayGuidance.pause(
+            engine: engine.guidanceState, session: session.guidance, locationProblem: locationProblem()
+        )
         if reason == nil, paused != nil {
             paused = nil
             maneuvers = next

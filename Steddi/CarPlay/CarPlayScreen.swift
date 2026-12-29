@@ -120,15 +120,13 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
     }
 
     func pause(_ reason: CarPlayPause) {
+        let text = reason.text
         switch reason {
-        case .rerouting:
-            navigation?.pauseTrip(for: .rerouting, description: "Rerouting")
-        case .offRoute:
-            navigation?.pauseTrip(for: .proceedToRoute, description: "Off route")
-        case .arrived(let name):
-            navigation?.pauseTrip(for: .arrived, description: "Arrived at \(name)")
-        case .loadingLeg(let name):
-            navigation?.pauseTrip(for: .loading, description: "Finding the route to \(name)")
+        case .rerouting: navigation?.pauseTrip(for: .rerouting, description: text)
+        case .offRoute: navigation?.pauseTrip(for: .proceedToRoute, description: text)
+        case .arrived: navigation?.pauseTrip(for: .arrived, description: text)
+        case .loadingLeg: navigation?.pauseTrip(for: .loading, description: text)
+        case .noPosition: navigation?.pauseTrip(for: .locating, description: text)
         }
     }
 
@@ -220,7 +218,7 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
             return ([title], [detail])
         case .fasterRoute(_, let name, let minutes):
             return (
-                ["Save \(minutes) min"],
+                ["Save \(NavigationAttributes.ContentState.duration(minutes: minutes))"],
                 [name.map { $0.isEmpty ? "Faster route" : "Faster route: \($0)" } ?? "Faster route"]
             )
         }
@@ -262,7 +260,7 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
             let summary = route.name.isEmpty ? "Route \(index + 1)" : "Via \(route.name)"
             let choice = CPRouteChoice(
                 summaryVariants: [summary],
-                additionalInformationVariants: [unit.formatDistance(meters: route.distance)],
+                additionalInformationVariants: [unit.formatNavDistance(meters: route.distance)],
                 selectionSummaryVariants: [summary]
             )
             choice.userInfo = index
@@ -293,7 +291,7 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
 
     private func refreshPreview() {
         guard let preview, let previewTrip, let route = preview.selectedRoute else { return }
-        let estimate = CarPlayEstimate(meters: route.distance, seconds: 0, unit: .current, now: Date())
+        let estimate = CarPlayEstimate(meters: route.distance, seconds: 0, unit: .current, now: Date(), isTrip: true)
         // Below zero the car shows "--", which is what a time still loading should look like.
         mapTemplate.updateEstimates(CPTravelEstimates(
             distanceRemaining: Measurement(value: route.distance, unit: UnitLength.meters),
