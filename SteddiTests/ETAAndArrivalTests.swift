@@ -1,0 +1,266 @@
+import Testing
+import Foundation
+import CoreLocation
+@testable import Steddi
+
+@Suite("Trip ETA")
+@MainActor
+struct TripETATests {
+
+    /// 56 km of straight road with no maneuvers.
+    private let commute = TestGeometry.path(legs: [(0, 56_000)], spacing: 500)
+
+    @Test("Crawling out of the driveway does not turn a 39 minute commute into hours")
+    func drivewayCrawlKeepsPlannedTime() {
+        let (engine, _, clock) = DriveReplay.makeEngine()
+        engine.startNavigation(polyline: commute, steps: [], expectedTravelTime: 39 * 60)
+        #expect(engine.etaMinutes == 39)
+        DriveReplay(polyline: commute).drive(engine, clock: clock, speed: 2, to: 6)
+        #expect(engine.etaMinutes >= 38)
+        #expect(engine.etaMinutes < 45)
+        engine.stopNavigation()
+    }
+
+    @Test("An exit ramp and a red light move the ETA by seconds, not hours")
+    func rampAndRedLightKeepETA() {
+        let route = GuidanceRoute(polyline: commute, steps: [], expectedTravelTime: 39 * 60)
+        var eta = TripETA(plan: route.plan)
+
+        // 166 s of freeway, 80 s of ramp at a crawl, 60 s at a red light, then the planned pace.
+        var profile: [(along: Double, speed: Double)] = []
+        var along = 0.0
+        for second in 0..<20_000 {
+            let speed: Double
+            switch second {
+            case 0..<166: speed = 30
+            case 166..<246: speed = 3
+            case 246..<306: speed = 0
+            default: speed = 23.9
+            }
+            profile.append((along, speed))
+            along += speed
+            if along >= 56_000 { break }
+        }
+        let total = Double(profile.count)
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        var previous: Double?
+        var worstError = 0.0
+        var worstJump = 0.0
+        for (second, sample) in profile.enumerated() {
+            let remaining = eta.update(along: sample.along, speed: sample.speed, time: start.addingTimeInterval(Double(second)))
+            worstError = max(worstError, abs(remaining - (total - Double(second))))
+            if let previous { worstJump = max(worstJump, abs(remaining - previous)) }
+            previous = remaining
+        }
+        #expect(worstError < 7 * 60)
+        #expect(worstJump < 60)
+    }
+
+    @Test("A long slow stretch does raise the ETA")
+    func sustainedSlowdownRaisesETA() {
+        let route = GuidanceRoute(polyline: commute, steps: [], expectedTravelTime: 39 * 60)
+        var eta = TripETA(plan: route.plan)
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        var remaining = 0.0
+        // Ten minutes at a third of the planned pace.
+        for second in 0..<600 {
+            remaining = eta.update(along: Double(second) * 8, speed: 8, time: start.addingTimeInterval(Double(second)))
+        }
+        let planned = route.plan.total - route.plan.seconds(at: 599 * 8)
+        #expect(remaining > planned + 120)
+        #expect(eta.pace > 1.2)
+    }
+
+    @Test("A saved time is never replaced by a longer guess")
+    func sanityCheckNeverRaises() {
+        #expect(NavigationEngine.sanitizedExpectedTravelTime(saved: 3300, directEstimate: 2280, distanceDerived: 4179) <= 3300)
+        #expect(NavigationEngine.sanitizedExpectedTravelTime(saved: 1800, directEstimate: 1080, distanceDerived: 1500) == 1500)
+        #expect(NavigationEngine.sanitizedExpectedTravelTime(saved: 1200, directEstimate: 1080, distanceDerived: 1500) == 1200)
+    }
+
+    @Test("A recorded freeway route with no saved time is not planned at 30 mph")
+    func unnamedLongLegUsesHighwaySpeed() {
+        let route = GuidanceRoute(polyline: commute, steps: [], expectedTravelTime: nil)
+        #expect(route.plan.total < 45 * 60)
+        #expect(route.plan.total > 25 * 60)
+    }
+
+    @Test("With no fixes for a minute the ETA still counts down and the arrival clock holds")
+    func etaTicksBetweenFixes() {
+        let (engine, _, clock) = DriveReplay.makeEngine()
+        engine.startNavigation(polyline: commute, steps: [], expectedTravelTime: 39 * 60)
+        DriveReplay(polyline: commute).drive(engine, clock: clock, speed: 24, to: 240)
+        let before = engine.etaSeconds
+        let arrivalClock = engine.arrivalTime
+        engine.tick(now: clock.now.addingTimeInterval(60))
+        #expect(abs((before - engine.etaSeconds) - 60) < 1)
+        #expect(engine.arrivalTime == arrivalClock)
+        engine.stopNavigation()
+    }
+
+    @Test("A fresher estimate of the time left replaces the plan's")
+    func refreshedRemainingTime() {
+        let (engine, _, clock) = DriveReplay.makeEngine()
+        engine.startNavigation(polyline: commute, steps: [], expectedTravelTime: 39 * 60)
+        DriveReplay(polyline: commute).drive(engine, clock: clock, speed: 24, to: 240)
+        engine.refreshRemainingTravelTime(50 * 60)
+        #expect(abs(engine.etaSeconds - 50 * 60) < 5)
+        engine.stopNavigation()
+    }
+
+    @Test("The engine measures distance along its own line, so the end is always reachable")
+    func distanceIsArcLength() {
+        let line = TestGeometry.path(legs: [(90, 5000)], spacing: 100)
+        let (engine, _, clock) = DriveReplay.makeEngine()
+        engine.startNavigation(polyline: line, steps: [], expectedTravelTime: 300)
+        #expect(abs(engine.totalRouteDistance - TestGeometry.length(line)) < 0.001)
+        DriveReplay(polyline: line).drive(engine, clock: clock, speed: 25)
+        #expect(engine.hasArrived)
+        #expect(engine.distanceRemainingMeters == 0)
+        engine.stopNavigation()
+    }
+}
+
+@Suite("Arrival")
+@MainActor
+struct ArrivalReplayTests {
+
+    private let street = TestGeometry.path(legs: [(0, 1000)])
+
+    private func events(_ engine: NavigationEngine) -> () -> Int {
+        var count = 0
+        engine.onOffRoute = { _ in count += 1 }
+        return { count }
+    }
+
+    /// Fixes leaving the route at its end and heading east into a lot, then parked.
+    private func intoLot(from start: CLLocationCoordinate2D, meters: Double, startingAt: Date) -> [CLLocation] {
+        var fixes: [CLLocation] = []
+        var time = startingAt
+        var moved = 0.0
+        while moved < meters {
+            moved = min(meters, moved + 4)
+            let point = RouteGeometry.offsetCoordinate(start, distanceMeters: moved, bearingDegrees: 90)
+            fixes.append(DriveReplay.fix(point, speed: 4, course: 90, time: time))
+            time = time.addingTimeInterval(1)
+        }
+        let parked = RouteGeometry.offsetCoordinate(start, distanceMeters: meters, bearingDegrees: 90)
+        for _ in 0..<13 {
+            fixes.append(DriveReplay.fix(parked, speed: 0, course: -1, time: time))
+            time = time.addingTimeInterval(1)
+        }
+        return fixes
+    }
+
+    @Test("Parking across the lot ends the drive without a word about rerouting", arguments: [65.0, 120.0, 190.0])
+    func parkedAcrossLotArrives(lotMeters: Double) {
+        let (engine, speech, clock) = DriveReplay.makeEngine()
+        engine.startNavigation(polyline: street, steps: [])
+        let offRoute = events(engine)
+        let replay = DriveReplay(polyline: street)
+        DriveReplay.feed(replay.fixes(speed: 10, to: 960), to: engine, clock: clock)
+        #expect(!engine.hasArrived)
+        DriveReplay.feed(
+            intoLot(from: replay.coordinate(at: 960), meters: lotMeters, startingAt: clock.now.addingTimeInterval(1)),
+            to: engine, clock: clock
+        )
+        #expect(engine.hasArrived)
+        #expect(offRoute() == 0)
+        #expect(!speech.texts.contains { $0.lowercased().contains("rerout") })
+        engine.stopNavigation()
+    }
+
+    @Test("A red light just short of the pin is not an arrival")
+    func redLightBeforePinDoesNotArrive() {
+        let (engine, _, clock) = DriveReplay.makeEngine()
+        engine.startNavigation(polyline: street, steps: [])
+        let replay = DriveReplay(polyline: street)
+        let fixes = replay.fixes(speed: 10, stops: [DriveReplay.Stop(along: 930, seconds: 60)])
+        var arrivedAt: Double?
+        DriveReplay.feed(fixes, to: engine, clock: clock) { _ in
+            if engine.hasArrived, arrivedAt == nil { arrivedAt = engine.navPose?.distanceAlongRoute }
+        }
+        #expect(engine.hasArrived)
+        #expect((arrivedAt ?? 0) > 960)
+    }
+
+    @Test("With the last turn 30 m before the end, the drive does not end before the turn")
+    func noArrivalBeforeTheLastTurn() {
+        let polyline = TestGeometry.path(legs: [(0, 500), (90, 30)])
+        let (engine, _, clock) = DriveReplay.makeEngine()
+        engine.startNavigation(polyline: polyline, steps: CustomRouteBuilder.buildSteps(from: polyline))
+        #expect(engine.steps.map(\.instruction) == ["Head north", "Turn right", "Arrive at your destination"])
+        DriveReplay(polyline: polyline).drive(engine, clock: clock, speed: 13) { _ in
+            if let along = engine.navPose?.distanceAlongRoute, along < 499 {
+                #expect(!engine.hasArrived)
+                #expect(engine.instruction == "Turn right")
+            }
+        }
+        #expect(engine.hasArrived)
+        engine.stopNavigation()
+    }
+
+    @Test("A loop that ends where it starts begins at its start, even with the first fix a few meters off")
+    func loopStartsAtItsStart() {
+        let loop = TestGeometry.path(legs: [(0, 300), (90, 300), (180, 300), (270, 300)])
+        let (engine, _, clock) = DriveReplay.makeEngine()
+        engine.startNavigation(polyline: loop, steps: CustomRouteBuilder.buildSteps(from: loop))
+
+        // 3 m east of the start: exactly on the last leg of the loop.
+        let first = RouteGeometry.offsetCoordinate(loop[0], distanceMeters: 3, bearingDegrees: 90)
+        DriveReplay.feed([DriveReplay.fix(first, speed: 3, course: 0, time: clock.now)], to: engine, clock: clock)
+        #expect(!engine.hasArrived)
+        #expect((engine.navPose?.distanceAlongRoute ?? 9999) < 20)
+
+        let replay = DriveReplay(polyline: loop)
+        DriveReplay.feed(replay.fixes(speed: 10, from: 10, to: 1100, startingAt: clock.now.addingTimeInterval(1)), to: engine, clock: clock) { _ in
+            #expect(!engine.hasArrived)
+        }
+        DriveReplay.feed(replay.fixes(speed: 10, from: 1100, startingAt: clock.now.addingTimeInterval(1)), to: engine, clock: clock)
+        #expect(engine.hasArrived)
+        engine.stopNavigation()
+    }
+
+    @Test("A destination pin inside the lot ends the drive when the car reaches the pin")
+    func pinEndsTheDrive() {
+        let (engine, _, clock) = DriveReplay.makeEngine()
+        let replay = DriveReplay(polyline: street)
+        // The pin is 60 m into a lot that the car enters 150 m before the route's last point.
+        let turnOff = replay.coordinate(at: 850)
+        let pin = RouteGeometry.offsetCoordinate(turnOff, distanceMeters: 60, bearingDegrees: 90)
+        engine.startNavigation(polyline: street, steps: [], destination: pin)
+        DriveReplay.feed(replay.fixes(speed: 10, to: 850), to: engine, clock: clock)
+        #expect(!engine.hasArrived)
+        var time = clock.now
+        var moved = 0.0
+        while moved < 80, !engine.hasArrived {
+            moved += 5
+            time = time.addingTimeInterval(1)
+            let point = RouteGeometry.offsetCoordinate(turnOff, distanceMeters: moved, bearingDegrees: 90)
+            DriveReplay.feed([DriveReplay.fix(point, speed: 5, course: 90, time: time)], to: engine, clock: clock)
+        }
+        #expect(engine.hasArrived)
+        #expect(moved >= 30 && moved <= 45)
+        engine.stopNavigation()
+    }
+
+    @Test("Fixes after arrival change nothing and say nothing more")
+    func arrivalFiresOnce() {
+        let (engine, speech, clock) = DriveReplay.makeEngine()
+        engine.startNavigation(polyline: street, steps: [])
+        let replay = DriveReplay(polyline: street)
+        DriveReplay.feed(replay.fixes(speed: 10), to: engine, clock: clock)
+        #expect(engine.hasArrived)
+        #expect(engine.instruction == "You have arrived")
+        #expect(engine.etaSeconds == 0)
+        let spoken = speech.prompts.count
+        var time = clock.now
+        for _ in 0..<5 {
+            time = time.addingTimeInterval(1)
+            DriveReplay.feed([replay.fix(at: 1000, speed: 0, time: time)], to: engine, clock: clock)
+        }
+        #expect(speech.prompts.count == spoken)
+        #expect(engine.instruction == "You have arrived")
+        engine.stopNavigation()
+    }
+}

@@ -219,6 +219,23 @@ final class NavigationEngine {
         offRouteGrace: TimeInterval? = nil,
         spans: [RouteSpan]? = nil
     ) {
+        begin(
+            polyline: polyline, steps: steps, expectedTravelTime: expectedTravelTime,
+            preservingAlerts: preservingAlerts, destination: destination,
+            offRouteGrace: offRouteGrace, spans: spans, checksSavedTime: true
+        )
+    }
+
+    private func begin(
+        polyline: [CLLocationCoordinate2D],
+        steps: [NavStep],
+        expectedTravelTime: TimeInterval?,
+        preservingAlerts: Bool,
+        destination: CLLocationCoordinate2D?,
+        offRouteGrace: TimeInterval?,
+        spans: [RouteSpan]?,
+        checksSavedTime: Bool
+    ) {
         let newRoute = GuidanceRoute(polyline: polyline, steps: steps, expectedTravelTime: expectedTravelTime, spans: spans)
         route = newRoute
         self.steps = newRoute.navSteps
@@ -277,7 +294,7 @@ final class NavigationEngine {
         speech.onPromptLost = { [weak self] key in _ = self?.lostPromptKeys.insert(key) }
         speech.onSpeechResumed = { [weak self] in self?.rearmLostPrompts() }
 
-        if expectedTravelTime != nil, totalRouteDistance > 0 {
+        if checksSavedTime, expectedTravelTime != nil, totalRouteDistance > 0 {
             scheduleSavedETASanityCheck()
         }
 
@@ -309,12 +326,15 @@ final class NavigationEngine {
 
     /// Start guidance on an MKRoute.
     func startNavigation(route: MKRoute, preservingAlerts: Bool = false, destination: CLLocationCoordinate2D? = nil) {
-        startNavigation(
+        begin(
             polyline: Self.extractCoordinates(from: route.polyline),
             steps: Self.convertMKRouteToSteps(route),
             expectedTravelTime: route.expectedTravelTime,
             preservingAlerts: preservingAlerts,
-            destination: destination
+            destination: destination,
+            offRouteGrace: nil,
+            spans: nil,
+            checksSavedTime: false
         )
     }
 
@@ -404,6 +424,12 @@ final class NavigationEngine {
         wrongWaySeconds = 0
         updateGuidanceState()
         publishBanner()
+    }
+
+    /// Say that a new route is being found. It waits its turn behind a maneuver prompt, and the
+    /// new route's first maneuver is announced after it, from the next fix.
+    func announceRerouting(_ text: String = "Rerouting") {
+        speech.announce(SpeechRequest(priority: .rerouteStatus, body: text))
     }
 
     /// A fresher estimate of the time left from the current position replaces the plan's.
@@ -574,6 +600,11 @@ final class NavigationEngine {
         min(max(2.5 * accuracy, 40), 80)
     }
 
+    /// The distance rule for "off the route": farther from the line than the corridor for this fix's accuracy.
+    nonisolated static func isOutsideCorridor(offLineMeters: Double, accuracy: Double) -> Bool {
+        offLineMeters > corridorMeters(accuracy: accuracy)
+    }
+
     /// Tracks whether the car is on the route and reports a confirmed deviation once.
     /// - Returns: true when guidance must hold because the matched position is not where the car is.
     private func evaluateRouteState(
@@ -585,15 +616,16 @@ final class NavigationEngine {
         dt: Double
     ) -> Bool {
         let offLine = projection.perpendicularDistance
-        let corridor = Self.corridorMeters(accuracy: location.horizontalAccuracy)
-        let routeBearing = navPose?.segmentBearingDegrees
+        // A short look-ahead: across a U-turn the usual one points back the way the car came.
+        let routeBearing = projector?.bearing(atDistance: projection.distanceAlongRoute, lookAheadMeters: 10)
         var courseDelta: Double?
         if let course, let routeBearing { courseDelta = RouteGeometry.angularDifference(course, routeBearing) }
         let v = speed ?? 0
         let previousAlong = lastAlong
 
-        let outside = offLine > corridor
-        let diverging = offLine > 25 && v > 5 && (courseDelta ?? 0) > 45
+        let outside = Self.isOutsideCorridor(offLineMeters: offLine, accuracy: location.horizontalAccuracy)
+        // Steadily driving away from the line is a deviation well before the corridor edge.
+        let diverging = offLine > max(20, 2 * location.horizontalAccuracy) && v > 5 && (courseDelta ?? 0) > 12
         let backward = !outside && v > 4 && (courseDelta ?? 0) > 120
             && (previousAlong.map { projection.distanceAlongRoute <= $0 + 1 } ?? true)
         let inGrace = firstFixTime.map { time.timeIntervalSince($0) < offRouteGrace - timeEpsilon } ?? true

@@ -5,7 +5,8 @@ import CoreLocation
 final class CustomRouteBuilder {
 
     private static let window = 30.0
-    private static let candidateDegrees = 25.0
+    private static let candidateDegrees = 20.0
+    private static let sampleSpacing = 10.0
     private static let maneuverDegrees = 30.0
     private static let mergeMeters = 40.0
     /// A heading change spread over more than this is the road curving, not a maneuver.
@@ -16,7 +17,7 @@ final class CustomRouteBuilder {
     /// the length of the leg leading up to it.
     static func buildSteps(from coords: [CLLocationCoordinate2D]) -> [NavStep] {
         guard coords.count >= 2 else { return [] }
-        let line = simplify(coords, tolerance: 4)
+        let line = simplify(coords, tolerance: 2)
         let cumulative = RouteGeometry.cumulativeDistances(line)
         guard line.count >= 2, let total = cumulative.last, total > 0 else { return [] }
 
@@ -30,14 +31,20 @@ final class CustomRouteBuilder {
             return angleDifference(from: bearing(from: a, to: b), to: bearing(from: c, to: d))
         }
 
-        struct Candidate { let index: Int; let along: Double; let turn: Double }
+        // Heading change is measured at every vertex and every few meters between them.
+        var positions = Array(cumulative.dropFirst().dropLast())
+        positions.append(contentsOf: stride(from: sampleSpacing, to: total, by: sampleSpacing))
+        positions.sort()
+
+        struct Candidate { let along: Double; let turn: Double }
         var clusters: [[Candidate]] = []
-        for i in 1..<(line.count - 1) {
-            let along = cumulative[i]
+        for along in positions {
             guard along >= endMargin, along <= total - endMargin,
                   let turn = change(from: along, to: along), abs(turn) > candidateDegrees else { continue }
-            let candidate = Candidate(index: i, along: along, turn: turn)
-            if let last = clusters.last?.last, along - last.along <= mergeMeters, (last.turn > 0) == (turn > 0) {
+            let candidate = Candidate(along: along, turn: turn)
+            // A reversal reads as +180 or -180 by rounding alone, so its sign is not compared.
+            let sameWay = { (other: Double) in (other > 0) == (turn > 0) || abs(other) > 150 || abs(turn) > 150 }
+            if let last = clusters.last?.last, along - last.along <= mergeMeters, sameWay(last.turn) {
                 clusters[clusters.count - 1].append(candidate)
             } else {
                 clusters.append([candidate])
@@ -62,7 +69,7 @@ final class CustomRouteBuilder {
             steps.append(NavStep(
                 instruction: instruction,
                 distance: apex.along - previousAlong,
-                coordinate: line[apex.index],
+                coordinate: point(apex.along),
                 maneuverSymbol: NavigationEngine.sfSymbolFromInstruction(instruction)
             ))
             previousAlong = apex.along

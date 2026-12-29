@@ -177,10 +177,12 @@ final class VoiceGuidanceService: GuidanceSpeaking {
             lose(request)
             return
         }
+        let previous = arbiter.current
         switch arbiter.submit(request, now: clock()) {
         case .speak:
             start(request)
         case .interrupt:
+            if let previous { lose(previous) }
             // The cut-off utterance reports its end later under its own id, which no longer matches.
             currentID = nil
             output.stopSpeaking()
