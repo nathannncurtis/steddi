@@ -2,17 +2,8 @@ import Foundation
 import SwiftData
 import CoreLocation
 
-/// A no-go zone the router avoids. Originally a single circle (lat/lon/radius);
-/// evolved to a geometry enum supporting circles, road corridors, and arbitrary
-/// polygons, plus optional time-window activation.
-///
-/// Backward compatibility / SwiftData migration:
-/// The original scalar columns (`latitude`, `longitude`, `radiusMeters`) are
-/// retained so existing rows lightweight-migrate with no transform — a legacy
-/// zone with no encoded `geometryData` still resolves to its original circle
-/// via the `geometry` accessor. New geometry/time-window state is persisted in
-/// optional `Data` blobs added additively (the only schema change is two new
-/// optional columns, which SwiftData migrates automatically).
+/// A no-go zone the router avoids. Rows saved before `geometryData` existed are circles
+/// described by `latitude`, `longitude` and `radiusMeters`.
 @Model
 final class NoGoZone {
     var id: UUID
@@ -25,8 +16,7 @@ final class NoGoZone {
 
     var route: Route?                // nil if global
 
-    /// JSON-encoded `ZoneGeometry`. nil for legacy rows — `geometry` then falls
-    /// back to the circle described by the scalar lat/lon/radius columns.
+    /// JSON-encoded `ZoneGeometry`; nil on rows saved as a plain circle.
     var geometryData: Data?
 
     /// JSON-encoded `TimeWindow`. nil means the zone is always active.
@@ -38,9 +28,6 @@ final class NoGoZone {
         return nil
     }
 
-    /// Resolved geometry. Decodes `geometryData` when present; otherwise
-    /// reconstructs the legacy circle from the scalar columns so pre-v2 zones
-    /// keep working without a data transform.
     var geometry: ZoneGeometry {
         get {
             if let data = geometryData,
@@ -54,8 +41,6 @@ final class NoGoZone {
         }
         set {
             geometryData = try? JSONEncoder().encode(newValue)
-            // Keep the legacy scalar columns coherent so any code (and SwiftData
-            // queries) reading them sees a sensible representative point.
             switch newValue {
             case .circle(let center, let radius):
                 latitude = center.latitude
@@ -87,24 +72,27 @@ final class NoGoZone {
         timeWindow?.isActive(now: now) ?? true
     }
 
-    /// Human-readable, geometry-appropriate description for list rows. Circles
-    /// report their radius; corridors report their buffer width; polygons report
-    /// an area label. Avoids the misleading "0m radius" that legacy radius-based
-    /// formatting produces for corridor/polygon zones (whose `radiusMeters` is 0
-    /// by design).
+    /// What a list row says about the zone: its shape and size, then its hours.
     var displayLabel: String {
+        let unit = MeasurementUnit.current
+        let shape: String
         switch geometry {
         case .circle(_, let radiusMeters):
-            return "\(Int(radiusMeters))m radius"
-        case .corridor(_, let bufferMeters):
-            return "Road corridor · \(Int(bufferMeters))m buffer"
+            shape = "\(unit.formatNavDistance(meters: radiusMeters)) radius"
+        case .corridor(let encodedPolyline, _):
+            let line = PolylineEncoder.decode(encodedPolyline, precision: 6)
+            let length = RouteGeometry.cumulativeDistances(line).last ?? 0
+            shape = "\(unit.formatNavDistance(meters: length)) of road"
         case .polygon:
-            return "Custom area"
+            shape = "Custom area"
         }
+        return [shape, timeWindow?.summary].compactMap { $0 }.joined(separator: " · ")
     }
 
-    /// Legacy circle initializer — preserved so existing call sites compile
-    /// unchanged.
+    var snapshot: ZoneSnapshot {
+        ZoneSnapshot(id: id, name: name, geometry: geometry, timeWindow: timeWindow)
+    }
+
     init(
         latitude: Double,
         longitude: Double,
@@ -121,7 +109,6 @@ final class NoGoZone {
         self.createdAt = Date()
     }
 
-    /// v2 initializer accepting any geometry plus an optional time window.
     init(
         geometry: ZoneGeometry,
         name: String? = nil,
@@ -135,7 +122,6 @@ final class NoGoZone {
         self.createdAt = Date()
         self.route = route
 
-        // Seed the scalar columns from the geometry's representative point.
         switch geometry {
         case .circle(let center, let radius):
             self.latitude = center.latitude
@@ -153,10 +139,18 @@ final class NoGoZone {
     }
 }
 
+/// A zone copied out of the store, safe to use off the main actor.
+struct ZoneSnapshot: Sendable, Equatable, Identifiable {
+    let id: UUID
+    let name: String?
+    let geometry: ZoneGeometry
+    let timeWindow: TimeWindow?
+}
+
 // MARK: - Geometry
 
 /// Unified no-go zone shape. Encoded into `NoGoZone.geometryData`.
-enum ZoneGeometry: Codable, Equatable {
+enum ZoneGeometry: Codable, Equatable, Sendable {
     /// Circle: a center coordinate and a radius in meters.
     case circle(center: CLLocationCoordinate2D, radiusMeters: Double)
 
@@ -168,8 +162,6 @@ enum ZoneGeometry: Codable, Equatable {
     /// describing an arbitrary closed area.
     case polygon(encodedPolyline: String)
 
-    // CLLocationCoordinate2D isn't Codable, so encode geometry with an explicit
-    // discriminator and primitive payloads.
     private enum Kind: String, Codable {
         case circle, corridor, polygon
     }
@@ -233,28 +225,22 @@ enum ZoneGeometry: Codable, Equatable {
 
 // MARK: - Time Window
 
-/// Optional activation window for a zone. All comparisons use the device's
-/// current calendar so daylight-saving transitions are handled by Foundation.
-struct TimeWindow: Codable, Equatable {
+/// Hours and days a zone applies, in the device's calendar.
+struct TimeWindow: Codable, Equatable, Sendable {
     /// Active weekdays, using `Calendar` weekday numbering (Sun = 1 … Sat = 7).
     var daysOfWeek: Set<Int>
     /// Inclusive start hour, 0...23.
     var startHour: Int
-    /// Exclusive end hour, 0...24. When <= startHour the window wraps past
-    /// midnight (e.g. 22→6 covers 10pm through 6am).
+    /// Exclusive end hour, 0...24. At or before `startHour` it falls on the next day,
+    /// so equal hours last 24 hours.
     var endHour: Int
 
     init(daysOfWeek: Set<Int>, startHour: Int, endHour: Int) {
-        // The UI (HourRangePicker) already constrains these, but the model type
-        // guards itself so a malformed window never silently misbehaves: hours
-        // are clamped into [0, 24] and weekdays into Calendar's 1...7 range.
         self.daysOfWeek = daysOfWeek.filter { (1...7).contains($0) }
         self.startHour = min(max(startHour, 0), 24)
         self.endHour = min(max(endHour, 0), 24)
     }
 
-    // Route decoding through the validating initializer so persisted windows are
-    // clamped on read too, not just on construction.
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.init(
@@ -268,31 +254,38 @@ struct TimeWindow: Codable, Equatable {
         case daysOfWeek, startHour, endHour
     }
 
-    /// Whether the window is active at `now`. Handles windows that wrap past
-    /// midnight by treating the post-midnight portion as belonging to the
-    /// start day.
+    /// Hours past midnight belong to the day the window started on.
     func isActive(now: Date, calendar: Calendar = .current) -> Bool {
         let hour = calendar.component(.hour, from: now)
         let day = calendar.component(.weekday, from: now)
 
         if startHour < endHour {
-            // Same-day window: day must match and hour within [start, end).
             return daysOfWeek.contains(day) && hour >= startHour && hour < endHour
-        } else if startHour > endHour {
-            // Wrapping window (e.g. 22→6). The evening portion belongs to the
-            // start day; the morning portion belongs to the previous day's
-            // window, so check the prior weekday for early-morning hours.
-            if hour >= startHour {
-                return daysOfWeek.contains(day)
-            }
-            if hour < endHour {
-                let prevDay = day == 1 ? 7 : day - 1
-                return daysOfWeek.contains(prevDay)
-            }
-            return false
-        } else {
-            // startHour == endHour: zero-length window, never active.
-            return false
         }
+        if hour >= startHour { return daysOfWeek.contains(day) }
+        if hour < endHour { return daysOfWeek.contains(day == 1 ? 7 : day - 1) }
+        return false
+    }
+
+    /// "Weekdays, 7 AM to 6 PM"
+    var summary: String {
+        let hours = startHour == endHour
+            ? "24 hours from \(Self.label(startHour))"
+            : "\(Self.label(startHour)) to \(Self.label(endHour))"
+        return "\(daysLabel), \(hours)"
+    }
+
+    private var daysLabel: String {
+        if daysOfWeek.isEmpty { return "No days" }
+        if daysOfWeek.count == 7 { return "Every day" }
+        if daysOfWeek == [2, 3, 4, 5, 6] { return "Weekdays" }
+        if daysOfWeek == [1, 7] { return "Weekends" }
+        let names = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+        return daysOfWeek.sorted().map { names[$0 - 1] }.joined(separator: " ")
+    }
+
+    private static func label(_ hour: Int) -> String {
+        let clock = hour % 24
+        return "\(clock % 12 == 0 ? 12 : clock % 12) \(clock < 12 ? "AM" : "PM")"
     }
 }

@@ -33,14 +33,25 @@
 	</array>
 	<key>CFBundleVersion</key>
 	<string>1</string>
-	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
-	<string>Steddi needs background location access to continue navigation when the app is in the background.</string>
+	<key>LSApplicationQueriesSchemes</key>
+	<array>
+		<string>music</string>
+	</array>
+	<key>NSAppleMusicUsageDescription</key>
+	<string>Steddi shows what is playing and lets you control it while you drive.</string>
+	<key>NSLocationTemporaryUsageDescriptionDictionary</key>
+	<dict>
+		<key>Navigation</key>
+		<string>Turn-by-turn directions need your precise location to know which road you are on.</string>
+	</dict>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>Steddi needs your location to navigate and record routes.</string>
+	<string>Steddi uses your location to guide you turn by turn, including while your screen is locked, and to record the routes you drive.</string>
 	<key>NSSupportsLiveActivities</key>
 	<true/>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
+		<key>CPSupportsDashboardNavigationScene</key>
+		<true/>
 		<key>UIApplicationSupportsMultipleScenes</key>
 		<true/>
 		<key>UISceneConfigurations</key>

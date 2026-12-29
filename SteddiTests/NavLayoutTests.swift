@@ -1,0 +1,173 @@
+import Testing
+import SwiftUI
+import UIKit
+@testable import Steddi
+
+@Suite("Driving screen layout")
+struct NavLayoutTests {
+
+    static let phones: [NavScreen] = [
+        NavScreen(width: 375, height: 667, insets: EdgeInsets(top: 20, leading: 0, bottom: 0, trailing: 0)),
+        NavScreen(width: 393, height: 852, insets: EdgeInsets(top: 59, leading: 0, bottom: 34, trailing: 0)),
+        NavScreen(width: 440, height: 956, insets: EdgeInsets(top: 62, leading: 0, bottom: 34, trailing: 0)),
+        NavScreen(width: 667, height: 375),
+        NavScreen(width: 852, height: 393, insets: EdgeInsets(top: 0, leading: 59, bottom: 21, trailing: 59)),
+        NavScreen(width: 956, height: 440, insets: EdgeInsets(top: 0, leading: 62, bottom: 21, trailing: 62))
+    ]
+
+    /// Default, passenger and accessibility modes, each at the default, XXXL and largest system text.
+    static let screens: [NavScreen] = phones.flatMap { (phone: NavScreen) -> [NavScreen] in
+        [(1.0, 1.0), (1.2, 1.2), (1.4, 1.5)].flatMap { (mode: (Double, Double)) -> [NavScreen] in
+            [1.0, 1.35, 2.35].map { (type: Double) -> NavScreen in
+                var screen = phone
+                screen.textScale = mode.0
+                screen.iconScale = mode.1
+                screen.typeScale = type
+                return screen
+            }
+        }
+    }
+
+    private static let camera = NavAheadCard(
+        title: "Red Light Camera ahead", distance: "500 ft", isCompact: true, canDismiss: false, spoken: ""
+    )
+
+    private static func full(_ screen: NavScreen) -> NavContent {
+        NavContent(
+            titleLines: screen.titleLines, hasToward: true, hasNext: true, hasTrip: true,
+            hasStreet: true, hasBadge: true, hasNowPlaying: true
+        )
+    }
+
+    @Test("Nothing runs off any phone, whatever is on screen", arguments: NavLayoutTests.screens)
+    func fits(screen: NavScreen) {
+        var content = Self.full(screen)
+        #expect(NavLayout.plan(content, on: screen).used <= screen.height)
+        content.ahead = Self.camera
+        content.hasReroute = true
+        #expect(NavLayout.plan(content, on: screen).used <= screen.height)
+    }
+
+    @Test("A road condition fits and gives way like a camera at every text size", arguments: NavLayoutTests.screens)
+    func conditionFits(screen: NavScreen) {
+        let condition = RoadConditionSnapshot(kind: .other, coordinate: TestGeometry.origin)
+        for hasReroute in [false, true] {
+            var content = Self.full(screen)
+            content.hasReroute = hasReroute
+            let card = NavDisplay.aheadCard(.condition(condition, meters: 290), hasRerouteCard: hasReroute, unit: .miles)
+            content.ahead = card
+            let plan = NavLayout.plan(content, on: screen)
+            #expect(plan.used <= screen.height)
+            let camera = NavAheadCard(
+                title: card.title, distance: card.distance, isCompact: card.isCompact, canDismiss: false, spoken: ""
+            )
+            content.ahead = camera
+            #expect(NavLayout.plan(content, on: screen) == plan)
+        }
+    }
+
+    @Test("Beside a wide banner the short card takes a second line instead of cutting text off")
+    func shortCardWraps() {
+        var small = Self.phones[3]
+        #expect(NavLayout.aheadLines(Self.camera, on: small) == 1)
+        small.typeScale = 2.35
+        #expect(NavLayout.aheadLines(Self.camera, on: small) == 2)
+        var tall = Self.phones[1]
+        tall.typeScale = 2.35
+        #expect(NavLayout.aheadLines(Self.camera, on: tall) == 1)
+    }
+
+    @Test("The turn after next is on screen at every text size when no card is up", arguments: NavLayoutTests.screens)
+    func nextTurnStays(screen: NavScreen) {
+        var content = NavContent()
+        content.titleLines = screen.titleLines
+        content.hasNext = true
+        let plan = NavLayout.plan(content, on: screen)
+        #expect(plan.showsNext || plan.showsNextAside)
+    }
+
+    @Test("At the default size on a tall phone everything shows")
+    func everythingShows() {
+        let screen = Self.phones[1]
+        let plan = NavLayout.plan(Self.full(screen), on: screen)
+        #expect(plan.showsNext && plan.showsToward && plan.showsTrip && plan.showsStreet)
+        #expect(plan.showsBadge && plan.showsNowPlaying)
+    }
+
+    @Test("On a small phone a card takes the music bar's place, not the next turn's")
+    func smallPhoneYields() {
+        let screen = Self.phones[0]
+        var content = Self.full(screen)
+        content.hasTrip = false
+        content.hasToward = false
+        content.titleLines = 2
+        content.hasReroute = true
+        let plan = NavLayout.plan(content, on: screen)
+        #expect(plan.showsNext)
+        #expect(!plan.showsNowPlaying)
+        content.hasReroute = false
+        #expect(NavLayout.plan(content, on: screen).showsStreet)
+    }
+
+    @Test("The round buttons fold up as room runs out", arguments: [
+        (300.0, NavControlsShape.column), (228, .column), (227, .grid), (108, .grid), (107, .row), (48, .row)
+    ])
+    func controls(height: Double, shape: NavControlsShape) {
+        #expect(NavLayout.controls(height: height, button: 48, isFreeLook: false) == shape)
+    }
+
+    @Test("Recenter gets its own room when the buttons are folded")
+    func recenterRoom() {
+        #expect(NavLayout.controls(height: 120, button: 48, isFreeLook: true) == .row)
+        #expect(NavLayout.controls(height: 170, button: 48, isFreeLook: true) == .grid)
+    }
+
+    @Test("Every control is at least 44 points and four fit across the banner", arguments: NavLayoutTests.screens)
+    func controlSizes(screen: NavScreen) {
+        #expect(screen.buttonSize >= 44)
+        #expect(4 * screen.buttonSize + 3 * NavLayout.controlGap <= screen.bannerWidth)
+        #expect(NavLayout.rerouteButtonHeight(on: screen) >= 52)
+    }
+
+    @Test("Text grows with the setting and stops at its cap", arguments: NavText.allCases)
+    func textSizes(text: NavText) {
+        var screen = Self.phones[1]
+        #expect(screen.points(text) == text.base)
+        screen.typeScale = 2.35
+        screen.textScale = 1.4
+        #expect(screen.points(text) == text.cap)
+        #expect(abs(Double(screen.base(text)) * screen.typeScale - text.cap) < 0.01)
+    }
+
+    @Test("The longest street names keep the road at every size", arguments: NavLayoutTests.screens)
+    func longStreetNames(screen: NavScreen) {
+        let road = "Old Copper Canyon Memorial Parkway"
+        let title = NavDisplay.fitted(
+            "Turn slightly right onto \(road)", road: road, perLine: screen.titleCharacters, maxLines: screen.titleLines
+        )
+        #expect(title.contains("Old Copper Canyon Memorial"))
+        #expect(NavDisplay.lineCount(title, perLine: screen.titleCharacters) <= 3)
+    }
+
+    // MARK: - Hosted sizes
+
+    @MainActor
+    private func size<V: View>(_ view: V) -> CGSize {
+        let host = UIHostingController(rootView: view)
+        host.view.layoutIfNeeded()
+        return host.sizeThatFits(in: CGSize(width: 400, height: 900))
+    }
+
+    @Test("Not there is a full-size target")
+    @MainActor
+    func cameraCardSize() {
+        let card = NavAheadCard(title: "Speed Camera ahead", distance: "500 ft", isCompact: false, canDismiss: true, spoken: "")
+        let alert = SpeedCameraAlert(
+            alertID: "osm-1", kind: .speedCamera, coordinate: TestGeometry.origin, distanceMeters: 150
+        )
+        let view = NavAheadCardView(
+            card: card, ahead: .camera(alert), screen: Self.phones[0], highContrast: false, onNotThere: {}
+        )
+        #expect(size(view.frame(width: 343)).height >= 60)
+    }
+}

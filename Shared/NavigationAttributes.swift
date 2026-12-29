@@ -1,35 +1,119 @@
 import ActivityKit
 import Foundation
 
-// Single source of truth for the navigation Live Activity's ActivityAttributes.
-// This one file is compiled into BOTH the Steddi app target and the
-// SteddiLiveActivity widget extension (see project.yml: both targets list
-// `Shared/NavigationAttributes.swift` in their sources). ActivityKit matches the
-// app's Activity<NavigationAttributes>.request against the extension's
-// ActivityConfiguration(for: NavigationAttributes.self) by the type's name and
-// its Codable ContentState shape, so the two MUST stay identical. Keeping a
-// single physical file removes the dual-edit footgun where one copy could drift.
-
-/// Defines the data model for the Steddi navigation Live Activity.
+/// Compiled into both the app and the SteddiLiveActivity extension. ActivityKit matches the two
+/// by type name and ContentState shape, so there is one copy.
 struct NavigationAttributes: ActivityAttributes {
-    /// Static data set when the activity starts
+    enum Phase: String, Codable, Hashable {
+        case navigating
+        case offRoute
+        case stopReached
+        case arrived
+    }
+
+    struct Suggestion: Codable, Hashable {
+        var routeName: String
+        var minutesSaved: Int
+        var expiresAt: Date
+    }
+
     public struct ContentState: Codable, Hashable {
+        var phase: Phase
+        var destinationName: String
         var instruction: String
         var stepDistance: String
+        var maneuverSymbol: String
+        var nextManeuverSymbol: String
         var etaMinutes: Int
         var distanceRemaining: String
         var arrivalTime: String
-        var maneuverSymbol: String
-        var speedMph: Int
         var roadName: String
 
-        // Trip context (nil for commute/place navigation) — the Live
-        // Activity shows "Leg 2 of 5" with the trip name when these are set
         var tripName: String? = nil
         var legIndex: Int? = nil
         var totalLegs: Int? = nil
+
+        /// Minutes over (positive) or under the usual time.
+        var usualDeltaMinutes: Int? = nil
+        var suggestion: Suggestion? = nil
+        var quiet: Bool? = nil
+    }
+}
+
+extension NavigationAttributes.ContentState {
+    /// What every Live Activity layout draws. Nil fields are left out of the layout.
+    struct Display: Equatable {
+        var symbol: String
+        var headline: String
+        var detail: String
+        var compact: String
+        var nextSymbol: String? = nil
+        var duration: String? = nil
+        var distance: String? = nil
+        var arrival: String? = nil
+        var road: String? = nil
+        var leg: String? = nil
+        var delta: String? = nil
     }
 
-    /// Fixed data for this navigation session
-    var destinationName: String
+    func display(isStale: Bool) -> Display {
+        if phase == .arrived {
+            return Display(
+                symbol: "flag.fill", headline: "You have arrived",
+                detail: destinationName, compact: "Arrived"
+            )
+        }
+        if isStale {
+            return Display(
+                symbol: "location.slash.fill", headline: "Not updating",
+                detail: "Tap to open Steddi", compact: "Paused", leg: legText
+            )
+        }
+        switch phase {
+        case .stopReached:
+            return Display(
+                symbol: "mappin.circle.fill", headline: "Stop reached",
+                detail: destinationName, compact: "Stop", leg: legText
+            )
+        case .offRoute:
+            return Display(
+                symbol: "arrow.triangle.2.circlepath", headline: "Off route",
+                detail: "Finding a new way to \(destinationName)", compact: "Off route", leg: legText
+            )
+        case .navigating, .arrived:
+            return Display(
+                symbol: maneuverSymbol,
+                headline: stepDistance.isEmpty ? instruction : stepDistance,
+                detail: stepDistance.isEmpty ? "To \(destinationName)" : instruction,
+                compact: stepDistance.isEmpty ? (durationText ?? "") : stepDistance,
+                nextSymbol: nextManeuverSymbol.isEmpty ? nil : nextManeuverSymbol,
+                duration: durationText,
+                distance: distanceRemaining.isEmpty ? nil : distanceRemaining,
+                arrival: arrivalTime.isEmpty ? nil : "Arrive \(arrivalTime)",
+                road: roadName.isEmpty ? nil : roadName,
+                leg: legText,
+                delta: usualDeltaMinutes.map(Self.delta(minutes:))
+            )
+        }
+    }
+
+    private var durationText: String? {
+        etaMinutes > 0 ? Self.duration(minutes: etaMinutes) : nil
+    }
+
+    private var legText: String? {
+        guard let legIndex, let totalLegs else { return nil }
+        return "Leg \(legIndex) of \(totalLegs)"
+    }
+
+    static func delta(minutes: Int) -> String {
+        if minutes == 0 { return "on time" }
+        return minutes > 0 ? "\(minutes) over usual" : "\(-minutes) under usual"
+    }
+
+    static func duration(minutes: Int) -> String {
+        guard minutes >= 60 else { return "\(minutes) min" }
+        let rest = minutes % 60
+        return rest == 0 ? "\(minutes / 60) hr" : "\(minutes / 60) hr \(rest) min"
+    }
 }

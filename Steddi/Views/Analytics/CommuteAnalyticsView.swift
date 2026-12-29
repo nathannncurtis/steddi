@@ -12,38 +12,64 @@ struct CommuteAnalyticsView: View {
 
     @State private var service = AnalyticsService()
     @State private var window: AnalyticsTimeWindow = .fourWeeks
+    @State private var driveToDelete: DriveRecord?
+    @State private var deleteFailed = false
 
     var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(spacing: 24) {
-                    windowPicker
+        ScrollView {
+            VStack(spacing: 24) {
+                windowPicker
 
-                    if service.aggregateStats.driveCount == 0 {
-                        AnalyticsEmptyStateView()
-                    } else {
-                        trendsSection
-                        statsSection
-                        weekdaySection
-                        trafficSection
-                        drivesSection
-                    }
+                if service.aggregateStats.driveCount == 0 {
+                    AnalyticsEmptyStateView()
+                } else {
+                    trendsSection
+                    statsSection
+                    weekdaySection
+                    trafficSection
+                    drivesSection
                 }
-                .padding()
-                .animation(.easeInOut(duration: 0.2), value: window)
             }
-            .background(SteddiTheme.surfacePrimary)
-            .navigationTitle("Analytics")
-            .navigationBarTitleDisplayMode(.inline)
-            .navigationDestination(for: DriveRecord.self) { record in
-                DriveDetailView(record: record)
-            }
-            .onAppear {
-                service.loadAnalytics(window: window, context: modelContext)
-            }
-            .onChange(of: window) { _, newWindow in
-                service.loadAnalytics(window: newWindow, context: modelContext)
-            }
+            .padding()
+            .animation(.easeInOut(duration: 0.2), value: window)
+        }
+        .background(SteddiTheme.surfacePrimary)
+        .navigationTitle("Analytics")
+        .navigationBarTitleDisplayMode(.inline)
+        .navigationDestination(for: DriveRecord.self) { record in
+            DriveDetailView(record: record) { delete(record) }
+        }
+        .onAppear {
+            service.loadAnalytics(window: window, context: modelContext)
+        }
+        .onChange(of: window) { _, newWindow in
+            service.loadAnalytics(window: newWindow, context: modelContext)
+        }
+        .confirmationDialog(
+            "Delete this drive?",
+            isPresented: Binding(
+                get: { driveToDelete != nil },
+                set: { if !$0 { driveToDelete = nil } }
+            ),
+            titleVisibility: .visible,
+            presenting: driveToDelete
+        ) { record in
+            Button("Delete Drive", role: .destructive) { delete(record) }
+        } message: { _ in
+            Text("It will no longer count toward your averages and trends.")
+        }
+        .alert("The drive wasn't deleted", isPresented: $deleteFailed) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Steddi couldn't save the change. Try again.")
+        }
+    }
+
+    private func delete(_ record: DriveRecord) {
+        do {
+            try service.delete(record, context: modelContext)
+        } catch {
+            deleteFailed = true
         }
     }
 
@@ -205,6 +231,13 @@ struct CommuteAnalyticsView: View {
                         DriveRowCard(record: record)
                     }
                     .buttonStyle(.plain)
+                    .contextMenu {
+                        Button(role: .destructive) {
+                            driveToDelete = record
+                        } label: {
+                            Label("Delete Drive", systemImage: "trash")
+                        }
+                    }
                 }
             }
         }

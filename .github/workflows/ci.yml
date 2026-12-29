@@ -3,7 +3,7 @@ name: ci
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, polish]
 
 permissions:
   contents: read
@@ -101,6 +101,7 @@ jobs:
             -project Steddi.xcodeproj -scheme Steddi \
             -destination "id=$UDID" -derivedDataPath dd \
             CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= \
+            COMPILER_INDEX_STORE_ENABLE=NO \
             | tee build.log | xcbeautify --renderer github-actions
       - name: Test
         run: |

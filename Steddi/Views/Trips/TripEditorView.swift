@@ -1,10 +1,7 @@
 import SwiftUI
 import SwiftData
+import CoreLocation
 
-/// Edit an existing trip: rename, reorder stops (drag handle), edit or delete
-/// stops, toggle flow mode and route preferences. Mid-trip edits stay safe —
-/// deleting the current stop rolls the position back via Trip.removeStop, and
-/// reorders preserve the current stop by UUID identity.
 struct TripEditorView: View {
     @Bindable var trip: Trip
     @Environment(\.modelContext) private var modelContext
@@ -40,13 +37,8 @@ struct TripEditorView: View {
             }
 
             Section("Route Preferences") {
-                Toggle("Avoid tolls", isOn: optionalToggle($trip.avoidsTolls))
-                    .tint(SteddiTheme.accent)
-                Toggle("Avoid highways", isOn: optionalToggle($trip.avoidsHighways))
-                    .tint(SteddiTheme.accent)
-                Text("Off = use your global Settings defaults")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                AvoidancePicker(title: "Tolls", choice: $trip.avoidsTolls, inherited: "Use Settings")
+                AvoidancePicker(title: "Highways", choice: $trip.avoidsHighways, inherited: "Use Settings")
             }
 
             Section {
@@ -61,8 +53,6 @@ struct TripEditorView: View {
                 }
                 Button("Delete Trip", role: .destructive) {
                     if trip.isInProgress {
-                        // Deleting mid-trip would orphan navigation state — confirm
-                        // first, then end the active session before removing.
                         showDeleteInProgressConfirm = true
                     } else {
                         deleteTrip()
@@ -86,8 +76,6 @@ struct TripEditorView: View {
         (ThemeModeEx(rawValue: themeModeEx) ?? .dynamic).colorScheme
     }
 
-    /// Remove the trip, first tearing down the active trip session if this is
-    /// the one being navigated — so no dangling activeTrip or nav state remains.
     private func deleteTrip() {
         let navState = NavigationStateManager.shared
         if navState.activeTrip?.id == trip.id {
@@ -102,12 +90,6 @@ struct TripEditorView: View {
         return HStack(spacing: 10) {
             Text("\(stop.order + 1)")
                 .font(.caption.weight(.bold).monospaced())
-                // Contrast with whichever fill: the current stop pairs onAccent
-                // with the raw brand hue (accentBrand) — the AA-clearing on-fill
-                // pairing. Filling with the text-safe `accent` was a dark-on-
-                // darkened ~3:1 mispairing in light. The non-current branch picks
-                // black/white per the textMuted fill (white-on-textMuted is
-                // invisible in the light grey theme and weak elsewhere).
                 .foregroundStyle(isCurrent
                     ? SteddiTheme.onAccent
                     : SteddiTheme.contrastingForeground(on: ThemeEngine.snapshot.textMuted))
@@ -131,10 +113,6 @@ struct TripEditorView: View {
             Spacer()
 
             if stop.arrivalTime != nil {
-                // The only visited-vs-not signal in the row. Raw `sage` is a
-                // mid-tone hue that drops below the small-glyph floor on the
-                // light Form (~2.3:1); use the surface-adaptive `sageText` and
-                // size it at `.body` so the status reads clearly.
                 Image(systemName: "checkmark.circle.fill")
                     .font(.body)
                     .foregroundStyle(SteddiTheme.sageText)
@@ -157,14 +135,21 @@ struct TripEditorView: View {
             modelContext.delete(stop)
         }
     }
+}
 
-    /// Bridge an optional Bool preference to a Toggle: nil reads as false
-    /// (inherit global), turning the toggle off restores inherit.
-    private func optionalToggle(_ binding: Binding<Bool?>) -> Binding<Bool> {
-        Binding(
-            get: { binding.wrappedValue ?? false },
-            set: { binding.wrappedValue = $0 ? true : nil }
-        )
+/// Avoid, allow, or follow the level above. A plain toggle could not say "allow" when Settings avoids.
+struct AvoidancePicker: View {
+    let title: String
+    @Binding var choice: Bool?
+    let inherited: String
+
+    var body: some View {
+        Picker(title, selection: $choice) {
+            Text(inherited).tag(Bool?.none)
+            Text("Avoid").tag(Bool?.some(true))
+            Text("Allow").tag(Bool?.some(false))
+        }
+        .pickerStyle(.menu)
     }
 }
 
@@ -173,15 +158,23 @@ struct TripEditorView: View {
 /// Edit one stop: name, address, notes, and per-leg toll/highway overrides.
 struct TripStopEditorView: View {
     @Bindable var stop: TripStop
+    @State private var showPlacePicker = false
 
     var body: some View {
         Form {
             Section("Stop") {
                 TextField("Name", text: $stop.name)
-                TextField("Address", text: Binding(
-                    get: { stop.address ?? "" },
-                    set: { stop.address = $0.isEmpty ? nil : $0 }
-                ))
+                Button {
+                    showPlacePicker = true
+                } label: {
+                    HStack {
+                        Text(stop.address ?? "Pinned on the map")
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        Text("Change")
+                            .foregroundStyle(SteddiTheme.accent)
+                    }
+                }
                 TextField("Notes (e.g. lunch spot, photo op)", text: Binding(
                     get: { stop.notes ?? "" },
                     set: { stop.notes = $0.isEmpty ? nil : $0 }
@@ -189,10 +182,8 @@ struct TripStopEditorView: View {
             }
 
             Section("This Leg") {
-                Toggle("Avoid tolls", isOn: optionalToggle($stop.avoidsTolls))
-                    .tint(SteddiTheme.accent)
-                Toggle("Avoid highways", isOn: optionalToggle($stop.avoidsHighways))
-                    .tint(SteddiTheme.accent)
+                AvoidancePicker(title: "Tolls", choice: $stop.avoidsTolls, inherited: "Same as trip")
+                AvoidancePicker(title: "Highways", choice: $stop.avoidsHighways, inherited: "Same as trip")
 
                 if let route = stop.savedRoute {
                     HStack {
@@ -220,12 +211,99 @@ struct TripStopEditorView: View {
         }
         .navigationTitle(stop.name)
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $showPlacePicker) {
+            TripStopPlacePicker { name, address, coordinate in
+                stop.move(to: name, address: address, coordinate: coordinate)
+            }
+        }
+    }
+}
+
+/// Finds a new place for a stop without adding it to the driver's saved places.
+struct TripStopPlacePicker: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(LocationService.self) private var locationService
+    @Query(sort: \PinnedLocation.sortOrder) private var places: [PinnedLocation]
+
+    let onSelect: (_ name: String, _ address: String?, _ coordinate: CLLocationCoordinate2D) -> Void
+
+    @State private var query = ""
+    @State private var results: [GeocodingResult] = []
+    @State private var status: Status = .idle
+
+    private enum Status { case idle, searching, empty, failed }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if query.isEmpty {
+                    Section("Saved places") {
+                        ForEach(places) { place in
+                            row(place.name, place.address, place.coordinate)
+                        }
+                    }
+                } else {
+                    switch status {
+                    case .searching where results.isEmpty: ProgressView()
+                    case .empty: Text("No places found").foregroundStyle(.secondary)
+                    case .failed: Text("Search failed. Check your connection.").foregroundStyle(.secondary)
+                    default: EmptyView()
+                    }
+                    ForEach(results) { row($0.name, $0.address, $0.coordinate) }
+                }
+            }
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search an address")
+            .autocorrectionDisabled()
+            .navigationTitle("Change stop")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+            }
+            .task(id: query) { await search() }
+        }
     }
 
-    private func optionalToggle(_ binding: Binding<Bool?>) -> Binding<Bool> {
-        Binding(
-            get: { binding.wrappedValue ?? false },
-            set: { binding.wrappedValue = $0 ? true : nil }
-        )
+    private func row(_ name: String, _ address: String?, _ coordinate: CLLocationCoordinate2D) -> some View {
+        Button {
+            onSelect(name, address, coordinate)
+            dismiss()
+        } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(name)
+                    .foregroundStyle(.primary)
+                if let address, !address.isEmpty, address != name {
+                    Text(address)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+        }
+    }
+
+    private func search() async {
+        guard !query.isEmpty else {
+            results = []
+            status = .idle
+            return
+        }
+        status = .searching
+        try? await Task.sleep(for: .milliseconds(250))
+        guard !Task.isCancelled else { return }
+        do {
+            let found = try await GeocodingService().search(
+                query: query,
+                proximity: locationService.currentLocation?.coordinate
+            )
+            guard !Task.isCancelled else { return }
+            results = found
+            status = found.isEmpty ? .empty : .idle
+        } catch {
+            guard !Task.isCancelled else { return }
+            results = []
+            status = .failed
+        }
     }
 }

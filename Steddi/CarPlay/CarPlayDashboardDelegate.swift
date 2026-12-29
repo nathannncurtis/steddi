@@ -1,69 +1,52 @@
 import UIKit
 import CarPlay
+import Observation
 
-/// CarPlay Dashboard widget — shows shortcut buttons when Steddi isn't the active app.
-/// Displays "Start Commute" and navigation status in the CarPlay dashboard.
+/// Steddi's card on the CarPlay Dashboard: the live map, and two shortcuts while no drive is running.
 class CarPlayDashboardDelegate: UIResponder, CPTemplateApplicationDashboardSceneDelegate {
 
-    private var dashboardController: CPDashboardController?
-    private var dashboardWindow: UIWindow?
-    /// Retained so button handlers can call `open(_:options:completionHandler:)`
-    /// to bring Steddi to the foreground — a dashboard scene cannot present
-    /// templates, and a button's closure alone never launches/foregrounds the
-    /// app, so without this every shortcut button is a dead control while the
-    /// phone app is suspended.
-    private var dashboardScene: CPTemplateApplicationDashboardScene?
-
-    /// The 2s button-refresh loop. Stored so a rapid disconnect/reconnect can't
-    /// leave a stale loop running alongside a new one — cancelled on disconnect
-    /// and before each (re)connect. Mirrors the task discipline in
-    /// `CarPlaySceneDelegate` (phoneNavWatchTask / liveUpdateTask).
-    private var pollTask: Task<Void, Never>?
-
-    private var stateManager: NavigationStateManager { NavigationStateManager.shared }
-
-    /// Snapshot of every input that determines the dashboard button set, cached
-    /// from the last assignment. The 2s poll rebuilds and reassigns
-    /// `shortcutButtons` on every tick; CarPlay treats each assignment as an
-    /// update signal and re-renders the dashboard widget, so reassigning
-    /// byte-identical buttons every 2s churns the widget (and burns main-actor
-    /// work + image construction) the whole time CarPlay is connected. We diff
-    /// this snapshot and skip the reassign when nothing relevant changed, only
-    /// rebuilding on an actual transition. `accent` is included because the
-    /// button glyphs are tinted with `SteddiTheme.accentUIColor`, which the user
-    /// can change mid-session — so an accent change must still re-tint the
-    /// buttons. nil until the first build.
-    private struct DashboardButtonState: Equatable {
-        let isNavigating: Bool
-        let instruction: String
-        let etaText: String
-        let distanceRemaining: String
+    struct Buttons: Equatable {
+        enum Kind: Equatable {
+            case shortcuts
+            case driving(instruction: String, eta: String, distance: String)
+        }
+        let kind: Kind
         let accent: String
     }
-    private var lastButtonState: DashboardButtonState?
+
+    private var controller: CPDashboardController?
+    private var dashboardWindow: UIWindow?
+    private weak var dashboardScene: CPTemplateApplicationDashboardScene?
+    private var map: CarPlayMapController?
+    private var shown: Buttons?
+    private var connection = 0
+
+    private var session: DriveSession? { DriveSession.shared }
 
     func templateApplicationDashboardScene(
         _ templateApplicationDashboardScene: CPTemplateApplicationDashboardScene,
         didConnect dashboardController: CPDashboardController,
         to window: UIWindow
     ) {
-        self.dashboardController = dashboardController
-        self.dashboardWindow = window
-        self.dashboardScene = templateApplicationDashboardScene
+        controller = dashboardController
+        dashboardWindow = window
+        dashboardScene = templateApplicationDashboardScene
 
-        updateDashboardButtons()
-
-        // Poll for navigation state changes to update buttons. Cancel any prior
-        // loop first so a reconnect within the 2s tick window can't leave the
-        // old loop spinning alongside this one.
-        pollTask?.cancel()
-        pollTask = Task { @MainActor [weak self] in
-            while let self, self.dashboardController != nil, !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(2))
-                guard !Task.isCancelled else { return }
-                self.updateDashboardButtons()
-            }
+        let map = CarPlayMapController()
+        map.carStyle = { [weak window] in window?.traitCollection.userInterfaceStyle ?? .unspecified }
+        map.isOnScreen = { [weak templateApplicationDashboardScene] in
+            templateApplicationDashboardScene?.activationState != .background
         }
+        window.rootViewController = map
+        map.loadViewIfNeeded()
+        self.map = map
+
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(accentChanged), name: .steddiAccentColorChanged, object: nil
+        )
+        connection += 1
+        session?.resumeInterruptedDrive()
+        observe(connection)
     }
 
     func templateApplicationDashboardScene(
@@ -71,122 +54,111 @@ class CarPlayDashboardDelegate: UIResponder, CPTemplateApplicationDashboardScene
         didDisconnect dashboardController: CPDashboardController,
         from window: UIWindow
     ) {
-        pollTask?.cancel()
-        pollTask = nil
-        self.dashboardController = nil
-        self.dashboardWindow = nil
-        self.dashboardScene = nil
-        // Drop the diff cache so a reconnect rebuilds from scratch — the new
-        // controller starts with no buttons assigned, so the first
-        // updateDashboardButtons after reconnect must not be skipped as "unchanged".
-        self.lastButtonState = nil
+        NotificationCenter.default.removeObserver(self, name: .steddiAccentColorChanged, object: nil)
+        connection += 1
+        map?.stopNavigation()
+        map = nil
+        controller = nil
+        dashboardWindow = nil
+        shown = nil
     }
 
-    /// Bring Steddi to the foreground from the dashboard, carrying intent in the
-    /// deep link. `open` is the only mechanism that launches/foregrounds the app
-    /// from a dashboard scene — a button closure on its own cannot. Falls back
-    /// to `UIApplication.open` if the scene reference is somehow gone.
-    @MainActor
-    private func openApp(_ url: URL) {
-        if let dashboardScene {
-            dashboardScene.open(url, options: nil) { _ in }
-        } else {
-            UIApplication.shared.open(url, options: [:], completionHandler: nil)
+    private func observe(_ connection: Int) {
+        guard connection == self.connection else { return }
+        withObservationTracking {
+            refresh()
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in self?.observe(connection) }
         }
     }
 
-    @MainActor
-    private func updateDashboardButtons() {
-        guard let dashboardController else { return }
+    @objc private func accentChanged() {
+        refresh()
+    }
 
-        // Diff the inputs that determine the button set. The 2s poll calls this
-        // every tick; when nothing relevant changed (the common idle case),
-        // skip the rebuild + reassign so CarPlay doesn't re-render identical
-        // buttons every 2s. Rebuild only on an actual transition.
-        let etaText = "\(stateManager.etaMinutes) min"
-        let newState = DashboardButtonState(
-            isNavigating: stateManager.isNavigating,
-            instruction: stateManager.instruction,
-            etaText: etaText,
-            distanceRemaining: stateManager.distanceRemaining,
-            accent: SteddiTheme.currentAccentOption.rawValue
+    private func refresh() {
+        guard let controller, let session else { return }
+        if session.phase == .active, let drive = session.drive {
+            map?.startNavigation(routeCoords: drive.plan.polyline)
+        } else if session.drive == nil || session.phase == .arrived {
+            map?.stopNavigation()
+        }
+        let next = Self.buttons(for: session, accent: SteddiTheme.currentAccentOption.rawValue)
+        guard next != shown else { return }
+        shown = next
+        controller.shortcutButtons = make(next.kind)
+    }
+
+    static func buttons(for session: DriveSession, accent: String) -> Buttons {
+        guard session.phase == .active, let engine = session.drive?.engine else {
+            return Buttons(kind: .shortcuts, accent: accent)
+        }
+        return Buttons(
+            kind: .driving(
+                instruction: engine.instruction, eta: "\(engine.etaMinutes) min", distance: engine.distanceRemaining
+            ),
+            accent: accent
         )
-        guard newState != lastButtonState else { return }
-        lastButtonState = newState
+    }
 
-        var buttons: [CPDashboardButton] = []
+    private func make(_ kind: Buttons.Kind) -> [CPDashboardButton] {
+        switch kind {
+        case .driving(let instruction, let eta, let distance):
+            return [button("location.fill", [instruction, "Navigating"], [eta, distance]) {
+                $0.openMainScreen(.showNavigation)
+            }]
+        case .shortcuts:
+            return [
+                button("car.fill", ["Start Commute", "Commute"], ["Tap to navigate", "Go"]) { $0.startCommute() },
+                button("clock.fill", ["Recent Places", "Recents"], ["Navigate somewhere", "Places"]) {
+                    $0.openMainScreen(.showPlaces)
+                },
+            ]
+        }
+    }
 
-        if stateManager.isNavigating {
-            // Show navigation status
-            if let img = UIImage(systemName: "location.fill")?
-                .withTintColor(SteddiTheme.accentUIColor, renderingMode: .alwaysOriginal) {
-                let navButton = CPDashboardButton(
-                    titleVariants: [stateManager.instruction, "Navigating"],
-                    subtitleVariants: [etaText, stateManager.distanceRemaining],
-                    image: img
-                ) { [weak self] _ in
-                    // Foreground Steddi to show the live turn-by-turn UI. The
-                    // app already presents the nav overlay while navigating, so
-                    // no extra intent is needed beyond bringing it forward.
-                    Task { @MainActor in
-                        self?.openApp(DashboardLink.showNavigation)
-                    }
-                }
-                buttons.append(navButton)
-            }
-        } else {
-            // Show "Start Commute" shortcut
-            if let img = UIImage(systemName: "car.fill")?
-                .withTintColor(SteddiTheme.accentUIColor, renderingMode: .alwaysOriginal) {
-                let commuteButton = CPDashboardButton(
-                    titleVariants: ["Start Commute", "Commute"],
-                    subtitleVariants: ["Tap to navigate", "Go"],
-                    image: img
-                ) { [weak self] _ in
-                    Task { @MainActor in
-                        // Queue a durable start request (covers a warm app that
-                        // is already foregrounded) and open the deep link, which
-                        // both foregrounds/launches the suspended app and — via
-                        // its host handler — re-queues the same request so a cold
-                        // launch starts the commute too. Tapping the button alone
-                        // never foregrounds the app, so the open() call is what
-                        // actually makes "Start Commute" do anything.
-                        PendingCommuteStartStore.shared.request(.firstActive)
-                        self?.openApp(DashboardLink.startCommute)
-                    }
-                }
-                buttons.append(commuteButton)
-            }
+    private func button(
+        _ symbol: String,
+        _ titles: [String],
+        _ subtitles: [String],
+        action: @escaping @MainActor (CarPlayDashboardDelegate) -> Void
+    ) -> CPDashboardButton {
+        let image = UIImage(systemName: symbol)?
+            .withTintColor(SteddiTheme.accentUIColor, renderingMode: .alwaysOriginal) ?? UIImage()
+        return CPDashboardButton(titleVariants: titles, subtitleVariants: subtitles, image: image) { [weak self] _ in
+            guard let self else { return }
+            action(self)
+        }
+    }
 
-            // Show "Recent" shortcut
-            if let img = UIImage(systemName: "clock.fill")?
-                .withTintColor(SteddiTheme.accentUIColor, renderingMode: .alwaysOriginal) {
-                let recentButton = CPDashboardButton(
-                    titleVariants: ["Recent Places", "Recents"],
-                    subtitleVariants: ["Navigate somewhere", "Places"],
-                    image: img
-                ) { [weak self] _ in
-                    // Foreground the app on its Places tab so the driver can pick
-                    // a destination. Tapping the button alone never foregrounds
-                    // the app, so the open() call is the real action.
-                    Task { @MainActor in
-                        self?.openApp(DashboardLink.showPlaces)
-                    }
-                }
-                buttons.append(recentButton)
+    /// Starts from here when the direction and route are known; otherwise the main screen asks.
+    private func startCommute() {
+        guard let app = UIApplication.shared.delegate as? AppDelegate else { return }
+        let rows = CarPlayCommuteRow.active(in: app.modelContainer.mainContext, location: map?.currentUserLocation)
+        guard let row = rows.first, case .start(let direction) = row.tap else {
+            openMainScreen(.startCommute)
+            return
+        }
+        Task { @MainActor [weak self] in
+            let outcome = await app.driveSession.start(
+                .commute(id: row.id, direction: direction), preview: .whenCommuteAsks
+            )
+            switch outcome {
+            case .started, .busy: break
+            case .needsPreview, .needsDirection, .failed: self?.openMainScreen(.startCommute)
             }
         }
+    }
 
-        dashboardController.shortcutButtons = buttons
+    private func openMainScreen(_ link: DashboardLink) {
+        dashboardScene?.open(link.url, options: nil) { _ in }
     }
 }
 
-/// Deep links the dashboard buttons open to foreground Steddi. Each reuses the
-/// existing `steddi://` scheme routed in `PhoneSceneDelegate.handleURL`.
-private enum DashboardLink {
-    static let startCommute = URL(string: "steddi://start-commute")!
-    static let showPlaces = URL(string: "steddi://places")!
-    /// No params — its only job is to foreground the app, which already shows
-    /// the live nav UI while navigating.
-    static let showNavigation = URL(string: "steddi://navigate")!
+private enum DashboardLink: String {
+    case startCommute = "start-commute"
+    case showPlaces = "places"
+    case showNavigation = "navigate"
+
+    var url: URL { URL(string: "steddi://\(rawValue)")! }
 }

@@ -8,19 +8,18 @@ struct PostArrivalSheet: View {
     let commute: Commute?
     let direction: CommuteDirection?
     let onEditRoute: () -> Void
-    /// Pre-matched polyline for testing — skips Map Matching API call
-    var preMatchedPolyline: String? = nil
+    var drive: DriveRecord? = nil
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
     @AppStorage("accentColor") private var accentColor = "lavender"
     @AppStorage(ThemeModeEx.defaultsKey) private var themeModeEx = ThemeModeEx.dynamic.rawValue
 
-    @State private var isMatching = true
-    @State private var matchedRoute: MatchedRoute?
-    @State private var matchError = false
+    @State private var phase: Phase = .matching
+    @State private var matcher = MapMatchingService()
+    @State private var saveFailed = false
+    @State private var lineToConfirm: MatchedRoute?
     @State private var routeName = ""
-    @State private var isSaving = false
     /// Drives the staggered fade-in of the review state's rows.
     @State private var reviewAppeared = false
 
@@ -33,12 +32,10 @@ struct PostArrivalSheet: View {
         let _ = accentColor // force SwiftUI re-render on accent change
         NavigationStack {
             VStack(spacing: 0) {
-                if isMatching {
-                    matchingState
-                } else if let matched = matchedRoute {
-                    reviewState(matched)
-                } else {
-                    errorState
+                switch phase {
+                case .matching: matchingState
+                case .review(let matched): reviewState(matched)
+                case .failed(let problem): errorState(problem)
                 }
             }
             .background(SteddiTheme.surfacePrimary)
@@ -50,11 +47,36 @@ struct PostArrivalSheet: View {
                 }
             }
         }
-        // Pin presented chrome (inline nav bar, Discard button, the route-name
-        // keyboard) to the Steddi theme so it never renders in the device
-        // appearance when the two disagree — matching every sibling editor sheet.
         .preferredColorScheme(resolvedColorScheme)
         .task { await matchTrace() }
+        .alert(
+            "Is this line right?",
+            isPresented: Binding(get: { lineToConfirm != nil }, set: { if !$0 { lineToConfirm = nil } }),
+            presenting: lineToConfirm
+        ) { matched in
+            Button("Yes, use it") { saveRoute(matched, lineConfirmed: true) }
+            Button("Let me look again", role: .cancel) {}
+        } message: { matched in
+            Text((matched.coverageNote ?? "") + " Steddi will guide you along it on this commute.")
+        }
+        .alert("Couldn't save the route", isPresented: $saveFailed) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Nothing was lost. Try saving again.")
+        }
+    }
+
+    private enum Phase {
+        case matching
+        case review(MatchedRoute)
+        case failed(RecordedRouteProblem)
+    }
+
+    private var trimmedPoints: [GPSPoint] {
+        CommuteRouteCheck.trimmed(
+            recordedPoints,
+            target: direction.flatMap { commute?.targetPlace(for: $0) }?.coordinate
+        )
     }
 
     private var resolvedColorScheme: ColorScheme? {
@@ -69,10 +91,10 @@ struct PostArrivalSheet: View {
             ProgressView()
                 .tint(SteddiTheme.accent)
                 .scaleEffect(x: 1.5, y: 1.5)
-            Text("Cleaning up your route...")
+            Text("Building your route")
                 .font(SteddiTheme.heading(16))
                 .foregroundStyle(SteddiTheme.textPrimary)
-            Text("Snapping GPS trace to roads")
+            Text("Following the roads you drove")
                 .font(SteddiTheme.body(14))
                 .foregroundStyle(SteddiTheme.textMuted)
             Spacer()
@@ -82,14 +104,8 @@ struct PostArrivalSheet: View {
     // MARK: - Review State (matched route)
 
     private func reviewState(_ matched: MatchedRoute) -> some View {
-        // The content scrolls (the 300pt map + form can't all fit at large
-        // Dynamic Type with the route-name keyboard up) while the action buttons
-        // stay pinned in a bottom safe-area inset so the primary save CTA is
-        // always reachable above the keyboard at every text size.
         ScrollView {
             VStack(spacing: 0) {
-            // Map preview — fades in first. Becomes tap-to-pin while reporting a
-            // condition so the user can drop the exact spot; otherwise read-only.
             RoutePreviewMap(
                 coordinates: matched.coordinates,
                 pinnedCoordinate: selectedConditionKind == nil ? nil : pinnedConditionCoordinate,
@@ -111,7 +127,7 @@ struct PostArrivalSheet: View {
                     Image(systemName: "road.lanes")
                         .font(.caption)
                         .foregroundStyle(SteddiTheme.accent)
-                    Text(String(format: "%.1f mi", matched.distanceMeters / 1609.34))
+                    Text(MeasurementUnit.current.formatDistance(meters: matched.distanceMeters))
                         .font(SteddiTheme.mono(16))
                         .foregroundStyle(SteddiTheme.textPrimary)
                 }
@@ -136,7 +152,15 @@ struct PostArrivalSheet: View {
             .padding(.horizontal, 20)
             .padding(.top, 16)
 
-            // Route name field — fades in after the stats.
+            if let note = matched.coverageNote {
+                Text(note)
+                    .font(SteddiTheme.body(13))
+                    .foregroundStyle(SteddiTheme.textSecondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 20)
+                    .padding(.top, 10)
+            }
+
             TextField("Route name (optional)", text: $routeName)
                 .font(SteddiTheme.body(15))
                 .padding(12)
@@ -153,28 +177,20 @@ struct PostArrivalSheet: View {
             }
         }
         .safeAreaInset(edge: .bottom) {
-            // Action buttons — pinned below the scroll so they stay reachable
-            // above the keyboard at every Dynamic Type size.
             VStack(spacing: 10) {
                 Button {
-                    Task { await saveRoute(matched) }
-                } label: {
-                    if isSaving {
-                        // Spinner tinted to the on-fill foreground so it stays
-                        // legible on the accent fill the style paints.
-                        ProgressView()
-                            .tint(SteddiTheme.onAccent)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 14)
+                    if matched.needsConfirmation {
+                        lineToConfirm = matched
                     } else {
-                        Text("Looks good — save it")
-                            .font(SteddiTheme.heading(16))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 14)
+                        saveRoute(matched, lineConfirmed: false)
                     }
+                } label: {
+                    Text("Looks good — save it")
+                        .font(SteddiTheme.heading(16))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 14)
                 }
                 .buttonStyle(.steddiPrimary)
-                .disabled(isSaving)
 
                 Button {
                     dismiss()
@@ -210,9 +226,6 @@ struct PostArrivalSheet: View {
 
     // MARK: - Condition Report Step
 
-    /// Collapsible "anything to report?" section. Collapsed by default with no
-    /// pre-selection, so the primary save flow is untouched unless the user opts
-    /// in. Tapping a chip toggles selection; tapping it again clears it.
     private var conditionReportSection: some View {
         VStack(alignment: .leading, spacing: 0) {
             Button {
@@ -247,7 +260,7 @@ struct PostArrivalSheet: View {
 
                 if selectedConditionKind != nil {
                     Text(pinnedConditionCoordinate == nil
-                         ? "Tap the map to pin the spot (optional)"
+                         ? "Tap the map to pin the spot. Without a pin it isn't saved."
                          : "Pinned — tap again to adjust")
                         .font(SteddiTheme.body(12))
                         .foregroundStyle(SteddiTheme.textMuted)
@@ -280,8 +293,6 @@ struct PostArrivalSheet: View {
             .frame(maxWidth: .infinity)
             .padding(.vertical, 8)
             .padding(.horizontal, 6)
-            // On-fill label: the AA-correct foreground for the selected fill (never
-            // hardcoded white — white-on-amber 2.05:1 / white-on-warmRed 3.78:1).
             .foregroundStyle(isSelected ? kind.selectedChipForeground : SteddiTheme.textSecondary)
             .background(
                 isSelected ? kind.selectedChipFill : SteddiTheme.surfaceSecondary,
@@ -292,16 +303,18 @@ struct PostArrivalSheet: View {
 
     // MARK: - Error State
 
-    private var errorState: some View {
+    private func errorState(_ problem: RecordedRouteProblem) -> some View {
         VStack(spacing: 16) {
             Spacer()
             Image(systemName: "exclamationmark.triangle")
                 .font(.system(size: 40))
                 .foregroundStyle(SteddiTheme.warmRed)
-            Text("Couldn't match your route")
+            Text(problem.title)
                 .font(SteddiTheme.heading(16))
                 .foregroundStyle(SteddiTheme.textPrimary)
-            Text("The GPS trace couldn't be snapped to roads. Try planning the route manually instead.")
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 32)
+            Text(problem.detail)
                 .font(SteddiTheme.body(14))
                 .foregroundStyle(SteddiTheme.textMuted)
                 .multilineTextAlignment(.center)
@@ -309,18 +322,30 @@ struct PostArrivalSheet: View {
             Spacer()
 
             VStack(spacing: 10) {
+                if problem.canRetry {
+                    Button {
+                        Task { await matchTrace() }
+                    } label: {
+                        Text("Try again")
+                            .font(SteddiTheme.heading(16))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 14)
+                    }
+                    .buttonStyle(.steddiPrimary)
+                }
+
                 Button {
                     dismiss()
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
                         onEditRoute()
                     }
                 } label: {
-                    Text("Plan it manually")
-                        .font(SteddiTheme.heading(16))
+                    Text("Plan it on the map")
+                        .font(SteddiTheme.body(15))
+                        .foregroundStyle(SteddiTheme.textSecondary)
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 14)
+                        .padding(.vertical, 12)
                 }
-                .buttonStyle(.steddiPrimary)
 
                 Button("Discard") { dismiss() }
                     .font(SteddiTheme.body(15))
@@ -334,106 +359,70 @@ struct PostArrivalSheet: View {
     // MARK: - Map Matching
 
     private func matchTrace() async {
-        // If pre-matched polyline provided (testing), skip API call
-        if let polyline = preMatchedPolyline {
-            let coords = PolylineEncoder.decode(polyline, precision: 6)
-            let distance = zip(coords, coords.dropFirst()).reduce(0.0) { sum, pair in
-                sum + CLLocation(latitude: pair.0.latitude, longitude: pair.0.longitude)
-                    .distance(from: CLLocation(latitude: pair.1.latitude, longitude: pair.1.longitude))
-            }
-            self.matchedRoute = MatchedRoute(encodedPolyline: polyline, coordinates: coords, distanceMeters: distance)
-            isMatching = false
+        phase = .matching
+        let points = trimmedPoints
+        if let problem = RecordedRouteProblem(points: points, commute: commute, direction: direction) {
+            phase = .failed(problem)
             return
         }
-
-        let service = MapMatchingService()
-
         do {
-            let matched = try await service.matchTrace(recordedPoints)
-            self.matchedRoute = matched
+            phase = .review(try await matcher.matchTrace(points))
+        } catch is CancellationError {
+            return
         } catch {
-            self.matchError = true
+            phase = .failed(RecordedRouteProblem(error))
         }
-
-        isMatching = false
     }
 
     // MARK: - Save Route
 
-    private func saveRoute(_ matched: MatchedRoute) async {
-        isSaving = true
-
-        let rank: Int
-        if let commute, let direction {
-            // Set as preferred — bump existing routes
-            let existingRoutes = commute.orderedRoutes(for: direction)
-            for route in existingRoutes { route.rank += 1 }
-            rank = 0
-        } else {
-            rank = 0
+    private func saveRoute(_ matched: MatchedRoute, lineConfirmed: Bool) {
+        let route: Route
+        do {
+            route = try RecordedRouteSaver.save(
+                matched,
+                points: recordedPoints,
+                commute: commute,
+                direction: direction,
+                name: routeName.isEmpty ? nil : routeName,
+                drive: drive,
+                lineConfirmed: lineConfirmed,
+                in: modelContext
+            )
+        } catch let refused as RecordedRouteSaver.Refused {
+            phase = .failed(.incomplete(refused.verdict))
+            return
+        } catch {
+            saveFailed = true
+            return
         }
 
-        let route = Route(
-            rank: rank,
-            encodedPolyline: matched.encodedPolyline,
-            name: routeName.isEmpty ? nil : routeName,
-            distanceMeters: matched.distanceMeters,
-            source: .recorded,
-            direction: direction ?? .originToDestination
-        )
-
-        if let commute {
-            route.commute = commute
-            if commute.routes == nil { commute.routes = [] }
-            commute.routes?.append(route)
+        if let kind = selectedConditionKind, let coordinate = pinnedConditionCoordinate {
+            let condition = RoadCondition(kind: kind, coordinate: coordinate, route: route)
+            modelContext.insert(condition)
+            if route.roadConditions == nil { route.roadConditions = [] }
+            route.roadConditions?.append(condition)
+            try? modelContext.save()
         }
 
-        modelContext.insert(route)
-
-        // Save drive record with matched polyline. Anchor startedAt/endedAt to
-        // the trace's first and last fix — the true drive span. The default
-        // `DriveRecord()` would capture `Date()` HERE (well after arrival),
-        // a few lines before `endedAt = Date()`, leaving the duration ~0.
-        // finalizeSummary derives the real span from the trace regardless, but
-        // the stored startedAt also feeds the detail header and weekday
-        // bucketing, so anchor it to first-fix here too.
-        let record = DriveRecord(startedAt: recordedPoints.first?.timestamp ?? Date())
-        record.rawGPSPoints = recordedPoints
-        record.matchedPolyline = matched.encodedPolyline
-        record.associatedCommute = commute
-        record.wasConverted = true
-        record.endedAt = recordedPoints.last?.timestamp ?? Date()
-        record.finalizeSummary()
-        modelContext.insert(record)
-
-        try? modelContext.save()
-
-        // Opportunistically capture a reported condition, tied to the saved
-        // route. Falls back to the route's midpoint when the user didn't pin a
-        // spot. Uses the sheet's modelContext directly so it lands in the same
-        // store as the route we just saved.
-        if let kind = selectedConditionKind {
-            let coordinate = pinnedConditionCoordinate
-                ?? Self.midpoint(of: matched.coordinates)
-                ?? matched.coordinates.first
-            if let coordinate {
-                let condition = RoadCondition(kind: kind, coordinate: coordinate, route: route)
-                modelContext.insert(condition)
-                if route.roadConditions == nil { route.roadConditions = [] }
-                route.roadConditions?.append(condition)
-                try? modelContext.save()
-            }
-        }
-
-        isSaving = false
         dismiss()
     }
 
-    /// Geometric midpoint of a polyline (the middle vertex) — a reasonable
-    /// default pin when the user reports a condition without tapping the map.
-    private static func midpoint(of coordinates: [CLLocationCoordinate2D]) -> CLLocationCoordinate2D? {
-        guard !coordinates.isEmpty else { return nil }
-        return coordinates[coordinates.count / 2]
+}
+
+extension PostArrivalSheet {
+    /// Offers a drive from history as the commute's route.
+    init(drive: DriveRecord, onEditRoute: @escaping () -> Void) {
+        let points = drive.rawGPSPoints
+        let commute = drive.associatedCommute
+        self.init(
+            recordedPoints: points,
+            commute: commute,
+            direction: drive.direction
+                ?? commute.flatMap { CommuteRouteCheck.likelyDirection(of: points, commute: $0) },
+            onEditRoute: onEditRoute,
+            drive: drive
+        )
     }
 }
 

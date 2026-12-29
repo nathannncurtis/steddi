@@ -1,86 +1,95 @@
 import Foundation
 import CoreLocation
 
-/// Interpolates between consecutive engine poses so the puck and camera can be
-/// driven per display frame from one continuous arc-length position, instead of
-/// stepping (or re-animating) once per GPS fix on competing clocks.
+/// Predicts where along the route the car is now, from fixes that are already old when they arrive.
 struct NavPoseInterpolator {
 
-    private(set) var previousPose: NavPose?
-    private(set) var currentPose: NavPose?
-    /// Monotonic time at which currentPose was pushed.
-    private(set) var currentPushTime: TimeInterval = 0
-    /// Smoothed interval between fixes, seconds.
-    private(set) var fixInterval: TimeInterval = 1.0
-    /// Smoothed ground speed used to extrapolate when a fix arrives late.
-    private(set) var smoothedSpeedMPS: Double = 0
+    static let predictionHorizon: TimeInterval = 3
+    static let correctionTimeConstant: TimeInterval = 0.4
+    static let maximumCorrectionSpeed: Double = 25
+    /// Corrections smaller than this never move the puck backward.
+    static let backwardHoldMeters: Double = 15
+    /// Corrections larger than this are a gap or a new match, not drift, and are shown at once.
+    static let snapMeters: Double = 80
+    static let stationarySpeedMPS: Double = 0.5
 
-    /// Extrapolation never runs past this multiple of the fix interval.
-    static let maxExtrapolationFactor: Double = 1.5
+    private(set) var currentPose: NavPose?
+    /// Last distance handed to the display.
+    private(set) var displayedDistance: Double?
+
+    private var fixTime: TimeInterval = 0
+    private var pushTime: TimeInterval = 0
+    private var correction: Double = 0
+    private var easesBackward = false
+    private var heldDistance: Double?
+    private var limit = Double.infinity
 
     mutating func reset() {
-        previousPose = nil
-        currentPose = nil
-        currentPushTime = 0
-        fixInterval = 1.0
-        smoothedSpeedMPS = 0
+        self = NavPoseInterpolator()
     }
 
-    /// Feed a new engine pose. `now` is a monotonic clock — typically the
-    /// display link timestamp.
-    mutating func push(_ pose: NavPose, at now: TimeInterval) {
-        if let current = currentPose {
-            let interval = now - currentPushTime
-            if interval > 0.05, interval < 10 {
-                fixInterval += (interval - fixInterval) * 0.3
-            }
-            previousPose = current
-        }
+    /// `now` is the display clock; `fixAge` is how old the fix already was at `now`.
+    /// `maxDistance` caps the prediction but never pulls it behind the fix.
+    mutating func push(
+        _ pose: NavPose,
+        at now: TimeInterval,
+        fixAge: TimeInterval = 0,
+        maxDistance: Double = .infinity
+    ) {
+        let shown = displayedDistance == nil ? nil : distanceAlongRoute(at: now)
+
+        limit = maxDistance
         currentPose = pose
-        currentPushTime = now
-        smoothedSpeedMPS += (pose.speedMPS - smoothedSpeedMPS) * 0.3
+        fixTime = now - max(0, fixAge)
+        pushTime = now
+        correction = 0
+        easesBackward = false
+        heldDistance = nil
+
+        guard let shown else { return }
+        let error = shown - predictedDistance(for: pose, at: now)
+
+        if pose.speedMPS < Self.stationarySpeedMPS, abs(error) < Self.backwardHoldMeters {
+            heldDistance = shown
+        } else if abs(error) > Self.snapMeters {
+            displayedDistance = nil
+        } else {
+            correction = error
+            easesBackward = error >= Self.backwardHoldMeters
+        }
     }
 
-    /// Interpolated distance along the route at display time `now`.
-    /// `maxDistance` caps forward extrapolation (e.g. never past the next
-    /// maneuver or the route end). nil until a pose has been pushed.
-    func distanceAlongRoute(at now: TimeInterval, maxDistance: Double? = nil) -> Double? {
-        guard let current = currentPose else { return nil }
-        let raw = Self.interpolatedDistance(
-            previousDistance: previousPose?.distanceAlongRoute,
-            currentDistance: current.distanceAlongRoute,
-            elapsedSinceFix: max(0, now - currentPushTime),
-            fixInterval: fixInterval,
-            speedMPS: smoothedSpeedMPS
-        )
-        guard let maxDistance else { return raw }
-        // Clamp the extrapolated part only — never pull the pose behind the fix
-        return min(raw, max(maxDistance, current.distanceAlongRoute))
-    }
-
-    /// Pure interpolation core. Inside the expected fix interval the position
-    /// slides from the previous fix toward the current one (rendering one fix
-    /// behind, like the system puck). When the next fix is late, the position
-    /// extrapolates forward at the smoothed speed, clamped so it never runs
-    /// more than maxExtrapolationFactor fix intervals past the last fix.
-    static func interpolatedDistance(
-        previousDistance: Double?,
-        currentDistance: Double,
-        elapsedSinceFix: TimeInterval,
-        fixInterval: TimeInterval,
-        speedMPS: Double
-    ) -> Double {
-        let interval = max(0.1, fixInterval)
-        let speed = max(0, speedMPS)
-
-        if let previousDistance, previousDistance <= currentDistance, elapsedSinceFix <= interval {
-            let t = elapsedSinceFix / interval
-            return previousDistance + (currentDistance - previousDistance) * t
+    /// Distance to draw at `now`, or nil until a pose has been pushed.
+    mutating func distanceAlongRoute(at now: TimeInterval) -> Double? {
+        guard let pose = currentPose else { return nil }
+        if let heldDistance {
+            displayedDistance = heldDistance
+            return heldDistance
         }
 
-        // Late fix, first fix, or a projection that jumped backward (reroute):
-        // extrapolate from the current fix at the smoothed speed, clamped.
-        let overshoot = max(0, min(elapsedSinceFix, interval * maxExtrapolationFactor) - interval)
-        return currentDistance + speed * overshoot
+        var distance = predictedDistance(for: pose, at: now) + remainingCorrection(after: now - pushTime)
+        if !easesBackward, let displayedDistance {
+            distance = max(distance, displayedDistance)
+        }
+        displayedDistance = distance
+        return distance
+    }
+
+    private func predictedDistance(for pose: NavPose, at now: TimeInterval) -> Double {
+        guard pose.speedMPS >= Self.stationarySpeedMPS else { return pose.distanceAlongRoute }
+        let elapsed = min(max(0, now - fixTime), Self.predictionHorizon)
+        return min(pose.distanceAlongRoute + pose.speedMPS * elapsed, max(limit, pose.distanceAlongRoute))
+    }
+
+    /// Exponential decay, but a large correction is first worked off at a fixed speed.
+    private func remainingCorrection(after elapsed: TimeInterval) -> Double {
+        let elapsed = max(0, elapsed)
+        let size = abs(correction)
+        let decaying = min(size, Self.maximumCorrectionSpeed * Self.correctionTimeConstant)
+        let steadyTime = (size - decaying) / Self.maximumCorrectionSpeed
+        let remaining = elapsed < steadyTime
+            ? size - Self.maximumCorrectionSpeed * elapsed
+            : decaying * exp(-(elapsed - steadyTime) / Self.correctionTimeConstant)
+        return correction < 0 ? -remaining : remaining
     }
 }

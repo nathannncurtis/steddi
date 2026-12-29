@@ -57,181 +57,136 @@ enum WeatherSensitivity: String, CaseIterable, Codable {
 
 // MARK: - Decision Types
 
-/// What kind of notification we'd send — drives copy and lead time.
+/// When the driver is expected to set off. Learned times are exact; a schedule
+/// rule covers its whole range, because any time inside it is a normal departure.
+struct DepartureWindow: Equatable, Sendable {
+    let opens: Date
+    let closes: Date
+
+    var isExact: Bool { opens == closes }
+
+    static func exactly(_ date: Date) -> DepartureWindow {
+        DepartureWindow(opens: date, closes: date)
+    }
+}
+
+/// What kind of notification we'd send — drives copy.
 enum NotificationActionType: Equatable {
-    case leaveEarly      // traffic / ETA delay only
-    case harshWeather    // weather only
-    case combinedDelay   // both traffic + weather
+    case leaveEarly
+    case harshWeather
+    case combinedDelay
 }
 
 /// The decision engine's verdict for a single commute evaluation.
 enum NotificationDecision: Equatable {
     case skip(reason: String)
-    case notify(message: String, actionType: NotificationActionType, leadMinutes: Int)
+    /// `minutesEarly` is how much earlier to leave, or nil for a weather-only heads up.
+    case notify(message: String, actionType: NotificationActionType, minutesEarly: Int?)
 }
 
 // MARK: - Decision Engine
 
-/// Pure, deterministic logic for deciding whether to alert the user to leave
-/// early. No WeatherKit, no MKDirections, no UNUserNotificationCenter, no
-/// SwiftData fetches — every input is passed in. This keeps the matrix
-/// (traffic / weather / quiet hours / cooldown / zero-history) fully unit
-/// testable and reusable from a widget or background task alike.
+/// Pure logic for deciding whether to alert the driver to leave early. Every input is passed in.
 struct CommuteNotificationDecisionEngine {
 
     // MARK: Tuning Constants
 
-    /// Minimum ETA delay (as a fraction of typical) before traffic alone notifies.
-    /// 0.20 == 20% slower than usual. Conservative to avoid crying wolf.
     static let trafficDelayThreshold: Double = 0.20
 
-    /// Absolute minute floor — a 20% delay on a 5-minute hop isn't worth a ping.
     static let trafficDelayHardFloorMinutes: Int = 6
 
-    /// Weather notifies when the trip is also at least this much slower than usual.
-    /// Lower than the traffic-only floor because harsh weather is itself the signal.
+    // Lower than the traffic-only threshold because harsh weather is itself a signal.
     static let weatherDelayThreshold: Double = 0.15
 
-    /// How close to the expected departure we must be to bother notifying.
-    /// Outside this window the alert is either too early to act on or too late.
+    // iOS picks the real wake time, so checks start this much before the lead time.
     static let departureWindowMinutes: Int = 30
 
-    /// Cooldown — never re-notify the same commute within this span.
-    static let cooldownSeconds: TimeInterval = 2 * 60 * 60  // 2 hours
-
-    /// Extra lead minutes layered on when traffic and weather both fire.
-    static let combinedExtraLeadMinutes: Int = 10
+    static let cooldownSeconds: TimeInterval = 2 * 60 * 60
 
     // MARK: Inputs
 
     struct Input {
-        /// Whether notifications are enabled for this commute (per-commute toggle).
         var notificationsEnabled: Bool
-        /// Whether notifications are enabled globally (Settings toggle).
         var globallyEnabled: Bool
-        /// How early to alert, in minutes (per-commute, 15–120).
+        /// How long before departure alerts may start. It never changes how early we say to leave.
         var leadMinutes: Int
-        /// Quiet-hours start hour 0–23, nil if no quiet hours.
         var quietHoursStart: Int?
-        /// Quiet-hours end hour 0–23, nil if no quiet hours.
         var quietHoursEnd: Int?
-
-        /// Expected departure hours for today (learned from CommuteTrip history,
-        /// else schedule-rule start hour). Empty => zero-history & no schedule.
-        var expectedDepartureHours: [Int]
-        /// True when `expectedDepartureHours` came from learned trips (>=5),
-        /// false when from schedule rules only. Affects confidence copy.
-        var fromLearnedHistory: Bool
-
-        /// Current ETA from origin to destination, seconds. nil if unavailable
-        /// (no location, MKDirections failed).
+        /// Empty when there is no learned pattern and no schedule.
+        var departures: [DepartureWindow]
         var currentETA: TimeInterval?
-        /// Typical/baseline duration for the trip, seconds. nil if unknown.
         var typicalDuration: TimeInterval?
-
-        /// Weather snapshot for the destination. `.unavailable` to ignore weather.
         var weather: WeatherCondition
-        /// User's weather sensitivity threshold.
         var weatherSensitivity: WeatherSensitivity
-
-        /// When this commute last sent a notification, nil if never.
         var lastNotificationTime: Date?
-
-        /// Now.
         var now: Date
-
-        /// A short noun for the destination used in copy, e.g. "Work".
         var destinationName: String
     }
 
     // MARK: Evaluate
 
-    /// The single entry point. Returns `.skip` with a human reason or `.notify`
-    /// with ready-to-render copy, the action type, and the lead minutes.
     static func evaluate(_ input: Input) -> NotificationDecision {
-        // 1. Master switches
         guard input.globallyEnabled else { return .skip(reason: "notifications disabled globally") }
         guard input.notificationsEnabled else { return .skip(reason: "notifications disabled for this commute") }
 
         let cal = Calendar.current
         let hour = cal.component(.hour, from: input.now)
 
-        // 2. Quiet hours
         if isWithinQuietHours(hour: hour, start: input.quietHoursStart, end: input.quietHoursEnd) {
             return .skip(reason: "within quiet hours")
         }
 
-        // 3. Cooldown — never double-notify a window. Resets at midnight so a
-        //    morning ping never suppresses an evening one.
-        if let last = input.lastNotificationTime {
-            let sameDay = cal.isDate(last, inSameDayAs: input.now)
-            if sameDay && input.now.timeIntervalSince(last) < cooldownSeconds {
-                return .skip(reason: "within cooldown window")
-            }
+        // Resets at midnight so a late alert never mutes the next morning.
+        if let last = input.lastNotificationTime,
+           cal.isDate(last, inSameDayAs: input.now),
+           input.now.timeIntervalSince(last) < cooldownSeconds {
+            return .skip(reason: "within cooldown window")
         }
 
-        // 4. Expected departure — learned, else schedule, else nothing.
-        guard !input.expectedDepartureHours.isEmpty else {
+        guard !input.departures.isEmpty else {
             return .skip(reason: "no learned pattern or schedule for today")
         }
 
-        // 5. Departure-timing window — only alert when we're approaching a
-        //    departure. We notify `leadMinutes` early, so we're "in window" when
-        //    now is within [departure - lead - slack, departure].
-        guard isApproachingDeparture(
-            hour: hour,
-            now: input.now,
-            departureHours: input.expectedDepartureHours,
-            leadMinutes: input.leadMinutes,
-            calendar: cal
+        guard let departure = approachingDeparture(
+            now: input.now, departures: input.departures, leadMinutes: input.leadMinutes
         ) else {
             return .skip(reason: "not approaching an expected departure")
         }
 
-        // 6. Compute delay fraction (nil when we can't compare).
         let delayFraction = Self.delayFraction(eta: input.currentETA, typical: input.typicalDuration)
-        let delayMinutes = Self.delayMinutes(eta: input.currentETA, typical: input.typicalDuration)
+        let delayMinutes = Self.delayMinutes(eta: input.currentETA, typical: input.typicalDuration) ?? 0
 
-        // Traffic trigger: delay over threshold AND over the absolute floor.
-        let trafficTriggered: Bool = {
-            guard let frac = delayFraction, let mins = delayMinutes else { return false }
-            return frac >= trafficDelayThreshold && mins >= trafficDelayHardFloorMinutes
-        }()
+        let trafficTriggered = (delayFraction ?? 0) >= trafficDelayThreshold
+            && delayMinutes >= trafficDelayHardFloorMinutes
 
-        // Weather trigger: available, meets sensitivity, and either there's no
-        // ETA to check OR the ETA confirms a >=15% slowdown.
-        let weatherSevere = input.weather.available
+        // With no ETA to check against, harsh weather stands alone.
+        let weatherTriggered = input.weather.available
             && input.weather.severity >= input.weatherSensitivity.threshold
-        let weatherETAConfirms: Bool = {
-            guard let frac = delayFraction else { return true } // no ETA => weather stands alone
-            return frac >= weatherDelayThreshold
-        }()
-        let weatherTriggered = weatherSevere && weatherETAConfirms
+            && (delayFraction ?? weatherDelayThreshold) >= weatherDelayThreshold
 
-        // 7. Combine
+        let minutesEarly = roundedUpToFive(delayMinutes)
+        let advice = leaveAdvice(minutesEarly: minutesEarly, departure: departure, now: input.now)
+
         switch (trafficTriggered, weatherTriggered) {
         case (true, true):
-            let lead = clampLead(input.leadMinutes + combinedExtraLeadMinutes)
-            let weatherPhrase = input.weather.summary.isEmpty ? "rough weather" : input.weather.summary.lowercased()
-            let mins = delayMinutes ?? 0
+            let phrase = input.weather.summary.isEmpty ? "Rough weather" : input.weather.summary
             return .notify(
-                message: "\(weatherPhrase.capitalizingFirstLetter()) and \(mins) min of extra traffic to \(input.destinationName).",
+                message: "\(phrase) and about \(delayMinutes) min slower than usual to \(input.destinationName).\(advice)",
                 actionType: .combinedDelay,
-                leadMinutes: lead
+                minutesEarly: minutesEarly
             )
         case (true, false):
-            let mins = delayMinutes ?? 0
             return .notify(
-                message: "Heavier traffic than usual — about \(mins) extra min to \(input.destinationName).",
+                message: "About \(delayMinutes) min slower than usual to \(input.destinationName).\(advice)",
                 actionType: .leaveEarly,
-                leadMinutes: clampLead(input.leadMinutes)
+                minutesEarly: minutesEarly
             )
         case (false, true):
-            let weatherPhrase = input.weather.summary.isEmpty ? "Rough weather expected" : input.weather.summary
+            let phrase = input.weather.summary.isEmpty ? "Rough weather expected" : input.weather.summary
             return .notify(
-                message: "\(weatherPhrase) on your way to \(input.destinationName).",
+                message: "\(phrase) on your way to \(input.destinationName).",
                 actionType: .harshWeather,
-                leadMinutes: clampLead(input.leadMinutes)
+                minutesEarly: nil
             )
         case (false, false):
             return .skip(reason: "no traffic delay or harsh weather")
@@ -240,66 +195,48 @@ struct CommuteNotificationDecisionEngine {
 
     // MARK: - Helpers (internal for testing)
 
-    /// True if `hour` falls inside the quiet-hours band. Handles wraparound
-    /// (e.g. 22 → 7 spans midnight). Inclusive of start, exclusive of end.
+    /// Inclusive of start, exclusive of end. Handles bands that cross midnight.
     static func isWithinQuietHours(hour: Int, start: Int?, end: Int?) -> Bool {
         guard let start, let end else { return false }
-        if start == end { return false }            // empty band
-        if start < end {
-            return hour >= start && hour < end       // same-day band, e.g. 1..5
-        }
-        // Wraps midnight, e.g. 22..7 => [22,23] ∪ [0,7)
+        if start == end { return false }
+        if start < end { return hour >= start && hour < end }
         return hour >= start || hour < end
     }
 
-    /// Whether `now` is close enough before one of today's expected departures
-    /// that an "leave early" ping is actionable. We allow a small slack before
-    /// the lead window so iOS's imprecise background timing still lands inside.
-    static func isApproachingDeparture(
-        hour: Int,
-        now: Date,
-        departureHours: [Int],
-        leadMinutes: Int,
-        calendar: Calendar = .current
-    ) -> Bool {
-        for depHour in departureHours {
-            guard let departure = calendar.date(
-                bySettingHour: depHour, minute: 0, second: 0, of: now
-            ) else { continue }
-            // Window opens lead + slack before departure, closes at departure.
-            let windowOpen = departure.addingTimeInterval(
-                TimeInterval(-(leadMinutes + departureWindowMinutes) * 60)
-            )
-            if now >= windowOpen && now <= departure {
-                return true
-            }
-        }
-        return false
+    /// When checks for a departure may begin.
+    static func checksBegin(for departure: DepartureWindow, leadMinutes: Int) -> Date {
+        departure.opens.addingTimeInterval(TimeInterval(-(leadMinutes + departureWindowMinutes) * 60))
     }
 
-    /// ETA delay as a fraction of typical. nil when either is missing/invalid.
+    /// The departure `now` is close enough to for an alert to be useful, if any.
+    static func approachingDeparture(
+        now: Date,
+        departures: [DepartureWindow],
+        leadMinutes: Int
+    ) -> DepartureWindow? {
+        departures
+            .filter { now >= checksBegin(for: $0, leadMinutes: leadMinutes) && now <= $0.closes }
+            .min { $0.closes < $1.closes }
+    }
+
     static func delayFraction(eta: TimeInterval?, typical: TimeInterval?) -> Double? {
         guard let eta, let typical, typical > 0 else { return nil }
         return (eta - typical) / typical
     }
 
-    /// ETA delay in whole minutes. nil when either is missing/invalid.
     static func delayMinutes(eta: TimeInterval?, typical: TimeInterval?) -> Int? {
         guard let eta, let typical, typical > 0 else { return nil }
         return Int((eta - typical) / 60.0)
     }
 
-    /// Clamp lead minutes to the supported 15–120 range.
-    static func clampLead(_ minutes: Int) -> Int {
-        min(120, max(15, minutes))
+    static func roundedUpToFive(_ minutes: Int) -> Int {
+        max(0, (minutes + 4) / 5 * 5)
     }
-}
 
-// MARK: - String Helper
-
-private extension String {
-    func capitalizingFirstLetter() -> String {
-        guard let first else { return self }
-        return first.uppercased() + dropFirst()
+    private static func leaveAdvice(minutesEarly: Int, departure: DepartureWindow, now: Date) -> String {
+        guard departure.isExact else { return "" }
+        let leaveBy = departure.opens.addingTimeInterval(TimeInterval(-minutesEarly * 60))
+        guard leaveBy > now else { return " Leave now to arrive close to your usual time." }
+        return " Leave by \(leaveBy.formatted(date: .omitted, time: .shortened)) to arrive at your usual time."
     }
 }

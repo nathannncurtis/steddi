@@ -186,4 +186,20 @@ struct RoutePreferenceActiveTests {
         #expect(request.tollPreference == .any)
         #expect(request.highwayPreference == .avoid)
     }
+
+    // MARK: - Route facts
+
+    @Test("A route with tolls says so even when tolls are avoided", arguments: [true, false])
+    func tollRouteIsNamed(avoids: Bool) {
+        let prefs = RoutePreferences(avoidsTolls: avoids, avoidsHighways: false)
+        #expect(prefs.labels(hasTolls: true, hasHighways: false) == ["Tolls"])
+    }
+
+    @Test("Avoiding is claimed only for a route known to be clear")
+    func avoidingNeedsProof() {
+        let prefs = RoutePreferences(avoidsTolls: true, avoidsHighways: true)
+        #expect(prefs.labels(hasTolls: false, hasHighways: false) == ["Avoiding tolls", "Avoiding highways"])
+        #expect(prefs.labels(hasTolls: nil, hasHighways: nil).isEmpty)
+        #expect(prefs.labels(hasTolls: false, hasHighways: true) == ["Avoiding tolls", "Highways"])
+    }
 }

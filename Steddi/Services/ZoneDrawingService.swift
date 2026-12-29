@@ -1,153 +1,84 @@
 import Foundation
 import CoreLocation
 
-/// Builds no-go zone geometries from user drawing input. Freehand strokes and
-/// dot-to-dot waypoints are snapped to the road network (the former via OSRM
-/// Map Matching, the latter via OSRM via-routing); polygons are taken verbatim
-/// and named roads are geocoded into a routed corridor.
+/// Turns what the driver draws, taps or types into zone geometry.
 final class ZoneDrawingService {
+    typealias PlaceSearch = @Sendable (
+        _ query: String, _ near: CLLocationCoordinate2D?
+    ) async throws -> CLLocationCoordinate2D?
 
-    /// Default corridor half-width (meters on each side of the centerline).
+    /// Corridor half-width, on each side of the centerline.
     static let defaultBufferMeters: Double = 30
 
-    private let mapMatchingService: MapMatchingService
+    private let roads: ZoneRoadService
     private let directionsService: DirectionsService
-    private let geocodingService: GeocodingService
+    private let findPlace: PlaceSearch
 
     init(
-        mapMatchingService: MapMatchingService = MapMatchingService(),
+        roads: ZoneRoadService = ZoneRoadService(),
         directionsService: DirectionsService = DirectionsService(),
-        geocodingService: GeocodingService = GeocodingService()
-    ) {
-        self.mapMatchingService = mapMatchingService
-        self.directionsService = directionsService
-        self.geocodingService = geocodingService
-    }
-
-    enum DrawingMode {
-        case freehand     // User draws, we snap to road
-        case dotToDot     // User taps points, we route between them
-        case polygon      // User taps to create a closed shape
-        case namedRoad    // User enters "I-91 between Main and Route 15"
-    }
-
-    // MARK: - Freehand
-
-    /// Snap a freehand stroke to the road network and return it as a corridor.
-    /// Points are stamped with synthetic monotonic timestamps because OSRM Map
-    /// Matching wants ordered fixes; the absolute times don't matter.
-    func snapFreehandStroke(
-        _ points: [CLLocationCoordinate2D]
-    ) async throws -> SnappedZoneGeometry {
-        guard points.count >= 2 else { throw ZoneDrawingError.insufficientPoints }
-
-        let now = Date()
-        let gpsPoints = points.enumerated().map { index, coord in
-            GPSPoint(
-                latitude: coord.latitude,
-                longitude: coord.longitude,
-                altitude: 0,
-                horizontalAccuracy: 5,
-                timestamp: now.addingTimeInterval(Double(index)),
-                speed: -1
-            )
+        findPlace: @escaping PlaceSearch = { query, near in
+            try await GeocodingService().search(query: query, proximity: near).first?.coordinate
         }
-
-        let matched = try await mapMatchingService.matchTrace(gpsPoints)
-        guard !matched.encodedPolyline.isEmpty else { throw ZoneDrawingError.snapFailed }
-
-        return SnappedZoneGeometry(
-            encodedPolyline: matched.encodedPolyline,
-            bufferMeters: Self.defaultBufferMeters
-        )
+    ) {
+        self.roads = roads
+        self.directionsService = directionsService
+        self.findPlace = findPlace
     }
 
-    // MARK: - Dot-to-dot
+    func snapFreehandStroke(_ points: [CLLocationCoordinate2D]) async throws -> ZoneGeometry {
+        Self.corridor(try await roads.match(stroke: points))
+    }
 
-    /// Route through sequential waypoints (OSRM via-routing) and return the
-    /// through-route as a corridor.
-    func dotToDotCorridor(
-        waypoints: [CLLocationCoordinate2D]
-    ) async throws -> SnappedZoneGeometry {
+    func dotToDotCorridor(waypoints: [CLLocationCoordinate2D]) async throws -> ZoneGeometry {
         guard waypoints.count >= 2 else { throw ZoneDrawingError.insufficientWaypoints }
-
-        let route = try await directionsService.fetchViaRoute(points: waypoints)
-        guard !route.encodedPolyline.isEmpty else { throw ZoneDrawingError.snapFailed }
-
-        return SnappedZoneGeometry(
-            encodedPolyline: route.encodedPolyline,
-            bufferMeters: Self.defaultBufferMeters
-        )
+        do {
+            let route = try await directionsService.fetchViaRoute(points: waypoints)
+            return .corridor(encodedPolyline: route.encodedPolyline, bufferMeters: Self.defaultBufferMeters)
+        } catch DirectionsError.noRoute {
+            throw ZoneDrawingError.snapFailed
+        }
     }
 
-    // MARK: - Polygon
-
-    /// Build a closed polygon from tapped points (no snapping). The ring is
-    /// closed by appending the first point so encoders/validators see a loop.
-    func polygonFromTaps(_ points: [CLLocationCoordinate2D]) throws -> ZoneGeometry {
-        guard points.count >= 3 else { throw ZoneDrawingError.insufficientPoints }
-
-        let closed = points + [points[0]]
-        let polyline = PolylineEncoder.encode(closed, precision: 6)
-        return .polygon(encodedPolyline: polyline)
-    }
-
-    // MARK: - Named road
-
-    /// Geocode a road's bounds and route between them, producing a corridor
-    /// labeled by the road name. Requires both bounds to resolve.
     func namedRoadCorridor(
         roadName: String,
-        startLocation: String?,
-        endLocation: String?,
+        startLocation: String,
+        endLocation: String,
         proximity: CLLocationCoordinate2D? = nil
     ) async throws -> ZoneGeometry {
-        guard let startLocation, let endLocation,
-              !startLocation.isEmpty, !endLocation.isEmpty else {
+        let findPlace = self.findPlace
+        async let startPlace = findPlace("\(roadName) \(startLocation)", proximity)
+        async let endPlace = findPlace("\(roadName) \(endLocation)", proximity)
+        guard let start = try await startPlace, let end = try await endPlace else {
             throw ZoneDrawingError.geocodingFailed
         }
-
-        async let startResults = geocodingService.search(query: "\(roadName) \(startLocation)", proximity: proximity)
-        async let endResults = geocodingService.search(query: "\(roadName) \(endLocation)", proximity: proximity)
-
-        guard let start = try await startResults.first?.coordinate,
-              let end = try await endResults.first?.coordinate else {
-            throw ZoneDrawingError.geocodingFailed
-        }
-
-        let route = try await directionsService.fetchViaRoute(points: [start, end])
-        guard !route.encodedPolyline.isEmpty else { throw ZoneDrawingError.snapFailed }
-
-        return .corridor(
-            encodedPolyline: route.encodedPolyline,
-            bufferMeters: Self.defaultBufferMeters
-        )
+        return Self.corridor(try await roads.follow(roadName: roadName, from: start, to: end))
     }
-}
 
-/// A snapped corridor result: the encoded centerline and its buffer.
-struct SnappedZoneGeometry: Equatable {
-    let encodedPolyline: String
-    let bufferMeters: Double
-
-    /// Lift into the unified geometry enum.
-    var geometry: ZoneGeometry {
-        .corridor(encodedPolyline: encodedPolyline, bufferMeters: bufferMeters)
+    private static func corridor(_ line: [CLLocationCoordinate2D]) -> ZoneGeometry {
+        .corridor(
+            encodedPolyline: PolylineEncoder.encode(line, precision: 6),
+            bufferMeters: defaultBufferMeters
+        )
     }
 }
 
 enum ZoneDrawingError: Error, LocalizedError {
     case insufficientWaypoints
-    case insufficientPoints
+    case insufficientStroke
     case geocodingFailed
     case snapFailed
+    case partialMatch
+    case roadNotMatched
 
     var errorDescription: String? {
         switch self {
-        case .insufficientWaypoints: return "Tap at least two waypoints to route a corridor."
-        case .insufficientPoints: return "Add at least three points to draw a shape."
-        case .geocodingFailed: return "Couldn't find that road or its bounds."
-        case .snapFailed: return "Couldn't snap the drawing to a road."
+        case .insufficientWaypoints: return "Tap at least two points along the road."
+        case .insufficientStroke: return "Drag along the road to trace it."
+        case .geocodingFailed: return "Couldn't find both ends of that road. Try cross streets."
+        case .snapFailed: return "Couldn't match that to a road. Zoom in and try again."
+        case .partialMatch: return "Only part of that line is on a road. Zoom in and trace it again."
+        case .roadNotMatched: return "Couldn't match that road. Check its name, or trace it with Draw."
         }
     }
 }

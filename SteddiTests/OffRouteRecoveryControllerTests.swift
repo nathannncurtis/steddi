@@ -1,0 +1,272 @@
+import Testing
+import Foundation
+import CoreLocation
+@testable import Steddi
+
+@MainActor
+@Suite("Off-route recovery controller")
+struct OffRouteRecoveryControllerTests {
+
+    @MainActor
+    final class Rig {
+        let clock = TestClock()
+        let fetcher = FakeFetcher()
+        var spoken: [String] = []
+        var haptics = 0
+        var live = true
+        var offRoute = true
+        var zones = ZoneAvoidanceService(zones: [])
+        private(set) var controller: OffRouteRecoveryController!
+
+        init() {
+            let clock = self.clock
+            controller = OffRouteRecoveryController(
+                fetcher: fetcher,
+                speak: { [unowned self] in self.spoken.append($0) },
+                haptic: { [unowned self] _ in self.haptics += 1 },
+                now: { clock.now }
+            )
+        }
+
+        func event(east: Double = 2_000, speed: Double = 13, course: Double? = 90) -> OffRouteEvent {
+            OffRouteEvent(
+                coordinate: DriveTestRoad.point(east: east, north: 150),
+                courseDegrees: course,
+                speedMPS: speed,
+                distanceAlongRoute: east,
+                currentStepIndex: 1
+            )
+        }
+
+        func input(_ plan: RoutePlan, event: OffRouteEvent? = nil) -> OffRouteRecoveryController.Input {
+            let event = event ?? self.event()
+            return OffRouteRecoveryController.Input(
+                event: event,
+                plan: plan,
+                steps: plan.steps,
+                expectedTravelTime: plan.expectedTravelTime ?? 900,
+                preferences: RoutePreferences(avoidsTolls: true, avoidsHighways: false),
+                zones: zones,
+                position: { event.coordinate },
+                isLive: { [unowned self] in self.live },
+                isOffRoute: { [unowned self] in self.offRoute }
+            )
+        }
+
+        func attempt(_ plan: RoutePlan, event: OffRouteEvent? = nil) async -> OffRouteRecoveryController.Outcome {
+            let event = event ?? self.event()
+            controller.eventFired(event)
+            return await controller.attempt(input(plan, event: event))
+        }
+    }
+
+    private let saved = DriveTestRoad.savedPlan()
+    private var destination: CLLocationCoordinate2D { DriveTestRoad.point(east: 10_000) }
+
+    private func isDestination(_ coordinate: CLLocationCoordinate2D) -> Bool {
+        NavigationEngine.haversineDistance(from: coordinate, to: destination) < 1
+    }
+
+    @Test("Off a saved route with a cheap way back: the detour is stitched onto the saved tail")
+    func rejoinSplices() async {
+        let rig = Rig()
+        let outcome = await rig.attempt(saved)
+        guard case .spliced(let plan, let abandoned) = outcome else {
+            Issue.record("expected a splice, got \(outcome)")
+            return
+        }
+        #expect(plan.isSaved)
+        #expect(abandoned == saved.savedRouteID)
+        #expect(isDestination(plan.polyline.last!))
+        #expect(rig.controller.rejoinTimes.count == 1)
+        #expect(rig.controller.pendingEvent == nil)
+    }
+
+    @Test("Closed road, no rejoin worth taking: the driver gets a route to the destination")
+    func abandonRoutesToDestination() async {
+        let rig = Rig()
+        rig.fetcher.respond = { origin, target in
+            let seconds: TimeInterval = self.isDestination(target) ? 400 : 4_000
+            return [DriveTestRoad.fetched(from: origin, to: target, seconds: seconds)]
+        }
+        let outcome = await rig.attempt(saved)
+        guard case .directToDestination(let plan) = outcome else {
+            Issue.record("expected a destination route, got \(outcome)")
+            return
+        }
+        #expect(plan.kind == .adhoc)
+        #expect(isDestination(plan.polyline.last!))
+        #expect(rig.controller.rejoinTimes.isEmpty)
+        #expect(rig.fetcher.calls.filter { isDestination($0.destination) }.count == 1)
+    }
+
+    @Test("Three rejoins in ten minutes, then the fourth deviation goes to the destination; twenty minutes later rejoins are back")
+    func budgetIsRolling() async {
+        let rig = Rig()
+        for _ in 0..<3 {
+            guard case .spliced = await rig.attempt(saved) else {
+                Issue.record("expected a splice")
+                return
+            }
+            rig.clock.advance(60)
+        }
+        guard case .directToDestination = await rig.attempt(saved) else {
+            Issue.record("expected the spent budget to route to the destination")
+            return
+        }
+        rig.clock.advance(20 * 60)
+        guard case .spliced = await rig.attempt(saved) else {
+            Issue.record("expected the budget to refill")
+            return
+        }
+    }
+
+    @Test("A live-routed trip leg still reroutes after three rejoins on an earlier saved leg")
+    func liveRouteIsNeverCapped() async {
+        let rig = Rig()
+        for _ in 0..<3 { _ = await rig.attempt(saved) }
+        let live = RoutePlan(
+            kind: .adhoc, polyline: saved.polyline, steps: saved.steps,
+            expectedTravelTime: nil, mkRoute: nil
+        )
+        guard case .rerouted(let plan) = await rig.attempt(live) else {
+            Issue.record("expected a reroute")
+            return
+        }
+        #expect(isDestination(plan.polyline.last!))
+        #expect(rig.fetcher.calls.last?.alternates == true)
+    }
+
+    @Test("The rejoin count carries across the legs of a trip and clears for a new drive")
+    func budgetSpansTripLegs() async {
+        let rig = Rig()
+        for _ in 0..<2 { _ = await rig.attempt(saved) }
+        rig.controller.reset(keepingBudget: true)
+        #expect(rig.controller.rejoinTimes.count == 2)
+        rig.controller.reset(keepingBudget: false)
+        #expect(rig.controller.rejoinTimes.isEmpty)
+    }
+
+    @Test("A reroute takes the slower road when the faster one runs through a no-go zone")
+    func rerouteAvoidsZones() async {
+        let rig = Rig()
+        rig.zones = ZoneAvoidanceService(zones: [ZoneSnapshot(
+            id: UUID(), name: "School",
+            geometry: .circle(center: DriveTestRoad.point(east: 6_000), radiusMeters: 200), timeWindow: nil
+        )])
+        rig.fetcher.respond = { origin, target in
+            let around = [origin, DriveTestRoad.point(east: 6_000, north: 1_000), target]
+            var slow = DriveTestRoad.fetched(from: origin, to: target, seconds: 900)
+            slow.polyline = around
+            return [DriveTestRoad.fetched(from: origin, to: target, seconds: 600), slow]
+        }
+        let live = RoutePlan(
+            kind: .adhoc, polyline: saved.polyline, steps: saved.steps, expectedTravelTime: nil, mkRoute: nil
+        )
+        guard case .rerouted(let plan) = await rig.attempt(live) else {
+            Issue.record("expected a reroute")
+            return
+        }
+        #expect(plan.polyline.count == 3)
+        #expect(plan.expectedTravelTime == 900)
+    }
+
+    @Test("Back on the route before the fetch returns: the result is dropped and nothing is charged or spoken")
+    func lateResultIsDropped() async {
+        let rig = Rig()
+        rig.fetcher.onCall = { rig.offRoute = false }
+        guard case .dropped = await rig.attempt(saved) else {
+            Issue.record("expected the late result to be dropped")
+            return
+        }
+        #expect(rig.controller.rejoinTimes.isEmpty)
+        #expect(rig.controller.pendingEvent == nil)
+        #expect(rig.spoken.isEmpty)
+        #expect(rig.haptics == 0)
+    }
+
+    @Test("Drive ended during the fetch: nothing comes back")
+    func endedDriveIsDropped() async {
+        let rig = Rig()
+        rig.fetcher.onCall = { rig.live = false }
+        guard case .dropped = await rig.attempt(saved) else {
+            Issue.record("expected a drop")
+            return
+        }
+    }
+
+    @Test("Dead cell zone for five minutes: four fetch rounds and one spoken line")
+    func deadZoneBacksOff() async {
+        let rig = Rig()
+        rig.fetcher.fails = true
+        rig.controller.eventFired(rig.event())
+        var rounds = 0
+        for _ in 0..<300 {
+            if rig.controller.isAttemptDue {
+                rounds += 1
+                _ = await rig.controller.attempt(rig.input(saved))
+            }
+            rig.clock.advance(1)
+        }
+        #expect(rounds == 4)
+        #expect(rig.spoken == [OffRouteRecoveryController.failureLine])
+        #expect(rig.haptics == 1)
+    }
+
+    @Test("A second miss right after a reroute is handled at once, with no cooldown")
+    func noCooldownAfterSuccess() async {
+        let rig = Rig()
+        let live = RoutePlan(
+            kind: .adhoc, polyline: saved.polyline, steps: saved.steps,
+            expectedTravelTime: nil, mkRoute: nil
+        )
+        _ = await rig.attempt(live)
+        rig.clock.advance(4)
+        rig.controller.eventFired(rig.event(east: 2_200))
+        #expect(rig.controller.isAttemptDue)
+    }
+
+    @Test("At speed the new route starts four seconds ahead of the car")
+    func originLeadsTheCar() async {
+        let rig = Rig()
+        let event = rig.event(speed: 25, course: 90)
+        _ = await rig.attempt(saved, event: event)
+        let origin = rig.fetcher.calls[0].origin
+        let lead = NavigationEngine.haversineDistance(from: event.coordinate, to: origin)
+        #expect(abs(lead - 100) < 2)
+        #expect(origin.longitude > event.coordinate.longitude)
+
+        let slow = OffRouteRecoveryController.leadOrigin(event: rig.event(speed: 3), position: nil)
+        #expect(NavigationEngine.haversineDistance(from: slow, to: rig.event().coordinate) < 1)
+    }
+
+    @Test("Reroutes keep the toll and highway choices the drive started with")
+    func preferencesCarryThrough() async {
+        let rig = Rig()
+        _ = await rig.attempt(saved)
+        #expect(rig.fetcher.calls.allSatisfy { $0.preferences.avoidsTolls })
+    }
+
+    @Test("A stitched detour starts on a spoken instruction and ends without an arrival step")
+    func spliceDropsBlankAndArrivalSteps() {
+        let polyline = saved.polyline
+        let cumulative = RouteGeometry.cumulativeDistances(polyline)
+        let alongs = saved.steps.map {
+            RouteGeometry.alongDistance(of: $0.coordinate, polyline: polyline, cumulative: cumulative)
+        }
+        let candidate = RejoinCandidate(
+            coordinate: DriveTestRoad.point(east: 3_900), alongDistance: 3_900, kind: .lookAhead
+        )
+        let recovery = DriveTestRoad.fetched(
+            from: DriveTestRoad.point(east: 2_000, north: 150), to: candidate.coordinate
+        )
+        let plan = OffRouteRecoveryController.splicedPlan(
+            recovery: recovery, onto: polyline, cumulative: cumulative, at: candidate,
+            steps: saved.steps, alongs: alongs, expectedTravelTime: 900, kind: saved.kind
+        )
+        #expect(plan?.steps.first?.instruction == "Turn right onto Detour Road")
+        #expect(plan?.steps.contains { $0.instruction.isEmpty } == false)
+        #expect(plan?.steps.contains { $0.maneuverSymbol == "flag.fill" } == false)
+        #expect(plan?.steps.count == 4)
+    }
+}

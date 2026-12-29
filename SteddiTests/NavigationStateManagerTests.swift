@@ -4,44 +4,6 @@ import CoreLocation
 import SwiftData
 @testable import Steddi
 
-// MARK: - UpcomingStep Tests
-
-@Suite("UpcomingStep")
-struct UpcomingStepTests {
-
-    @Test("Holds all required properties")
-    func holdsProperties() {
-        let step = UpcomingStep(
-            instruction: "Turn left onto Main St",
-            distance: "0.3 mi",
-            maneuverSymbol: "arrow.turn.up.left",
-            roadName: "Main St"
-        )
-        #expect(step.instruction == "Turn left onto Main St")
-        #expect(step.distance == "0.3 mi")
-        #expect(step.maneuverSymbol == "arrow.turn.up.left")
-        #expect(step.roadName == "Main St")
-    }
-
-    @Test("Road name can be nil")
-    func roadNameNil() {
-        let step = UpcomingStep(
-            instruction: "Continue straight",
-            distance: "1.2 mi",
-            maneuverSymbol: "arrow.up",
-            roadName: nil
-        )
-        #expect(step.roadName == nil)
-    }
-
-    @Test("Each instance gets a unique ID")
-    func uniqueIds() {
-        let a = UpcomingStep(instruction: "A", distance: "1 mi", maneuverSymbol: "arrow.up", roadName: nil)
-        let b = UpcomingStep(instruction: "A", distance: "1 mi", maneuverSymbol: "arrow.up", roadName: nil)
-        #expect(a.id != b.id)
-    }
-}
-
 // MARK: - Format Distance Tests
 
 @Suite("formatDistance")
@@ -292,14 +254,14 @@ struct SFSymbolFromInstructionTests {
         #expect(NavigationEngine.sfSymbolFromInstruction("Make a sharp right") == "arrow.turn.up.right")
     }
 
-    @Test("Slight left returns arrow.turn.up.left")
+    @Test("Slight left returns arrow.up.left")
     func slightLeft() {
-        #expect(NavigationEngine.sfSymbolFromInstruction("Slight left onto I-10") == "arrow.turn.up.left")
+        #expect(NavigationEngine.sfSymbolFromInstruction("Slight left onto I-10") == "arrow.up.left")
     }
 
-    @Test("Bear right returns arrow.turn.up.right")
+    @Test("Bear right returns arrow.up.right")
     func bearRight() {
-        #expect(NavigationEngine.sfSymbolFromInstruction("Bear right onto US-60") == "arrow.turn.up.right")
+        #expect(NavigationEngine.sfSymbolFromInstruction("Bear right onto US-60") == "arrow.up.right")
     }
 
     @Test("U-turn returns arrow.uturn.down")
@@ -378,7 +340,6 @@ struct NavigationStateManagerStateTests {
         #expect(manager.activeCommute == nil)
         #expect(manager.activeDirection == nil)
         #expect(manager.rerouteSuggestion == nil)
-        #expect(manager.upcomingSteps.isEmpty)
     }
 
     @Test("stopObserving resets all properties to defaults")
@@ -424,7 +385,6 @@ struct NavigationStateManagerStateTests {
         #expect(manager.activeCommute == nil)
         #expect(manager.activeDirection == nil)
         #expect(manager.rerouteSuggestion == nil)
-        #expect(manager.upcomingSteps.isEmpty)
     }
 
     @Test("stopObserving is idempotent")
@@ -1339,6 +1299,20 @@ struct NavigationStateManagerRerouteDismissTests {
         #expect(manager.isRerouteSuppressed(routeID: route.id, savingsSeconds: 5 * 60) == false)
     }
 
+    @Test("Phone locked with a faster route waiting: the suggestion clears itself, so the next one can show")
+    func unansweredSuggestionExpires() async {
+        let manager = NavigationStateManager()
+        manager.suggestionLifetime = .milliseconds(10)
+        let routeID = UUID()
+        manager.rerouteSuggestion = NavigationStateManager.RerouteSuggestionSnapshot(
+            routeID: routeID, routeName: "Faster", savingsMinutes: 5, savingsPercentage: 0.2)
+
+        await manager.suggestionExpiryTask?.value
+
+        #expect(manager.rerouteSuggestion == nil)
+        #expect(manager.isRerouteSuppressed(routeID: routeID, savingsSeconds: 5 * 60) == false)
+    }
+
     @Test("Deliberate Stay clears the suggestion AND arms the 10-minute suppression")
     func deliberateStaySuppresses() throws {
         let context = try makeContext()
@@ -1576,150 +1550,6 @@ struct NavigationStateManagerReAdoptionTests {
             configurations: [ModelConfiguration(isStoredInMemoryOnly: true)]
         )
         return ModelContext(container)
-    }
-
-    /// The route-scoped restore gap this guards: reAdoptActiveSessionIfNeeded
-    /// re-syncs the live session into a rebuilt view's @State, but historically it
-    /// did NOT restore `navigatedSavedRoute` (left nil) or `activeRoadConditions`
-    /// (left []). The engine's per-fix provider/voice/haptic closures live on the
-    /// engine and survive a rebuild, but the post-arrival reconfirm guards on
-    /// `navigatedSavedRoute` and the in-drive conditions markers bind to
-    /// `activeRoadConditions` — so after a mid-drive subtree re-identity the
-    /// reconfirm silently no-ops and the markers go blank. The fix mirrors the
-    /// driven route onto the shared manager at wire time so a rebuilt view can
-    /// restore it and re-derive the conditions fresh. This pins that contract at
-    /// the manager layer reAdoptActiveSessionIfNeeded depends on.
-    @Test("A saved-route session mirrors navigatedSavedRoute so a rebuild can restore route + conditions")
-    func savedRouteSessionRestoresRouteAndConditionsAfterRebuild() throws {
-        let ctx = try inMemoryContext()
-        let route = Route(rank: 0, encodedPolyline: "abc", name: "Main St")
-        ctx.insert(route)
-        let onRoute = RoadCondition(
-            kind: .pothole,
-            coordinate: CLLocationCoordinate2D(latitude: 33.005, longitude: -117.0),
-            route: route
-        )
-        ctx.insert(onRoute)
-        try ctx.save()
-
-        let manager = NavigationStateManager()
-        let engine = startedEngine()
-        manager.startObserving(engine: engine, destinationName: "Office")
-
-        // What beginCustomNavigation does AFTER startObserving for a saved-route
-        // drive: mirror the driven route onto the shared source of truth.
-        manager.navigatedSavedRoute = route
-        #expect(manager.navigatedSavedRoute?.id == route.id)
-
-        // --- onDisappear-style rebuild teardown over the live session (no stop) ---
-        manager.activeEngine?.onOffRoute = nil
-        // The fresh view's @State starts blank — the gap the bug left unrestored.
-        var viewNavigatedSavedRoute: Route? = nil
-        var viewRoadConditions: [RoadCondition] = []
-        #expect(viewNavigatedSavedRoute == nil)
-        #expect(viewRoadConditions.isEmpty)
-
-        // --- The exact restore reAdoptActiveSessionIfNeeded now performs ---
-        viewNavigatedSavedRoute = manager.navigatedSavedRoute
-        if let r = viewNavigatedSavedRoute {
-            viewRoadConditions = RoadConditionService.shared.fetchConditionsOnRoute(r)
-        } else {
-            viewRoadConditions = []
-        }
-
-        // The reconfirm guard (`guard let route = navigatedSavedRoute`) now passes,
-        // and the in-drive markers repopulate from the live store.
-        #expect(viewNavigatedSavedRoute?.id == route.id)
-        #expect(viewRoadConditions.count == 1)
-        #expect(viewRoadConditions.first?.id == onRoute.id)
-
-        manager.stopObserving()
-        engine.stopNavigation()
-    }
-
-    /// An ad-hoc (MKRoute search) drive has no saved Route, so the mirror must be
-    /// nil and a rebuild restores empty conditions — never resurrecting a stale
-    /// route from a prior saved-route drive. stopObserving (run inside the next
-    /// startObserving) clears the mirror, which is what guarantees this.
-    @Test("An ad-hoc drive leaves navigatedSavedRoute nil so a rebuild restores no conditions")
-    func adHocSessionRestoresNoRouteAfterRebuild() {
-        let manager = NavigationStateManager()
-
-        // A prior saved-route drive left a route mirrored…
-        let firstEngine = startedEngine()
-        manager.startObserving(engine: firstEngine, destinationName: "Home")
-        manager.navigatedSavedRoute = Route(rank: 0, encodedPolyline: "abc")
-        firstEngine.stopNavigation()
-
-        // …then an ad-hoc search drive starts. startObserving → stopObserving clears
-        // the mirror; beginNavigation (MKRoute path) never sets it.
-        let engine = startedEngine()
-        manager.startObserving(engine: engine, destinationName: "Cafe")
-        #expect(manager.navigatedSavedRoute == nil)
-
-        // A rebuild's restore yields no route and empty conditions — correct for
-        // ad-hoc nav, which has no Route to anchor remembered conditions.
-        let restoredRoute = manager.navigatedSavedRoute
-        let restoredConditions: [RoadCondition] = restoredRoute.map {
-            RoadConditionService.shared.fetchConditionsOnRoute($0)
-        } ?? []
-        #expect(restoredRoute == nil)
-        #expect(restoredConditions.isEmpty)
-
-        manager.stopObserving()
-        engine.stopNavigation()
-    }
-
-    /// Regression guard for the off-route mis-routing bug. The shared
-    /// `activeRouteCoords` is populated for BOTH saved-route and ad-hoc
-    /// search-nav drives, so a rebuilt HomeView that restored `activeSavedPolyline`
-    /// from it unconditionally would set a NON-nil saved polyline for what was an
-    /// ad-hoc drive. handleOffRoute branches on `if let savedPolyline =
-    /// activeSavedPolyline` — a non-nil value drives the saved-route splice
-    /// (recoverOntoSavedRoute onto the ad-hoc polyline) instead of the correct
-    /// ad-hoc Apple-Maps reroute. The fix gates the restore on the only field that
-    /// distinguishes the two (navigatedSavedRoute, set only by
-    /// beginCustomNavigation): an ad-hoc drive must end re-adoption with
-    /// activeSavedPolyline == nil. These pin HomeView.reAdoptedSavedPolyline, the
-    /// pure discriminator reAdoptActiveSessionIfNeeded now uses.
-    @Test("Ad-hoc drive rebuilt mid-trip restores NO saved polyline (off-route stays on the ad-hoc reroute branch)")
-    func adHocRebuildDoesNotRestoreSavedPolyline() {
-        // An ad-hoc drive's manager state: activeRouteCoords IS populated (engine
-        // polyline mirrored at beginNavigation), but navigatedSavedRoute is nil
-        // (only beginCustomNavigation sets it).
-        let adHocCoords = (0...5).map { CLLocationCoordinate2D(latitude: 33.0 + Double($0) * 0.001, longitude: -117.0) }
-
-        let restored = HomeView.reAdoptedSavedPolyline(
-            isSavedRouteDrive: false,
-            activeRouteCoords: adHocCoords
-        )
-
-        // Must be nil despite non-empty coords — so handleOffRoute's
-        // `if let savedPolyline = activeSavedPolyline` is FALSE and the drive takes
-        // the ad-hoc Apple-Maps reroute branch, NOT recoverOntoSavedRoute.
-        #expect(restored == nil, "An ad-hoc drive must not adopt a saved polyline, or off-route recovery mis-routes onto the splice path")
-    }
-
-    @Test("Saved-route drive rebuilt mid-trip DOES restore the saved polyline (splice branch preserved)")
-    func savedRouteRebuildRestoresSavedPolyline() {
-        let coords = (0...5).map { CLLocationCoordinate2D(latitude: 33.0 + Double($0) * 0.001, longitude: -117.0) }
-
-        let restored = HomeView.reAdoptedSavedPolyline(
-            isSavedRouteDrive: true,
-            activeRouteCoords: coords
-        )
-
-        // A genuine saved-route drive keeps its splice geometry, so a post-rebuild
-        // off-route still recovers onto the saved route exactly as before.
-        let unwrapped = try? #require(restored)
-        #expect(unwrapped?.count == coords.count)
-        #expect(unwrapped?.first?.latitude == coords.first?.latitude)
-    }
-
-    @Test("Empty activeRouteCoords restores nil even for a saved-route drive")
-    func emptyCoordsRestoreNil() {
-        #expect(HomeView.reAdoptedSavedPolyline(isSavedRouteDrive: true, activeRouteCoords: []) == nil)
-        #expect(HomeView.reAdoptedSavedPolyline(isSavedRouteDrive: false, activeRouteCoords: []) == nil)
     }
 }
 

@@ -1,0 +1,289 @@
+import Testing
+import SwiftUI
+import MapKit
+@testable import Steddi
+
+@MainActor
+@Suite("NavMapFollower")
+struct NavMapFollowerTests {
+
+    private let epoch = Date(timeIntervalSince1970: 1_750_000_000)
+
+    private func north(_ from: Double, _ to: Double, east: Double = 0) -> [CLLocationCoordinate2D] {
+        stride(from: from, through: to, by: 100).map { TestGrid.at(east, $0) }
+    }
+
+    private func steps(_ route: [CLLocationCoordinate2D]) -> [NavStep] {
+        [
+            NavStep(instruction: "", distance: 1000, coordinate: route[0], maneuverSymbol: "arrow.up"),
+            NavStep(instruction: "", distance: 0, coordinate: route[route.count - 1], maneuverSymbol: "flag.fill")
+        ]
+    }
+
+    private func start(_ engine: NavigationEngine, on route: [CLLocationCoordinate2D]) {
+        engine.startNavigation(polyline: route, steps: steps(route))
+    }
+
+    private func feed(_ engine: NavigationEngine, _ point: CLLocationCoordinate2D, speed: Double, t: TimeInterval) {
+        engine.updateLocation(CLLocation(
+            coordinate: point, altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5,
+            course: 0, courseAccuracy: 5, speed: speed, speedAccuracy: 1,
+            timestamp: epoch.addingTimeInterval(t)
+        ))
+    }
+
+    private func makeFollower(for engine: NavigationEngine) -> (NavMapFollower, MKMapView) {
+        let map = MKMapView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        let follower = NavMapFollower(map: map, tracesRoute: true, publishesState: false)
+        follower.engine = { engine }
+        return (follower, map)
+    }
+
+    private func step(_ follower: NavMapFollower, _ t: TimeInterval) {
+        follower.step(at: t, wallClock: epoch.addingTimeInterval(t))
+    }
+
+    private func expectLine(_ follower: NavMapFollower, matches engine: NavigationEngine) {
+        let drawn = follower.routeOverlay.map { NavigationEngine.extractCoordinates(from: $0) } ?? []
+        let expected = engine.routePolylineCoordinates
+        #expect(drawn.count == expected.count)
+        for (a, b) in zip(drawn, expected) { #expect(TestGrid.meters(a, b) < 0.1) }
+    }
+
+    @Test("The drawn line is the engine's line after start, splice and reroute")
+    func lineFollowsEngine() {
+        let engine = NavigationEngine()
+        start(engine, on: north(0, 2000))
+        let (follower, map) = makeFollower(for: engine)
+        follower.start(route: engine.routePolylineCoordinates, at: 0)
+        defer { follower.stop(); engine.stopNavigation() }
+        step(follower, 0)
+        expectLine(follower, matches: engine)
+
+        start(engine, on: [TestGrid.at(60, 500), TestGrid.at(60, 700)] + north(800, 2000))
+        step(follower, 1)
+        expectLine(follower, matches: engine)
+
+        engine.stopNavigation()
+        step(follower, 1.5)
+        start(engine, on: [TestGrid.at(60, 500), TestGrid.at(400, 500), TestGrid.at(400, 2000)])
+        step(follower, 2)
+        expectLine(follower, matches: engine)
+        #expect(map.overlays.count == 1)
+    }
+
+    @Test("A reroute with the same ends and vertex count still replaces the line")
+    func sameEndsDifferentRoad() {
+        let engine = NavigationEngine()
+        start(engine, on: [TestGrid.at(0, 0), TestGrid.at(0, 500), TestGrid.at(500, 500)])
+        let (follower, _) = makeFollower(for: engine)
+        follower.start(route: engine.routePolylineCoordinates, at: 0)
+        defer { follower.stop(); engine.stopNavigation() }
+        start(engine, on: [TestGrid.at(0, 0), TestGrid.at(500, 0), TestGrid.at(500, 500)])
+        step(follower, 1)
+        expectLine(follower, matches: engine)
+    }
+
+    @Test("Two kilometers of driving never takes the line down")
+    func lineSurvivesProgress() throws {
+        let engine = NavigationEngine()
+        start(engine, on: north(0, 4000))
+        let (follower, map) = makeFollower(for: engine)
+        follower.start(route: engine.routePolylineCoordinates, at: 0)
+        defer { follower.stop(); engine.stopNavigation() }
+        let overlay = try #require(follower.routeOverlay)
+        let renderer = try #require(follower.lineRenderer(for: overlay) as? NavRouteRenderer)
+        for second in 0..<65 {
+            let t = Double(second)
+            feed(engine, TestGrid.at(0, 31 * t), speed: 31, t: t)
+            step(follower, t)
+            step(follower, t + 0.5)
+            #expect(map.overlays.count == 1)
+            #expect(map.overlays.first === overlay)
+            if second > 1 { #expect(abs(renderer.traveledDistance - 31 * (t + 0.5)) < 20) }
+        }
+    }
+
+    @Test("A recovery before the next fix keeps the camera at the car")
+    func recoveryKeepsCamera() {
+        let engine = NavigationEngine()
+        start(engine, on: north(0, 9000))
+        let (follower, map) = makeFollower(for: engine)
+        follower.start(route: engine.routePolylineCoordinates, at: 0)
+        defer { follower.stop(); engine.stopNavigation() }
+        let car = TestGrid.at(0, 4000)
+        feed(engine, car, speed: 0, t: 0)
+        for index in 0..<60 { step(follower, Double(index) / 30) }
+
+        start(engine, on: [car, TestGrid.at(9000, 4000)])
+        step(follower, 2.1)
+        #expect(TestGrid.meters(map.camera.centerCoordinate, car) < 200)
+        if let puck = follower.puckCoordinate { #expect(TestGrid.meters(puck, car) < 5) }
+    }
+
+    @Test("Off the route with no course reported, the puck still tracks the car")
+    func puckTracksDetour() throws {
+        let engine = NavigationEngine()
+        start(engine, on: [TestGrid.at(0, 0), TestGrid.at(0, 300), TestGrid.at(1000, 300)])
+        let (follower, map) = makeFollower(for: engine)
+        follower.start(route: engine.routePolylineCoordinates, at: 0)
+        defer { follower.stop(); engine.stopNavigation() }
+        for index in 0..<900 {
+            let t = Double(index) / 30
+            if index % 30 == 0 { feed(engine, TestGrid.at(0, 15 * t), speed: 15, t: t) }
+            step(follower, t)
+            if t > 23 {
+                let puck = try #require(follower.puckCoordinate)
+                #expect(TestGrid.meters(puck, TestGrid.at(0, 15 * t)) < 5)
+            }
+        }
+        #expect(TestGrid.meters(map.camera.centerCoordinate, TestGrid.at(0, 450)) < 200)
+    }
+
+    @Test("At a red light the camera is left alone")
+    func stationaryCameraWrites() {
+        let engine = NavigationEngine()
+        start(engine, on: north(0, 9000))
+        let (follower, _) = makeFollower(for: engine)
+        follower.start(route: engine.routePolylineCoordinates, at: 0)
+        defer { follower.stop(); engine.stopNavigation() }
+        var writesWhenSettled = 0
+        for index in 0..<450 {
+            let t = Double(index) / 30
+            if index % 30 == 0 { feed(engine, TestGrid.at(index % 60 == 0 ? 2 : -2, 1000), speed: 0, t: t) }
+            step(follower, t)
+            if index == 300 { writesWhenSettled = follower.cameraWrites }
+        }
+        #expect(writesWhenSettled > 0)
+        #expect(follower.cameraWrites - writesWhenSettled <= 3)
+    }
+
+    @Test("Free look ends by itself while driving, and when the view is switched")
+    func freeLookEnds() {
+        let engine = NavigationEngine()
+        start(engine, on: north(0, 4000))
+        let (follower, _) = makeFollower(for: engine)
+        follower.start(route: engine.routePolylineCoordinates, at: 0)
+        defer { follower.stop(); engine.stopNavigation() }
+        let finger = NSObject()
+        for second in 0..<15 {
+            let t = Double(second)
+            feed(engine, TestGrid.at(0, 20 * t), speed: 20, t: t)
+            step(follower, t)
+            if second == 1 { follower.touchBegan(ObjectIdentifier(finger), zooms: false, at: t) }
+            if second == 2 { follower.touchEnded(ObjectIdentifier(finger), at: t) }
+            if second == 11 { #expect(follower.isFreeLook) }
+        }
+        #expect(!follower.isFreeLook)
+
+        follower.touchBegan(ObjectIdentifier(finger), zooms: false, at: 15)
+        follower.set3D(false)
+        #expect(!follower.isFreeLook)
+    }
+
+    @Test("After arrival the map's own location carries the puck")
+    func followsAfterArrival() throws {
+        let engine = NavigationEngine()
+        start(engine, on: north(0, 500))
+        defer { engine.stopNavigation() }
+        for second in 0...24 { feed(engine, TestGrid.at(0, 20 * Double(second)), speed: 20, t: Double(second)) }
+        #expect(engine.hasArrived)
+
+        let lot = TestGrid.at(40, 510)
+        let location = CLLocation(
+            coordinate: lot, altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5,
+            course: 90, courseAccuracy: 5, speed: 3, speedAccuracy: 1, timestamp: epoch.addingTimeInterval(30)
+        )
+        let fix = try #require(NavFix(engine: engine, mapLocation: location))
+        #expect(fix.pose == nil)
+        #expect(TestGrid.meters(fix.coordinate, lot) < 0.1)
+    }
+
+    @Test("A rebuilt phone view picks up the running drive")
+    func rebuiltViewAdoptsDrive() throws {
+        let engine = NavigationEngine()
+        start(engine, on: north(0, 2000))
+        defer { engine.stopNavigation() }
+        let container = SteddiMapContainer()
+        container.loadViewIfNeeded()
+        SteddiMapView(
+            isNavigating: .constant(true), is3DView: .constant(true),
+            navigationRoute: nil, savedRoutePolyline: nil, engine: engine,
+            onLongPress: { _ in }
+        ).apply(to: container)
+        defer { container.stopNavigation() }
+        #expect(container.isInNavigation)
+        let follower = try #require(container.follower)
+        expectLine(follower, matches: engine)
+    }
+}
+
+@MainActor
+@Suite("CarPlay map")
+struct CarPlayMapControllerTests {
+
+    private func makeController() -> CarPlayMapController {
+        let controller = CarPlayMapController()
+        controller.loadViewIfNeeded()
+        controller.view.frame = CGRect(x: 0, y: 0, width: 800, height: 480)
+        controller.view.layoutIfNeeded()
+        return controller
+    }
+
+    private func mapView(in controller: CarPlayMapController) throws -> MKMapView {
+        try #require(controller.view.subviews.compactMap { $0 as? MKMapView }.first)
+    }
+
+    @Test("Connecting mid-drive, before the view loads, still draws the route")
+    func startBeforeLoad() throws {
+        let controller = CarPlayMapController()
+        controller.engine = { nil }
+        controller.startNavigation(routeCoords: [TestGrid.at(0, 0), TestGrid.at(0, 500)])
+        controller.loadViewIfNeeded()
+        defer { controller.stopNavigation() }
+        let map = try mapView(in: controller)
+        #expect(map.overlays.count == 1)
+    }
+
+    @Test("Dragging moves the map, and recentering follows the car again")
+    func dragAndRecenter() throws {
+        let controller = makeController()
+        controller.engine = { nil }
+        controller.startNavigation(routeCoords: [TestGrid.at(0, 0), TestGrid.at(0, 500)])
+        defer { controller.stopNavigation() }
+        let map = try mapView(in: controller)
+        map.setCamera(
+            MKMapCamera(lookingAtCenter: TestGrid.at(0, 0), fromDistance: 1000, pitch: 0, heading: 0),
+            animated: false
+        )
+        let before = map.camera.centerCoordinate
+        controller.setFreeLook(true)
+        controller.panMap(translation: CGPoint(x: 0, y: 100))
+        #expect(map.camera.centerCoordinate.latitude > before.latitude)
+        #expect(controller.follower?.isFreeLook == true)
+        controller.setFreeLook(false)
+        controller.recenter()
+        #expect(controller.follower?.isFreeLook == false)
+    }
+
+    @Test("Zoom buttons keep following the car")
+    func zoomButtons() {
+        let controller = makeController()
+        controller.engine = { nil }
+        controller.startNavigation(routeCoords: [TestGrid.at(0, 0), TestGrid.at(0, 500)])
+        defer { controller.stopNavigation() }
+        controller.zoomOut()
+        #expect(controller.follower?.zoom == 2)
+        #expect(controller.follower?.isFreeLook == false)
+        controller.recenter()
+        #expect(controller.follower?.zoom == 1)
+    }
+
+    @Test("The Dynamic theme follows the car's day and night setting")
+    func mapStyle() {
+        #expect(CarPlayMapController.mapStyle(mode: .dynamic, carStyle: .light) == .light)
+        #expect(CarPlayMapController.mapStyle(mode: .dynamic, carStyle: .dark) == .dark)
+        #expect(CarPlayMapController.mapStyle(mode: .dark, carStyle: .light) == .dark)
+        #expect(CarPlayMapController.mapStyle(mode: .light, carStyle: .dark) == .light)
+    }
+}

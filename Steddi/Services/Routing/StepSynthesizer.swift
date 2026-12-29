@@ -152,70 +152,45 @@ enum StepSynthesizer {
 
     // MARK: - Step synthesis
 
-    /// One step per maneuver: a "Head <cardinal>" departure, a turn step at every
-    /// graph node where the heading changes meaningfully (carrying the distance of
-    /// the segment leading INTO it), and an arrival step. Phrasing matches the
-    /// existing grammar so symbols and voice are unchanged.
+    /// One step per maneuver: a "Head <cardinal>" departure at the start, a turn at every graph
+    /// node where the heading changes, and the arrival. Each step sits on its maneuver point and
+    /// carries the length of the leg leading up to it.
     static func buildSteps(_ result: SearchResult, polyline: [CLLocationCoordinate2D], in graph: RoadGraph) -> [NavStep] {
         let edges = result.edgePath
         guard !edges.isEmpty, polyline.count >= 2 else { return [] }
 
-        var steps: [NavStep] = []
-
-        // Departure step: head out along the first edge's initial bearing.
         let headBearing = RouteGeometry.bearing(from: polyline[0], to: polyline[1])
-        var pendingDistance = edgeLength(at: 0, result: result, in: graph)
-        var pendingCoordinate = polyline[0]
-
-        steps.append(NavStep(
+        var steps: [NavStep] = [NavStep(
             instruction: "Head \(CustomRouteBuilder.cardinalDirection(headBearing))",
             distance: 0,
             coordinate: polyline[0],
             maneuverSymbol: "location.fill"
-        ))
+        )]
+        var leadDistance = edgeLength(at: 0, result: result, in: graph)
 
-        // Maneuver at each interior graph node (between consecutive edges).
         for i in 1..<edges.count {
             let incoming = graph.edges[Int(edges[i - 1])]
             let outgoing = graph.edges[Int(edges[i])]
-            let nodeIndex = incoming.to
-            let node = graph.nodes[Int(nodeIndex)]
-            let nodeCoord = node.coordinate
-
             let turn = DefaultCostModel.classifyTurn(from: incoming, to: outgoing, in: graph)
             let edgeLen = edgeLength(at: i, result: result, in: graph)
 
             if let phrase = instruction(for: turn) {
-                // Close out the leg leading up to this maneuver as the distance on
-                // the PREVIOUS step (the distance the driver covers before turning).
-                if !steps.isEmpty {
-                    steps[steps.count - 1] = withDistance(steps[steps.count - 1], pendingDistance)
-                }
                 steps.append(NavStep(
                     instruction: phrase,
-                    distance: 0,
-                    coordinate: nodeCoord,
+                    distance: leadDistance,
+                    coordinate: graph.nodes[Int(incoming.to)].coordinate,
                     maneuverSymbol: NavigationEngine.sfSymbolFromInstruction(phrase)
                 ))
-                pendingDistance = edgeLen
-                pendingCoordinate = nodeCoord
+                leadDistance = edgeLen
             } else {
-                // Straight-through node: accumulate distance into the current leg.
-                pendingDistance += edgeLen
+                leadDistance += edgeLen
             }
-            _ = pendingCoordinate
         }
 
-        // Final leg distance lands on the last maneuver/departure step.
-        if !steps.isEmpty {
-            steps[steps.count - 1] = withDistance(steps[steps.count - 1], pendingDistance)
-        }
-
-        // Arrival.
         if let last = polyline.last {
             steps.append(NavStep(
                 instruction: "Arrive at your destination",
-                distance: 0,
+                distance: leadDistance,
                 coordinate: last,
                 maneuverSymbol: "flag.fill"
             ))
@@ -287,15 +262,6 @@ enum StepSynthesizer {
             if isLast { coords = trimTrailing(coords, fraction: result.endFraction) ?? coords }
         }
         return RouteGeometry.cumulativeDistances(coords).last ?? full
-    }
-
-    private static func withDistance(_ step: NavStep, _ distance: Double) -> NavStep {
-        NavStep(
-            instruction: step.instruction,
-            distance: distance,
-            coordinate: step.coordinate,
-            maneuverSymbol: step.maneuverSymbol
-        )
     }
 
     /// Keep the portion of an edge's geometry from `fraction` (arc-length) to the

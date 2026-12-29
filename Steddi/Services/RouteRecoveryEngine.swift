@@ -37,33 +37,10 @@ enum RecoveryDecision: Equatable {
 /// Pure decision logic for off-route recovery. No networking, no MapKit
 /// requests — shaped like RerouteEngine so every rule is unit-testable.
 ///
-/// The owner's spec: find a FORWARD rejoin target, weight macro legs over
+/// The rule: find a FORWARD rejoin target, weight macro legs over
 /// micro waypoints, never default to a U-turn, and never gate recovery behind
 /// the opportunistic time-savings threshold.
 enum RouteRecoveryEngine {
-
-    /// Whether off-route recovery may still mutate the navigation engine after
-    /// an in-flight directions fetch resolves. The recovery awaits MKDirections
-    /// (or an OSRM round-trip) for seconds, freeing the main actor; during that
-    /// window the user can End the drive, switch routes, or have the active trip
-    /// deleted, any of which stops the engine and may swap in a brand-new
-    /// instance. Resuming would either resurrect a torn-down engine (a zombie
-    /// with no GPS feed) or corrupt a fresh live session's shared route state.
-    ///
-    /// Returns true only when the recovery's captured engine is STILL the live
-    /// engine (same identity — `engineIsCurrent`), the view still considers
-    /// itself navigating (`viewIsNavigating`), the engine is still running
-    /// (`engineIsNavigating`), and it hasn't arrived (`engineHasArrived` false).
-    /// Mirrors the `liveEngine === engine && isNavigating && !hasArrived` guard
-    /// the reroute loop uses in NavigationStateManager.startObserving.
-    static func canResumeRecovery(
-        engineIsCurrent: Bool,
-        viewIsNavigating: Bool,
-        engineIsNavigating: Bool,
-        engineHasArrived: Bool
-    ) -> Bool {
-        engineIsCurrent && viewIsNavigating && engineIsNavigating && !engineHasArrived
-    }
 
     /// Base forward offset for rejoin candidates; grows with speed so a
     /// freeway deviation aims further ahead.
@@ -173,7 +150,7 @@ enum RouteRecoveryEngine {
         // Forward-only invariant, dedupe near-identical along positions, cap 4.
         // Non-destination candidates must also stay strictly BEFORE the
         // destination: on a short route a candidate at/past totalDistance (from
-        // bad upstream data) can slip through the nearEnd scoring filter and
+        // bad upstream data) can slip through the end-window scoring filter and
         // become artificially attractive. The destination is exempt — it's the
         // give-up fallback and sits at totalDistance by definition.
         // At most four candidates are ever appended (one per kind), so the cap is
@@ -225,11 +202,17 @@ enum RouteRecoveryEngine {
         return expectedTravelTime * remainingFraction
     }
 
-    /// Per-trip recovery budget: once this many recovery attempts have been
-    /// consumed, the driver is clearly improvising and recovery stops fighting
-    /// for the saved route. Shared so `choose` and the caller's prompt-throttle
-    /// can't drift apart.
+    /// Rejoins allowed inside `recoveryBudgetWindow` before recovery stops
+    /// steering back to the saved route and goes straight to the destination.
     static let recoveryBudget = 3
+    static let recoveryBudgetWindow: TimeInterval = 600
+
+    static func budgetSpent(rejoinTimes: [Date], now: Date) -> Bool {
+        rejoinTimes.filter { now.timeIntervalSince($0) < recoveryBudgetWindow }.count >= recoveryBudget
+    }
+
+    /// A rejoin this close to the end is the destination in all but name.
+    static let rejoinEndWindow: Double = 400
 
     /// Pick the recovery target. `options` must reference `candidates` by
     /// index; absent options (failed fetches) are simply not considered.
@@ -238,13 +221,9 @@ enum RouteRecoveryEngine {
         options: [RecoveryOption],
         event: OffRouteEvent,
         totalDistance: Double,
-        expectedTravelTime: TimeInterval,
-        recoveriesThisTrip: Int
+        expectedTravelTime: TimeInterval
     ) -> RecoveryDecision {
         guard !options.isEmpty else { return .abandonToDestination }
-
-        // Driver clearly improvising — stop fighting for the saved route.
-        if recoveriesThisTrip >= recoveryBudget { return .abandonToDestination }
 
         var bestIndex: Int?
         var bestScore = Double.greatestFiniteMagnitude
@@ -263,9 +242,7 @@ enum RouteRecoveryEngine {
                 continue
             }
 
-            // Rejoining within the final stretch isn't worth the detour.
-            let nearEnd = candidate.alongDistance > totalDistance - max(1000, totalDistance * 0.15)
-            if nearEnd { continue }
+            if candidate.alongDistance > totalDistance - rejoinEndWindow { continue }
 
             if score < bestScore {
                 bestScore = score

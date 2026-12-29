@@ -170,3 +170,209 @@ struct ThemeEngineSolarTests {
                 "no location => no solar elevation => no golden-hour warmth")
     }
 }
+
+// MARK: - Readable text
+
+@Suite("Theme text stays readable")
+struct ThemeReadableTextTests {
+
+    @Test("Text reads on every surface in all weather, at any sun height and tunnel depth",
+          arguments: WeatherConditionSnapshot.Kind.allCases)
+    func contrastEverywhere(kind: WeatherConditionSnapshot.Kind) {
+        for greyMode in [false, true] {
+            var components = DynamicThemeComponents()
+            components.greyMode = greyMode
+            for elevation in stride(from: -8.0, through: 12, by: 0.25) {
+                for tunnel in stride(from: 0.0, through: 1, by: 0.1) {
+                    let state = ThemeEngine.composeState(
+                        mode: .dynamic, components: components,
+                        solarElevation: elevation, fallbackHour: 12,
+                        weatherCoefficients: WeatherKitService.coefficients(for: kind),
+                        tunnelProgress: tunnel
+                    )
+                    let texts = [state.textPrimary, state.textSecondary, state.textMuted]
+                    let onPrimary = texts.map { ContrastRatio.ratio($0, state.surfacePrimary) }.min() ?? 0
+                    let onOthers = texts.flatMap {
+                        [ContrastRatio.ratio($0, state.surfaceSecondary), ContrastRatio.ratio($0, state.surfaceElevated)]
+                    }.min() ?? 0
+                    if onPrimary < 4.5 || onOthers < 3 {
+                        Issue.record("\(kind) sun \(elevation) tunnel \(tunnel): \(onPrimary), \(onOthers)")
+                    }
+                }
+            }
+        }
+    }
+
+    @Test("The fixed themes keep their own text colors", arguments: [
+        (ThemeModeEx.dark, ThemePalette.dark), (.light, .light), (.grey, .grey),
+    ])
+    func fixedThemesUnchanged(mode: ThemeModeEx, palette: ThemePalette) {
+        let state = ThemeEngine.composeState(
+            mode: mode, components: DynamicThemeComponents(), solarElevation: 30, fallbackHour: 12
+        )
+        let pairs = [
+            (state.textPrimary, palette.textPrimary),
+            (state.textSecondary, palette.textSecondary),
+            (state.textMuted, palette.textMuted),
+        ]
+        for (shown, expected) in pairs {
+            #expect(abs(shown.r - expected.r) < 0.001)
+            #expect(abs(shown.g - expected.g) < 0.001)
+            #expect(abs(shown.b - expected.b) < 0.001)
+        }
+    }
+}
+
+// MARK: - Changes over time
+
+/// Runs the engine's timer by hand.
+@MainActor
+private final class ManualClock {
+    private(set) var now: Date
+    private var pending: (at: Date, action: @MainActor () -> Void)?
+
+    init(_ start: Date) { now = start }
+
+    func schedule(_ interval: TimeInterval, _ action: @escaping @MainActor () -> Void) -> () -> Void {
+        pending = (now.addingTimeInterval(interval), action)
+        return { [weak self] in
+            MainActor.assumeIsolated { self?.pending = nil }
+        }
+    }
+
+    func run(for seconds: TimeInterval) {
+        let end = now.addingTimeInterval(seconds)
+        while let next = pending, next.at <= end {
+            now = next.at
+            pending = nil
+            next.action()
+        }
+        now = end
+    }
+}
+
+@MainActor
+private final class MapStyle {
+    var isDark: Bool
+    var notices = 0
+    init(isDark: Bool) { self.isDark = isDark }
+}
+
+@Suite("Theme changes over time", .serialized)
+@MainActor
+struct ThemeEngineTimeTests {
+
+    private static let place = CLLocationCoordinate2D(latitude: 0, longitude: 0)
+
+    private func date(hour: Int, minute: Int = 0) throws -> Date {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(identifier: "UTC"))
+        return try #require(calendar.date(from: DateComponents(
+            year: 2026, month: 3, day: 21, hour: hour, minute: minute
+        )))
+    }
+
+    private func makeEngine(_ clock: ManualClock) -> ThemeEngine {
+        let engine = ThemeEngine(
+            locationProvider: { Self.place },
+            now: { MainActor.assumeIsolated { clock.now } },
+            schedule: { clock.schedule($0, $1) }
+        )
+        engine.baseMode = .dynamic
+        engine.dynamicComponents = DynamicThemeComponents()
+        return engine
+    }
+
+    private func show(_ kind: WeatherConditionSnapshot.Kind, on engine: ThemeEngine) {
+        engine.setWeather(
+            condition: WeatherConditionSnapshot(kind: kind),
+            coefficients: WeatherKitService.coefficients(for: kind)
+        )
+    }
+
+    @Test("The map follows the panels through sunrise and sunset",
+          arguments: [WeatherConditionSnapshot.Kind.clear, .rain, .storm], [5, 17])
+    func mapFollowsTheSun(kind: WeatherConditionSnapshot.Kind, startHour: Int) throws {
+        let clock = ManualClock(try date(hour: startHour))
+        let engine = makeEngine(clock)
+        show(kind, on: engine)
+
+        // The maps only look when told to.
+        let map = MapStyle(isDark: engine.currentState.prefersDarkChrome)
+        let observer = NotificationCenter.default.addObserver(
+            forName: .steddiThemeModeChanged, object: nil, queue: nil
+        ) { _ in
+            MainActor.assumeIsolated {
+                map.isDark = !ThemeMode.isDaytime
+                map.notices += 1
+            }
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        let sunRises = startHour < 12
+        #expect(map.isDark == sunRises)
+        clock.run(for: 2 * 3_600)
+        #expect(map.isDark == !sunRises)
+        #expect(map.isDark == engine.currentState.prefersDarkChrome)
+        #expect(map.notices == 1)
+    }
+
+    @Test("The maps hear when the engine's first answer differs from the last colors shown")
+    func firstAnswerIsAnnounced() throws {
+        _ = makeEngine(ManualClock(try date(hour: 12)))
+        #expect(ThemeMode.isDaytime)
+
+        let map = MapStyle(isDark: false)
+        let observer = NotificationCenter.default.addObserver(
+            forName: .steddiThemeModeChanged, object: nil, queue: nil
+        ) { _ in
+            MainActor.assumeIsolated { map.isDark = !ThemeMode.isDaytime }
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        _ = makeEngine(ManualClock(try date(hour: 0)))
+        #expect(map.isDark)
+    }
+
+    @Test("Entering a tunnel at noon darkens in steps and takes the map with it")
+    func tunnelFades() throws {
+        let clock = ManualClock(try date(hour: 12))
+        let engine = makeEngine(clock)
+        #expect(!engine.currentState.prefersDarkChrome)
+
+        engine.setTunnel(isDetected: true)
+        var steps: Set<Double> = []
+        for _ in 0..<20 {
+            clock.run(for: 0.1)
+            let progress = engine.currentState.tunnelTransitionProgress
+            if progress > 0 && progress < 1 { steps.insert(progress) }
+        }
+        #expect(steps.count >= 4)
+        #expect(engine.currentState.tunnelTransitionProgress == 1)
+        #expect(engine.currentState.prefersDarkChrome)
+
+        engine.setTunnel(isDetected: false)
+        clock.run(for: 2)
+        #expect(engine.currentState.tunnelTransitionProgress > 0)
+        clock.run(for: 4)
+        #expect(engine.currentState.tunnelTransitionProgress == 0)
+        #expect(!engine.currentState.prefersDarkChrome)
+    }
+
+    @Test("The first weather shows at once, a change eases in")
+    func weatherEases() throws {
+        let clock = ManualClock(try date(hour: 12))
+        let engine = makeEngine(clock)
+        let clear = engine.currentState.surfacePrimary.r
+        show(.clear, on: engine)
+        #expect(engine.currentState.surfacePrimary.r == clear)
+
+        show(.overcast, on: engine)
+        #expect(engine.currentState.surfacePrimary.r == clear)
+        clock.run(for: 4)
+        let halfway = engine.currentState.surfacePrimary.r
+        clock.run(for: 6)
+        let overcast = engine.currentState.surfacePrimary.r
+        #expect(halfway < clear)
+        #expect(overcast < halfway)
+    }
+}

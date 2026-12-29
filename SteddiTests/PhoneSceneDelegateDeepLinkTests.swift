@@ -80,6 +80,11 @@ struct PhoneSceneDelegateDeepLinkTests {
         )
     }
 
+    @Test("Navigate to a place that is not on Earth is ignored", arguments: ["nan", "inf", "95"])
+    func navigateInvalidCoords(latitude: String) {
+        #expect(PhoneSceneDelegate.resolveRoute(from: url("steddi://navigate?lat=\(latitude)&lng=3")) == nil)
+    }
+
     @Test("Search with empty or missing query is ignored")
     func searchEmptyQuery() {
         #expect(PhoneSceneDelegate.resolveRoute(from: url("steddi://search")) == nil)
@@ -162,9 +167,9 @@ struct PhoneSceneDelegateDeepLinkTests {
     }
 
 #if DEBUG
-    @Test("DEBUG-only arrive and reset-onboarding routes resolve")
+    @Test("The DEBUG-only reset-onboarding route resolves, and a link cannot fake an arrival")
     func debugRoutes() {
-        #expect(PhoneSceneDelegate.resolveRoute(from: url("steddi://arrive")) == .testArrival)
+        #expect(PhoneSceneDelegate.resolveRoute(from: url("steddi://arrive")) == nil)
         #expect(
             PhoneSceneDelegate.resolveRoute(from: url("steddi://reset-onboarding")) == .resetOnboarding
         )

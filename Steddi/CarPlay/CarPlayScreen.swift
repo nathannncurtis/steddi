@@ -1,0 +1,598 @@
+import UIKit
+import CarPlay
+import MapKit
+
+/// The car's map template: turn cards, buttons, alerts, panning and the route preview.
+@MainActor
+final class CarPlayScreen: NSObject, CarPlaySurface {
+
+    private enum Mode {
+        case idle, preview, guiding
+    }
+
+    let mapTemplate = CPMapTemplate()
+    weak var coordinator: CarPlayDriveCoordinator?
+    var onCommutes: (() -> Void)?
+    var onPlaces: (() -> Void)?
+    var onStartPreviewed: ((RoutePlan, DriveContext) -> Void)?
+
+    private let interfaceController: CPInterfaceController
+    private let map: CarPlayMapController
+
+    private var mode: Mode = .idle
+    private var trip: CPTrip?
+    private var navigation: CPNavigationSession?
+    private var maneuvers: [(spec: CarPlayManeuver, item: CPManeuver)] = []
+    private var speedLimit: String?
+    private var voiceShown = VoiceGuidanceService.shared.enabled
+
+    private var shownAlert: CPNavigationAlert?
+    private var waitingAlert: CarPlayAlert?
+
+    private var preview: CarPlayRoutePreview?
+    private var previewTrip: CPTrip?
+
+    private var isPanning = false
+    private var holdTask: Task<Void, Never>?
+    private var pinchScale: CGFloat = 1
+
+    init(interfaceController: CPInterfaceController, map: CarPlayMapController) {
+        self.interfaceController = interfaceController
+        self.map = map
+        super.init()
+        mapTemplate.automaticallyHidesNavigationBar = true
+        mapTemplate.hidesButtonsWithNavigationBar = false
+        mapTemplate.mapDelegate = self
+        map.onFreeLookChanged = { [weak self] isFreeLook in
+            guard let self, !isFreeLook, self.isPanning else { return }
+            self.mapTemplate.dismissPanningInterface(animated: true)
+        }
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(accentChanged), name: .steddiAccentColorChanged, object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(settingsChanged), name: UserDefaults.didChangeNotification, object: nil
+        )
+        applyButtons()
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    func close() {
+        holdTask?.cancel()
+        preview?.cancel()
+        map.stopNavigation()
+        map.onFreeLookChanged = nil
+        mapTemplate.mapDelegate = nil
+    }
+
+    // MARK: - Trip
+
+    func beginTrip(to name: String, destination: CLLocationCoordinate2D?, route: [CLLocationCoordinate2D]) {
+        closePreview()
+        endPanning()
+        if interfaceController.presentedTemplate != nil {
+            interfaceController.dismissTemplate(animated: false) { _, _ in }
+        }
+        interfaceController.popToRootTemplate(animated: false) { _, _ in }
+
+        let end = destination ?? route.last
+        let trip = CPTrip(
+            origin: MKMapItem.forCurrentLocation(),
+            destination: end.map(Self.mapItem) ?? MKMapItem.forCurrentLocation(),
+            routeChoices: [CPRouteChoice(
+                summaryVariants: [name], additionalInformationVariants: [], selectionSummaryVariants: [name]
+            )]
+        )
+        trip.destinationNameVariants = [name]
+        self.trip = trip
+        maneuvers = []
+        navigation = mapTemplate.startNavigationSession(for: trip)
+        map.startNavigation(routeCoords: route)
+        mode = .guiding
+        applyButtons()
+    }
+
+    func setManeuvers(_ next: [CarPlayManeuver]) {
+        guard let navigation else { return }
+        let known = maneuvers
+        var added: [CPManeuver] = []
+        maneuvers = next.map { spec in
+            if let match = known.first(where: { $0.spec == spec }) { return match }
+            let item = Self.maneuver(spec)
+            added.append(item)
+            return (spec, item)
+        }
+        if !added.isEmpty { navigation.add(added) }
+        navigation.upcomingManeuvers = maneuvers.map(\.item)
+    }
+
+    func updateManeuver(id: Int, _ estimate: CarPlayEstimate) {
+        guard let item = maneuvers.first(where: { $0.spec.id == id })?.item else { return }
+        navigation?.updateEstimates(Self.estimates(estimate), for: item)
+    }
+
+    func updateTrip(_ estimate: CarPlayEstimate) {
+        guard let trip else { return }
+        mapTemplate.update(Self.estimates(estimate), for: trip, with: .green)
+    }
+
+    func pause(_ reason: CarPlayPause) {
+        switch reason {
+        case .rerouting:
+            navigation?.pauseTrip(for: .rerouting, description: "Rerouting")
+        case .offRoute:
+            navigation?.pauseTrip(for: .proceedToRoute, description: "Off route")
+        case .arrived(let name):
+            navigation?.pauseTrip(for: .arrived, description: "Arrived at \(name)")
+        case .loadingLeg(let name):
+            navigation?.pauseTrip(for: .loading, description: "Finding the route to \(name)")
+        }
+    }
+
+    func resume(_ next: [CarPlayManeuver], maneuver: CarPlayEstimate, trip: CarPlayEstimate) {
+        guard let navigation, let first = next.first else { return }
+        maneuvers = next.map { ($0, Self.maneuver($0)) }
+        let items = maneuvers.map(\.item)
+        let lanes = CPLaneGuidance()
+        lanes.lanes = []
+        lanes.instructionVariants = first.instructions
+        navigation.resumeTrip(updatedRouteInformation: CPRouteInformation(
+            maneuvers: items,
+            laneGuidances: [],
+            currentManeuvers: Array(items.prefix(1)),
+            currentLaneGuidance: lanes,
+            trip: Self.estimates(trip),
+            maneuverTravelEstimates: Self.estimates(maneuver)
+        ))
+        navigation.upcomingManeuvers = items
+        updateManeuver(id: first.id, maneuver)
+        updateTrip(trip)
+    }
+
+    func finishTrip() {
+        navigation?.finishTrip()
+        forgetTrip()
+    }
+
+    func cancelTrip() {
+        navigation?.cancelTrip()
+        forgetTrip()
+    }
+
+    private func forgetTrip() {
+        navigation = nil
+        trip = nil
+        maneuvers = []
+    }
+
+    func showIdle() {
+        endPanning()
+        map.stopNavigation()
+        guard mode != .preview else { return }
+        mode = .idle
+        applyButtons()
+    }
+
+    func showSpeedLimit(_ text: String?) {
+        speedLimit = text
+        applyButtons()
+    }
+
+    // MARK: - Alerts
+
+    func present(_ alert: CarPlayAlert) {
+        // Presenting over a visible alert does nothing, so the next one waits for it to leave.
+        guard mapTemplate.currentNavigationAlert == nil else {
+            waitingAlert = alert
+            return
+        }
+        let made = navigationAlert(alert)
+        shownAlert = made
+        mapTemplate.present(navigationAlert: made, animated: true)
+    }
+
+    func updateAlert(_ alert: CarPlayAlert) {
+        if waitingAlert != nil {
+            waitingAlert = alert
+            return
+        }
+        let text = Self.text(for: alert)
+        shownAlert?.updateTitleVariants(text.titles, subtitleVariants: text.subtitles)
+    }
+
+    func dismissAlert() {
+        waitingAlert = nil
+        shownAlert = nil
+        mapTemplate.dismissNavigationAlert(animated: true) { _ in }
+    }
+
+    static func text(for alert: CarPlayAlert) -> (titles: [String], subtitles: [String]) {
+        switch alert {
+        case .nextLeg(_, let arrivedAt, let next, let failed):
+            return (
+                ["Arrived at \(arrivedAt)", "Arrived"],
+                [failed ? "The next route did not load. Try again." : next.map { "Next stop: \($0)" } ?? "Continue the trip?"]
+            )
+        case .camera(_, let title, let detail, _):
+            return ([title], [detail])
+        case .fasterRoute(_, let name, let minutes):
+            return (
+                ["Save \(minutes) min"],
+                [name.map { $0.isEmpty ? "Faster route" : "Faster route: \($0)" } ?? "Faster route"]
+            )
+        }
+    }
+
+    private func navigationAlert(_ alert: CarPlayAlert) -> CPNavigationAlert {
+        let parts: (accept: String, decline: String?, icon: String)
+        switch alert {
+        case .nextLeg: parts = ("Continue", "End Trip", "flag.fill")
+        case .camera(_, _, _, let symbol): parts = ("OK", nil, symbol)
+        case .fasterRoute: parts = ("Switch", "Stay", "arrow.triangle.branch")
+        }
+        let text = Self.text(for: alert)
+        return CPNavigationAlert(
+            titleVariants: text.titles,
+            subtitleVariants: text.subtitles,
+            image: Self.glyph(parts.icon, size: 28),
+            primaryAction: CPAlertAction(title: parts.accept, style: .default) { [weak self] _ in
+                self?.coordinator?.alertAccepted(alert)
+            },
+            secondaryAction: parts.decline.map { title in
+                CPAlertAction(title: title, style: .cancel) { [weak self] _ in
+                    self?.coordinator?.alertDeclined(alert)
+                }
+            },
+            duration: 0
+        )
+    }
+
+    // MARK: - Route preview
+
+    func showPreview(_ drivePreview: DrivePreview) {
+        guard mode != .guiding, !drivePreview.routes.isEmpty else { return }
+        closePreview()
+        let preview = CarPlayRoutePreview(preview: drivePreview)
+        let name = drivePreview.context.destinationName
+        let unit = MeasurementUnit.current
+        let choices = drivePreview.routes.prefix(3).enumerated().map { index, route in
+            let summary = route.name.isEmpty ? "Route \(index + 1)" : "Via \(route.name)"
+            let choice = CPRouteChoice(
+                summaryVariants: [summary],
+                additionalInformationVariants: [unit.formatDistance(meters: route.distance)],
+                selectionSummaryVariants: [summary]
+            )
+            choice.userInfo = index
+            return choice
+        }
+        let trip = CPTrip(
+            origin: MKMapItem.forCurrentLocation(),
+            destination: (drivePreview.context.destination ?? drivePreview.routes[0].polyline.last)
+                .map(Self.mapItem) ?? MKMapItem.forCurrentLocation(),
+            routeChoices: choices
+        )
+        trip.destinationNameVariants = [name]
+        self.preview = preview
+        previewTrip = trip
+        mode = .preview
+        applyButtons()
+        preview.onChange = { [weak self] in self?.refreshPreview() }
+
+        interfaceController.popToRootTemplate(animated: true) { [weak self] _, _ in
+            guard let self, self.previewTrip === trip else { return }
+            self.mapTemplate.showTripPreviews([trip], textConfiguration: CPTripPreviewTextConfiguration(
+                startButtonTitle: "Start", additionalRoutesButtonTitle: "More Routes", overviewButtonTitle: "Overview"
+            ))
+            self.refreshPreview()
+        }
+        preview.load()
+    }
+
+    private func refreshPreview() {
+        guard let preview, let previewTrip, let route = preview.selectedRoute else { return }
+        let estimate = CarPlayEstimate(meters: route.distance, seconds: 0, unit: .current, now: Date())
+        // Below zero the car shows "--", which is what a time still loading should look like.
+        mapTemplate.updateEstimates(CPTravelEstimates(
+            distanceRemaining: Measurement(value: route.distance, unit: UnitLength.meters),
+            distanceRemainingToDisplay: estimate.display,
+            timeRemaining: preview.seconds(for: preview.selectedIndex) ?? -1
+        ), for: previewTrip)
+        map.showPreview(routes: preview.routes.map(\.polyline), selected: preview.selectedIndex)
+    }
+
+    private func closePreview() {
+        guard let preview else { return }
+        preview.cancel()
+        self.preview = nil
+        previewTrip = nil
+        mapTemplate.hideTripPreviews()
+        map.clearPreview()
+        mode = .idle
+        applyButtons()
+    }
+
+    // MARK: - Buttons
+
+    private func applyButtons() {
+        mapTemplate.automaticallyHidesNavigationBar = !isPanning && mode != .preview
+        if isPanning {
+            mapTemplate.leadingNavigationBarButtons = []
+            mapTemplate.trailingNavigationBarButtons = [CPBarButton(title: "Done") { [weak self] _ in
+                self?.mapTemplate.dismissPanningInterface(animated: true)
+            }]
+            return
+        }
+        switch mode {
+        case .idle:
+            mapTemplate.mapButtons = mapButtons()
+            mapTemplate.leadingNavigationBarButtons = [
+                CPBarButton(title: "Commutes") { [weak self] _ in self?.onCommutes?() },
+            ]
+            mapTemplate.trailingNavigationBarButtons = [
+                CPBarButton(title: "Places") { [weak self] _ in self?.onPlaces?() },
+            ]
+        case .preview:
+            mapTemplate.mapButtons = []
+            mapTemplate.leadingNavigationBarButtons = [
+                CPBarButton(title: "Cancel") { [weak self] _ in self?.closePreview() },
+            ]
+            mapTemplate.trailingNavigationBarButtons = []
+        case .guiding:
+            mapTemplate.mapButtons = mapButtons()
+            mapTemplate.leadingNavigationBarButtons = [muteButton()] + limitLabel()
+            mapTemplate.trailingNavigationBarButtons = [
+                CPBarButton(title: "End") { [weak self] _ in self?.coordinator?.endTapped() },
+            ]
+        }
+    }
+
+    /// Pan leads because a car that shows fewer buttons drops them from the end.
+    private func mapButtons() -> [CPMapButton] {
+        [
+            mapButton("arrow.up.and.down.and.arrow.left.and.right") { $0.mapTemplate.showPanningInterface(animated: true) },
+            mapButton("location.fill") { $0.map.recenter() },
+            mapButton("plus.magnifyingglass") { $0.map.zoomIn() },
+            mapButton("minus.magnifyingglass") { $0.map.zoomOut() },
+        ]
+    }
+
+    private func mapButton(_ symbol: String, action: @escaping @MainActor (CarPlayScreen) -> Void) -> CPMapButton {
+        let button = CPMapButton { [weak self] _ in
+            guard let self else { return }
+            action(self)
+        }
+        button.image = UIImage(systemName: symbol)
+        return button
+    }
+
+    private func muteButton() -> CPBarButton {
+        voiceShown = VoiceGuidanceService.shared.enabled
+        let symbol = voiceShown ? "speaker.wave.2.fill" : "speaker.slash.fill"
+        return CPBarButton(image: UIImage(systemName: symbol) ?? UIImage()) { [weak self] _ in
+            VoiceGuidanceService.shared.enabled.toggle()
+            self?.applyButtons()
+        }
+    }
+
+    /// The map itself may carry no overlays, so the limit sits in the bar as text that cannot be tapped.
+    private func limitLabel() -> [CPBarButton] {
+        guard let speedLimit else { return [] }
+        let label = CPBarButton(title: "Limit \(speedLimit)") { _ in }
+        label.isEnabled = false
+        return [label]
+    }
+
+    @objc nonisolated private func settingsChanged() {
+        Task { @MainActor [weak self] in
+            guard let self, self.mode == .guiding, !self.isPanning,
+                  self.voiceShown != VoiceGuidanceService.shared.enabled else { return }
+            self.applyButtons()
+        }
+    }
+
+    @objc nonisolated private func accentChanged() {
+        Task { @MainActor [weak self] in
+            guard let self, !self.maneuvers.isEmpty else { return }
+            for (spec, item) in self.maneuvers { item.symbolImage = Self.glyph(spec.symbol, size: 28) }
+            self.navigation?.upcomingManeuvers = self.maneuvers.map(\.item)
+        }
+    }
+
+    // MARK: - Panning
+
+    private func endPanning() {
+        holdTask?.cancel()
+        guard isPanning else { return }
+        isPanning = false
+        mapTemplate.dismissPanningInterface(animated: false)
+        applyButtons()
+    }
+
+    private func move(_ direction: CPMapTemplate.PanDirection, by fraction: CGFloat, animated: Bool) {
+        let size = map.view.bounds.size
+        map.panMap(translation: Self.translation(direction, size: size, fraction: fraction), animated: animated)
+    }
+
+    /// Looking up means the map slides down.
+    static func translation(_ direction: CPMapTemplate.PanDirection, size: CGSize, fraction: CGFloat) -> CGPoint {
+        var move = CGPoint.zero
+        if direction.contains(.up) { move.y += size.height * fraction }
+        if direction.contains(.down) { move.y -= size.height * fraction }
+        if direction.contains(.left) { move.x += size.width * fraction }
+        if direction.contains(.right) { move.x -= size.width * fraction }
+        return move
+    }
+
+    /// One look-around that has ended: the map returns to the car on its own once it is moving.
+    private func noteLook() {
+        map.setFreeLook(true)
+        map.setFreeLook(false)
+    }
+
+    // MARK: - Making CarPlay objects
+
+    nonisolated private static func mapItem(_ coordinate: CLLocationCoordinate2D) -> MKMapItem {
+        MKMapItem(location: CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude), address: nil)
+    }
+
+    static func estimates(_ estimate: CarPlayEstimate) -> CPTravelEstimates {
+        CPTravelEstimates(
+            distanceRemaining: Measurement(value: estimate.meters, unit: UnitLength.meters),
+            distanceRemainingToDisplay: estimate.display,
+            timeRemaining: estimate.seconds
+        )
+    }
+
+    static func maneuver(_ spec: CarPlayManeuver) -> CPManeuver {
+        let item = CPManeuver()
+        item.instructionVariants = spec.instructions
+        item.symbolImage = glyph(spec.symbol, size: 28)
+        item.initialTravelEstimates = estimates(CarPlayEstimate(
+            meters: spec.leadMeters, seconds: spec.leadSeconds, unit: .current, now: Date()
+        ))
+        return item
+    }
+
+    /// The accent on dark cards, and a darker cut of it that stays readable on light ones.
+    static func glyph(_ name: String, size: CGFloat) -> UIImage? {
+        let configuration = UIImage.SymbolConfiguration(pointSize: size, weight: .bold)
+        guard let symbol = UIImage(systemName: name, withConfiguration: configuration) else { return nil }
+        let accent = SteddiTheme.currentAccentOption.rgb
+        let asset = UIImageAsset()
+        for (style, color) in [(UIUserInterfaceStyle.light, readableOnWhite(accent)), (.dark, accent)] {
+            let tinted = symbol.withTintColor(color.uiColor, renderingMode: .alwaysOriginal)
+            let drawn = UIGraphicsImageRenderer(size: symbol.size).image { _ in tinted.draw(at: .zero) }
+            asset.register(drawn, with: UITraitCollection(userInterfaceStyle: style))
+        }
+        return asset.image(with: UITraitCollection(userInterfaceStyle: .dark))
+    }
+
+    static func readableOnWhite(_ color: RGBColor) -> RGBColor {
+        let white = RGBColor(1, 1, 1)
+        let cuts = stride(from: 0.0, through: 0.9, by: 0.05).lazy.map { ContrastRatio.darken(color, by: $0) }
+        return cuts.first { ContrastRatio.ratio($0, white) >= ContrastRatio.aaLarge } ?? RGBColor(0, 0, 0)
+    }
+}
+
+// MARK: - CPMapTemplateDelegate
+
+extension CarPlayScreen: CPMapTemplateDelegate {
+
+    func mapTemplateDidShowPanningInterface(_ mapTemplate: CPMapTemplate) {
+        isPanning = true
+        noteLook()
+        applyButtons()
+    }
+
+    func mapTemplateDidDismissPanningInterface(_ mapTemplate: CPMapTemplate) {
+        holdTask?.cancel()
+        guard isPanning else { return }
+        isPanning = false
+        applyButtons()
+    }
+
+    func mapTemplate(_ mapTemplate: CPMapTemplate, panWith direction: CPMapTemplate.PanDirection) {
+        noteLook()
+        move(direction, by: 0.2, animated: true)
+    }
+
+    func mapTemplate(_ mapTemplate: CPMapTemplate, panBeganWith direction: CPMapTemplate.PanDirection) {
+        map.setFreeLook(true)
+        holdTask?.cancel()
+        holdTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                self?.move(direction, by: 0.02, animated: false)
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+        }
+    }
+
+    func mapTemplate(_ mapTemplate: CPMapTemplate, panEndedWith direction: CPMapTemplate.PanDirection) {
+        holdTask?.cancel()
+        map.setFreeLook(false)
+    }
+
+    func mapTemplateDidBeginPanGesture(_ mapTemplate: CPMapTemplate) {
+        map.setFreeLook(true)
+    }
+
+    // CarPlay reports the distance since its last call, not since the drag began.
+    func mapTemplate(
+        _ mapTemplate: CPMapTemplate,
+        didUpdatePanGestureWithTranslation translation: CGPoint,
+        velocity: CGPoint
+    ) {
+        map.panMap(translation: translation)
+    }
+
+    func mapTemplate(_ mapTemplate: CPMapTemplate, didEndPanGestureWithVelocity velocity: CGPoint) {
+        map.setFreeLook(false)
+    }
+
+    func mapTemplateDidBeginZoomGesture(_ mapTemplate: CPMapTemplate) {
+        pinchScale = 1
+        map.setFreeLook(true, zooms: true)
+    }
+
+    func mapTemplate(
+        _ mapTemplate: CPMapTemplate,
+        didUpdateZoomGestureWithCenter center: CGPoint,
+        scale: CGFloat,
+        velocity: CGFloat
+    ) {
+        guard scale > 0 else { return }
+        map.zoomMap(scale: scale / pinchScale)
+        pinchScale = scale
+    }
+
+    func mapTemplate(_ mapTemplate: CPMapTemplate, didEndZoomGestureWithVelocity velocity: CGFloat) {
+        map.setFreeLook(false)
+    }
+
+    func mapTemplate(_ mapTemplate: CPMapTemplate, selectedPreviewFor trip: CPTrip, using routeChoice: CPRouteChoice) {
+        guard trip === previewTrip, let index = routeChoice.userInfo as? Int else { return }
+        preview?.select(index)
+    }
+
+    func mapTemplate(_ mapTemplate: CPMapTemplate, startedTrip trip: CPTrip, using routeChoice: CPRouteChoice) {
+        guard trip === previewTrip, let preview else { return }
+        if let index = routeChoice.userInfo as? Int { preview.select(index) }
+        let start = preview.startPlan
+        closePreview()
+        if let start { onStartPreviewed?(start.plan, start.context) }
+    }
+
+    func mapTemplateDidCancelNavigation(_ mapTemplate: CPMapTemplate) {
+        coordinator?.systemCancelled()
+    }
+
+    func mapTemplate(
+        _ mapTemplate: CPMapTemplate,
+        didDismiss navigationAlert: CPNavigationAlert,
+        dismissalContext: CPNavigationAlert.DismissalContext
+    ) {
+        if shownAlert === navigationAlert { shownAlert = nil }
+        guard let next = waitingAlert else { return }
+        waitingAlert = nil
+        present(next)
+    }
+
+    func mapTemplate(_ mapTemplate: CPMapTemplate, shouldShowNotificationFor maneuver: CPManeuver) -> Bool {
+        true
+    }
+
+    func mapTemplate(
+        _ mapTemplate: CPMapTemplate,
+        shouldUpdateNotificationFor maneuver: CPManeuver,
+        with travelEstimates: CPTravelEstimates
+    ) -> Bool {
+        true
+    }
+
+    func mapTemplate(_ mapTemplate: CPMapTemplate, shouldShowNotificationFor navigationAlert: CPNavigationAlert) -> Bool {
+        true
+    }
+}

@@ -28,15 +28,16 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     lazy var commuteNotificationService: CommuteNotificationService = {
         CommuteNotificationService(
             modelContainer: modelContainer,
-            // The notification/idle-ETA pass runs off the main actor on the
-            // cooperative pool, so it must NOT synchronously read
-            // `@MainActor LocationService.currentLocation` (a data race against
-            // the CoreLocation main-actor write). Read the process-wide,
-            // lock-guarded `LastKnownLocation` instead — it is Sendable, safe
-            // from any actor, and `LocationService` publishes every fix to it.
-            locationProvider: { LastKnownLocation.current }
+            // Read off the main actor, so not `locationService.currentLocation`.
+            locationProvider: { LocationService.recentCoordinate() }
         )
     }()
+
+    /// The one drive session. It outlives every scene, so a locked phone,
+    /// CarPlay alone or a rebuilt view never stops a drive.
+    lazy var driveSession: DriveSession = DriveSession.live(
+        container: modelContainer, location: locationService, offline: offlineCacheService
+    )
 
     func application(
         _ application: UIApplication,
@@ -114,18 +115,16 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
             // session, so clear a crash-orphaned "navigating" flag + its stale
             // ETA. No-op when actually navigating.
             NavigationStateManager.shared.reconcileWidgetSessionAtLaunch()
+
+            driveSession.attach()
         }
 
         return true
     }
 
-    func applicationDidBecomeActive(_ application: UIApplication) {
-        // Pre-drive ETA widget: every time the app becomes active (launch and
-        // each foreground), refresh the idle home-screen ETA for the next
-        // upcoming commute so opening/closing Steddi keeps the widget fresh
-        // before the first drive. Lightweight — reuses the existing commute-ETA
-        // computation and is gated to no-op while navigating, so it never
-        // clobbers a live ETA.
+    /// Called by the phone scene: UIKit does not call `applicationDidBecomeActive` in a scene-based app.
+    func phoneSceneDidBecomeActive() {
+        LiveActivityService.shared.restoreIfNeeded()
         Task {
             await commuteNotificationService.refreshIdleCommuteETA()
         }

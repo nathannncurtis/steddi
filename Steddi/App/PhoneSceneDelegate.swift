@@ -18,6 +18,15 @@ class PhoneSceneDelegate: UIResponder, UIWindowSceneDelegate {
         options connectionOptions: UIScene.ConnectionOptions
     ) {
         guard let windowScene = scene as? UIWindowScene else { return }
+        #if DEBUG
+        // The live map would compete with the tests for the main thread.
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
+            window = UIWindow(windowScene: windowScene)
+            window?.rootViewController = UIViewController()
+            window?.makeKeyAndVisible()
+            return
+        }
+        #endif
         guard let appDelegate = UIApplication.shared.delegate as? AppDelegate else { return }
 
         let container = appDelegate.modelContainer
@@ -27,6 +36,7 @@ class PhoneSceneDelegate: UIResponder, UIWindowSceneDelegate {
             .environment(appDelegate.offlineCacheService)
             .environment(appDelegate.commuteNotificationService)
             .environment(NavigationStateManager.shared)
+            .environment(appDelegate.driveSession)
             .environment(PendingCommuteStartStore.shared)
             .environment(PendingUIRouteStore.shared)
 
@@ -45,6 +55,7 @@ class PhoneSceneDelegate: UIResponder, UIWindowSceneDelegate {
         applyThemeRevision()
         window.makeKeyAndVisible()
         self.window = window
+        EmergencyContactStore.shared.reload()
 
         // Single injection point for dynamic theme propagation: every engine
         // step posts `.steddiDynamicThemeUpdated`; bumping the hosting
@@ -63,6 +74,7 @@ class PhoneSceneDelegate: UIResponder, UIWindowSceneDelegate {
         if let url = connectionOptions.urlContexts.first?.url {
             handleURL(url)
         }
+        appDelegate.driveSession.resumeInterruptedDrive()
     }
 
     deinit {
@@ -83,27 +95,14 @@ class PhoneSceneDelegate: UIResponder, UIWindowSceneDelegate {
         handleURL(url)
     }
 
+    func sceneDidBecomeActive(_ scene: UIScene) {
+        (UIApplication.shared.delegate as? AppDelegate)?.phoneSceneDidBecomeActive()
+    }
+
     func sceneDidDisconnect(_ scene: UIScene) {
-        // sceneDidDisconnect is NOT termination: UIKit also calls it when the
-        // system reclaims a scene to free resources while the app keeps running
-        // (Apple: "UIKit may disconnect a scene… this does not indicate the app
-        // is quitting"). With multiple-scene support + background location, iOS
-        // can reap this window scene mid-drive while navigation continues in
-        // NavigationStateManager.shared. So we must NOT kill an active nav Live
-        // Activity here — it is meant to outlive the app/scene during a drive.
-        //
-        // Only reap when there is NO active navigation (e.g. a paused/arrived
-        // activity still under its dismissal policy, or a swipe-kill while idle):
-        // applicationWillTerminate handles true process death regardless of
-        // isNavigating, and the next launch's cleanupOrphanedActivities() sweeps
-        // up anything missed.
-        //
-        // Use the NON-blocking end here: this is a routine scene reclaim, not
-        // termination — the process keeps running, so the 2s blocking wait of
-        // endActivityImmediately() would needlessly stall the main thread (and
-        // any live CarPlay scene). endActivityAsync() self-guards on empty.
+        // iOS also reclaims scenes of a running app, so a drive in progress keeps its activity.
         guard !NavigationStateManager.shared.isNavigating else { return }
-        LiveActivityService.shared.endActivityAsync()
+        LiveActivityService.shared.cleanupOrphanedActivities()
     }
 
     private func handleURL(_ url: URL) {
@@ -126,7 +125,6 @@ class PhoneSceneDelegate: UIResponder, UIWindowSceneDelegate {
         case showPlaces
         case search(query: String)
 #if DEBUG
-        case testArrival
         case resetOnboarding
 #endif
     }
@@ -161,7 +159,6 @@ class PhoneSceneDelegate: UIResponder, UIWindowSceneDelegate {
     static func resolveRoute(from url: URL) -> DeepLinkRoute? {
         // steddi://navigate?lat=X&lng=Y&name=Z
         // steddi://search?q=X
-        // steddi://arrive
         let host = url.host ?? ""
         let params = queryParams(from: url)
 
@@ -169,6 +166,8 @@ class PhoneSceneDelegate: UIResponder, UIWindowSceneDelegate {
         case "navigate":
             if let latStr = params["lat"], let lngStr = params["lng"],
                let lat = Double(latStr), let lng = Double(lngStr) {
+                // Any web page can send this link; a NaN or off-globe value would crash MapKit.
+                guard CLLocationCoordinate2DIsValid(CLLocationCoordinate2D(latitude: lat, longitude: lng)) else { return nil }
                 let name = params["name"] ?? "Destination"
                 return .navigate(name: name, latitude: lat, longitude: lng)
             } else if let commuteIdStr = params["commuteId"], let commuteId = UUID(uuidString: commuteIdStr) {
@@ -191,11 +190,7 @@ class PhoneSceneDelegate: UIResponder, UIWindowSceneDelegate {
 #if DEBUG
         // Developer/QA-only affordances. The "steddi" URL scheme ships in the
         // release Info.plist, so any web page, QR code, or other app could
-        // otherwise invoke these to reset a shipping user's onboarding or fake
-        // an arrival. Compile them out of release builds — release resolves to
-        // nil. Keep the user-facing routes above unguarded.
-        case "arrive":
-            return .testArrival
+        // otherwise reset a shipping user's onboarding.
         case "reset-onboarding":
             return .resetOnboarding
 #endif
@@ -243,8 +238,6 @@ class PhoneSceneDelegate: UIResponder, UIWindowSceneDelegate {
                 PendingUIRouteStore.shared.request(.search(query: query))
             }
 #if DEBUG
-        case .testArrival:
-            NotificationCenter.default.post(name: .steddiTestArrival, object: nil)
         case .resetOnboarding:
             UserDefaults.standard.set(false, forKey: "hasCompletedOnboarding")
             // Force restart by posting notification
@@ -257,7 +250,6 @@ class PhoneSceneDelegate: UIResponder, UIWindowSceneDelegate {
 // MARK: - URL Scheme Notifications
 
 extension Notification.Name {
-    static let steddiTestArrival = Notification.Name("steddiTestArrival")
     static let steddiResetOnboarding = Notification.Name("steddiResetOnboarding")
 }
 

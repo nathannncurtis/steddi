@@ -91,6 +91,13 @@ struct CameraKindClassificationTests {
         #expect(SpeedCameraService.cameraKind(from: ["amenity": "cafe"]) == nil)
     }
 
+    @Test("A speed_camera node tagged for traffic signals is a red-light camera")
+    func speedCameraTagForSignals() {
+        #expect(SpeedCameraService.cameraKind(
+            from: ["highway": "speed_camera", "speed_camera": "traffic_signals"]
+        ) == .redLightCamera)
+    }
+
     @Test("nil tags are nil")
     func nilTags() {
         #expect(SpeedCameraService.cameraKind(from: nil) == nil)
@@ -132,12 +139,51 @@ struct CameraParsingTests {
         #expect(cameras.first?.nodeID == 3)
     }
 
-    @Test("Node missing coordinates is skipped")
-    func missingCoords() throws {
-        let bad = #"{"type":"node","id":6,"tags":{"highway":"speed_camera"}}"#
-        let data = overpassData(bad)
+    @Test("Cameras returned without coordinates are a failure, not an empty road")
+    func missingCoords() {
+        let data = overpassData(#"{"type":"node","id":6,"tags":{"highway":"speed_camera"}}"#)
+        #expect(throws: (any Error).self) {
+            try SpeedCameraService.parseOverpassResponse(data)
+        }
+    }
+
+    @Test("A server that gave up mid-query is a failure")
+    func runtimeError() {
+        let data = Data(#"{"elements":[],"remark":"runtime error: Query timed out in \"query\" at line 1"}"#.utf8)
+        #expect(throws: (any Error).self) {
+            try SpeedCameraService.parseOverpassResponse(data)
+        }
+    }
+
+    @Test("The enforcement relation says what a plain camera checks and in which direction")
+    func relationSetsKindAndDirection() throws {
+        let data = overpassData(
+            nodeJSON(id: 1, lat: 52.501, lon: 13.4, tags: ["highway": "speed_camera", "direction": "S"]),
+            """
+            {"type":"relation","id":50,"tags":{"type":"enforcement","enforcement":"traffic_signals"},"members":[
+            {"type":"node","ref":1,"role":"device","lat":52.501,"lon":13.4},
+            {"type":"node","ref":2,"role":"from","lat":52.5,"lon":13.4},
+            {"type":"node","ref":3,"role":"to","lat":52.502,"lon":13.4}]}
+            """
+        )
         let cameras = try SpeedCameraService.parseOverpassResponse(data)
-        #expect(cameras.isEmpty)
+        #expect(cameras.count == 1)
+        let camera = try #require(cameras.first)
+        #expect(camera.kind == .redLightCamera)
+        #expect(camera.travelBearing.map { abs($0) < 0.5 } == true)
+        #expect(camera.facing == 180)
+    }
+
+    @Test("A device known only through its relation is found")
+    func relationOnlyDevice() throws {
+        let data = overpassData("""
+            {"type":"relation","id":51,"tags":{"type":"enforcement","enforcement":"traffic_signals"},"members":[
+            {"type":"node","ref":9,"role":"device","lat":52.501,"lon":13.4}]}
+            """)
+        let cameras = try SpeedCameraService.parseOverpassResponse(data)
+        #expect(cameras.map(\.nodeID) == [9])
+        #expect(cameras.first?.kind == .redLightCamera)
+        #expect(cameras.first?.travelBearing == nil)
     }
 
     @Test("Empty element list parses to empty")
@@ -192,7 +238,8 @@ struct CameraQueryTests {
         #expect(query.contains(#"["highway"="speed_camera"]"#))
         #expect(query.contains(#"["enforcement"]"#))
         #expect(query.contains("node(around:"))
-        #expect(query.contains("out tags;"))
+        #expect(query.contains(#"["type"="enforcement"]"#))
+        #expect(query.hasSuffix("out body geom;"))
     }
 
     @Test("Empty point list yields empty query")
@@ -201,311 +248,285 @@ struct CameraQueryTests {
     }
 }
 
-// MARK: - Spatial grid lookup
+// MARK: - Cameras on the road ahead
 
-@Suite("SpeedCameraGridIndex spatial lookup")
-struct CameraGridIndexTests {
+@MainActor
+private func onRoute(
+    _ cameras: [SpeedCameraNode],
+    route: [CLLocationCoordinate2D],
+    now: @escaping () -> Date = { Date() }
+) async -> SpeedCameraService {
+    let elements = cameras.map { camera -> String in
+        let tags = camera.kind == .redLightCamera
+            ? ["enforcement": "traffic_signals"] : ["highway": "speed_camera"]
+        return nodeJSON(id: camera.nodeID, lat: camera.lat, lon: camera.lon, tags: tags)
+    }
+    let data = Data(#"{"elements":[\#(elements.joined(separator: ","))]}"#.utf8)
+    let service = SpeedCameraService(
+        transport: { _ in (data, URLResponse()) },
+        cacheDirectory: cameraCacheDirectory(),
+        now: now
+    )
+    await service.prefetchOSMCameras(for: route, routeKey: "route")
+    return service
+}
 
-    @Test("A camera is found from its own cell")
-    func findsInOwnCell() {
-        let index = SpeedCameraGridIndex(osmCameras: [node(1, .speedCamera, at: downtown)], reports: [])
-        let found = index.candidates(near: downtown)
-        #expect(found.contains { $0.alertID == "osm-1" })
+private func cameraCacheDirectory() -> URL {
+    FileManager.default.temporaryDirectory
+        .appendingPathComponent("SpeedCameraTests-\(UUID().uuidString)", isDirectory: true)
+}
+
+@Suite("Cameras on the road ahead")
+@MainActor
+struct CameraRoadAheadTests {
+
+    private let northbound = (0...20).map { north(of: downtown, meters: Double($0) * 100) }
+
+    private func firstHeard(
+        _ service: SpeedCameraService, route: [CLLocationCoordinate2D], step: Int = 5
+    ) -> [(alert: SpeedCameraAlert, coordinate: CLLocationCoordinate2D)] {
+        let cumulative = RouteGeometry.cumulativeDistances(route)
+        var heard: [(alert: SpeedCameraAlert, coordinate: CLLocationCoordinate2D)] = []
+        for along in stride(from: 0, through: Int(cumulative.last ?? 0), by: step) {
+            guard let position = RouteGeometry.coordinate(
+                atDistance: Double(along), polyline: route, cumulative: cumulative
+            ) else { continue }
+            for alert in service.camerasAhead(currentCoord: position, heading: 0)
+            where !heard.contains(where: { $0.alert.alertID == alert.alertID }) {
+                heard.append((alert, position))
+            }
+        }
+        return heard
     }
 
-    @Test("A camera one cell over is still a candidate via neighbor search")
-    func findsAcrossCellBoundary() {
-        // ~150m north lands in (or adjacent to) the next ~278m cell; the
-        // center-plus-8-neighbors query must still surface it.
-        let near = north(of: downtown, meters: 150)
-        let index = SpeedCameraGridIndex(osmCameras: [node(1, .speedCamera, at: near)], reports: [])
-        let found = index.candidates(near: downtown)
-        #expect(found.contains { $0.alertID == "osm-1" })
-    }
-
-    @Test("A camera far away is not a candidate")
-    func excludesDistant() {
-        let far = north(of: downtown, meters: 5_000)
-        let index = SpeedCameraGridIndex(osmCameras: [node(1, .speedCamera, at: far)], reports: [])
-        let found = index.candidates(near: downtown)
-        #expect(found.isEmpty)
-    }
-
-    @Test("OSM cameras and active reports are unified in one index")
-    func unifiesSources() throws {
-        let report = CameraReport(kind: .redLightCamera, coordinate: downtown)
-        let index = SpeedCameraGridIndex(
-            osmCameras: [node(1, .speedCamera, at: downtown)],
-            reports: [report]
+    @Test("A mapped camera on the route alerts about 350 m ahead")
+    func mappedCameraAlerts() async throws {
+        let service = await onRoute(
+            [node(1, .speedCamera, at: north(of: downtown, meters: 1_000))], route: northbound
         )
-        #expect(index.cameraCount == 2)
-        let found = index.candidates(near: downtown)
-        #expect(found.contains { $0.kind == .speedCamera })
-        #expect(found.contains { $0.kind == .redLightCamera })
+        let heard = firstHeard(service, route: northbound)
+        #expect(heard.map { $0.alert.alertID } == ["osm-1"])
+        let alert = try #require(heard.first?.alert)
+        #expect(alert.distanceMeters > 340 && alert.distanceMeters <= 350)
+        #expect(alert.alertClass == .speak)
     }
 
-    @Test("Expired reports are excluded from the index")
-    func excludesExpiredReports() {
-        let expired = CameraReport(kind: .speedCamera, coordinate: downtown, status: .expired)
-        let index = SpeedCameraGridIndex(osmCameras: [], reports: [expired])
-        #expect(index.cameraCount == 0)
+    @Test("A camera 200 m to the side and 250 m ahead stays silent")
+    func parallelRoadStaysSilent() async {
+        let camera = east(of: north(of: downtown, meters: 750), meters: 200)
+        let service = await onRoute([node(1, .speedCamera, at: camera)], route: northbound)
+        #expect(service.camerasAhead(currentCoord: north(of: downtown, meters: 500), heading: 0).isEmpty)
+        #expect(firstHeard(service, route: northbound).isEmpty)
     }
 
-    @Test("Two cameras in the same cell both surface as candidates")
-    func multipleInSameCell() {
-        // ~20m apart -> same ~278m cell; both must be returned.
-        let a = node(1, .speedCamera, at: downtown)
-        let b = node(2, .redLightCamera, at: north(of: downtown, meters: 20))
-        let index = SpeedCameraGridIndex(osmCameras: [a, b], reports: [])
-        let found = index.candidates(near: downtown)
-        #expect(found.contains { $0.alertID == "osm-1" })
-        #expect(found.contains { $0.alertID == "osm-2" })
+    @Test("A junction mapped as four cameras is one alert")
+    func junctionIsOneAlert() async {
+        let center = north(of: downtown, meters: 1_000)
+        let cameras = [
+            node(1, .redLightCamera, at: center),
+            node(2, .redLightCamera, at: north(of: center, meters: 25)),
+            node(3, .redLightCamera, at: east(of: center, meters: 20)),
+            node(4, .redLightCamera, at: east(of: north(of: center, meters: 25), meters: 20)),
+        ]
+        let service = await onRoute(cameras, route: northbound)
+        #expect(firstHeard(service, route: northbound).count == 1)
     }
 
-    @Test("Alert IDs are namespaced so an OSM node and a report can't collide")
-    func alertIDsNamespaced() {
-        let report = CameraReport(kind: .speedCamera, coordinate: downtown)
-        let index = SpeedCameraGridIndex(
-            osmCameras: [node(42, .speedCamera, at: downtown)],
-            reports: [report]
+    @Test("Two cameras 150 m apart are both known 300 m or more ahead")
+    func closePairBothHeard() async {
+        let service = await onRoute([
+            node(1, .speedCamera, at: north(of: downtown, meters: 1_000)),
+            node(2, .speedCamera, at: north(of: downtown, meters: 1_150)),
+        ], route: northbound)
+        let heard = firstHeard(service, route: northbound)
+        #expect(heard.map { $0.alert.alertID } == ["osm-1", "osm-2"])
+        #expect(heard.allSatisfy { $0.alert.distanceMeters >= 300 })
+    }
+
+    @Test("A red-light camera does not hide the speed camera before it")
+    func nearestComesFirst() async {
+        let service = await onRoute([
+            node(1, .speedCamera, at: north(of: downtown, meters: 620)),
+            node(2, .redLightCamera, at: north(of: downtown, meters: 750)),
+        ], route: northbound)
+        let ahead = service.camerasAhead(currentCoord: north(of: downtown, meters: 500), heading: 0)
+        #expect(ahead.map(\.alertID) == ["osm-1", "osm-2"])
+        #expect(service.checkProximity(currentCoord: north(of: downtown, meters: 500), heading: 0)?.alertID == "osm-1")
+    }
+
+    @Test("A camera already passed stays silent, however close")
+    func passedCameraIsSilent() async {
+        let service = await onRoute(
+            [node(1, .speedCamera, at: north(of: downtown, meters: 500))], route: northbound
         )
-        let ids = Set(index.candidates(near: downtown).map(\.alertID))
-        #expect(ids.contains("osm-42"))
-        #expect(ids.contains("report-\(report.id.uuidString)"))
-        #expect(ids.count == 2)
+        #expect(service.camerasAhead(currentCoord: north(of: downtown, meters: 520), heading: 0).isEmpty)
     }
 
-    @Test("A camera within the alert radius due east is found at a high latitude")
-    func findsHighLatitudeEastCamera() {
-        // Anchorage (~61°N): the 0.005° cell is only ~270m wide E/W, so a fixed
-        // 3×3 scan guarantees coverage to just ~270m — under the 350m alert
-        // radius. A camera ~330m due east near a longitudinal cell boundary must
-        // still be a candidate via the latitude-robust ring.
-        let anchorage = CLLocationCoordinate2D(latitude: 61.2181, longitude: -149.9003)
-        let cam = east(of: anchorage, meters: 330)
-        // Sanity: the camera really is inside the alert radius.
-        #expect(RouteGeometry.haversineDistance(from: anchorage, to: cam) <= SpeedCameraTuning.alertRadiusMeters)
-        let index = SpeedCameraGridIndex(osmCameras: [node(1, .speedCamera, at: cam)], reports: [])
-        let found = index.candidates(near: anchorage)
-        #expect(found.contains { $0.alertID == "osm-1" })
+    @Test("A camera whose lens points across the road belongs to the crossing road")
+    func crossingRoadCameraIsSilent() {
+        let service = SpeedCameraService()
+        var camera = node(1, .speedCamera, at: north(of: downtown, meters: 200))
+        camera.facing = 90
+        service.loadOSMCameras([camera], routeKey: "a")
+        #expect(service.camerasAhead(currentCoord: downtown, heading: 0).isEmpty)
+        camera.facing = 180
+        service.loadOSMCameras([camera], routeKey: "a")
+        #expect(service.camerasAhead(currentCoord: downtown, heading: 0).count == 1)
     }
 
-    @Test("High-latitude camera near a cell boundary surfaces from the worst-case offset")
-    func findsHighLatitudeBoundaryCamera() {
-        // Place the query point hard against the eastern edge of its cell so the
-        // worst-case (point on the near boundary) is exercised, then a camera
-        // ~340m further east must still be reachable.
-        let baseLat = 61.0
-        let cellWidthLon = SpeedCameraGridIndex.cellSizeDegrees
-        let cellLon = floor(-150.0 / cellWidthLon)
-        // ~1m inside the eastern boundary of the cell.
-        let query = CLLocationCoordinate2D(
-            latitude: baseLat,
-            longitude: (cellLon + 1) * cellWidthLon - 0.0000001
-        )
-        let cam = east(of: query, meters: 340)
-        #expect(RouteGeometry.haversineDistance(from: query, to: cam) <= SpeedCameraTuning.alertRadiusMeters)
-        let index = SpeedCameraGridIndex(osmCameras: [node(7, .speedCamera, at: cam)], reports: [])
-        let found = index.candidates(near: query)
-        #expect(found.contains { $0.alertID == "osm-7" })
+    @Test("A camera that checks southbound traffic is silent northbound")
+    func otherDirectionIsSilent() {
+        let service = SpeedCameraService()
+        var camera = node(1, .speedCamera, at: north(of: downtown, meters: 200))
+        camera.travelBearing = 180
+        service.loadOSMCameras([camera], routeKey: "a")
+        #expect(service.camerasAhead(currentCoord: downtown, heading: 0).isEmpty)
     }
 
-    @Test("cellSearchRadius grows with latitude to keep the alert radius covered")
-    func cellSearchRadiusLatitudeRobust() {
-        let r = SpeedCameraTuning.alertRadiusMeters
-        let socal = SpeedCameraGridIndex.cellSearchRadius(forMaxDistanceMeters: r, atLatitude: 34.0)
-        let anchorage = SpeedCameraGridIndex.cellSearchRadius(forMaxDistanceMeters: r, atLatitude: 61.0)
-        // Always at least the original 3×3 behavior, and never shrinking as the
-        // cell narrows toward the pole.
-        #expect(socal >= 1)
-        #expect(anchorage >= socal)
-        // The guaranteed-covered distance (ring cells × E/W meters-per-cell) must
-        // reach the alert radius at the high latitude.
-        let metersPerCellAnchorage = SpeedCameraGridIndex.cellSizeDegrees * 111_320.0 * cos(61.0 * .pi / 180)
-        #expect(Double(anchorage) * metersPerCellAnchorage >= r)
+    @Test("Without a route or a heading there is no road ahead")
+    func noHeadingNoAlert() {
+        let service = SpeedCameraService()
+        service.loadOSMCameras([node(1, .speedCamera, at: north(of: downtown, meters: 200))], routeKey: "a")
+        #expect(service.camerasAhead(currentCoord: downtown, heading: nil).isEmpty)
     }
 }
 
-// MARK: - Proximity selection (closestAlert)
+@Suite("Reported cameras during a drive")
+@MainActor
+struct ReportedCameraDriveTests {
 
-@Suite("SpeedCameraService.closestAlert proximity logic")
-struct CameraProximityTests {
+    private let northbound = (0...20).map { north(of: downtown, meters: Double($0) * 100) }
 
-    @Test("In-range camera ahead is returned")
-    func returnsInRange() throws {
-        let cam = alert("a", .speedCamera, at: north(of: downtown, meters: 200))
-        let result = SpeedCameraService.closestAlert(
-            currentCoord: downtown,
-            heading: 0, // heading north, camera is north -> ahead
-            candidates: [cam],
-            proximityThresholdMeters: 350
+    private func offline(now: @escaping () -> Date = { Date() }) -> SpeedCameraService {
+        SpeedCameraService(
+            transport: { _ in throw URLError(.notConnectedToInternet) },
+            cacheDirectory: cameraCacheDirectory(),
+            now: now
         )
-        let hit = try #require(result)
-        #expect(hit.alertID == "a")
-        #expect(hit.distanceMeters > 150 && hit.distanceMeters < 250)
     }
 
-    @Test("Camera beyond the threshold is nil")
-    func excludesBeyondThreshold() {
-        let cam = alert("a", .speedCamera, at: north(of: downtown, meters: 500))
-        let result = SpeedCameraService.closestAlert(
-            currentCoord: downtown,
-            heading: 0,
-            candidates: [cam],
-            proximityThresholdMeters: 350
-        )
-        #expect(result == nil)
+    @Test("Reporting a trap does not warn about it a second later")
+    func freshReportIsSilent() async throws {
+        let service = offline()
+        service.configure(container: try inMemoryContainer())
+        await service.prefetchOSMCameras(for: northbound, routeKey: "a")
+        service.reportCamera(kind: .mobileSpeedTrap, coordinate: north(of: downtown, meters: 500))
+        for meters in stride(from: 500.0, through: 560, by: 15) {
+            #expect(service.camerasAhead(currentCoord: north(of: downtown, meters: meters), heading: 0).isEmpty)
+        }
     }
 
-    @Test("Camera behind the driver is ignored when heading is known")
-    func ignoresBehind() {
-        // Camera is north; driver heading south (180) -> camera is behind.
-        let cam = alert("a", .speedCamera, at: north(of: downtown, meters: 200))
-        let result = SpeedCameraService.closestAlert(
-            currentCoord: downtown,
-            heading: 180,
-            candidates: [cam],
-            proximityThresholdMeters: 350
-        )
-        #expect(result == nil)
+    @Test("A camera saved earlier alerts after a restart with no signal")
+    func storedReportAlertsOffline() async throws {
+        let container = try inMemoryContainer()
+        let before = offline()
+        before.configure(container: container)
+        before.reportCamera(kind: .speedCamera, coordinate: north(of: downtown, meters: 800))
+
+        let service = offline()
+        service.configure(container: container)
+        await service.prefetchOSMCameras(for: northbound, routeKey: "a")
+        #expect(service.checkProximity(currentCoord: north(of: downtown, meters: 600), heading: 0)?.kind == .speedCamera)
     }
 
-    @Test("With no heading, behind/ahead is not filtered")
-    func noHeadingNoFilter() throws {
-        let cam = alert("a", .speedCamera, at: north(of: downtown, meters: 200))
-        let result = SpeedCameraService.closestAlert(
-            currentCoord: downtown,
-            heading: nil,
-            candidates: [cam],
-            proximityThresholdMeters: 350
-        )
-        #expect(result?.alertID == "a")
+    @Test("A morning trap is silent in the afternoon with the app still open")
+    func trapAgesOutWhileRunning() async throws {
+        var clock = Date(timeIntervalSince1970: 1_750_000_000)
+        let service = offline(now: { clock })
+        service.configure(container: try inMemoryContainer())
+        await service.prefetchOSMCameras(for: northbound, routeKey: "a")
+        service.reportCamera(kind: .mobileSpeedTrap, coordinate: north(of: downtown, meters: 800))
+        let position = north(of: downtown, meters: 600)
+        #expect(service.checkProximity(currentCoord: position, heading: 0) != nil)
+        clock = clock.addingTimeInterval(7 * 3_600)
+        #expect(service.checkProximity(currentCoord: position, heading: 0) == nil)
+        #expect(service.fetchActiveReports().isEmpty)
     }
 
-    @Test("Higher-priority kind wins over a closer lower-priority camera")
-    func priorityOverDistance() throws {
-        // Both ahead and in range: red-light at 250m beats speed camera at 120m.
-        let speed = alert("speed", .speedCamera, at: north(of: downtown, meters: 120))
-        let redLight = alert("red", .redLightCamera, at: north(of: downtown, meters: 250))
-        let result = SpeedCameraService.closestAlert(
-            currentCoord: downtown,
-            heading: 0,
-            candidates: [speed, redLight],
-            proximityThresholdMeters: 350
-        )
-        #expect(result?.alertID == "red")
+    @Test("A trap reported on the way to work is silent on the way home")
+    func reportIsOneWay() async throws {
+        let service = offline()
+        service.configure(container: try inMemoryContainer())
+        await service.prefetchOSMCameras(for: northbound, routeKey: "out")
+        let report = try #require(service.reportCamera(
+            kind: .mobileSpeedTrap, coordinate: north(of: downtown, meters: 1_000)
+        ))
+        #expect(report.travelBearing.map { abs($0) < 1 || abs($0 - 360) < 1 } == true)
+
+        await service.prefetchOSMCameras(for: northbound.reversed(), routeKey: "back")
+        #expect(service.camerasAhead(currentCoord: north(of: downtown, meters: 1_200), heading: 180).isEmpty)
+
+        await service.prefetchOSMCameras(for: northbound, routeKey: "out")
+        #expect(service.camerasAhead(currentCoord: north(of: downtown, meters: 800), heading: 0).count == 1)
     }
 
-    @Test("Same-priority ties break to the closest")
-    func tiesBreakClosest() throws {
-        let nearCam = alert("near", .speedCamera, at: north(of: downtown, meters: 100))
-        let farCam = alert("far", .speedCamera, at: north(of: downtown, meters: 300))
-        let result = SpeedCameraService.closestAlert(
-            currentCoord: downtown,
-            heading: 0,
-            candidates: [farCam, nearCam],
-            proximityThresholdMeters: 350
+    @Test("Reporting the same trap again confirms it")
+    func secondReportConfirms() throws {
+        let service = offline()
+        service.configure(container: try inMemoryContainer())
+        let first = try #require(service.reportCamera(kind: .mobileSpeedTrap, coordinate: downtown, heading: 0))
+        let again = service.reportCamera(
+            kind: .mobileSpeedTrap, coordinate: north(of: downtown, meters: 60), heading: 10
         )
-        #expect(result?.alertID == "near")
+        #expect(again?.id == first.id)
+        #expect(first.confirmationCount == 1)
+        service.reportCamera(kind: .mobileSpeedTrap, coordinate: downtown, heading: 180)
+        #expect(service.fetchActiveReports().count == 2)
     }
 
-    @Test("Empty candidate list is nil")
-    func emptyCandidates() {
-        let result = SpeedCameraService.closestAlert(
-            currentCoord: downtown,
-            heading: 0,
-            candidates: [],
-            proximityThresholdMeters: 350
+    @Test("Servers that refuse are not saved as a road without cameras")
+    func refusalIsNotSaved() async {
+        let directory = cameraCacheDirectory()
+        let service = SpeedCameraService(
+            transport: { request in
+                let refusal = request.url.flatMap {
+                    HTTPURLResponse(url: $0, statusCode: 406, httpVersion: nil, headerFields: nil)
+                }
+                return (Data("<html></html>".utf8), refusal ?? URLResponse())
+            },
+            cacheDirectory: directory
         )
-        #expect(result == nil)
+        await service.prefetchOSMCameras(for: northbound, routeKey: "a")
+        #expect(service.loadedRouteKey == nil)
+        let saved = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+        #expect(saved.isEmpty)
     }
 
-    @Test("The threshold is exclusive — a camera exactly at the radius is excluded")
-    func thresholdIsExclusive() {
-        // Place a camera ~200m north and use 200m as the exact threshold. The
-        // haversine distance lands fractionally under/over 200; assert the
-        // comparison is the strict `<` the implementation documents by using a
-        // threshold just below the measured distance.
-        let coord = north(of: downtown, meters: 200)
-        let measured = RouteGeometry.haversineDistance(from: downtown, to: coord)
-        let cam = alert("edge", .speedCamera, at: coord)
-        // Threshold equal to the measured distance -> excluded (strict <).
-        let atEdge = SpeedCameraService.closestAlert(
-            currentCoord: downtown, heading: 0, candidates: [cam], proximityThresholdMeters: measured
+    @Test("No signal at the start: mapped cameras appear during the drive")
+    func failedFetchRetries() async {
+        var clock = Date(timeIntervalSince1970: 1_750_000_000)
+        let camera = north(of: downtown, meters: 1_000)
+        let data = overpassData(nodeJSON(
+            id: 1, lat: camera.latitude, lon: camera.longitude, tags: ["highway": "speed_camera"]
+        ))
+        let failures = FailureCount(2)
+        let service = SpeedCameraService(
+            transport: { _ in
+                if failures.shouldFail() { throw URLError(.notConnectedToInternet) }
+                return (data, URLResponse())
+            },
+            cacheDirectory: cameraCacheDirectory(),
+            now: { clock }
         )
-        #expect(atEdge == nil)
-        // A hair above -> included.
-        let justInside = SpeedCameraService.closestAlert(
-            currentCoord: downtown, heading: 0, candidates: [cam], proximityThresholdMeters: measured + 0.01
-        )
-        #expect(justInside?.alertID == "edge")
-    }
-
-    @Test("Mobile trap loses to an equidistant speed camera on priority")
-    func mobileLosesToSpeedCamera() throws {
-        let here = north(of: downtown, meters: 150)
-        let mobile = alert("mob", .mobileSpeedTrap, at: here)
-        let speed = alert("spd", .speedCamera, at: here)
-        let result = SpeedCameraService.closestAlert(
-            currentCoord: downtown, heading: 0, candidates: [mobile, speed], proximityThresholdMeters: 350
-        )
-        #expect(result?.alertID == "spd")
+        await service.prefetchOSMCameras(for: northbound, routeKey: "a")
+        let position = north(of: downtown, meters: 700)
+        #expect(service.checkProximity(currentCoord: position, heading: 0) == nil)
+        clock = clock.addingTimeInterval(20)
+        _ = service.checkProximity(currentCoord: position, heading: 0)
+        await service.retryTask?.value
+        #expect(service.checkProximity(currentCoord: position, heading: 0)?.alertID == "osm-1")
     }
 }
 
-// MARK: - isAhead heading gate
-
-@Suite("SpeedCameraService.isAhead heading gate")
-struct CameraIsAheadTests {
-
-    @Test("Target directly ahead is ahead")
-    func directlyAhead() {
-        let target = north(of: downtown, meters: 200)
-        #expect(SpeedCameraService.isAhead(from: downtown, to: target, heading: 0))
-    }
-
-    @Test("Target directly behind is not ahead")
-    func directlyBehind() {
-        let target = north(of: downtown, meters: 200)
-        #expect(!SpeedCameraService.isAhead(from: downtown, to: target, heading: 180))
-    }
-
-    @Test("Target within the cone is ahead")
-    func withinCone() {
-        // Camera to the NE while heading N (~45 deg off, inside the 75 deg cone).
-        let target = CLLocationCoordinate2D(
-            latitude: downtown.latitude + 0.0015,
-            longitude: downtown.longitude + 0.0015
-        )
-        #expect(SpeedCameraService.isAhead(from: downtown, to: target, heading: 0))
-    }
-
-    @Test("Target perpendicular and far is outside the cone")
-    func perpendicularOutsideCone() {
-        let target = east(of: downtown, meters: 200) // 90 deg from a north heading
-        #expect(!SpeedCameraService.isAhead(from: downtown, to: target, heading: 0))
-    }
-
-    @Test("A point-blank target always counts as ahead regardless of heading")
-    func pointBlankBypass() {
-        let target = north(of: downtown, meters: 10) // within aheadBypassMeters
-        #expect(SpeedCameraService.isAhead(from: downtown, to: target, heading: 180))
-    }
-
-    @Test("Heading wraparound near 360/0 is handled (camera N, heading 350)")
-    func wraparoundHeading() {
-        // Camera due north (bearing 0); heading 350 is only 10 deg off, inside cone.
-        let target = north(of: downtown, meters: 200)
-        #expect(SpeedCameraService.isAhead(from: downtown, to: target, heading: 350))
-    }
-
-    @Test("Just inside the cone edge is ahead; just outside is not")
-    func coneBoundary() {
-        // East-ish target: bearing ~90 from the origin. Heading 20 -> 70 deg off
-        // (inside the 75 cone); heading 10 -> 80 deg off (outside).
-        let target = east(of: downtown, meters: 300)
-        #expect(SpeedCameraService.isAhead(from: downtown, to: target, heading: 20))
-        #expect(!SpeedCameraService.isAhead(from: downtown, to: target, heading: 10))
+private final class FailureCount: @unchecked Sendable {
+    private let lock = NSLock()
+    private var left: Int
+    init(_ count: Int) { left = count }
+    func shouldFail() -> Bool {
+        lock.withLock {
+            left -= 1
+            return left >= 0
+        }
     }
 }
 
@@ -696,7 +717,7 @@ struct CameraAlertDebounceTests {
         engine.startNavigation(polyline: polyline, steps: silentSteps(along: polyline))
 
         let camera = alert("cam-1", .speedCamera, at: CLLocationCoordinate2D(latitude: 33.005, longitude: -117.0))
-        engine.speedCameraProvider = { _, _ in camera }
+        engine.speedCameraProvider = { _, _ in [camera] }
         var fireCount = 0
         engine.onSpeedCameraApproaching = { _ in fireCount += 1 }
 
@@ -714,7 +735,7 @@ struct CameraAlertDebounceTests {
         engine.startNavigation(polyline: polyline, steps: silentSteps(along: polyline))
 
         var current: SpeedCameraAlert? = alert("cam-1", .redLightCamera, at: CLLocationCoordinate2D(latitude: 33.005, longitude: -117.0))
-        engine.speedCameraProvider = { _, _ in current }
+        engine.speedCameraProvider = { _, _ in current.map { [$0] } ?? [] }
 
         engine.updateLocation(fix(lat: 33.002, lon: -117.0, t: 0))
         #expect(engine.approachingCamera?.alertID == "cam-1")
@@ -723,6 +744,26 @@ struct CameraAlertDebounceTests {
         current = nil
         engine.updateLocation(fix(lat: 33.006, lon: -117.0, t: 1))
         #expect(engine.approachingCamera == nil)
+    }
+
+    @Test("Muted driver near a pothole: the condition ahead is published for the screen, then clears once passed")
+    func roadConditionIsPublished() {
+        let engine = NavigationEngine()
+        let polyline = straightRoute(segments: 20)
+        engine.startNavigation(polyline: polyline, steps: silentSteps(along: polyline))
+
+        let pothole = RoadConditionSnapshot(
+            kind: .pothole, coordinate: CLLocationCoordinate2D(latitude: 33.005, longitude: -117.0)
+        )
+        var ahead = [pothole]
+        engine.roadConditionProvider = { _, _ in ahead }
+
+        engine.updateLocation(fix(lat: 33.002, lon: -117.0, t: 0))
+        #expect(engine.approachingRoadCondition?.id == pothole.id)
+
+        ahead = []
+        engine.updateLocation(fix(lat: 33.0025, lon: -117.0, t: 1))
+        #expect(engine.approachingRoadCondition == nil)
     }
 
     @Test("Two distinct cameras each fire once")
@@ -734,7 +775,7 @@ struct CameraAlertDebounceTests {
         let camA = alert("cam-A", .speedCamera, at: CLLocationCoordinate2D(latitude: 33.004, longitude: -117.0))
         let camB = alert("cam-B", .speedCamera, at: CLLocationCoordinate2D(latitude: 33.010, longitude: -117.0))
         var current: SpeedCameraAlert? = camA
-        engine.speedCameraProvider = { _, _ in current }
+        engine.speedCameraProvider = { _, _ in current.map { [$0] } ?? [] }
         var fired: [String] = []
         engine.onSpeedCameraApproaching = { fired.append($0.alertID) }
 
@@ -752,7 +793,7 @@ struct CameraAlertDebounceTests {
         let engine = NavigationEngine()
         let polyline = straightRoute(segments: 20)
         let camera = alert("cam-1", .speedCamera, at: CLLocationCoordinate2D(latitude: 33.005, longitude: -117.0))
-        engine.speedCameraProvider = { _, _ in camera }
+        engine.speedCameraProvider = { _, _ in [camera] }
         var fireCount = 0
         engine.onSpeedCameraApproaching = { _ in fireCount += 1 }
 

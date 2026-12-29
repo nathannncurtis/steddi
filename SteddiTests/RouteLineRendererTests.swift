@@ -1,0 +1,122 @@
+import Testing
+import MapKit
+import UIKit
+@testable import Steddi
+
+@Suite("Route line renderers")
+struct RouteLineRendererTests {
+
+    private struct Pixel {
+        let red: UInt8, green: UInt8, blue: UInt8, alpha: UInt8
+    }
+
+    private static let side = 64
+
+    private static func line() -> MKPolyline {
+        let coords = [TestGrid.at(-1000, 0), TestGrid.at(1000, 0)]
+        return MKPolyline(coordinates: coords, count: 2)
+    }
+
+    /// Draws the tile around the middle of the line, one pixel per map point.
+    private static func draw(_ renderer: MKPolylineRenderer) -> [Pixel] {
+        let middle = MKMapPoint(TestGrid.at(0, 0))
+        let half = Double(side) / 2
+        let rect = MKMapRect(x: middle.x - half, y: middle.y - half, width: Double(side), height: Double(side))
+        var bytes = [UInt8](repeating: 0, count: side * side * 4)
+        bytes.withUnsafeMutableBytes { buffer in
+            guard let context = CGContext(
+                data: buffer.baseAddress, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side * 4,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else { return }
+            let origin = renderer.point(for: rect.origin)
+            context.translateBy(x: -origin.x, y: -origin.y)
+            renderer.draw(rect, zoomScale: pointScale(renderer, in: context), in: context)
+        }
+        return (0..<side * side).map {
+            Pixel(red: bytes[$0 * 4], green: bytes[$0 * 4 + 1], blue: bytes[$0 * 4 + 2], alpha: bytes[$0 * 4 + 3])
+        }
+    }
+
+    /// MapKit widens lines by the screen scale. This zoom cancels it, so one point of width is one pixel.
+    private static func pointScale(_ renderer: MKPolylineRenderer, in context: CGContext) -> MKZoomScale {
+        context.saveGState()
+        defer { context.restoreGState() }
+        renderer.applyStrokeProperties(to: context, atZoomScale: 1)
+        context.setLineCap(.butt)
+        context.beginPath()
+        context.move(to: .zero)
+        context.addLine(to: CGPoint(x: 100, y: 0))
+        context.replacePathWithStrokedPath()
+        let height = context.boundingBoxOfPath.height
+        context.beginPath()
+        return height > 0 ? height / renderer.lineWidth : 1
+    }
+
+    /// `offset` counts whole pixels above the center of the line.
+    private static func pixel(_ pixels: [Pixel], x: Int, offset: Int) -> Pixel {
+        pixels[(side - 1 - (side / 2 + offset)) * side + x]
+    }
+
+    private static func style(_ renderer: RouteLineRenderer) {
+        renderer.strokeColor = .red
+        renderer.casingColor = .blue
+        renderer.lineWidth = 8
+    }
+
+    @Test("Drawing on many threads never changes the line's color or width")
+    func concurrentDrawing() {
+        let renderer = CasedPolylineRenderer(polyline: Self.line())
+        Self.style(renderer)
+        let lock = NSLock()
+        var wrong = 0
+        DispatchQueue.concurrentPerform(iterations: 500) { _ in
+            let pixels = Self.draw(renderer)
+            let bad = (0..<Self.side).filter {
+                let center = Self.pixel(pixels, x: $0, offset: 0)
+                return center.red < 240 || center.blue > 20
+            }.count
+            lock.lock()
+            wrong += bad
+            lock.unlock()
+        }
+        #expect(wrong == 0)
+        #expect(renderer.strokeColor == UIColor.red)
+        #expect(renderer.lineWidth == 8)
+    }
+
+    @Test("The casing shows on both sides of the line")
+    func casing() {
+        let renderer = CasedPolylineRenderer(polyline: Self.line())
+        Self.style(renderer)
+        let pixels = Self.draw(renderer)
+        #expect(Self.pixel(pixels, x: 32, offset: 4).blue > 200)
+        #expect(Self.pixel(pixels, x: 32, offset: -5).blue > 200)
+        #expect(Self.pixel(pixels, x: 32, offset: 12).alpha == 0)
+    }
+
+    @Test("Road ahead has solid edges and a see-through center; road behind is dim")
+    func activeRoute() {
+        let renderer = NavRouteRenderer(polyline: Self.line())
+        Self.style(renderer)
+        renderer.traveledDistance = 1000
+        let pixels = Self.draw(renderer)
+
+        let aheadCenter = Self.pixel(pixels, x: 56, offset: 0)
+        let aheadEdge = Self.pixel(pixels, x: 56, offset: 2)
+        #expect(aheadCenter.alpha > 60 && aheadCenter.alpha < 130)
+        #expect(aheadEdge.alpha > 240 && aheadEdge.red > 240)
+
+        let behind = Self.pixel(pixels, x: 8, offset: 0)
+        #expect(behind.alpha > 50 && behind.alpha < 100)
+        #expect(Self.pixel(pixels, x: 8, offset: 4).alpha == 0)
+    }
+
+    @Test("The bright part starts at the car, with no dimmed road ahead or bright road behind")
+    func splitMovesWithCar() {
+        let renderer = NavRouteRenderer(polyline: Self.line())
+        Self.style(renderer)
+        #expect(Self.pixel(Self.draw(renderer), x: 8, offset: 2).alpha > 240)
+        renderer.traveledDistance = 1500
+        #expect(Self.pixel(Self.draw(renderer), x: 56, offset: 2).alpha < 100)
+    }
+}

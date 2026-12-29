@@ -83,20 +83,29 @@ final class Route {
     }
 }
 
-/// A turn-by-turn step saved with the route. JSON-encodable for storage.
+/// A maneuver saved with the route. JSON-encodable for storage.
 struct SavedStep: Codable {
+    static let currentVersion = 2
+
     let instruction: String
     let distance: Double
     let latitude: Double
     let longitude: Double
     let maneuverSymbol: String
+    /// Planned seconds for the lead-up leg.
+    var duration: Double?
+    /// 2: the maneuver happens at the coordinate and `distance` is its lead-up. Absent on older blobs.
+    var v: Int?
 
     var coordinate: CLLocationCoordinate2D {
         CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
     }
 
     var toNavStep: NavStep {
-        NavStep(instruction: instruction, distance: distance, coordinate: coordinate, maneuverSymbol: maneuverSymbol)
+        NavStep(
+            instruction: instruction, distance: distance, coordinate: coordinate,
+            maneuverSymbol: maneuverSymbol, duration: duration
+        )
     }
 
     init(from directionsStep: DirectionsStep) {
@@ -105,6 +114,8 @@ struct SavedStep: Codable {
         self.latitude = directionsStep.coordinate.latitude
         self.longitude = directionsStep.coordinate.longitude
         self.maneuverSymbol = directionsStep.maneuverType
+        self.duration = directionsStep.duration
+        self.v = Self.currentVersion
     }
 
     init(instruction: String, distance: Double, coordinate: CLLocationCoordinate2D, maneuverSymbol: String) {
@@ -113,30 +124,22 @@ struct SavedStep: Codable {
         self.latitude = coordinate.latitude
         self.longitude = coordinate.longitude
         self.maneuverSymbol = maneuverSymbol
+        self.v = Self.currentVersion
     }
 }
 
 import CoreLocation
 
 extension Route {
-    /// Decode the saved steps from JSON.
-    /// Legacy blobs from the chained-leg planner embed an arrival step at
-    /// every plot point — only the final arrival is real, so mid-route
-    /// arrival-pattern steps are dropped.
+    /// The saved maneuvers, or nil when there are none usable and the caller should build them from geometry.
     var savedNavSteps: [NavStep]? {
         guard let json = encodedSteps, let data = json.data(using: .utf8) else { return nil }
         guard let savedSteps = try? JSONDecoder().decode([SavedStep].self, from: data) else { return nil }
-        let nonEmpty = savedSteps.filter { !$0.instruction.isEmpty }
-        let navSteps = nonEmpty.enumerated()
-            .filter { index, step in index == nonEmpty.count - 1 || !Self.isArrivalPattern(step) }
-            .map { $0.element.toNavStep }
-        return navSteps.isEmpty ? nil : navSteps
-    }
-
-    /// Whether a saved step reads as an arrival, by symbol or instruction.
-    private static func isArrivalPattern(_ step: SavedStep) -> Bool {
-        step.maneuverSymbol == "flag.fill"
-            || NavigationEngine.sfSymbolFromInstruction(step.instruction) == "flag.fill"
+        let steps = SavedStepMigration.navSteps(
+            from: savedSteps,
+            polyline: PolylineEncoder.decode(encodedPolyline, precision: 6)
+        )
+        return steps.isEmpty ? nil : steps
     }
 
     /// Encode steps as JSON for storage.
@@ -144,6 +147,119 @@ extension Route {
         let saved = directionsSteps.map { SavedStep(from: $0) }
         guard let data = try? JSONEncoder().encode(saved) else { return nil }
         return String(data: data, encoding: .utf8)
+    }
+}
+
+/// Brings step blobs saved by earlier versions to the current shape. Old blobs carry no producer
+/// tag, so the producer is recognized by what it wrote.
+enum SavedStepMigration {
+
+    enum LegacyShape: Equatable {
+        /// MapKit steps: an empty first step, bounding-box centres as positions, lead-up distances.
+        case mapKit
+        /// OSRM or road-graph steps: maneuver positions, each distance the leg AFTER the maneuver.
+        case maneuverAtStart
+        /// Geometry-built steps with zero-length turns; rebuilt from the polyline.
+        case geometry
+    }
+
+    static func navSteps(from saved: [SavedStep], polyline: [CLLocationCoordinate2D]) -> [NavStep] {
+        guard !saved.isEmpty else { return [] }
+        if saved.allSatisfy({ $0.v == SavedStep.currentVersion }) {
+            return dropMidRouteArrivals(saved.filter { !$0.instruction.isEmpty }.map(\.toNavStep))
+        }
+        switch legacyShape(of: saved) {
+        case .mapKit: return fromMapKit(saved, polyline: polyline)
+        case .maneuverAtStart: return fromManeuverAtStart(saved)
+        case .geometry: return []
+        }
+    }
+
+    static func legacyShape(of saved: [SavedStep]) -> LegacyShape {
+        guard let first = saved.first else { return .geometry }
+        if first.instruction.isEmpty { return .mapKit }
+        let zeroLengthTurn = saved.dropFirst().dropLast().contains { $0.distance == 0 && !isArrival($0) }
+        if zeroLengthTurn { return .geometry }
+        if ManeuverText.kind(of: first.instruction, symbol: first.maneuverSymbol) == .depart, first.distance > 0 {
+            return .maneuverAtStart
+        }
+        return .geometry
+    }
+
+    /// MapKit step lengths sum to the route length, so each maneuver sits at the running total
+    /// of the lengths, scaled onto the saved polyline.
+    private static func fromMapKit(_ saved: [SavedStep], polyline: [CLLocationCoordinate2D]) -> [NavStep] {
+        let cumulative = RouteGeometry.cumulativeDistances(polyline)
+        let stepTotal = saved.reduce(0) { $0 + $1.distance }
+        guard polyline.count >= 2, let length = cumulative.last, length > 0, stepTotal > 0 else { return [] }
+        let scale = length / stepTotal
+        guard scale > 0.8, scale < 1.25 else { return [] }
+
+        var steps: [NavStep] = []
+        var running = 0.0
+        var carried = 0.0
+        for (index, step) in saved.enumerated() {
+            running += step.distance
+            let isLast = index == saved.count - 1
+            if step.instruction.isEmpty || ManeuverText.isNotice(step.instruction) || (!isLast && isArrival(step)) {
+                carried += step.distance
+                continue
+            }
+            guard let coordinate = RouteGeometry.coordinate(
+                atDistance: running * scale, polyline: polyline, cumulative: cumulative
+            ) else { continue }
+            let kind = ManeuverText.kind(of: step.instruction)
+            steps.append(NavStep(
+                instruction: step.instruction,
+                distance: (step.distance + carried) * scale,
+                coordinate: coordinate,
+                maneuverSymbol: ManeuverText.symbol(kind: kind, side: ManeuverText.side(of: step.instruction))
+            ))
+            carried = 0
+        }
+        return steps
+    }
+
+    /// Positions are already the maneuver points; each maneuver takes the previous step's length as its lead-up.
+    private static func fromManeuverAtStart(_ saved: [SavedStep]) -> [NavStep] {
+        var steps: [NavStep] = []
+        var lead = 0.0
+        for (index, step) in saved.enumerated() {
+            let isLast = index == saved.count - 1
+            if step.instruction.isEmpty || (!isLast && isArrival(step)) {
+                lead += step.distance
+                continue
+            }
+            steps.append(NavStep(
+                instruction: step.instruction, distance: lead,
+                coordinate: step.coordinate, maneuverSymbol: step.maneuverSymbol
+            ))
+            lead = step.distance
+        }
+        return steps
+    }
+
+    private static func dropMidRouteArrivals(_ steps: [NavStep]) -> [NavStep] {
+        var result: [NavStep] = []
+        var carried = 0.0
+        for (index, step) in steps.enumerated() {
+            if index < steps.count - 1, ManeuverText.kind(of: step.instruction, symbol: step.maneuverSymbol) == .arrive {
+                carried += step.distance
+                continue
+            }
+            result.append(carried > 0
+                ? NavStep(
+                    instruction: step.instruction, distance: step.distance + carried,
+                    coordinate: step.coordinate, maneuverSymbol: step.maneuverSymbol, duration: step.duration
+                )
+                : step)
+            carried = 0
+        }
+        return result
+    }
+
+    private static func isArrival(_ step: SavedStep) -> Bool {
+        ManeuverText.kind(of: step.instruction, symbol: step.maneuverSymbol) == .arrive
     }
 }
 

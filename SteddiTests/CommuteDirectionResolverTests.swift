@@ -279,16 +279,14 @@ struct MidnightWrapDayAttributionTests {
     }
 
     /// `windowActive` must agree with `NoGoZone.TimeWindow.isActive` for every
-    /// (day, hour) over a full week, across same-day, wrapping, and zero-length
-    /// windows on a sparse day set — the two implementations the resolver claims
-    /// to share must be identical.
+    /// (day, hour) over a full week, across same-day and wrapping windows on a
+    /// sparse day set. Equal hours differ: a zone lasts 24 hours, a schedule is off.
     @Test("windowActive matches TimeWindow.isActive for all weekday/hour combinations")
     func parityWithTimeWindowIsActive() throws {
         let cal = Calendar.current
         let windows: [(start: Int, end: Int)] = [
             (6, 10),    // same-day
             (22, 6),    // wrapping
-            (0, 0),     // zero-length (never active)
             (23, 1),    // narrow wrap
             (0, 23),    // nearly full day
         ]
@@ -313,5 +311,42 @@ struct MidnightWrapDayAttributionTests {
                 }
             }
         }
+    }
+}
+
+// MARK: - Starts that cannot stop to ask
+
+@Suite("CommuteDirectionResolver without a location")
+struct StartDirectionTests {
+
+    @Test("No fix yet in the afternoon window goes home, not to work")
+    func noFixUsesSchedule() throws {
+        let (container, commute) = try makeScheduledCommute()
+        _ = container
+        let monday4pm = try date(day: 8, hour: 16)
+        #expect(CommuteDirectionResolver.startDirection(commute: commute, currentLocation: nil, now: monday4pm) == .destinationToOrigin)
+        guard case .confident(.destinationToOrigin, _) = CommuteDirectionResolver.resolve(
+            commute: commute, currentLocation: nil, now: monday4pm
+        ) else { Issue.record("Expected the scheduled way"); return }
+    }
+
+    @Test("No fix and no schedule gives no guess")
+    func nothingToGoOn() throws {
+        let (container, commute) = try makeScheduledCommute()
+        _ = container
+        commute.scheduleToDestDays = nil
+        commute.scheduleToOriginDays = nil
+        #expect(CommuteDirectionResolver.startDirection(commute: commute, currentLocation: nil) == nil)
+    }
+
+    @Test("Parked at the far side of a large work lot still means going home")
+    func largeLot() throws {
+        let (container, commute) = try makeScheduledCommute()
+        _ = container
+        let lot = CLLocation(latitude: 34.1036, longitude: -118.40)
+        let mondayNoon = try date(day: 8, hour: 12)
+        guard case .confident(.destinationToOrigin, _) = CommuteDirectionResolver.resolve(
+            commute: commute, currentLocation: lot, now: mondayNoon
+        ) else { Issue.record("Expected to head home"); return }
     }
 }

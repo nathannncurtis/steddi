@@ -1,0 +1,442 @@
+import Testing
+import Foundation
+import CoreLocation
+import SwiftData
+@testable import Steddi
+
+private func driving(_ instruction: String, distance: String = "0.3 mi") -> NavReadout {
+    var readout = NavReadout()
+    readout.instruction = instruction
+    readout.stepDistance = distance
+    readout.symbol = "arrow.turn.up.right"
+    readout.etaMinutes = 12
+    return readout
+}
+
+private func alert(_ id: String, meters: Double, alertClass: AlertClass = .speak) -> SpeedCameraAlert {
+    SpeedCameraAlert(
+        alertID: id, kind: .speedCamera, coordinate: TestGeometry.origin, distanceMeters: meters, alertClass: alertClass
+    )
+}
+
+@Suite("Driving banner")
+struct NavBannerTests {
+
+    @Test("A maneuver shows its distance and wording")
+    func maneuver() {
+        let banner = NavDisplay.banner(driving("Turn right onto Main St"))
+        #expect(banner.headline == "0.3 mi")
+        #expect(banner.title == "Turn right onto Main St")
+        #expect(banner.road == "Main St")
+        #expect(banner.spoken == "0.3 mi. Turn right onto Main St")
+        #expect(!banner.isDimmed && banner.notice == nil && banner.next == nil)
+    }
+
+    @Test("Off route and rerouting replace the old turn", arguments: [GuidanceState.offRoute, .rerouting])
+    func offRoute(state: GuidanceState) {
+        var readout = driving("Turn right onto Main St")
+        readout.followOn = "Turn left onto Oak Ave"
+        readout.guidance = state
+        let banner = NavDisplay.banner(readout)
+        #expect(banner.headline == (state == .rerouting ? "Rerouting" : "Off route"))
+        #expect(!banner.title.contains("Main") && !banner.spoken.contains("Main"))
+        #expect(banner.next == nil)
+    }
+
+    @Test("Driving the wrong way says so")
+    func wrongWay() {
+        var readout = driving("Turn right")
+        readout.guidance = .offRoute
+        readout.isWrongWay = true
+        #expect(NavDisplay.banner(readout).title == "You are driving away from your route")
+    }
+
+    @Test("The session decides between searching and waiting; without it the engine does")
+    func guidanceSource() {
+        #expect(NavDisplay.guidance(engine: .rerouting, session: .offRoute) == .offRoute)
+        #expect(NavDisplay.guidance(engine: .onRoute, session: .rerouting) == .rerouting)
+        #expect(NavDisplay.guidance(engine: .offRoute, session: .onRoute) == .offRoute)
+        #expect(NavDisplay.guidance(engine: .rerouting, session: nil) == .rerouting)
+    }
+
+    @Test("Lost GPS dims the distance and is named")
+    func lostGPS() {
+        let banner = NavDisplay.banner(driving("Turn right"), gps: .lost)
+        #expect(banner.isDimmed)
+        #expect(banner.notice == "GPS signal lost")
+        #expect(banner.spoken.hasPrefix("GPS signal lost"))
+    }
+
+    @Test("Before the first fix the banner waits instead of counting down")
+    func waiting() {
+        let banner = NavDisplay.banner(driving("Head north on Elm St"), gps: .waiting)
+        #expect(banner.headline == "Waiting for GPS")
+        #expect(banner.title == "Head north on Elm St")
+    }
+
+    @Test("Weak GPS keeps the live distance bright")
+    func weakGPS() {
+        let banner = NavDisplay.banner(driving("Turn right"), gps: .weak)
+        #expect(!banner.isDimmed && banner.notice == "Weak GPS signal")
+    }
+
+    @Test("Arrival names the place and drops everything else")
+    func arrived() {
+        var readout = driving("Turn right")
+        readout.hasArrived = true
+        readout.followOn = "Turn left"
+        let banner = NavDisplay.banner(readout, gps: .lost, destination: "Office")
+        #expect(banner.headline == "You have arrived" && banner.title == "Office")
+        #expect(banner.next == nil && banner.notice == nil)
+    }
+
+    @Test("The turn after next carries its distance and exit number")
+    func nextTurn() {
+        var readout = driving("Turn right onto Main St")
+        readout.followOn = "Take exit 12B onto US-95 S toward Rockport"
+        readout.followOnGap = 100
+        let next = NavDisplay.banner(readout, unit: .kilometers).next
+        #expect(next?.text == "Then in 100 m: Exit 12B onto US-95 S")
+        readout.followOnGap = nil
+        #expect(NavDisplay.banner(readout).next?.text.hasPrefix("Then: ") == true)
+    }
+
+    @Test("The empty moment before guidance starts is not blank")
+    func empty() {
+        #expect(NavDisplay.banner(NavReadout()).headline == "Starting navigation")
+    }
+
+    @Test("GPS state from location health", arguments: [
+        (LocationHealth.denied, true, false, NavGPS.off),
+        (.reduced, true, false, .imprecise),
+        (.lost, true, false, .lost),
+        (.lost, false, false, .waiting),
+        (.weak, true, false, .weak),
+        (.ok, true, true, .weak),
+        (.ok, false, false, .waiting),
+        (.ok, true, false, .ok)
+    ])
+    func gpsState(health: LocationHealth, hasFix: Bool, isWeak: Bool, expected: NavGPS) {
+        #expect(NavGPS.state(health: health, hasFix: hasFix, isWeak: isWeak) == expected)
+    }
+
+    @Test("A replayed drive shows the coming turn, then the one after it")
+    @MainActor
+    func replay() {
+        let line = TestGeometry.path(legs: [(0, 800), (90, 1000)])
+        let (engine, _, clock) = DriveReplay.makeEngine()
+        engine.startNavigation(polyline: line, steps: CustomRouteBuilder.buildSteps(from: line))
+        let replay = DriveReplay(polyline: line)
+        replay.drive(engine, clock: clock, speed: 13, to: 700)
+        let before = NavDisplay.banner(NavReadout(engine: engine, session: nil))
+        #expect(before.title.lowercased().contains("right"))
+        #expect(!before.headline.isEmpty)
+        #expect(ReportSpot(engine: engine) != nil)
+    }
+}
+
+@Suite("Instruction wording")
+struct NavInstructionTests {
+
+    @Test("Exit number, action and toward line", arguments: [
+        ("Keep right at the fork to take exit 64B, follow signs for US-95 S toward Rockport",
+         "64B", "Keep right at the fork", "US-95 S, Rockport"),
+        ("Take exit 12", "12", "Take the exit", nil),
+        ("Take exit 12A toward Rockport", "12A", "Take the exit", "Rockport"),
+        ("Take exit 12 onto US-95 S toward Rockport", "12", "Exit onto US-95 S", "Rockport"),
+        ("Merge onto US-95 N towards Lakeview", nil, "Merge onto US-95 N", "Lakeview"),
+        ("Turn right onto Exit Rd", nil, "Turn right onto Exit Rd", nil),
+        ("At the roundabout, take exit 2 onto Oak Ave", nil, "At the roundabout, take exit 2 onto Oak Ave", nil),
+        ("", nil, "", nil)
+    ] as [(String, String?, String, String?)])
+    func parse(text: String, exit: String?, action: String, toward: String?) {
+        let parts = NavDisplay.parse(text)
+        #expect(parts.exit == exit)
+        #expect(parts.action == action)
+        #expect(parts.toward == toward)
+    }
+
+    @Test("Lines wrap on words and break words longer than a line")
+    func lines() {
+        #expect(NavDisplay.lineCount("", perLine: 10) == 0)
+        #expect(NavDisplay.lineCount("Turn right", perLine: 10) == 1)
+        #expect(NavDisplay.lineCount("Turn right now", perLine: 10) == 2)
+        #expect(NavDisplay.lineCount("Abcdefghijklmno", perLine: 10) == 2)
+    }
+
+    @Test("Long wording shortens the street type first, then drops the verb, never the road")
+    func fitting() {
+        let long = "Turn right onto Reverend Doctor Cornelius Featherstonehaugh Memorial Boulevard"
+        let road = "Reverend Doctor Cornelius Featherstonehaugh Memorial Boulevard"
+        #expect(NavDisplay.fitted(long, road: road, perLine: 40, maxLines: 3) == long)
+        #expect(NavDisplay.fitted("Turn right onto Cedar Boulevard", road: "Cedar Boulevard", perLine: 27, maxLines: 1)
+            == "Turn right onto Cedar Blvd")
+        #expect(NavDisplay.fitted(long, road: road, perLine: 20, maxLines: 4) == road)
+        let tight = NavDisplay.fitted(long, road: road, perLine: 18, maxLines: 1)
+        #expect(tight.hasPrefix("Reverend") && tight.hasSuffix("Blvd"))
+    }
+}
+
+@Suite("Speed and limit display")
+struct NavSpeedTests {
+
+    @Test("Holding the limit never flickers")
+    func steadyAtLimit() {
+        var warning = SpeedWarning()
+        for speed in [64.6, 65.4, 65.9, 65.2, 66.1, 64.9, 66.4] {
+            warning.update(speedMph: speed, limitMph: 65, isEstimated: false)
+            #expect(warning.level == .none)
+        }
+    }
+
+    @Test("Over the limit stays on until the car is back at it")
+    func hysteresis() {
+        var warning = SpeedWarning()
+        let steps: [(Double, SpeedWarning.Level)] = [
+            (67, .over), (65.8, .over), (74, .wellOver), (72, .wellOver), (70, .over), (65.3, .none)
+        ]
+        for (speed, level) in steps {
+            warning.update(speedMph: speed, limitMph: 65, isEstimated: false)
+            #expect(warning.level == level, "at \(speed)")
+        }
+    }
+
+    @Test("A guessed limit never warns")
+    func estimate() {
+        var warning = SpeedWarning()
+        warning.update(speedMph: 80, limitMph: 65, isEstimated: false)
+        warning.update(speedMph: 80, limitMph: 35, isEstimated: true)
+        #expect(warning.level == .none)
+        warning.update(speedMph: 80, limitMph: nil, isEstimated: false)
+        #expect(warning.level == .none)
+    }
+
+    @Test("A new limit is judged afresh")
+    func newLimit() {
+        var warning = SpeedWarning()
+        warning.update(speedMph: 67, limitMph: 65, isEstimated: false)
+        warning.update(speedMph: 71, limitMph: 70, isEstimated: false)
+        #expect(warning.level == .none)
+    }
+
+    @Test("Guesses carry a tilde, and units follow the setting")
+    func text() {
+        var readout = NavReadout()
+        readout.speedMph = 34.6
+        readout.limitMph = 35
+        readout.limitIsEstimated = true
+        let guess = NavSpeed.display(readout, gps: .ok, level: .none, unit: .miles)
+        #expect(guess.value == "35" && guess.limit == "~35" && guess.unit == "mph")
+        #expect(guess.spoken.contains("Estimated speed limit 35"))
+        readout.limitIsEstimated = false
+        let metric = NavSpeed.display(readout, gps: .ok, level: .over, unit: .kilometers)
+        #expect(metric.limit == "56" && metric.unit == "km/h")
+        #expect(metric.spoken.hasSuffix("Over the limit"))
+    }
+
+    @Test("Without GPS the speed is unknown, not zero", arguments: [NavGPS.lost, .waiting, .off])
+    func noGPS(gps: NavGPS) {
+        var readout = NavReadout()
+        readout.speedMph = 65
+        let speed = NavSpeed.display(readout, gps: gps, level: .none)
+        #expect(speed.value == "--" && speed.gauge == 0)
+    }
+}
+
+@Suite("Arrival, cameras, End and reports")
+struct NavControlsDisplayTests {
+
+    @Test("Time left reads in hours past an hour", arguments: [
+        (12, "12", "min"), (60, "1", "hr"), (135, "2 hr 15", "min"), (0, "--", "min")
+    ])
+    func duration(minutes: Int, value: String, unit: String) {
+        var readout = NavReadout()
+        readout.etaMinutes = minutes
+        let trip = NavDisplay.trip(readout)
+        #expect(trip.value == value && trip.unit == unit)
+    }
+
+    @Test("Arrival is spoken as one phrase")
+    func spokenTrip() {
+        var readout = NavReadout()
+        readout.etaMinutes = 12
+        readout.distanceRemaining = "6.0 mi"
+        readout.arrivalTime = "8:42 AM"
+        #expect(NavDisplay.trip(readout).spoken == "12 min left. 6.0 mi. Arriving at 8:42 AM")
+    }
+
+    @Test("Only the driver's own camera reports offer Not there")
+    func notThere() {
+        let id = UUID()
+        #expect(NavDisplay.cameraCard(alert("report-\(id.uuidString)", meters: 300), hasRerouteCard: false).canDismiss)
+        #expect(!NavDisplay.cameraCard(alert("osm-42", meters: 300), hasRerouteCard: false).canDismiss)
+        #expect(!NavDisplay.cameraCard(alert("report-\(id.uuidString)", meters: 300), hasRerouteCard: true).canDismiss)
+        #expect(NavDisplay.reportID(alertID: "report-\(id.uuidString)") == id)
+        #expect(NavDisplay.reportID(alertID: "report-nope") == nil)
+    }
+
+    @Test("Camera distance follows the unit setting, and an icon-only alert is one line")
+    func cameraText() {
+        let card = NavDisplay.cameraCard(alert("osm-1", meters: 300), hasRerouteCard: false, unit: .kilometers)
+        #expect(card.distance == "300 m" && !card.isCompact)
+        #expect(NavDisplay.cameraCard(alert("osm-1", meters: 300, alertClass: .iconOnly), hasRerouteCard: false).isCompact)
+    }
+
+    private static func condition(_ kind: RoadConditionKind, metersNorth: Double) -> RoadConditionSnapshot {
+        RoadConditionSnapshot(
+            kind: kind,
+            coordinate: RouteGeometry.offsetCoordinate(TestGeometry.origin, distanceMeters: metersNorth, bearingDegrees: 0)
+        )
+    }
+
+    @Test("A camera takes the card first, then the road condition")
+    func cameraBeforeCondition() {
+        let pothole = Self.condition(.pothole, metersNorth: 100)
+        let both = NavDisplay.ahead(camera: alert("osm-1", meters: 300), condition: pothole, position: TestGeometry.origin)
+        #expect(both?.id == "osm-1")
+        let alone = NavDisplay.ahead(camera: nil, condition: pothole, position: TestGeometry.origin)
+        #expect(alone?.id == "condition-\(pothole.id.uuidString)")
+        #expect(NavDisplay.ahead(camera: nil, condition: nil, position: TestGeometry.origin) == nil)
+        #expect(NavDisplay.ahead(camera: nil, condition: pothole, position: nil) == nil)
+    }
+
+    @Test("The condition card says what is ahead, in the words that are spoken, and how far", arguments: [
+        (RoadConditionKind.pothole, "Pothole ahead"), (.construction, "Construction ahead"),
+        (.roughSurface, "Rough road ahead"), (.debris, "Debris ahead"), (.other, "Road condition ahead")
+    ])
+    func conditionCard(kind: RoadConditionKind, title: String) throws {
+        let ahead = try #require(NavDisplay.ahead(
+            camera: nil, condition: Self.condition(kind, metersNorth: 300), position: TestGeometry.origin
+        ))
+        let card = NavDisplay.aheadCard(ahead, hasRerouteCard: false, unit: .kilometers)
+        #expect(card.title == title && card.distance == "300 m")
+        #expect(card.spoken == "\(title), 300 m")
+        #expect(!card.isCompact && !card.canDismiss)
+        #expect(NavDisplay.aheadCard(ahead, hasRerouteCard: true).isCompact)
+    }
+
+    @Test("Not there takes the report out of the alerts")
+    @MainActor
+    func removesReport() throws {
+        let container = try ModelContainer(
+            for: CameraReport.self, configurations: ModelConfiguration(isStoredInMemoryOnly: true)
+        )
+        let service = SpeedCameraService()
+        service.configure(container: container)
+        let report = try #require(service.reportCamera(kind: .speedCamera, coordinate: TestGeometry.origin, heading: 0))
+        #expect(!service.removeReport(alertID: "osm-1"))
+        #expect(service.removeReport(alertID: "report-\(report.id.uuidString)"))
+        #expect(service.fetchActiveReports().isEmpty)
+    }
+
+    @Test("End takes two taps while driving and one after arrival")
+    func end() {
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        var button = EndConfirmation()
+        #expect(button.label(hasArrived: false) == "End")
+        let first = button.tap(at: start, hasArrived: false)
+        #expect(!first)
+        #expect(button.label(hasArrived: false) == "End?")
+        let second = button.tap(at: start.addingTimeInterval(3), hasArrived: false)
+        #expect(second)
+
+        let again = button.tap(at: start, hasArrived: false)
+        let tooLate = button.tap(at: start.addingTimeInterval(5), hasArrived: false)
+        #expect(!again && !tooLate)
+
+        var arrived = EndConfirmation()
+        #expect(arrived.label(hasArrived: true) == "Done")
+        let done = arrived.tap(at: start, hasArrived: true)
+        #expect(done)
+    }
+
+    @Test("A report belongs to where Report was opened")
+    func reportSpot() {
+        let opened = ReportSpot(coordinate: TestGeometry.origin, heading: 90)
+        let later = ReportSpot(
+            coordinate: CLLocationCoordinate2D(latitude: 35.01, longitude: -116), heading: 0
+        )
+        #expect(ReportSpot.resolve(opened: opened, now: later)?.heading == 90)
+        #expect(ReportSpot.resolve(opened: nil, now: later)?.heading == 0)
+        #expect(ReportSpot.resolve(opened: nil, now: nil) == nil)
+    }
+
+    @Test("A report with no position is not called saved")
+    func reportToast() {
+        #expect(NavToast.reported("Hazard", hasSpot: true, id: 1).text == "Hazard reported")
+        let failed = NavToast.reported("Hazard", hasSpot: false, id: 2)
+        #expect(failed.isFailure && failed.text.contains("not saved"))
+    }
+
+    @Test("Every report kind is on the sheet once")
+    func reportChoices() {
+        #expect(Set(NavReportChoice.all.map(\.id)).count == 7)
+    }
+
+    @Test("The reroute countdown follows its deadline")
+    @MainActor
+    func rerouteCountdown() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        #expect(RerouteCardView.secondsRemaining(until: now.addingTimeInterval(30), now: now) == 30)
+        #expect(RerouteCardView.secondsRemaining(until: now.addingTimeInterval(0.4), now: now) == 1)
+        #expect(RerouteCardView.secondsRemaining(until: now.addingTimeInterval(-60), now: now) == 0)
+    }
+
+    @Test("The compass letter holds until well past a boundary")
+    func compass() {
+        #expect(NavDisplay.compassSector(current: nil, degrees: 359) == 0)
+        #expect(NavDisplay.compassSector(current: 0, degrees: 30) == 0)
+        #expect(NavDisplay.compassSector(current: 0, degrees: 33) == 1)
+        #expect(NavDisplay.compassSector(current: 0, degrees: 330) == 0)
+        #expect(NavDisplay.compassSector(current: nil, degrees: -90) == 6)
+    }
+
+    @Test("Minutes against the usual time")
+    func delta() {
+        #expect(NavigationAttributes.ContentState.delta(minutes: 6) == "6 over usual")
+        #expect(NavigationAttributes.ContentState.delta(minutes: 0) == "on time")
+        #expect(NavigationAttributes.ContentState.delta(minutes: -3) == "3 under usual")
+    }
+}
+
+@Suite("Turn list beside CarPlay")
+struct NavUpcomingRowsTests {
+    private var maneuvers: [Maneuver] {
+        let line = TestGeometry.path(legs: [(0, 800), (90, 600), (0, 400)])
+        return GuidanceRoute(
+            polyline: line, steps: CustomRouteBuilder.buildSteps(from: line), expectedTravelTime: nil
+        ).maneuvers
+    }
+
+    @Test("Lists every turn after the banner's, with distances and steady ids")
+    func rows() {
+        let all = Array(maneuvers.dropFirst())
+        let rows = NavDisplay.upcomingRows(all, instruction: all[0].display, stepDistance: "0.3 mi", guidance: .onRoute)
+        #expect(rows.count == all.count - 1)
+        #expect(rows.map(\.id) == all.dropFirst().map(\.id))
+        #expect(rows.allSatisfy { !$0.distance.isEmpty })
+        #expect(rows.last?.isArrival == true)
+    }
+
+    @Test("On a long stretch the turn itself heads the list")
+    func cruising() {
+        let all = Array(maneuvers.dropFirst())
+        let rows = NavDisplay.upcomingRows(all, instruction: "Continue on Elm St", stepDistance: "3.1 mi", guidance: .onRoute)
+        #expect(rows.first?.id == all[0].id && rows.first?.distance == "3.1 mi")
+    }
+
+    @Test("Turns of a route the car has left are not listed")
+    func offRoute() {
+        #expect(NavDisplay.upcomingRows(maneuvers, instruction: "", stepDistance: "", guidance: .rerouting).isEmpty)
+    }
+
+    @Test("The gap to the turn after next is measured along the route")
+    func gap() throws {
+        let all = Array(maneuvers.dropFirst())
+        let gap = try #require(NavDisplay.followOnGap(
+            instruction: all[0].display, followOn: all[1].display, upcoming: all
+        ))
+        #expect(abs(gap - 600) < 30)
+        #expect(NavDisplay.followOnGap(instruction: "Rerouting", followOn: "", upcoming: all) == nil)
+    }
+}

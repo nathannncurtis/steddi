@@ -12,18 +12,16 @@ enum ZoneEditorMode: CaseIterable {
     case namedRoad     // Text input for a road name + bounds
 }
 
-/// Interactive map for the v2 no-go zone editor. Renders the preview geometry
-/// (circle / corridor / polygon) as red overlays and routes gestures to the
-/// editor based on the active drawing mode:
-///   - circlePin / dotToDot / polygonDraw: single taps emit coordinates
-///   - freehandDraw: a pan stroke emits the full coordinate path on release
-///   - namedRoad: no map interaction
+/// Map for the zone editor: shows saved zones and the one being made, and reports taps
+/// or, in draw mode, the finished stroke.
 struct NoGoZoneMapV2: UIViewRepresentable {
     let previewGeometry: ZoneGeometry?
+    let savedZones: [ZoneGeometry]
     let mode: ZoneEditorMode
-    /// In-progress polygon/dot taps, drawn as a light guide before the geometry
-    /// resolves.
     let inProgressPoints: [CLLocationCoordinate2D]
+    let startCoordinate: CLLocationCoordinate2D?
+    /// False once the driver has chosen a place, so a late first fix does not move the map.
+    let followsFirstFix: Bool
     let onTapMap: (CLLocationCoordinate2D) -> Void
     let onDrawStroke: ([CLLocationCoordinate2D]) -> Void
     @Binding var mapViewRef: MKMapView?
@@ -36,15 +34,6 @@ struct NoGoZoneMapV2: UIViewRepresentable {
         mapView.showsUserLocation = true
         mapView.showsCompass = false
         mapView.showsScale = false
-
-        let region = MKCoordinateRegion(
-            center: mapView.userLocation.coordinate.latitude != 0
-                ? mapView.userLocation.coordinate
-                : CLLocationCoordinate2D(latitude: 37.7749, longitude: -122.4194),
-            latitudinalMeters: 5000,
-            longitudinalMeters: 5000
-        )
-        mapView.setRegion(region, animated: false)
 
         let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleTap(_:)))
         mapView.addGestureRecognizer(tap)
@@ -64,12 +53,22 @@ struct NoGoZoneMapV2: UIViewRepresentable {
         context.coordinator.onTapMap = onTapMap
         context.coordinator.onDrawStroke = onDrawStroke
         context.coordinator.mode = mode
-        // Only intercept pan when drawing freehand; otherwise let the map scroll.
         context.coordinator.drawPan?.isEnabled = (mode == .freehandDraw)
+        mapView.isScrollEnabled = (mode != .freehandDraw)
+        context.coordinator.followsFirstFix = followsFirstFix
+        context.coordinator.centerOnce(on: startCoordinate)
 
         mapView.removeOverlays(mapView.overlays)
+        for zone in savedZones { addOverlay(for: zone, title: savedZoneTitle, to: mapView) }
         addGuideOverlay(to: mapView)
-        addPreviewOverlay(to: mapView)
+        if let previewGeometry { addOverlay(for: previewGeometry, title: nil, to: mapView) }
+    }
+
+    /// nil until there is a usable fix; the map then keeps its own default region.
+    nonisolated static func openingRegion(around coordinate: CLLocationCoordinate2D?) -> MKCoordinateRegion? {
+        guard let coordinate, CLLocationCoordinate2DIsValid(coordinate),
+              coordinate.latitude != 0 || coordinate.longitude != 0 else { return nil }
+        return MKCoordinateRegion(center: coordinate, latitudinalMeters: 5000, longitudinalMeters: 5000)
     }
 
     private func addGuideOverlay(to mapView: MKMapView) {
@@ -78,20 +77,22 @@ struct NoGoZoneMapV2: UIViewRepresentable {
         mapView.addOverlay(line, level: .aboveRoads)
     }
 
-    private func addPreviewOverlay(to mapView: MKMapView) {
-        guard let geometry = previewGeometry else { return }
+    private func addOverlay(for geometry: ZoneGeometry, title: String?, to mapView: MKMapView) {
+        let shape: MKShape & MKOverlay
         switch geometry {
         case .circle(let center, let radiusMeters):
-            mapView.addOverlay(MKCircle(center: center, radius: radiusMeters), level: .aboveRoads)
+            shape = MKCircle(center: center, radius: radiusMeters)
         case .corridor(let encodedPolyline, _):
             let coords = PolylineEncoder.decode(encodedPolyline, precision: 6)
             guard coords.count >= 2 else { return }
-            mapView.addOverlay(MKPolyline(coordinates: coords, count: coords.count), level: .aboveRoads)
+            shape = MKPolyline(coordinates: coords, count: coords.count)
         case .polygon(let encodedPolyline):
             let coords = PolylineEncoder.decode(encodedPolyline, precision: 6)
             guard coords.count >= 3 else { return }
-            mapView.addOverlay(MKPolygon(coordinates: coords, count: coords.count), level: .aboveRoads)
+            shape = MKPolygon(coordinates: coords, count: coords.count)
         }
+        shape.title = title
+        mapView.addOverlay(shape, level: .aboveRoads)
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -104,8 +105,21 @@ struct NoGoZoneMapV2: UIViewRepresentable {
         var onTapMap: ((CLLocationCoordinate2D) -> Void)?
         var onDrawStroke: (([CLLocationCoordinate2D]) -> Void)?
         var mode: ZoneEditorMode = .circlePin
+        var followsFirstFix = true
+        private var hasCentered = false
 
         private var strokePoints: [CLLocationCoordinate2D] = []
+
+        func centerOnce(on coordinate: CLLocationCoordinate2D?) {
+            guard followsFirstFix, !hasCentered, let mapView,
+                  let region = NoGoZoneMapV2.openingRegion(around: coordinate) else { return }
+            hasCentered = true
+            mapView.setRegion(region, animated: false)
+        }
+
+        func mapView(_ mapView: MKMapView, didUpdate userLocation: MKUserLocation) {
+            centerOnce(on: userLocation.location?.coordinate)
+        }
 
         @objc func handleTap(_ gesture: UITapGestureRecognizer) {
             guard let mapView, gesture.state == .ended, mode != .freehandDraw, mode != .namedRoad else { return }
@@ -133,8 +147,6 @@ struct NoGoZoneMapV2: UIViewRepresentable {
             }
         }
 
-        // Freehand pan must beat the map's own scroll pan; other modes leave it
-        // disabled so the map scrolls normally.
         func gestureRecognizer(
             _ gestureRecognizer: UIGestureRecognizer,
             shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer
@@ -143,7 +155,8 @@ struct NoGoZoneMapV2: UIViewRepresentable {
         }
 
         func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
-            let red = UIColor(red: 0.91, green: 0.30, blue: 0.24, alpha: 1)
+            let isSaved = (overlay as? MKShape)?.title == savedZoneTitle
+            let red = isSaved ? UIColor.systemGray : UIColor(red: 0.91, green: 0.30, blue: 0.24, alpha: 1)
             if let circle = overlay as? MKCircle {
                 let r = MKCircleRenderer(circle: circle)
                 r.fillColor = red.withAlphaComponent(0.2)
@@ -167,8 +180,6 @@ struct NoGoZoneMapV2: UIViewRepresentable {
             }
             if let line = overlay as? MKPolyline {
                 let r = MKPolylineRenderer(polyline: line)
-                // Corridors render as a thick translucent stroke approximating
-                // the buffered width on screen.
                 r.strokeColor = red.withAlphaComponent(0.4)
                 r.lineWidth = 12
                 r.lineCap = .round
@@ -179,6 +190,6 @@ struct NoGoZoneMapV2: UIViewRepresentable {
     }
 }
 
-/// Distinguishes the in-progress guide line from a resolved corridor polyline
-/// so the renderer can style them differently.
+private let savedZoneTitle = "saved"
+
 private final class GuidePolyline: MKPolyline {}

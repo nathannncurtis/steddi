@@ -2,166 +2,209 @@ import ActivityKit
 import WidgetKit
 import SwiftUI
 
-/// Deep link that returns the driver to the live turn-by-turn UI when they tap
-/// the navigation Live Activity. The bare `navigate` host (no params) just
-/// foregrounds the app — HomeView already shows the nav overlay while a session
-/// is active — and is routed by `PhoneSceneDelegate.handleURL`, matching the
-/// CarPlay dashboard's `DashboardLink.showNavigation`.
+/// Foregrounds the app, which already shows the running drive.
 private let navReentryURL = URL(string: "steddi://navigate")
 
-/// The user's chosen accent, resolved from the shared App Group so the Live
-/// Activity tints its accent elements (maneuver glyph, trip-leg label) to match
-/// the in-app HUD instead of a hardcoded lavender.
-///
-/// This extension target can't import `SteddiTheme` (it compiles only
-/// `SteddiLiveActivity/*` + `Shared/NavigationAttributes.swift`), so the accent
-/// raw values are mirrored here — kept byte-for-byte in sync with
-/// `SteddiTheme.AccentOption.rgb`. The app mirrors the selected accent's raw
-/// name into the App Group under `accentColor` at every nav-session start
-/// (`LiveActivityService.startActivity`); we map that name to its brand hue.
-/// Falls back to lavender when the key is missing or unrecognized.
-private var liveActivityAccent: Color {
-    let raw = UserDefaults(suiteName: "group.to.nathancurtis.steddi")?
-        .string(forKey: "accentColor")
-    switch raw {
-    case "ocean": return Color(red: 0.29, green: 0.56, blue: 0.85)
-    case "sage":  return Color(red: 0.42, green: 0.61, blue: 0.49)
-    case "coral": return Color(red: 0.83, green: 0.45, blue: 0.42)
-    case "gold":  return Color(red: 0.77, green: 0.64, blue: 0.31)
-    case "slate": return Color(red: 0.48, green: 0.55, blue: 0.60)
-    case "lavender": return Color(red: 0.61, green: 0.56, blue: 0.77)
-    default:      return Color(red: 0.61, green: 0.56, blue: 0.77) // lavender fallback
-    }
-}
-
-/// The Live Activity widget for active navigation.
-/// Shows on the Lock Screen and Dynamic Island.
 struct SteddiNavigationActivity: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: NavigationAttributes.self) { context in
-            // Lock Screen presentation — tap returns to the live nav UI.
-            LockScreenView(state: context.state, attributes: context.attributes)
+            NavigationActivityView(display: context.state.display(isStale: context.isStale))
                 .widgetURL(navReentryURL)
+                .activityBackgroundTint(SharedAccent.background)
+                .activitySystemActionForegroundColor(.white)
         } dynamicIsland: { context in
-            DynamicIsland {
-                // Expanded view
+            let display = context.state.display(isStale: context.isStale)
+            return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    Image(systemName: context.state.maneuverSymbol)
-                        .font(.system(size: 28, weight: .bold))
-                        .foregroundStyle(.white)
+                    Image(systemName: display.symbol)
+                        .font(.system(size: 32, weight: .bold))
+                        .foregroundStyle(SharedAccent.color)
+                        .accessibilityHidden(true)
                 }
                 DynamicIslandExpandedRegion(.trailing) {
-                    VStack(alignment: .trailing, spacing: 2) {
-                        Text("\(context.state.etaMinutes) min")
-                            .font(.system(size: 20, weight: .bold, design: .monospaced))
-                            .foregroundStyle(.white)
-                        Text(context.state.distanceRemaining)
-                            .font(.system(size: 12, design: .monospaced))
-                            .foregroundStyle(.white.opacity(0.7))
-                    }
+                    TripSummary(display: display)
                 }
                 DynamicIslandExpandedRegion(.center) {
                     VStack(spacing: 2) {
-                        Text(context.state.stepDistance)
-                            .font(.system(size: 16, weight: .semibold, design: .monospaced))
+                        Text(display.headline)
+                            .font(.system(size: 22, weight: .bold))
+                            .monospacedDigit()
                             .foregroundStyle(.white)
-                        Text(context.state.instruction)
-                            .font(.system(size: 13))
-                            .foregroundStyle(.white.opacity(0.8))
                             .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                        Text(display.detail)
+                            .font(.system(size: 14))
+                            .foregroundStyle(.white.opacity(0.85))
+                            .lineLimit(2)
+                            .multilineTextAlignment(.center)
                     }
-                    // Tapping the expanded island returns to the live nav UI.
-                    .widgetURL(navReentryURL)
                 }
                 DynamicIslandExpandedRegion(.bottom) {
                     HStack {
-                        if let legIndex = context.state.legIndex, let totalLegs = context.state.totalLegs {
-                            // Trip context: "Leg 2 of 5 → Stop name"
-                            Text("Leg \(legIndex) of \(totalLegs) → \(context.attributes.destinationName)")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(liveActivityAccent)
-                                .lineLimit(1)
-                        } else if !context.state.roadName.isEmpty {
-                            Text(context.state.roadName)
-                                .font(.system(size: 11))
-                                .foregroundStyle(.white.opacity(0.5))
-                        }
+                        FooterText(display: display)
                         Spacer()
-                        Text("Arrive \(context.state.arrivalTime)")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.white.opacity(0.5))
+                        if let arrival = display.arrival {
+                            Text(arrival)
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(.white)
+                        }
                     }
                 }
             } compactLeading: {
-                Image(systemName: context.state.maneuverSymbol)
+                Image(systemName: display.symbol)
                     .font(.system(size: 14, weight: .bold))
-                    .foregroundStyle(liveActivityAccent)
-                    .widgetURL(navReentryURL)
+                    .foregroundStyle(SharedAccent.color)
+                    .accessibilityLabel(display.detail)
             } compactTrailing: {
-                Text("\(context.state.etaMinutes)m")
-                    .font(.system(size: 14, weight: .bold, design: .monospaced))
+                Text(display.compact)
+                    .font(.system(size: 14, weight: .bold))
+                    .monospacedDigit()
                     .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
             } minimal: {
-                Image(systemName: context.state.maneuverSymbol)
+                Image(systemName: display.symbol)
                     .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(liveActivityAccent)
-                    .widgetURL(navReentryURL)
+                    .foregroundStyle(SharedAccent.color)
+                    .accessibilityLabel("\(display.headline), \(display.detail)")
             }
+            .widgetURL(navReentryURL)
+            .keylineTint(SharedAccent.color)
+        }
+        .supplementalActivityFamilies([.small])
+    }
+}
+
+private struct NavigationActivityView: View {
+    @Environment(\.activityFamily) private var family
+    let display: NavigationAttributes.ContentState.Display
+
+    var body: some View {
+        if family == .small {
+            SmallView(display: display)
+        } else {
+            LockScreenView(display: display)
         }
     }
 }
 
-/// Lock Screen Live Activity view
-struct LockScreenView: View {
-    let state: NavigationAttributes.ContentState
-    let attributes: NavigationAttributes
+/// CarPlay Dashboard and the Watch Smart Stack.
+private struct SmallView: View {
+    let display: NavigationAttributes.ContentState.Display
 
     var body: some View {
-        HStack(spacing: 16) {
-            // Maneuver icon
-            Image(systemName: state.maneuverSymbol)
-                .font(.system(size: 32, weight: .bold))
-                .foregroundStyle(liveActivityAccent)
-                .frame(width: 50)
-
-            // Instruction
-            VStack(alignment: .leading, spacing: 4) {
-                if let tripName = state.tripName, let legIndex = state.legIndex, let totalLegs = state.totalLegs {
-                    Text("\(tripName) · Leg \(legIndex) of \(totalLegs)")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(liveActivityAccent)
-                        .lineLimit(1)
-                }
-                Text(state.stepDistance)
-                    .font(.system(size: 22, weight: .bold, design: .monospaced))
+        HStack(spacing: 8) {
+            Image(systemName: display.symbol)
+                .font(.system(size: 22, weight: .bold))
+                .foregroundStyle(SharedAccent.color)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(display.headline)
+                    .font(.system(size: 17, weight: .bold))
+                    .monospacedDigit()
                     .foregroundStyle(.white)
-                Text(state.instruction)
-                    .font(.system(size: 14))
-                    .foregroundStyle(.white.opacity(0.8))
-                    .lineLimit(2)
-                if !state.roadName.isEmpty {
-                    Text(state.roadName)
-                        .font(.system(size: 12))
-                        .foregroundStyle(.white.opacity(0.5))
+                Text(display.arrival ?? display.detail)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.85))
+            }
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+            Spacer(minLength: 0)
+        }
+        .padding(8)
+    }
+}
+
+private struct LockScreenView: View {
+    let display: NavigationAttributes.ContentState.Display
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: 14) {
+                Image(systemName: display.symbol)
+                    .font(.system(size: 36, weight: .bold))
+                    .foregroundStyle(SharedAccent.color)
+                    .frame(width: 48)
+                    .accessibilityHidden(true)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(display.headline)
+                        .font(.system(size: 26, weight: .bold))
+                        .monospacedDigit()
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                    Text(display.detail)
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.85))
+                        .lineLimit(2)
                 }
+
+                Spacer(minLength: 8)
+                TripSummary(display: display)
             }
 
-            Spacer()
-
-            // ETA
-            VStack(alignment: .trailing, spacing: 4) {
-                Text("\(state.etaMinutes)")
-                    .font(.system(size: 28, weight: .bold, design: .monospaced))
-                    .foregroundStyle(.white)
-                Text("min")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.white.opacity(0.6))
-                Text(state.distanceRemaining)
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(.white.opacity(0.5))
+            if display.arrival != nil || display.leg != nil || display.road != nil || display.nextSymbol != nil {
+                HStack {
+                    FooterText(display: display)
+                    Spacer()
+                    if let arrival = display.arrival {
+                        Text(arrival)
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(.white)
+                    }
+                }
             }
         }
         .padding(16)
-        .background(Color(red: 0.055, green: 0.051, blue: 0.071)) // matches --bg
+    }
+}
+
+private struct TripSummary: View {
+    let display: NavigationAttributes.ContentState.Display
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 2) {
+            if let duration = display.duration {
+                Text(duration)
+                    .font(.system(size: 17, weight: .bold))
+                    .foregroundStyle(.white)
+            }
+            if let distance = display.distance {
+                Text(distance)
+                    .font(.system(size: 13))
+                    .foregroundStyle(.white.opacity(0.7))
+            }
+            if let delta = display.delta {
+                Text(delta)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.85))
+            }
+        }
+        .monospacedDigit()
+        .lineLimit(1)
+        .minimumScaleFactor(0.7)
+    }
+}
+
+/// The turn after this one, then the trip leg or the road.
+private struct FooterText: View {
+    let display: NavigationAttributes.ContentState.Display
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if let nextSymbol = display.nextSymbol {
+                Text("Then")
+                Image(systemName: nextSymbol)
+                    .fontWeight(.bold)
+                    .foregroundStyle(.white)
+            }
+            if let context = display.leg ?? display.road {
+                Text(context)
+                    .lineLimit(1)
+            }
+        }
+        .font(.system(size: 13))
+        .foregroundStyle(.white.opacity(0.7))
     }
 }

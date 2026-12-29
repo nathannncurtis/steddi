@@ -164,7 +164,7 @@ struct ChooseTests {
         ]
         let decision = RouteRecoveryEngine.choose(
             candidates: cands, options: options, event: event(along: 4000, course: 0, speed: 13),
-            totalDistance: 10000, expectedTravelTime: 900, recoveriesThisTrip: 0
+            totalDistance: 10000, expectedTravelTime: 900
         )
         #expect(decision == .rejoin(candidateIndex: 1))
     }
@@ -178,7 +178,7 @@ struct ChooseTests {
         ]
         let decision = RouteRecoveryEngine.choose(
             candidates: cands, options: options, event: event(along: 4000),
-            totalDistance: 10000, expectedTravelTime: 900, recoveriesThisTrip: 0
+            totalDistance: 10000, expectedTravelTime: 900
         )
         #expect(decision == .rejoin(candidateIndex: 2))
     }
@@ -205,26 +205,61 @@ struct ChooseTests {
         ]
         let decision = RouteRecoveryEngine.choose(
             candidates: candidates, options: options, event: event(along: 4000),
-            totalDistance: 10000, expectedTravelTime: 900, recoveriesThisTrip: 0
+            totalDistance: 10000, expectedTravelTime: 900
         )
         #expect(decision == .abandonToDestination)
     }
 
-    @Test("Third recovery of the trip stops fighting the driver")
-    func improvisingDriverWins() {
-        let options = [RecoveryOption(candidateIndex: 0, etaSeconds: 200, initialBearingDegrees: nil, beginsWithUTurn: false)]
+    @Test("A deviation 5 km from the end of a 35 km route still rejoins")
+    func lateDeviationRejoins() {
+        let cands = [
+            RejoinCandidate(coordinate: .init(latitude: 40.29, longitude: -100), alongDistance: 31_000, kind: .nextManeuver),
+            RejoinCandidate(coordinate: .init(latitude: 40.30, longitude: -100), alongDistance: 31_500, kind: .lookAhead),
+            RejoinCandidate(coordinate: .init(latitude: 40.33, longitude: -100), alongDistance: 35_000, kind: .destination),
+        ]
+        let options = [
+            RecoveryOption(candidateIndex: 0, etaSeconds: 120, initialBearingDegrees: nil, beginsWithUTurn: false),
+            RecoveryOption(candidateIndex: 1, etaSeconds: 170, initialBearingDegrees: nil, beginsWithUTurn: false),
+            RecoveryOption(candidateIndex: 2, etaSeconds: 420, initialBearingDegrees: nil, beginsWithUTurn: false),
+        ]
         let decision = RouteRecoveryEngine.choose(
-            candidates: candidates, options: options, event: event(along: 4000),
-            totalDistance: 10000, expectedTravelTime: 900, recoveriesThisTrip: 3
+            candidates: cands, options: options, event: event(along: 30_000),
+            totalDistance: 35_000, expectedTravelTime: 2400
+        )
+        #expect(decision == .rejoin(candidateIndex: 0))
+    }
+
+    @Test("A rejoin inside the last 400 m is left to the destination")
+    func rejoinAtTheEndIsSkipped() {
+        let cands = [
+            RejoinCandidate(coordinate: .init(latitude: 40.089, longitude: -100), alongDistance: 9_700, kind: .lookAhead),
+            RejoinCandidate(coordinate: .init(latitude: 40.09, longitude: -100), alongDistance: 10_000, kind: .destination),
+        ]
+        let options = [
+            RecoveryOption(candidateIndex: 0, etaSeconds: 60, initialBearingDegrees: nil, beginsWithUTurn: false),
+            RecoveryOption(candidateIndex: 1, etaSeconds: 90, initialBearingDegrees: nil, beginsWithUTurn: false),
+        ]
+        let decision = RouteRecoveryEngine.choose(
+            candidates: cands, options: options, event: event(along: 9_000),
+            totalDistance: 10_000, expectedTravelTime: 900
         )
         #expect(decision == .abandonToDestination)
+    }
+
+    @Test("Three rejoins inside ten minutes spend the budget; it refills as they age out")
+    func budgetIsARollingWindow() {
+        let start = Date(timeIntervalSince1970: 1_000_000)
+        let rejoins = [start, start.addingTimeInterval(60), start.addingTimeInterval(120)]
+        #expect(RouteRecoveryEngine.budgetSpent(rejoinTimes: rejoins, now: start.addingTimeInterval(180)))
+        #expect(!RouteRecoveryEngine.budgetSpent(rejoinTimes: Array(rejoins.prefix(2)), now: start.addingTimeInterval(180)))
+        #expect(!RouteRecoveryEngine.budgetSpent(rejoinTimes: rejoins, now: start.addingTimeInterval(20 * 60)))
     }
 
     @Test("No options means abandon")
     func noOptionsAbandons() {
         let decision = RouteRecoveryEngine.choose(
             candidates: candidates, options: [], event: event(along: 4000),
-            totalDistance: 10000, expectedTravelTime: 900, recoveriesThisTrip: 0
+            totalDistance: 10000, expectedTravelTime: 900
         )
         #expect(decision == .abandonToDestination)
     }
@@ -233,289 +268,5 @@ struct ChooseTests {
     func proratedRemaining() {
         #expect(RouteRecoveryEngine.proratedRemainingETA(fromAlong: 5000, totalDistance: 10000, expectedTravelTime: 1000) == 500)
         #expect(RouteRecoveryEngine.proratedRemainingETA(fromAlong: 10000, totalDistance: 10000, expectedTravelTime: 1000) == 0)
-    }
-}
-
-// MARK: - Abandon-retry prompt budget (HomeView nag guard)
-
-/// Regression guard for the MEDIUM bug: handleOffRoute used to re-prompt
-/// voice/haptic on EVERY off-route retry but only consumed the per-trip recovery
-/// budget on a COMMITTED splice. A driver deliberately detouring (the engine
-/// keeps scoring .abandonToDestination) therefore never hit the cap, so recovery
-/// re-fired the haptic + "Rerouting ahead" voice line + MKDirections fetches
-/// roughly every 30s for the rest of the trip — nagging indefinitely.
-///
-/// The fix: a genuine abandon DECISION from a non-empty options set consumes the
-/// budget too, and handleOffRoute throttles (suppresses the prompt + fetch)
-/// once `recoveriesThisTrip >= RouteRecoveryEngine.recoveryBudget`. These tests
-/// model that caller-side accounting + throttle over `choose` to prove prompts
-/// are BOUNDED on a pure-abandon trajectory while a genuine splice still works.
-@Suite("Off-route recovery abandon-retry prompt budget")
-struct AbandonRetryPromptBudgetTests {
-
-    // A deliberate-detour driver: a usable forward rejoin route exists, but it
-    // costs far more than going direct, so `choose` keeps returning
-    // .abandonToDestination — the exact pre-fix nag trajectory.
-    private let candidates = [
-        RejoinCandidate(coordinate: .init(latitude: 33.05, longitude: -117), alongDistance: 5000, kind: .macroLegEntry),
-        RejoinCandidate(coordinate: .init(latitude: 33.09, longitude: -117), alongDistance: 10000, kind: .destination),
-    ]
-    private let abandonOptions = [
-        // Expensive rejoin (>> direct), so choose abandons even below the cap.
-        RecoveryOption(candidateIndex: 0, etaSeconds: 1500, initialBearingDegrees: nil, beginsWithUTurn: false),
-        RecoveryOption(candidateIndex: 1, etaSeconds: 400, initialBearingDegrees: nil, beginsWithUTurn: false),
-    ]
-
-    /// Drive the SAME accounting handleOffRoute now uses: throttle the prompt
-    /// once the budget is spent; consume the budget on a genuine abandon from a
-    /// non-empty options set. Count how many times a prompt would actually fire
-    /// over many off-route retries. It must be BOUNDED by the recovery budget,
-    /// not unbounded.
-    @Test("A deliberate-detour driver gets a bounded number of recovery prompts")
-    func boundedPromptsOnRepeatedAbandon() {
-        var recoveriesThisTrip = 0
-        var promptCount = 0
-
-        // One off-route retry, mirroring handleOffRoute's structure.
-        func retry() {
-            // Entry throttle: budget spent -> suppress prompt + fetch entirely.
-            guard recoveriesThisTrip < RouteRecoveryEngine.recoveryBudget else { return }
-            // Past the throttle, the haptic + "Rerouting ahead" voice fire.
-            promptCount += 1
-            let decision = RouteRecoveryEngine.choose(
-                candidates: candidates, options: abandonOptions, event: event(along: 4000),
-                totalDistance: 10000, expectedTravelTime: 900, recoveriesThisTrip: recoveriesThisTrip
-            )
-            // A genuine abandon from a non-empty options set consumes the budget.
-            if case .abandonToDestination = decision, !abandonOptions.isEmpty {
-                recoveriesThisTrip += 1
-            }
-        }
-
-        // Simulate a long detour: many off-route episodes (pre-fix: ~one prompt
-        // every 30s for the whole trip).
-        for _ in 0..<50 { retry() }
-
-        // Prompts are bounded by the budget — not 50.
-        #expect(promptCount == RouteRecoveryEngine.recoveryBudget)
-        #expect(promptCount < 50)
-        // And the engine is now firmly in abandon mode.
-        let final = RouteRecoveryEngine.choose(
-            candidates: candidates, options: abandonOptions, event: event(along: 4000),
-            totalDistance: 10000, expectedTravelTime: 900, recoveriesThisTrip: recoveriesThisTrip
-        )
-        #expect(final == .abandonToDestination)
-    }
-
-    /// A TRANSIENT failure (every fetch failed -> empty options) must NOT consume
-    /// the budget, so saved-route recovery isn't permanently disabled by a brief
-    /// network blip. Prompts keep retrying (the failure is recoverable), but the
-    /// cap is never burned by the blip itself.
-    @Test("Transient all-fetches-failed abandon does not consume the budget")
-    func transientFailureDoesNotConsumeBudget() {
-        var recoveriesThisTrip = 0
-
-        func retryWithNoOptions() {
-            guard recoveriesThisTrip < RouteRecoveryEngine.recoveryBudget else { return }
-            let emptyOptions: [RecoveryOption] = []
-            let decision = RouteRecoveryEngine.choose(
-                candidates: candidates, options: emptyOptions, event: event(along: 4000),
-                totalDistance: 10000, expectedTravelTime: 900, recoveriesThisTrip: recoveriesThisTrip
-            )
-            #expect(decision == .abandonToDestination) // no options -> abandon
-            // Caller rule: empty options is transient, so DON'T consume budget.
-            if case .abandonToDestination = decision, !emptyOptions.isEmpty {
-                recoveriesThisTrip += 1
-            }
-        }
-
-        for _ in 0..<10 { retryWithNoOptions() }
-        // The blip never burned the budget — recovery can still splice once the
-        // network returns.
-        #expect(recoveriesThisTrip == 0)
-    }
-
-    /// A genuine successful recovery is preserved: when a forward rejoin is
-    /// cheaper than going direct, `choose` rejoins (no abandon), and that path
-    /// consumes the budget on a committed splice — exactly as before.
-    @Test("A genuine cheap rejoin still recovers (not throttled away)")
-    func genuineRecoveryPreserved() {
-        let cheapRejoin = [
-            RecoveryOption(candidateIndex: 0, etaSeconds: 200, initialBearingDegrees: nil, beginsWithUTurn: false),
-        ]
-        let decision = RouteRecoveryEngine.choose(
-            candidates: candidates, options: cheapRejoin, event: event(along: 4000),
-            totalDistance: 10000, expectedTravelTime: 900, recoveriesThisTrip: 0
-        )
-        #expect(decision == .rejoin(candidateIndex: 0))
-    }
-}
-
-// MARK: - Per-trip recovery budget reset
-
-/// The 3-recovery cap (`RouteRecoveryEngine.choose`) is PER-TRIP. The reset
-/// decision (`RecoveryBudget.shouldReset`) is what keeps it per-trip rather than
-/// per-leg: a multi-stop trip must NOT re-arm the budget on every leg, or the
-/// cap would never bind. These tests pin that contract.
-@Suite("RecoveryBudget.shouldReset")
-struct RecoveryBudgetTests {
-
-    @Test("Standalone drive (no active trip) resets at its start")
-    func standaloneDriveResets() {
-        // begin* with activeTrip == nil → not a continuing leg → reset.
-        #expect(RecoveryBudget.shouldReset(isContinuingTripLeg: false))
-    }
-
-    @Test("First leg of a trip resets once (trip start)")
-    func firstLegResets() {
-        // startTrip resets the counter directly; the helper also confirms that
-        // a non-continuing start (the trip's first leg) is a reset point.
-        #expect(RecoveryBudget.shouldReset(isContinuingTripLeg: false))
-    }
-
-    @Test("Continuing trip leg does NOT reset — the cap holds across legs")
-    func continuingLegDoesNotReset() {
-        // begin* with activeTrip != nil (every leg after the first) → continuing
-        // leg → no reset, so the running count survives across legs.
-        #expect(!RecoveryBudget.shouldReset(isContinuingTripLeg: true))
-    }
-
-    /// End-to-end simulation of the HomeView reset wiring, proving the cap binds
-    /// across a multi-leg trip. Mirrors: startTrip resets once; each leg's begin*
-    /// resets only when NOT a continuing trip leg; choose() abandons at >= 3.
-    @Test("Multi-leg trip: recoveries accumulate across legs and hit the cap")
-    func capHoldsAcrossLegs() {
-        var recoveriesThisTrip = 0
-
-        // Apply the same reset rule begin* uses, given whether a trip is active.
-        func beginLeg(activeTrip: Bool) {
-            if RecoveryBudget.shouldReset(isContinuingTripLeg: activeTrip) {
-                recoveriesThisTrip = 0
-            }
-        }
-
-        // Same proven setup as `improvisingDriverWins`: a forward macro-leg
-        // candidate that choose() rejoins below the cap and abandons at >= 3.
-        let candidates = [
-            RejoinCandidate(coordinate: .init(latitude: 33.05, longitude: -117), alongDistance: 5000, kind: .macroLegEntry),
-            RejoinCandidate(coordinate: .init(latitude: 33.09, longitude: -117), alongDistance: 10000, kind: .destination),
-        ]
-        let options = [RecoveryOption(candidateIndex: 0, etaSeconds: 200, initialBearingDegrees: nil, beginsWithUTurn: false)]
-        func decide() -> RecoveryDecision {
-            RouteRecoveryEngine.choose(
-                candidates: candidates, options: options, event: event(along: 4000),
-                totalDistance: 10000, expectedTravelTime: 900, recoveriesThisTrip: recoveriesThisTrip
-            )
-        }
-
-        // Trip starts: startTrip zeroes the budget, first leg begins (active trip).
-        recoveriesThisTrip = 0
-        beginLeg(activeTrip: true) // first leg runs with activeTrip already set
-        #expect(recoveriesThisTrip == 0)
-
-        // Leg 1: two committed recoveries.
-        #expect(decide() != .abandonToDestination); recoveriesThisTrip += 1
-        #expect(decide() != .abandonToDestination); recoveriesThisTrip += 1
-
-        // Leg 2 auto-advances (activeTrip still set) — budget must NOT reset.
-        beginLeg(activeTrip: true)
-        #expect(recoveriesThisTrip == 2)
-
-        // A third recovery on leg 2 reaches the cap — choose abandons.
-        #expect(decide() != .abandonToDestination); recoveriesThisTrip += 1
-        #expect(recoveriesThisTrip == 3)
-        #expect(decide() == .abandonToDestination)
-
-        // A brand-new standalone drive (no trip) resets and recovers again.
-        beginLeg(activeTrip: false)
-        #expect(recoveriesThisTrip == 0)
-        #expect(decide() != .abandonToDestination)
-    }
-}
-
-// MARK: - Post-await Liveness Re-check
-//
-// Off-route recovery awaits a directions fetch (MKDirections / OSRM) for
-// seconds, freeing the main actor. If the drive ends, switches route, or the
-// active trip is deleted during that await, resuming the splice would
-// resurrect a torn-down engine (no GPS feed) or clobber a fresh live session.
-// canResumeRecovery is the guard the recovery rechecks after every await.
-
-@Suite("RouteRecoveryEngine liveness re-check")
-struct RouteRecoveryLivenessTests {
-
-    @Test("Resumes only when the captured engine is still the live navigating session")
-    func resumesWhenFullyLive() {
-        #expect(RouteRecoveryEngine.canResumeRecovery(
-            engineIsCurrent: true,
-            viewIsNavigating: true,
-            engineIsNavigating: true,
-            engineHasArrived: false
-        ))
-    }
-
-    @Test("Bails when the user ended the drive during the await (engine stopped)")
-    func bailsWhenEngineStopped() {
-        // End tapped mid-await: engine.stopNavigation() flips isNavigating false.
-        #expect(!RouteRecoveryEngine.canResumeRecovery(
-            engineIsCurrent: true,
-            viewIsNavigating: false,
-            engineIsNavigating: false,
-            engineHasArrived: false
-        ))
-    }
-
-    @Test("Bails when a switchToRoute/begin* swapped in a new engine instance")
-    func bailsWhenEngineSuperseded() {
-        // The captured engine is no longer === the view's current engine, even
-        // though that OLD instance may still report isNavigating from before it
-        // was discarded. Restarting it would corrupt the new live session.
-        #expect(!RouteRecoveryEngine.canResumeRecovery(
-            engineIsCurrent: false,
-            viewIsNavigating: true,
-            engineIsNavigating: true,
-            engineHasArrived: false
-        ))
-    }
-
-    @Test("Bails when the engine arrived during the await")
-    func bailsWhenArrived() {
-        #expect(!RouteRecoveryEngine.canResumeRecovery(
-            engineIsCurrent: true,
-            viewIsNavigating: true,
-            engineIsNavigating: true,
-            engineHasArrived: true
-        ))
-    }
-
-    @Test("Bails when the view left the navigating state (e.g. trip deleted)")
-    func bailsWhenViewNotNavigating() {
-        // Trip-delete teardown flips the view's isNavigating false even if a
-        // stale engine reference still claims to be navigating.
-        #expect(!RouteRecoveryEngine.canResumeRecovery(
-            engineIsCurrent: true,
-            viewIsNavigating: false,
-            engineIsNavigating: true,
-            engineHasArrived: false
-        ))
-    }
-
-    @Test("Every non-live combination bails; only all-true resumes")
-    func onlyAllTrueResumes() {
-        for current in [true, false] {
-            for viewNav in [true, false] {
-                for engineNav in [true, false] {
-                    for arrived in [true, false] {
-                        let expected = current && viewNav && engineNav && !arrived
-                        #expect(RouteRecoveryEngine.canResumeRecovery(
-                            engineIsCurrent: current,
-                            viewIsNavigating: viewNav,
-                            engineIsNavigating: engineNav,
-                            engineHasArrived: arrived
-                        ) == expected)
-                    }
-                }
-            }
-        }
     }
 }
