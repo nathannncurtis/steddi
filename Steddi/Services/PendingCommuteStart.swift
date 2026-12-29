@@ -2,7 +2,7 @@ import Foundation
 import CoreLocation
 
 /// A request to start a commute, raised from outside the SwiftUI tree (Siri /
-/// CarPlay / a notification action or deep link) and consumed by HomeView.
+/// CarPlay / a notification action or deep link) and consumed by the drive session.
 enum PendingCommuteStart: Equatable {
 
     /// Start a specific commute+direction (from a smart-commute alert deep link
@@ -14,19 +14,8 @@ enum PendingCommuteStart: Equatable {
     case firstActive
 }
 
-/// Durable hand-off for start-commute requests that can race the SwiftUI tree.
-///
-/// Siri intents, the CarPlay dashboard, and notification "Start Commute" actions
-/// can all fire *before* HomeView has attached its observers — most painfully on
-/// a cold launch, where the intent runs during scene connection and any
-/// `NotificationCenter.post` lands with no subscriber. Rather than posting into
-/// the void, callers stash the request here; HomeView drains it both on attach
-/// (covering cold launch) and reactively while foregrounded (covering the
-/// warm-launch case where it's already listening).
-///
-/// MainActor-isolated and a single shared instance so the producer and consumer
-/// agree on one mailbox. The `version` token lets the consumer observe repeated
-/// requests even when the payload is identical.
+/// Mailbox for start-commute requests raised outside the app's views (Siri,
+/// CarPlay, a notification action, a deep link). The drive session drains it.
 @Observable
 @MainActor
 final class PendingCommuteStartStore {
@@ -42,11 +31,23 @@ final class PendingCommuteStartStore {
 
     init() {}
 
-    /// Queue a start request. The most recent request wins — if HomeView hasn't
-    /// drained the previous one yet, there's no value in starting two commutes.
-    func request(_ action: PendingCommuteStart) {
+    /// A request older than this was never picked up and is not started late.
+    static let maxAge: TimeInterval = 120
+
+    private var requestedAt: Date?
+
+    /// Queue a start request. The most recent request wins.
+    func request(_ action: PendingCommuteStart, at now: Date = Date()) {
         pending = action
+        requestedAt = now
         version &+= 1
+    }
+
+    /// Take the pending request unless it has gone stale.
+    func consume(now: Date) -> PendingCommuteStart? {
+        let age = requestedAt.map { now.timeIntervalSince($0) } ?? 0
+        guard let action = consume(), age <= Self.maxAge else { return nil }
+        return action
     }
 
     /// Take and clear the pending request, if any. Returns nil when empty.
@@ -59,7 +60,7 @@ final class PendingCommuteStartStore {
 // MARK: - UI / Navigation Routes
 
 /// A UI/navigation route raised from outside the SwiftUI tree (CarPlay, the
-/// dashboard, a deep link) and consumed by HomeView. The sibling of
+/// dashboard, a deep link). The sibling of
 /// `PendingCommuteStart` for intents that aren't "start a saved commute".
 enum PendingUIRoute: Equatable {
 
@@ -91,19 +92,8 @@ enum PendingUIRoute: Equatable {
     }
 }
 
-/// Durable hand-off for UI/navigation routes that can race the SwiftUI tree.
-///
-/// Like `PendingCommuteStartStore`, CarPlay and dashboard deep links can fire
-/// *before* HomeView has attached its `NotificationCenter` observers — most
-/// painfully on a cold launch, where the route arrives during scene connection
-/// and any `NotificationCenter.post` lands with no subscriber and evaporates
-/// (the driver ends up on the wrong tab, or "Start Navigation" does nothing).
-/// Producers stash the route here; HomeView drains it both on attach (covering
-/// cold launch) and reactively while foregrounded.
-///
-/// MainActor-isolated, single shared instance, so producer and consumer agree
-/// on one mailbox. The `version` token lets the consumer observe repeated
-/// requests even when the payload is identical.
+/// Mailbox for UI and navigation routes raised outside the app's views. The
+/// drive session takes `.navigate`; HomeView takes the rest.
 @Observable
 @MainActor
 final class PendingUIRouteStore {
@@ -119,10 +109,33 @@ final class PendingUIRouteStore {
 
     init() {}
 
+    static let maxAge: TimeInterval = 120
+
+    private var requestedAt: Date?
+
     /// Queue a route. The most recent route wins.
-    func request(_ route: PendingUIRoute) {
+    func request(_ route: PendingUIRoute, at now: Date = Date()) {
         pending = route
+        requestedAt = now
         version &+= 1
+    }
+
+    /// Take a pending `.navigate` unless it has gone stale. Other routes stay.
+    func consumeNavigation(now: Date) -> (name: String, coordinate: CLLocationCoordinate2D)? {
+        guard case .navigate(let name, let coordinate) = pending else { return nil }
+        let age = requestedAt.map { now.timeIntervalSince($0) } ?? 0
+        pending = nil
+        return age <= Self.maxAge ? (name, coordinate) : nil
+    }
+
+    /// Take a pending route that only changes what the phone shows.
+    func consumePresentation() -> PendingUIRoute? {
+        switch pending {
+        case .showPlaces, .search:
+            return consume()
+        case .navigate, .none:
+            return nil
+        }
     }
 
     /// Take and clear the pending route, if any. Returns nil when empty.

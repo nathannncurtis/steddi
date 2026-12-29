@@ -36,6 +36,7 @@ class PhoneSceneDelegate: UIResponder, UIWindowSceneDelegate {
             .environment(appDelegate.offlineCacheService)
             .environment(appDelegate.commuteNotificationService)
             .environment(NavigationStateManager.shared)
+            .environment(appDelegate.driveSession)
             .environment(PendingCommuteStartStore.shared)
             .environment(PendingUIRouteStore.shared)
 
@@ -72,6 +73,7 @@ class PhoneSceneDelegate: UIResponder, UIWindowSceneDelegate {
         if let url = connectionOptions.urlContexts.first?.url {
             handleURL(url)
         }
+        appDelegate.driveSession.resumeInterruptedDrive()
     }
 
     deinit {

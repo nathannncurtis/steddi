@@ -124,6 +124,7 @@ class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate {
             }
 
             self.watchPhoneNavigation()
+            self.driveSession?.resumeInterruptedDrive()
         }
     }
 
@@ -204,8 +205,13 @@ class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate {
         mapTemplate.mapButtons = [recenter, zoomIn, zoomOut, nowPlaying]
 
         // Clear nav bar during navigation
+        let endButton = CPBarButton(title: "End") { [weak self] _ in
+            Task { @MainActor in
+                _ = self?.driveSession?.end(.userEnded)
+            }
+        }
         mapTemplate.leadingNavigationBarButtons = []
-        mapTemplate.trailingNavigationBarButtons = []
+        mapTemplate.trailingNavigationBarButtons = [endButton]
     }
 
     // MARK: - Browse Lists
@@ -250,15 +256,13 @@ class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate {
                     // sit on screen for minutes; touching the SwiftData object
                     // (or its lazily-faulted coordinate) on tap could fault on a
                     // row deleted from the main context in the meantime.
-                    if let dest = commute.destination {
-                        let destName = dest.name
-                        let destCoord = dest.coordinate
-                        item.handler = { [weak self] _, completion in
-                            Task { @MainActor in
-                                await self?.showRoutePreview(name: destName, coordinate: destCoord)
-                            }
-                            completion()
+                    let commuteID = commute.id
+                    let commuteName = commute.name
+                    item.handler = { [weak self] _, completion in
+                        Task { @MainActor in
+                            self?.startCommute(id: commuteID, name: commuteName)
                         }
+                        completion()
                     }
                     items.append(item)
                 }
@@ -743,22 +747,30 @@ class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate {
     ///     via NavigationStateManager once HomeView calls startObserving).
     @MainActor
     private func startNavigation(to name: String, coordinate: CLLocationCoordinate2D) {
-        PendingUIRouteStore.shared.request(.navigate(name: name, coordinate: coordinate))
-
-        var components = URLComponents()
-        components.scheme = "steddi"
-        components.host = "navigate"
-        components.queryItems = [
-            URLQueryItem(name: "lat", value: String(coordinate.latitude)),
-            URLQueryItem(name: "lng", value: String(coordinate.longitude)),
-            URLQueryItem(name: "name", value: name)
-        ]
-        guard let url = components.url else { return }
-        templateScene?.open(url, options: nil) { success in
-            if !success {
-                carplayLog.error("CarPlay: failed to open phone scene for Start Navigation")
+        guard let session = driveSession else { return }
+        Task { @MainActor [weak self] in
+            let outcome = await session.start(.place(name: name, coordinate: coordinate, address: nil))
+            if case .failed = outcome {
+                self?.showError("Could not start navigation to \(name).")
             }
         }
+    }
+
+    @MainActor
+    private func startCommute(id: UUID, name: String) {
+        guard let session = driveSession else { return }
+        interfaceController?.popToRootTemplate(animated: true) { _, _ in }
+        Task { @MainActor [weak self] in
+            let outcome = await session.start(.commute(id: id, direction: nil))
+            if case .failed = outcome {
+                self?.showError("Could not start \(name).")
+            }
+        }
+    }
+
+    @MainActor
+    private var driveSession: DriveSession? {
+        (UIApplication.shared.delegate as? AppDelegate)?.driveSession
     }
 
     @MainActor
@@ -829,6 +841,12 @@ extension CarPlaySceneDelegate: CPMapTemplateDelegate {
             self.recenterTask = nil
             self.mapController?.setFreeLook(false)
             self.mapController?.recenter()
+        }
+    }
+
+    func mapTemplateDidCancelNavigation(_ mapTemplate: CPMapTemplate) {
+        Task { @MainActor in
+            _ = self.driveSession?.end(.systemCancelled)
         }
     }
 

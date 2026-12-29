@@ -5,6 +5,7 @@ import CoreLocation
 /// Displays detailed turn-by-turn info, upcoming steps list, route overview, and speedometer.
 struct PhoneCompanionView: View {
     @Environment(NavigationStateManager.self) private var navState
+    @Environment(DriveSession.self) private var session
     @AppStorage("accentColor") private var accentColor = "lavender"
     @AppStorage(ThemeModeEx.defaultsKey) private var themeModeEx: String = ThemeModeEx.dynamic.rawValue
 
@@ -297,15 +298,7 @@ struct PhoneCompanionView: View {
 
             // End Navigation button
             Button {
-                // Full teardown — NOT a bare `isNavigating = false`. stopObserving()
-                // cancels the polling + reroute tasks, nils activeEngine, ends the
-                // Live Activity / clears the App-Group widget session, and clears
-                // dismissed-reroute state. It also flips isNavigating false, which
-                // collapses this cover and fires HomeView's onChange ->
-                // handleExternalSessionTeardown() to sync the local view. Setting
-                // the flag directly leaked the rerouteTask + a zombie engine and
-                // left a phantom "Navigating" widget after the CarPlay drive.
-                navState.stopObserving()
+                _ = session.end(.userEnded)
             } label: {
                 Text("End Navigation")
                     .font(.body.weight(.semibold))

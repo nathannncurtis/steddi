@@ -1,0 +1,284 @@
+import Foundation
+import CoreLocation
+
+/// Decides what to do about a confirmed deviation. It never touches the engine
+/// or a view: the session applies the outcome.
+@MainActor
+final class OffRouteRecoveryController {
+
+    struct Input {
+        let event: OffRouteEvent
+        let plan: RoutePlan
+        let steps: [NavStep]
+        let expectedTravelTime: TimeInterval
+        let preferences: RoutePreferences
+        let position: () -> CLLocationCoordinate2D?
+        let isLive: () -> Bool
+        let isOffCorridor: () -> Bool
+    }
+
+    enum Outcome {
+        case spliced(RoutePlan, abandonedRouteID: UUID?)
+        case rerouted(RoutePlan)
+        case directToDestination(RoutePlan)
+        case failed
+        case dropped
+    }
+
+    static let retryBackoff: [TimeInterval] = [30, 60, 120, 240]
+    static let minimumMovingSpeedMPS: Double = 2
+    static let leadSeconds: Double = 4
+    static let leadMinimumSpeedMPS: Double = 5
+    static let failureLine = "Off route. Still looking for a way back."
+
+    private let fetcher: RouteFetching
+    private let speak: (String) -> Void
+    private let haptic: (HapticEvent) -> Void
+    private let now: () -> Date
+
+    private(set) var pendingEvent: OffRouteEvent?
+    private(set) var isInFlight = false
+    private(set) var failedAttempts = 0
+    private(set) var rejoinTimes: [Date] = []
+    private var nextAttemptAt: Date?
+    private var announcedFailure = false
+
+    init(
+        fetcher: RouteFetching,
+        speak: @escaping (String) -> Void,
+        haptic: @escaping (HapticEvent) -> Void,
+        now: @escaping () -> Date
+    ) {
+        self.fetcher = fetcher
+        self.speak = speak
+        self.haptic = haptic
+        self.now = now
+    }
+
+    var status: GuidanceStatus {
+        if isInFlight { return .rerouting }
+        return pendingEvent == nil ? .onRoute : .offRoute
+    }
+
+    /// A new engine: nothing pending, no backoff. `keepingBudget` holds the
+    /// rejoin count across the legs of one trip.
+    func reset(keepingBudget: Bool) {
+        pendingEvent = nil
+        failedAttempts = 0
+        nextAttemptAt = nil
+        announcedFailure = false
+        if !keepingBudget { rejoinTimes = [] }
+    }
+
+    func eventFired(_ event: OffRouteEvent) {
+        if pendingEvent == nil {
+            failedAttempts = 0
+            nextAttemptAt = nil
+            announcedFailure = false
+        }
+        pendingEvent = event
+    }
+
+    func returnedToRoute() {
+        pendingEvent = nil
+        failedAttempts = 0
+        nextAttemptAt = nil
+        announcedFailure = false
+    }
+
+    func isAttemptDue(speedMPS: Double) -> Bool {
+        guard pendingEvent != nil, !isInFlight else { return false }
+        guard speedMPS >= Self.minimumMovingSpeedMPS else { return false }
+        if let nextAttemptAt, now() < nextAttemptAt { return false }
+        return true
+    }
+
+    /// Claims the single flight before the attempt's task starts running.
+    func reserve() -> Bool {
+        guard !isInFlight else { return false }
+        isInFlight = true
+        return true
+    }
+
+    func attempt(_ input: Input) async -> Outcome {
+        isInFlight = true
+        let outcome: Outcome
+        if input.plan.isSaved {
+            outcome = await recoverOntoSavedRoute(input)
+        } else {
+            outcome = await rerouteToDestination(input, alternates: true).map(Outcome.rerouted) ?? missing(input)
+        }
+        isInFlight = false
+        settle(outcome, input: input)
+        return outcome
+    }
+
+    private func settle(_ outcome: Outcome, input: Input) {
+        switch outcome {
+        case .spliced:
+            rejoinTimes.append(now())
+            returnedToRoute()
+        case .rerouted, .directToDestination:
+            returnedToRoute()
+        case .failed:
+            let wait = Self.retryBackoff[min(failedAttempts, Self.retryBackoff.count - 1)]
+            failedAttempts += 1
+            nextAttemptAt = now().addingTimeInterval(wait)
+            if !announcedFailure {
+                announcedFailure = true
+                haptic(.rerouteSuggestion)
+                speak(Self.failureLine)
+            }
+        case .dropped:
+            if input.isLive(), !input.isOffCorridor() { returnedToRoute() }
+        }
+    }
+
+    private func missing(_ input: Input) -> Outcome {
+        input.isLive() && input.isOffCorridor() ? .failed : .dropped
+    }
+
+    // MARK: - Saved route
+
+    private func recoverOntoSavedRoute(_ input: Input) async -> Outcome {
+        let saved = input.plan.polyline
+        guard saved.count >= 2 else { return .failed }
+
+        if RouteRecoveryEngine.budgetSpent(rejoinTimes: rejoinTimes, now: now()) {
+            return await direct(input, prefetched: nil)
+        }
+
+        let cumulative = RouteGeometry.cumulativeDistances(saved)
+        let total = cumulative.last ?? 0
+        let alongs = input.steps.map {
+            RouteGeometry.alongDistance(of: $0.coordinate, polyline: saved, cumulative: cumulative)
+        }
+        let legs = RouteRecoveryEngine.classifyLegs(steps: input.steps, alongDistances: alongs, totalDistance: total)
+        let candidates = RouteRecoveryEngine.rejoinCandidates(
+            event: input.event, legs: legs, steps: input.steps, alongDistances: alongs,
+            polyline: saved, totalDistance: total
+        )
+        guard !candidates.isEmpty else { return await direct(input, prefetched: nil) }
+
+        let origin = Self.leadOrigin(event: input.event, position: input.position())
+        let fetcher = self.fetcher
+        let preferences = input.preferences
+        let fetched = await withTaskGroup(of: (Int, FetchedRoute)?.self) { group in
+            for (index, candidate) in candidates.enumerated() {
+                group.addTask { @MainActor in
+                    guard let route = try? await fetcher.routes(
+                        from: origin, to: candidate.coordinate, preferences: preferences, alternates: false
+                    ).first else { return nil }
+                    return (index, route)
+                }
+            }
+            var collected: [(Int, FetchedRoute)] = []
+            for await result in group {
+                if let result { collected.append(result) }
+            }
+            return collected.sorted { $0.0 < $1.0 }
+        }
+
+        guard input.isLive(), input.isOffCorridor() else { return .dropped }
+        guard !fetched.isEmpty else { return .failed }
+
+        let options = fetched.map { index, route in
+            RecoveryOption(
+                candidateIndex: index,
+                etaSeconds: route.expectedTravelTime,
+                initialBearingDegrees: RouteGeometry.bearing(
+                    atDistance: 0,
+                    polyline: route.polyline,
+                    cumulative: RouteGeometry.cumulativeDistances(route.polyline),
+                    lookAheadMeters: 75
+                ),
+                beginsWithUTurn: route.beginsWithUTurn
+            )
+        }
+        let decision = RouteRecoveryEngine.choose(
+            candidates: candidates, options: options, event: input.event,
+            totalDistance: total, expectedTravelTime: input.expectedTravelTime
+        )
+        let toDestination = fetched.first { candidates[$0.0].kind == .destination }?.1
+
+        if case .rejoin(let index) = decision,
+           let route = fetched.first(where: { $0.0 == index })?.1,
+           let plan = Self.splicedPlan(
+               recovery: route, onto: saved, cumulative: cumulative, at: candidates[index],
+               steps: input.steps, alongs: alongs,
+               expectedTravelTime: input.expectedTravelTime, kind: input.plan.kind
+           ) {
+            return .spliced(plan, abandonedRouteID: input.plan.savedRouteID)
+        }
+        return await direct(input, prefetched: toDestination)
+    }
+
+    private func direct(_ input: Input, prefetched: FetchedRoute?) async -> Outcome {
+        if let prefetched { return .directToDestination(prefetched.adhocPlan) }
+        guard let plan = await rerouteToDestination(input, alternates: false) else { return missing(input) }
+        return .directToDestination(plan)
+    }
+
+    // MARK: - Live route
+
+    private func rerouteToDestination(_ input: Input, alternates: Bool) async -> RoutePlan? {
+        guard let destination = input.plan.destination else { return nil }
+        let origin = Self.leadOrigin(event: input.event, position: input.position())
+        let routes = (try? await fetcher.routes(
+            from: origin, to: destination, preferences: input.preferences, alternates: alternates
+        )) ?? []
+        guard input.isLive(), input.isOffCorridor() else { return nil }
+        return DriveRouteChoice.forReroute(routes)?.adhocPlan
+    }
+
+    // MARK: - Pure helpers
+
+    /// Where the car will be when the route comes back, so its first turn is
+    /// still ahead.
+    static func leadOrigin(event: OffRouteEvent, position: CLLocationCoordinate2D?) -> CLLocationCoordinate2D {
+        let base = position ?? event.coordinate
+        guard event.speedMPS > leadMinimumSpeedMPS, let course = event.courseDegrees else { return base }
+        return DriveGeometry.offset(base, meters: event.speedMPS * leadSeconds, bearingDegrees: course)
+    }
+
+    static func splicedPlan(
+        recovery: FetchedRoute,
+        onto saved: [CLLocationCoordinate2D],
+        cumulative: [Double],
+        at candidate: RejoinCandidate,
+        steps: [NavStep],
+        alongs: [Double],
+        expectedTravelTime: TimeInterval,
+        kind: RoutePlan.Kind
+    ) -> RoutePlan? {
+        guard recovery.polyline.count >= 2, !saved.isEmpty else { return nil }
+
+        let rawIndex = cumulative.firstIndex(where: { $0 >= candidate.alongDistance }) ?? (saved.count - 1)
+        let rejoinIndex = min(max(0, rawIndex), saved.count - 1)
+        let savedTail = Array(saved[rejoinIndex...])
+
+        let recoverySteps = recovery.steps.filter {
+            !$0.instruction.isEmpty && $0.maneuverSymbol != "flag.fill"
+        }
+        let savedTailSteps = zip(steps, alongs)
+            .filter { $0.1 >= candidate.alongDistance }
+            .map(\.0)
+
+        let combined = recovery.polyline + savedTail
+        let combinedSteps = recoverySteps + savedTailSteps
+        guard combined.count >= 2, !combinedSteps.isEmpty else { return nil }
+
+        let remaining = RouteRecoveryEngine.proratedRemainingETA(
+            fromAlong: candidate.alongDistance,
+            totalDistance: cumulative.last ?? 0,
+            expectedTravelTime: expectedTravelTime
+        )
+        return RoutePlan(
+            kind: kind,
+            polyline: combined,
+            steps: combinedSteps,
+            expectedTravelTime: recovery.expectedTravelTime + remaining,
+            mkRoute: nil
+        )
+    }
+}
