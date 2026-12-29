@@ -337,7 +337,7 @@ final class NavigationStateManager {
         // would silently kill the feature for a short commute. Only once the first
         // full candidate evaluation has landed (baseline fetched) does it settle
         // to the steady interval.
-        if let commute, let direction {
+        if commute != nil, direction != nil {
             rerouteTask = Task { @MainActor [weak self] in
                 let directionsService = DirectionsService()
                 let initialDelay = Self.rerouteInitialDelay

@@ -453,14 +453,14 @@ final class NavigationEngine {
         publishBanner()
     }
 
-    /// The roads under the route. Until they are known, and past where they are, distance and
+    /// The roads under the route, handed over again as more of them load. Until they are known, and past where they are, distance and
     /// course alone decide whether the car has left it.
     func useRoads(_ track: RouteRoadTrack) {
         guard isNavigating else { return }
         if roadDetector == nil {
             roadDetector = RoadDeviationDetector(track: track)
         } else {
-            roadDetector?.track = track
+            roadDetector?.extend(with: track)
         }
     }
 

@@ -78,7 +78,7 @@ struct RoadDeviationDetector: Sendable {
         static let parallelDegrees = 30.0
     }
 
-    let track: RouteRoadTrack
+    private(set) var track: RouteRoadTrack
     private(set) var deviation: RoadDeviation?
 
     private var evidence = 0.0
@@ -89,6 +89,11 @@ struct RoadDeviationDetector: Sendable {
     private var lastFix: RoadFix?
 
     init(track: RouteRoadTrack) {
+        self.track = track
+    }
+
+    /// More of the same route's roads are known. What the car has done so far still counts.
+    mutating func extend(with track: RouteRoadTrack) {
         self.track = track
     }
 
