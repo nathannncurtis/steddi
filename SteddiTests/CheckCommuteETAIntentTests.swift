@@ -292,6 +292,21 @@ struct CheckCommuteETAReplyTests {
         #expect(CheckCommuteETAIntent.spokenDuration(minutes: 61) == "1 hour 1 minute")
     }
 
+    @Test("Parked at the far side of a large lot still counts as being there")
+    func nearbyEnd() throws {
+        let (container, commute) = try makeScheduledCommute()
+        _ = container
+        let snapshot = try #require(CommuteETASnapshot(commute: commute))
+        func direction(metersNorthOfWork meters: Double) -> CommuteDirection? {
+            snapshot.proximityDirection(
+                currentLocation: CLLocation(latitude: 34.10 + meters / 111_000, longitude: -118.40)
+            )
+        }
+        #expect(direction(metersNorthOfWork: 100) == .destinationToOrigin)
+        #expect(direction(metersNorthOfWork: 500) == .destinationToOrigin)
+        #expect(direction(metersNorthOfWork: 700) == nil)
+    }
+
     @Test("With several commutes, the next one to leave is the one answered")
     func picksNextCommute() throws {
         let config = ModelConfiguration(isStoredInMemoryOnly: true)

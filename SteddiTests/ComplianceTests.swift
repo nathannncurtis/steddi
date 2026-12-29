@@ -81,16 +81,21 @@ struct ComplianceTests {
     }
 
     @Test("The save-route notification carries the drive it is about")
-    func routePromptCarriesDrive() {
+    func routePromptCarriesDrive() throws {
         let id = UUID()
         let content = ArrivalNotificationService.promptContent(
             commuteName: "Work", destinationName: "Office", driveRecordID: id
         )
         #expect(ArrivalNotificationService.driveRecordID(from: content.userInfo) == id)
 
-        let store = PendingRouteSaveStore()
-        store.request(driveRecordID: id)
-        #expect(store.consume() == id)
-        #expect(store.consume() == nil)
+        let suite = "steddi.tests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        PendingRouteSaveStore(defaults: defaults).request(driveRecordID: id)
+
+        let afterRelaunch = PendingRouteSaveStore(defaults: defaults)
+        #expect(afterRelaunch.consume() == id)
+        #expect(afterRelaunch.consume() == nil)
+        #expect(PendingRouteSaveStore(defaults: defaults).consume() == nil)
     }
 }

@@ -238,9 +238,7 @@ final class LocationService {
         for fix in fixes {
             currentLocation = fix
             TunnelDetectionService.shared.updateLocation(fix)
-            if isRecording, fix.horizontalAccuracy <= 20 {
-                recordedPoints.append(GPSPoint(from: fix))
-            }
+            if isRecording { recordedPoints.append(GPSPoint(from: fix)) }
             onFix?(fix)
         }
 
