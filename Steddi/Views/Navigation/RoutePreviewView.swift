@@ -45,12 +45,12 @@ struct RoutePreviewView: View {
 
                     HStack(spacing: 24) {
                         VStack(spacing: 4) {
-                            Text("\(Int(ceil(activeRoute.expectedTravelTime / 60)))")
+                            Text(travelTime.value)
                                 .font(SteddiTheme.mono(36))
                                 .foregroundStyle(SteddiTheme.textPrimary)
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.5)
-                            Text("min")
+                            Text(travelTime.unit)
                                 .font(SteddiTheme.body(14, highContrast: highContrast))
                                 .foregroundStyle(SteddiTheme.textSecondary(highContrast: highContrast))
                                 .lineLimit(1)
@@ -100,18 +100,24 @@ struct RoutePreviewView: View {
 
                     // Action buttons
                     HStack(spacing: 12) {
-                        Button("Cancel", action: onCancel)
-                            .font(.body.weight(.medium))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 16)
-                            .buttonStyle(.steddiGlass)
-
-                        Button("Start") {
-                            onStart(activeRoute)
+                        Button(action: onCancel) {
+                            Text("Cancel")
+                                .font(.body.weight(.medium))
+                                .frame(maxWidth: .infinity, minHeight: 24)
+                                .padding(.vertical, 14)
+                                .contentShape(Capsule())
                         }
-                        .font(.body.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 16)
+                        .buttonStyle(.steddiGlass)
+
+                        Button {
+                            onStart(activeRoute)
+                        } label: {
+                            Text("Start")
+                                .font(.body.weight(.semibold))
+                                .frame(maxWidth: .infinity, minHeight: 24)
+                                .padding(.vertical, 14)
+                                .contentShape(Capsule())
+                        }
                         .buttonStyle(.steddiPrimary)
                     }
                 }
@@ -125,6 +131,12 @@ struct RoutePreviewView: View {
             }
         }
         .preferredColorScheme(resolvedColorScheme)
+    }
+
+    private var travelTime: NavTrip {
+        var readout = NavReadout()
+        readout.etaMinutes = Int(ceil(activeRoute.expectedTravelTime / 60))
+        return NavDisplay.trip(readout)
     }
 
     // MARK: - Route Indicators
@@ -171,7 +183,7 @@ struct RoutePreviewView: View {
                     .font(SteddiTheme.body(12, highContrast: highContrast))
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
-                Text("\(Int(ceil(route.expectedTravelTime / 60))) min")
+                Text(NavigationAttributes.ContentState.duration(minutes: Int(ceil(route.expectedTravelTime / 60))))
                     .font(SteddiTheme.mono(14))
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
