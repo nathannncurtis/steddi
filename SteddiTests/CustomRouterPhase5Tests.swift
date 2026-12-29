@@ -505,32 +505,6 @@ struct CustomRouterEndToEndTests {
         #expect(synthesis == nil)
     }
 
-    @Test("corridor densifies a long straight leg with intermediate vertices")
-    func corridorDensification() {
-        let origin = CLLocationCoordinate2D(latitude: 34.0, longitude: -118.0)
-        // ~3 km east.
-        let destination = CLLocationCoordinate2D(latitude: 34.0, longitude: -118.0 + 0.032)
-        let corridor = CustomRouter.corridor(
-            origin: origin, waypoints: [], destination: destination, spacingMeters: 1000
-        )
-        // First and last are the endpoints; long leg gains intermediate points.
-        #expect(corridor.first?.longitude == origin.longitude)
-        #expect(corridor.last?.longitude == destination.longitude)
-        #expect(corridor.count > 2)
-    }
-
-    @Test("corridor of a short leg keeps just the two endpoints")
-    func corridorShortLegNotDensified() {
-        // A leg under the spacing threshold gets no intermediate vertices, so the
-        // loader isn't handed redundant corridor points for near-trips.
-        let origin = CLLocationCoordinate2D(latitude: 34.0, longitude: -118.0)
-        let destination = CLLocationCoordinate2D(latitude: 34.0, longitude: -118.0005)  // ~46 m
-        let corridor = CustomRouter.corridor(
-            origin: origin, waypoints: [], destination: destination, spacingMeters: 1000
-        )
-        #expect(corridor.count == 2)
-    }
-
     @Test("freeFlowDuration scales distance by the urban free-flow speed")
     func freeFlowDurationScales() {
         // 1340 m at the model's 13.4 m/s baseline == 100 s. Honest, traffic-free
@@ -590,8 +564,8 @@ struct CustomRouterEndToEndTests {
     @Test("a high-speed edge yields a shorter free-flow duration than a residential one of equal length")
     func edgeSpeedDrivesDuration() {
         // Two single-way graphs over the IDENTICAL geometry (same nodes, so same
-        // edge length): one motorway-fast, one residential-slow. The synthesized
-        // free-flow duration must scale by the edge's real speed — the motorway
+        // edge length): one signed 65 mph, one residential-slow. The synthesized
+        // free-flow duration must scale by the edge's real speed — the fast
         // leg is faster — rather than collapsing to one flat urban baseline.
         func straightGraph(maxspeed: String, highway: String) -> RoadGraph {
             p5graph(
@@ -600,7 +574,7 @@ struct CustomRouterEndToEndTests {
                 p5way(100, [1, 2], tags: ["highway": highway, "maxspeed": maxspeed])
             )
         }
-        let fast = straightGraph(maxspeed: "65 mph", highway: "motorway")
+        let fast = straightGraph(maxspeed: "65 mph", highway: "primary")
         let slow = straightGraph(maxspeed: "25 mph", highway: "residential")
 
         let origin = CLLocationCoordinate2D(latitude: 34.0, longitude: -118.0)

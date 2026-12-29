@@ -87,55 +87,42 @@ private func twoNodeWayData() -> Data {
 
 // MARK: - Query construction
 
-@Suite("RoadGraphSource.overpassQuery")
+@Suite("RoadTiles query")
 struct RoadGraphSourceQueryTests {
 
-    @Test("Query requests topology (body + recurse + skel)")
-    func requestsTopology() {
-        let query = RoadGraphSource.overpassQuery(for: [gcoord(33.1, -117.2), gcoord(33.2, -117.3)])
-        #expect(query.hasPrefix("[out:json][timeout:60];"))
-        // The three-part topology output — node ids must be resolvable.
-        #expect(query.contains("out body;"))
-        #expect(query.contains(">;"))
-        #expect(query.contains("out skel qt;"))
-        // NOT geometry-only like the speed service.
-        #expect(!query.contains("out tags geom;"))
+    private func query(_ stops: [CLLocationCoordinate2D]) -> String {
+        RoadTiles.overpassQuery(for: RoadTiles.covering(stops: stops, seeds: [])?.needed ?? [])
     }
 
-    @Test("Single corridor yields one around clause at the 1500m buffer")
-    func singleAroundClause() {
-        let query = RoadGraphSource.overpassQuery(for: [gcoord(33.1, -117.2), gcoord(33.2, -117.3)])
-        #expect(query.components(separatedBy: "way(around:1500,").count - 1 == 1)
-        #expect(query.contains("33.100000,-117.200000,33.200000,-117.300000"))
+    @Test("Ways, tagged nodes and turn restrictions are all requested")
+    func requestsTopology() {
+        let text = query([gcoord(40.1, -100.2), gcoord(40.2, -100.3)])
+        #expect(text.hasPrefix("[out:json][timeout:60];"))
+        #expect(text.contains(".w out body qt;node(w.w);out body qt;"))
+        #expect(text.contains(#"rel(bw.w)["type"="restriction"];out body qt;"#))
+        #expect(!text.contains("skel"))
     }
 
     @Test("Highway filter includes service and living_street, excludes footway")
     func highwayFilterScope() {
-        let query = RoadGraphSource.overpassQuery(for: [gcoord(0, 0), gcoord(0.001, 0)])
-        #expect(query.contains("service"))
-        #expect(query.contains("living_street"))
-        #expect(!query.contains("footway"))
+        let text = query([gcoord(0, 0), gcoord(0.001, 0)])
+        #expect(text.contains("service"))
+        #expect(text.contains("living_street"))
+        #expect(!text.contains("footway"))
     }
 
-    @Test("Corridor beyond the per-clause cap splits into multiple around clauses")
-    func splitsClauses() {
-        let points = (0..<210).map { gcoord(Double($0) * 0.001, 0) }
-        let query = RoadGraphSource.overpassQuery(for: points)
-        #expect(query.components(separatedBy: "way(around:1500,").count - 1 == 2)
-    }
-
-    @Test("Empty corridor yields an empty query")
+    @Test("No tiles yields an empty query")
     func emptyQuery() {
-        #expect(RoadGraphSource.overpassQuery(for: []).isEmpty)
+        #expect(RoadTiles.overpassQuery(for: []).isEmpty)
     }
 
-    @Test("Cache key is deterministic and corridor-sensitive")
+    @Test("Cache key depends only on the set of tiles")
     func cacheKey() {
-        let a = [gcoord(0, 0), gcoord(0.001, 0)]
-        let b = [gcoord(0, 0), gcoord(0.002, 0)]
-        #expect(RoadGraphSource.cacheKey(for: a) == RoadGraphSource.cacheKey(for: a))
-        #expect(RoadGraphSource.cacheKey(for: a) != RoadGraphSource.cacheKey(for: b))
-        #expect(RoadGraphSource.cacheKey(for: a).count == 64)
+        let a = RoadTile(tier: 0, row: 1, column: 2)
+        let b = RoadTile(tier: 0, row: 1, column: 3)
+        #expect(RoadDataCache.key(for: [a, b]) == RoadDataCache.key(for: [b, a]))
+        #expect(RoadDataCache.key(for: [a]) != RoadDataCache.key(for: [b]))
+        #expect(RoadDataCache.key(for: [a]).count == 64)
     }
 }
 
@@ -154,12 +141,11 @@ struct RoadGraphSourceLoadTests {
 
         let transport = GraphTransportStub { request in graphHTTPOK(twoNodeWayData(), url: request.url) }
         let source = RoadGraphSource(transport: transport.transport, cacheDirectory: directory)
-        let graph = await source.load(corridor: corridor, corridorKey: "commute-1")
+        let graph = await source.load(stops: corridor)
 
         #expect(transport.requests.count == 1)
         #expect(transport.requests.first?.httpMethod == "POST")
         #expect(transport.requests.first?.httpBody?.starts(with: Data("data=".utf8)) == true)
-        #expect(source.loadedCorridorKey == "commute-1")
         #expect(source.isLoading == false)
 
         let g = try! #require(graph)
@@ -188,7 +174,7 @@ struct RoadGraphSourceLoadTests {
         )
         let transport = GraphTransportStub { request in graphHTTPOK(data, url: request.url) }
         let source = RoadGraphSource(transport: transport.transport, cacheDirectory: directory)
-        let g = try! #require(await source.load(corridor: corridor, corridorKey: "x"))
+        let g = try! #require(await source.load(stops: corridor))
 
         // 4 endpoints, no intersection -> no node has degree > 0 from the other way.
         #expect(g.nodes.count == 4)
@@ -212,7 +198,7 @@ struct RoadGraphSourceLoadTests {
         )
         let transport = GraphTransportStub { request in graphHTTPOK(data, url: request.url) }
         let source = RoadGraphSource(transport: transport.transport, cacheDirectory: directory)
-        let g = try! #require(await source.load(corridor: corridor, corridorKey: "x"))
+        let g = try! #require(await source.load(stops: corridor))
 
         let center = try! #require(g.nodes.first { $0.osmID == 3 })
         #expect(center.isIntersection)
@@ -228,7 +214,7 @@ struct RoadGraphSourceLoadTests {
         defer { try? FileManager.default.removeItem(at: directory) }
         let transport = GraphTransportStub { request in graphHTTPOK(twoNodeWayData(), url: request.url) }
         let source = RoadGraphSource(transport: transport.transport, cacheDirectory: directory)
-        let g = await source.load(corridor: [gcoord(0, 0)], corridorKey: "x")
+        let g = await source.load(stops: [gcoord(0, 0)])
         #expect(g == nil)
         #expect(transport.requests.isEmpty)
     }
@@ -250,7 +236,7 @@ struct RoadGraphSourceCacheTests {
         let base = Date()
         let first = GraphTransportStub { request in graphHTTPOK(twoNodeWayData(), url: request.url) }
         let warm = RoadGraphSource(transport: first.transport, cacheDirectory: directory, now: { base })
-        _ = await warm.load(corridor: corridor, corridorKey: "c")
+        _ = await warm.load(stops: corridor)
         #expect(first.requests.count == 1)
 
         // Second source, 29 days later: still inside TTL, network never touched.
@@ -260,7 +246,7 @@ struct RoadGraphSourceCacheTests {
             cacheDirectory: directory,
             now: { base.addingTimeInterval(29 * 24 * 3600) }
         )
-        let g = await cached.load(corridor: corridor, corridorKey: "c")
+        let g = await cached.load(stops: corridor)
         #expect(second.requests.isEmpty)
         #expect(g != nil)
         #expect(g?.edges.count == 2)
@@ -274,7 +260,7 @@ struct RoadGraphSourceCacheTests {
         let base = Date()
         let first = GraphTransportStub { request in graphHTTPOK(twoNodeWayData(), url: request.url) }
         let warm = RoadGraphSource(transport: first.transport, cacheDirectory: directory, now: { base })
-        _ = await warm.load(corridor: corridor, corridorKey: "c")
+        _ = await warm.load(stops: corridor)
         #expect(first.requests.count == 1)
 
         let second = GraphTransportStub { request in graphHTTPOK(twoNodeWayData(), url: request.url) }
@@ -283,7 +269,7 @@ struct RoadGraphSourceCacheTests {
             cacheDirectory: directory,
             now: { base.addingTimeInterval(31 * 24 * 3600) }
         )
-        _ = await expired.load(corridor: corridor, corridorKey: "c")
+        _ = await expired.load(stops: corridor)
         #expect(second.requests.count == 1)
     }
 
@@ -295,7 +281,7 @@ struct RoadGraphSourceCacheTests {
         let base = Date()
         let first = GraphTransportStub { request in graphHTTPOK(twoNodeWayData(), url: request.url) }
         let warm = RoadGraphSource(transport: first.transport, cacheDirectory: directory, now: { base })
-        _ = await warm.load(corridor: corridor, corridorKey: "c")
+        _ = await warm.load(stops: corridor)
 
         // 31 days later (TTL expired) AND every mirror is down: must still serve
         // the stale graph rather than returning nil.
@@ -305,8 +291,8 @@ struct RoadGraphSourceCacheTests {
             cacheDirectory: directory,
             now: { base.addingTimeInterval(31 * 24 * 3600) }
         )
-        let g = await degraded.load(corridor: corridor, corridorKey: "c")
-        #expect(down.requests.count == 3)   // all three mirrors tried
+        let g = await degraded.load(stops: corridor)
+        #expect(down.requests.count == RoadGraphSource.endpoints.count)
         #expect(g != nil)
         #expect(g?.edges.count == 2)
     }
@@ -318,10 +304,9 @@ struct RoadGraphSourceCacheTests {
 
         let down = GraphTransportStub { _ in throw URLError(.timedOut) }
         let source = RoadGraphSource(transport: down.transport, cacheDirectory: directory)
-        let g = await source.load(corridor: corridor, corridorKey: "c")
-        #expect(down.requests.count == 3)
+        let g = await source.load(stops: corridor)
+        #expect(down.requests.count == RoadGraphSource.endpoints.count)
         #expect(g == nil)
-        #expect(source.loadedCorridorKey == nil)
         #expect(source.graph == nil)
     }
 
@@ -331,7 +316,7 @@ struct RoadGraphSourceCacheTests {
         defer { try? FileManager.default.removeItem(at: directory) }
 
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let key = RoadGraphSource.cacheKey(for: corridor)
+        let key = RoadDataCache.key(for: try #require(RoadTiles.covering(stops: corridor, seeds: [])).needed)
         // 8-byte recent timestamp header + garbage blob: inside TTL but undecodable.
         var junk = Data()
         let millis = UInt64(Date().timeIntervalSince1970 * 1000)
@@ -341,7 +326,7 @@ struct RoadGraphSourceCacheTests {
 
         let transport = GraphTransportStub { request in graphHTTPOK(twoNodeWayData(), url: request.url) }
         let source = RoadGraphSource(transport: transport.transport, cacheDirectory: directory)
-        let g = await source.load(corridor: corridor, corridorKey: "c")
+        let g = await source.load(stops: corridor)
         #expect(transport.requests.count == 1)
         #expect(g?.edges.count == 2)
     }
@@ -365,7 +350,7 @@ struct RoadGraphSourceNetworkTests {
             return graphHTTPOK(twoNodeWayData(), url: request.url)
         }
         let source = RoadGraphSource(transport: transport.transport, cacheDirectory: directory)
-        let g = await source.load(corridor: corridor, corridorKey: "c")
+        let g = await source.load(stops: corridor)
         #expect(transport.requests.count == 2)
         #expect(transport.requests.first?.url?.host?.contains("overpass-api.de") == true)
         #expect(transport.requests.last?.url?.host?.contains("overpass.kumi.systems") == true)
@@ -384,7 +369,7 @@ struct RoadGraphSourceNetworkTests {
             return graphHTTPOK(twoNodeWayData(), url: request.url)
         }
         let source = RoadGraphSource(transport: transport.transport, cacheDirectory: directory)
-        let g = await source.load(corridor: corridor, corridorKey: "c")
+        let g = await source.load(stops: corridor)
         #expect(transport.requests.count == 2)
         #expect(g != nil)
     }
@@ -396,7 +381,7 @@ struct RoadGraphSourceNetworkTests {
 
         let transport = GraphTransportStub { request in graphHTTP(status: 400, url: request.url) }
         let source = RoadGraphSource(transport: transport.transport, cacheDirectory: directory)
-        let g = await source.load(corridor: corridor, corridorKey: "c")
+        let g = await source.load(stops: corridor)
         #expect(transport.requests.count == 1)
         #expect(g == nil)
     }
@@ -408,8 +393,8 @@ struct RoadGraphSourceNetworkTests {
 
         let transport = GraphTransportStub { _ in throw URLError(.timedOut) }
         let source = RoadGraphSource(transport: transport.transport, cacheDirectory: directory)
-        _ = await source.load(corridor: corridor, corridorKey: "c")
-        #expect(transport.requests.count == 3)
+        _ = await source.load(stops: corridor)
+        #expect(transport.requests.count == RoadGraphSource.endpoints.count)
         for request in transport.requests {
             #expect(request.value(forHTTPHeaderField: "User-Agent") == "Steddi/1.0 (steddi.io)")
         }
@@ -425,7 +410,7 @@ struct RoadGraphSourceNetworkTests {
             throw URLError(.cancelled)
         }
         let source = RoadGraphSource(transport: transport.transport, cacheDirectory: directory)
-        let g = await source.load(corridor: corridor, corridorKey: "c")
+        let g = await source.load(stops: corridor)
         #expect(transport.requests.count == 1)
         #expect(g == nil)
     }
