@@ -20,7 +20,6 @@ private func baseInput(
     quietHoursStart: Int? = nil,
     quietHoursEnd: Int? = nil,
     expectedDepartureHours: [Int] = [7],
-    fromLearnedHistory: Bool = true,
     currentETA: TimeInterval? = nil,
     typicalDuration: TimeInterval? = 20 * 60,
     weather: WeatherCondition = .clear,
@@ -29,14 +28,16 @@ private func baseInput(
     now: Date,
     destinationName: String = "Work"
 ) -> CommuteNotificationDecisionEngine.Input {
-    CommuteNotificationDecisionEngine.Input(
+    let departures = expectedDepartureHours
+        .compactMap { Calendar.current.date(bySettingHour: $0, minute: 0, second: 0, of: now) }
+        .map(DepartureWindow.exactly)
+    return CommuteNotificationDecisionEngine.Input(
         notificationsEnabled: notificationsEnabled,
         globallyEnabled: globallyEnabled,
         leadMinutes: leadMinutes,
         quietHoursStart: quietHoursStart,
         quietHoursEnd: quietHoursEnd,
-        expectedDepartureHours: expectedDepartureHours,
-        fromLearnedHistory: fromLearnedHistory,
+        departures: departures,
         currentETA: currentETA,
         typicalDuration: typicalDuration,
         weather: weather,
@@ -167,7 +168,7 @@ struct DecisionEngineDepartureTests {
     @Test("Schedule-only fallback still evaluates when in window")
     func scheduleFallback() throws {
         let input = baseInput(
-            expectedDepartureHours: [7], fromLearnedHistory: false,
+            expectedDepartureHours: [7],
             currentETA: 40 * 60, now: try at(hour: 6, minute: 50)
         )
         guard case .notify = CommuteNotificationDecisionEngine.evaluate(input) else {
@@ -193,14 +194,29 @@ struct DecisionEngineDepartureTests {
         }
     }
 
-    @Test("isApproachingDeparture honors lead + slack window")
+    @Test("Checks open 45 minutes before departure with a 15 minute lead")
     func approachingWindow() throws {
-        let cal = Calendar.current
-        // 7am departure, 15 lead => window opens 6:15.
-        #expect(CommuteNotificationDecisionEngine.isApproachingDeparture(
-            hour: 6, now: try at(hour: 6, minute: 20), departureHours: [7], leadMinutes: 15, calendar: cal))
-        #expect(!CommuteNotificationDecisionEngine.isApproachingDeparture(
-            hour: 6, now: try at(hour: 6, minute: 0), departureHours: [7], leadMinutes: 15, calendar: cal))
+        let departure = DepartureWindow.exactly(try at(hour: 7))
+        let approaching = { (now: Date) in
+            CommuteNotificationDecisionEngine.approachingDeparture(now: now, departures: [departure], leadMinutes: 15)
+        }
+        let at6_20 = try at(hour: 6, minute: 20)
+        #expect(approaching(at6_20) == departure)
+        let at6_0 = try at(hour: 6, minute: 0)
+        #expect(approaching(at6_0) == nil)
+        let at7_0 = try at(hour: 7, minute: 0)
+        #expect(approaching(at7_0) == departure)
+        let at7_1 = try at(hour: 7, minute: 1)
+        #expect(approaching(at7_1) == nil)
+    }
+
+    @Test("A schedule range stays open until it ends")
+    func rangeStaysOpen() throws {
+        let range = DepartureWindow(opens: try at(hour: 6), closes: try at(hour: 10))
+        let now = try at(hour: 9, minute: 30)
+        let approaching = CommuteNotificationDecisionEngine.approachingDeparture(
+            now: now, departures: [range], leadMinutes: 15)
+        #expect(approaching == range)
     }
 }
 
@@ -217,7 +233,18 @@ struct DecisionEngineTrafficTests {
             Issue.record("expected notify"); return
         }
         #expect(action == .leaveEarly)
-        #expect(lead == 15)
+        #expect(lead == 20)
+    }
+
+    @Test("An 8 minute delay says 10 minutes early even with a 60 minute lead")
+    func leadIsNotTheAdvice() throws {
+        let input = baseInput(leadMinutes: 60, currentETA: 38 * 60, typicalDuration: 30 * 60, now: try at(hour: 6))
+        guard case .notify(let message, _, let minutesEarly) = CommuteNotificationDecisionEngine.evaluate(input) else {
+            Issue.record("expected notify"); return
+        }
+        #expect(minutesEarly == 10)
+        let leaveBy = try at(hour: 6, minute: 50).formatted(date: .omitted, time: .shortened)
+        #expect(message.contains(leaveBy))
     }
 
     @Test("Delay below percentage threshold skips")
@@ -322,7 +349,7 @@ struct DecisionEngineWeatherTests {
 @Suite("DecisionEngine combined trigger")
 struct DecisionEngineCombinedTests {
 
-    @Test("Traffic + harsh weather uses combinedDelay and higher lead")
+    @Test("Traffic + harsh weather leaves early by the delay")
     func combined() throws {
         let weather = WeatherCondition(severity: .harsh, summary: "Heavy snow", available: true)
         let input = baseInput(leadMinutes: 20, currentETA: 40 * 60, weather: weather, now: try at(hour: 6, minute: 40))
@@ -330,31 +357,18 @@ struct DecisionEngineCombinedTests {
             Issue.record("expected notify"); return
         }
         #expect(action == .combinedDelay)
-        // 20 lead + 10 combined extra = 30.
-        #expect(lead == 30)
+        #expect(lead == 20)
         #expect(msg.lowercased().contains("snow"))
     }
 
-    @Test("Combined lead clamps to 120 max")
-    func combinedLeadClamps() throws {
+    @Test("A long lead still gives advice sized to the delay")
+    func combinedLongLead() throws {
         let weather = WeatherCondition(severity: .harsh, summary: "Snow", available: true)
         let input = baseInput(leadMinutes: 120, currentETA: 60 * 60, weather: weather, now: try at(hour: 4, minute: 30))
         guard case .notify(_, _, let lead) = CommuteNotificationDecisionEngine.evaluate(input) else {
             Issue.record("expected notify"); return
         }
-        #expect(lead == 120)
-    }
-}
-
-// MARK: - Lead Clamp
-
-@Suite("DecisionEngine lead clamp")
-struct DecisionEngineLeadClampTests {
-    @Test("Clamp enforces 15..120")
-    func clamp() {
-        #expect(CommuteNotificationDecisionEngine.clampLead(5) == 15)
-        #expect(CommuteNotificationDecisionEngine.clampLead(45) == 45)
-        #expect(CommuteNotificationDecisionEngine.clampLead(500) == 120)
+        #expect(lead == 40)
     }
 }
 
@@ -451,20 +465,6 @@ struct DecisionEngineAdversarialTests {
         #expect(reason.contains("cooldown"))
     }
 
-    @Test("isApproachingDeparture is inclusive at the exact departure instant")
-    func approachingInclusiveAtDeparture() throws {
-        let cal = Calendar.current
-        #expect(CommuteNotificationDecisionEngine.isApproachingDeparture(
-            hour: 7, now: try at(hour: 7, minute: 0), departureHours: [7], leadMinutes: 15, calendar: cal))
-    }
-
-    @Test("isApproachingDeparture excludes one minute past departure")
-    func approachingExcludesPastDeparture() throws {
-        let cal = Calendar.current
-        #expect(!CommuteNotificationDecisionEngine.isApproachingDeparture(
-            hour: 7, now: try at(hour: 7, minute: 1), departureHours: [7], leadMinutes: 15, calendar: cal))
-    }
-
     @Test("Second of multiple departure hours can put us in window")
     func multipleDepartureHoursSecondMatches() throws {
         // Departures at 7 and 17. now 16:40 is in the 17:00 window (15 lead + 30 slack opens 16:15).
@@ -544,13 +544,13 @@ struct DecisionEngineAdversarialTests {
         #expect(!CommuteNotificationDecisionEngine.isWithinQuietHours(hour: 7, start: 22, end: 7))
     }
 
-    @Test("Lead below 15 is clamped up even on a weather-only notify")
-    func weatherNotifyClampsLowLead() throws {
+    @Test("A weather heads up doesn't invent minutes")
+    func weatherHasNoMinutes() throws {
         let weather = WeatherCondition(severity: .harsh, summary: "Snow expected", available: true)
         let input = baseInput(leadMinutes: 5, currentETA: nil, weather: weather, now: try at(hour: 6, minute: 50))
         guard case .notify(_, _, let lead) = CommuteNotificationDecisionEngine.evaluate(input) else {
             Issue.record("expected weather notify"); return
         }
-        #expect(lead == 15)
+        #expect(lead == nil)
     }
 }

@@ -50,6 +50,17 @@ struct DriveSample: Sendable, Equatable {
     var trafficMinutes: Double { trafficSeconds / 60 }
 }
 
+/// A finished drive of a saved commute in a known direction.
+struct CommuteDrive: Sendable, Equatable {
+    let commuteId: UUID
+    let direction: CommuteDirection
+    /// Shown in trends, e.g. "Drive to Office".
+    let label: String
+    let sample: DriveSample
+
+    var groupID: String { "\(commuteId.uuidString)-\(direction.rawValue)" }
+}
+
 /// A human-readable trend with sentiment and supporting sparkline data.
 struct TrendInsight: Identifiable, Equatable {
     enum Sentiment: Equatable {
@@ -96,12 +107,6 @@ struct AggregateStats: Equatable {
     let medianDurationSeconds: Double
     let p90DurationSeconds: Double
     let weekdayAverages: [WeekdayAverage]
-
-    var totalDrivingHours: Double { totalDrivingSeconds / 3600 }
-    var totalTrafficHours: Double { totalTrafficSeconds / 3600 }
-    var averageDurationMinutes: Double { averageDurationSeconds / 60 }
-    var medianDurationMinutes: Double { medianDurationSeconds / 60 }
-    var p90DurationMinutes: Double { p90DurationSeconds / 60 }
 
     static let empty = AggregateStats(
         driveCount: 0, totalDrivingSeconds: 0, totalTrafficSeconds: 0,
@@ -196,6 +201,9 @@ final class AnalyticsService {
     /// Regression and traffic charts operate on at most this many recent
     /// drives, regardless of window size.
     nonisolated static let trendSampleLimit = 120
+    nonisolated static let commuteTrendDriveLimit = 400
+    /// Both directions of the main commute.
+    nonisolated static let maxTrendGroups = 2
     /// Time-in-traffic chart caps at this many bars.
     nonisolated static let trafficChartLimit = 60
     /// Drives longer than this are recording glitches, not commutes.
@@ -234,7 +242,6 @@ final class AnalyticsService {
             let samples = Self.fetchSamples(context: context, from: windowStart)
             aggregateStats = Self.computeAggregateStats(samples: samples, calendar: calendar)
             trafficTimeData = Self.buildTrafficChart(samples: Array(samples.suffix(Self.trafficChartLimit)))
-            applyTrends(Self.computeTrends(samples: samples, now: now, calendar: calendar))
 
         case .oneYear, .all:
             // The weekly-aggregate rebuild does an unbounded historical fetch +
@@ -254,10 +261,25 @@ final class AnalyticsService {
                 context: context, from: windowStart, newestFirstLimit: Self.trendSampleLimit
             )
             trafficTimeData = Self.buildTrafficChart(samples: Array(trendSamples.suffix(Self.trafficChartLimit)))
-            applyTrends(Self.computeTrends(samples: trendSamples, now: now, calendar: calendar))
         }
 
+        applyTrends(Self.commuteTrends(
+            Self.fetchCommuteDrives(context: context, from: windowStart), now: now, calendar: calendar
+        ))
         recentDrives = fetchRecentDrives(from: windowStart, context: context)
+    }
+
+    /// Deletes one drive and refreshes every number that included it.
+    func delete(_ drive: DriveRecord, context: ModelContext) throws {
+        context.delete(drive)
+        do {
+            try context.save()
+        } catch {
+            context.rollback()
+            throw error
+        }
+        guard let last = lastLoad else { return }
+        aggregate(window: last.window, context: context, now: last.now)
     }
 
     /// Drains the legacy-summary backfill on a detached background context, then
@@ -487,6 +509,7 @@ final class AnalyticsService {
     /// when the data can't honestly support them.
     nonisolated static func computeTrends(
         samples: [DriveSample],
+        subject: String = "Your commute",
         now: Date,
         calendar: Calendar = .current
     ) -> (insights: [TrendInsight], gateMessage: String?) {
@@ -513,9 +536,7 @@ final class AnalyticsService {
                 let worse = slopePerWeek > 0
                 insights.append(TrendInsight(
                     id: "overall-slope",
-                    message: worse
-                        ? "Commutes are trending slower"
-                        : "Commutes are trending faster",
+                    message: "\(subject) is getting \(worse ? "slower" : "faster")",
                     detail: String(format: "About %.0f min per week %@ across %d drives", abs(slopePerWeek), worse ? "longer" : "shorter", valid.count),
                     sentiment: worse ? .worse : .better,
                     magnitudeMinutes: abs(slopePerWeek),
@@ -524,7 +545,7 @@ final class AnalyticsService {
             } else {
                 insights.append(TrendInsight(
                     id: "overall-steady",
-                    message: "Your commute is steady",
+                    message: "\(subject) is steady",
                     detail: "No significant change across \(valid.count) drives",
                     sentiment: .steady,
                     magnitudeMinutes: 0,
@@ -586,6 +607,44 @@ final class AnalyticsService {
         }
 
         return (insights, nil)
+    }
+
+    /// Trends for the most-driven commutes, each direction on its own: a longer drive
+    /// home must not read as the drive to work getting slower.
+    nonisolated static func commuteTrends(
+        _ drives: [CommuteDrive],
+        now: Date,
+        calendar: Calendar = .current
+    ) -> (insights: [TrendInsight], gateMessage: String?) {
+        let groups = Dictionary(grouping: drives, by: \.groupID)
+            .sorted { ($0.value.count, $1.key) > ($1.value.count, $0.key) }
+        var insights: [TrendInsight] = []
+        var gateMessage: String?
+        for (key, group) in groups.prefix(maxTrendGroups) {
+            guard let label = group.last?.label else { continue }
+            let result = computeTrends(
+                samples: withoutUnfinishedDrives(group.map(\.sample)), subject: label, now: now, calendar: calendar
+            )
+            gateMessage = gateMessage ?? result.gateMessage
+            insights += result.insights.map { insight in
+                TrendInsight(
+                    id: "\(key)-\(insight.id)",
+                    message: insight.id.hasPrefix("overall") ? insight.message : "\(label): \(insight.message)",
+                    detail: insight.detail,
+                    sentiment: insight.sentiment,
+                    magnitudeMinutes: insight.magnitudeMinutes,
+                    sparkline: insight.sparkline
+                )
+            }
+        }
+        if !insights.isEmpty { return (insights, nil) }
+        return ([], gateMessage ?? "Trends follow your saved commutes. Start one from the home screen and they build up here.")
+    }
+
+    /// A commute can't take less than half its usual time, so those drives were ended early.
+    nonisolated static func withoutUnfinishedDrives(_ samples: [DriveSample]) -> [DriveSample] {
+        let usual = percentile(sorted: samples.map(\.durationSeconds).sorted(), 0.5)
+        return samples.filter { $0.durationSeconds >= usual * 0.5 }
     }
 
     /// Ordinary least-squares slope. Returns nil when the inputs are
@@ -961,6 +1020,53 @@ final class AnalyticsService {
             )
         }
         return newestFirstLimit == nil ? samples : samples.sorted { $0.startedAt < $1.startedAt }
+    }
+
+    /// Finished drives that belong to a commute, oldest first, with the direction taken
+    /// from the trip logged when that drive began.
+    nonisolated static func fetchCommuteDrives(context: ModelContext, from start: Date?) -> [CommuteDrive] {
+        let lower = start ?? Date.distantPast
+        let maxDuration = maxPlausibleDurationSeconds
+        var descriptor = FetchDescriptor<DriveRecord>(
+            predicate: #Predicate {
+                $0.startedAt >= lower &&
+                ($0.totalDurationSeconds ?? 0) > 0 &&
+                ($0.totalDurationSeconds ?? 0) <= maxDuration
+            },
+            sortBy: [SortDescriptor(\.startedAt, order: .reverse)]
+        )
+        descriptor.fetchLimit = commuteTrendDriveLimit
+        descriptor.propertiesToFetch = [\.startedAt, \.totalDurationSeconds, \.trafficDurationSeconds]
+        let drives = (try? context.fetch(descriptor)) ?? []
+        guard let oldest = drives.last?.startedAt else { return [] }
+
+        let tripsFrom = oldest.addingTimeInterval(-maxDuration)
+        let trips = (try? context.fetch(FetchDescriptor<CommuteTrip>(
+            predicate: #Predicate { $0.timestamp >= tripsFrom },
+            sortBy: [SortDescriptor(\.timestamp)]
+        ))) ?? []
+        let tripsByCommute = Dictionary(grouping: trips, by: { $0.commute?.id })
+
+        return drives.reversed().compactMap { drive in
+            guard let commute = drive.associatedCommute else { return nil }
+            // A drive is stamped when it is saved, so its trip is the last one logged before that.
+            let trip = tripsByCommute[commute.id]?.last {
+                $0.timestamp <= drive.startedAt.addingTimeInterval(60)
+                    && drive.startedAt.timeIntervalSince($0.timestamp) <= maxDuration
+            }
+            guard let direction = trip?.direction else { return nil }
+            let end = direction == .originToDestination ? commute.destination?.name : commute.origin?.name
+            return CommuteDrive(
+                commuteId: commute.id,
+                direction: direction,
+                label: end.map { "Drive to \($0)" } ?? commute.name,
+                sample: DriveSample(
+                    startedAt: drive.startedAt,
+                    durationSeconds: drive.totalDurationSeconds ?? 0,
+                    trafficSeconds: drive.trafficDurationSeconds ?? 0
+                )
+            )
+        }
     }
 
     /// Most recent drives for the list section, newest first, capped.

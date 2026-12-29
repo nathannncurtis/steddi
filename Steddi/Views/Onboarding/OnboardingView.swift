@@ -459,7 +459,7 @@ struct OnboardingView: View {
         ThemeEngine.shared.baseMode = coordinator.selectedTheme
 
         if let phone = coordinator.emergencyContact {
-            UserDefaults.standard.set(phone, forKey: "steddi.emergencyContact")
+            UserDefaults.standard.set(phone, forKey: EmergencyActions.contactKey)
         }
     }
 
