@@ -1079,10 +1079,10 @@ final class DriveSession {
     func appWasClosed(_ close: AppClose) {
         switch close {
         case .now:
-            if phase != .idle { end(.userEnded) }
+            if phase != .idle { _ = end(.userEnded) }
         case .beforeThisLaunch:
             if let drive {
-                if drive.id == resumedDriveID { end(.userEnded) }
+                if drive.id == resumedDriveID { _ = end(.userEnded) }
             } else {
                 archive.clear()
             }

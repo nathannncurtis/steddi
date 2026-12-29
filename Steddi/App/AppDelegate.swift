@@ -41,7 +41,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
 
     private static let lastWindowKey = "lastPhoneWindow"
     private lazy var phoneWindows = PhoneWindows(
-        lastLaunch: UserDefaults.standard.string(forKey: Self.lastWindowKey)
+        lastLaunch: UserDefaults.standard.string(forKey: AppDelegate.lastWindowKey)
     )
 
     func application(

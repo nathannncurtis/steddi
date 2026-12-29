@@ -731,7 +731,7 @@ struct DriveSessionTests {
         h.store.legs = [leg("Stop 1", trip: trip, index: 1, continuous: true)]
         _ = await h.session.start(.trip(id: trip))
 
-        h.session.end(.tripDeleted)
+        _ = h.session.end(.tripDeleted)
         #expect(h.session.phase == .idle)
         #expect(h.session.drive == nil)
         #expect(h.store.pausedTrips == 0)
