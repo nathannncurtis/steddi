@@ -101,9 +101,9 @@ def newest(source, today):
     raise Refused(f"the mirror has no planet file from the last {DAYS_BACK} days")
 
 
-def stream(source, planet, write, limit=None):
+def stream(source, planet, write):
     """Writes the file in order. Raises if what arrived is not what was published."""
-    size = min(planet["bytes"], limit or planet["bytes"])
+    size = planet["bytes"]
     starts = iter(range(0, size, PART))
     digest = hashlib.md5(usedforsecurity=False)
     waiting = deque()
@@ -133,7 +133,7 @@ def stream(source, planet, write, limit=None):
                       f"{source.dropped} drops", file=sys.stderr, flush=True)
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
-    if size == planet["bytes"] and digest.hexdigest() != planet["md5"]:
+    if digest.hexdigest() != planet["md5"]:
         raise ValueError("the planet file does not match its checksum")
 
 
@@ -143,13 +143,12 @@ def main():
     commands.add_parser("find", help="prints which file to read, as JSON")
     read = commands.add_parser("read", help="writes the file named by that JSON to standard output")
     read.add_argument("planet", type=argparse.FileType())
-    read.add_argument("--limit", type=int, help="stop after this many bytes")
     options = parser.parse_args()
     try:
         if options.command == "find":
             print(json.dumps(newest(Source(), datetime.now(timezone.utc).date()), indent=1))
         else:
-            stream(Source(), json.load(options.planet), sys.stdout.buffer.write, options.limit)
+            stream(Source(), json.load(options.planet), sys.stdout.buffer.write)
             sys.stdout.buffer.flush()
     except (Refused, OSError, ValueError) as error:
         sys.exit(f"::error::{error}")

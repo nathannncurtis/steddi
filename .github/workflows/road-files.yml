@@ -35,9 +35,9 @@ jobs:
         with:
           python-version: "3.13"
       - run: pip install -r tools/road-files/requirements.txt
+      - run: sudo apt-get update -q && sudo apt-get install -q -y osmium-tool
       - run: python -m pytest tools/road-files -q
       - run: shellcheck -S warning tools/road-files/*.sh
-      - run: sudo apt-get update -q && sudo apt-get install -q -y osmium-tool
       - name: Cut and build the example kept in the repository
         run: |
           set -o pipefail
