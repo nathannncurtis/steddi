@@ -41,7 +41,7 @@ If you back up your device, this data may be part of that backup.
 - Steddi asks these servers in the order listed and moves to the next one only if the one before it fails.
 
 **GitHub** (`github.com`)
-- Some versions of Steddi first look for road map files that Steddi publishes on GitHub. Each request asks for the part of a region's file that covers the area around your route, around you if you leave it, or around and between your saved places.
+- Steddi first looks for road map files that it publishes on GitHub. Each request asks for the part of a region's file that covers the area around your route, around you if you leave it, or around and between your saved places.
 
 These requests identify the app as Steddi. They do not identify you. We do not control how long these services keep their logs.
 

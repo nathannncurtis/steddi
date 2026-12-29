@@ -58,7 +58,8 @@ final class SpeedCameraService {
     static let shared = SpeedCameraService(
         queue: .shared,
         refusals: .shared,
-        networkReturns: { NetworkReturns.shared.count }
+        networkReturns: { NetworkReturns.shared.count },
+        files: RoadFiles.shared
     )
 
     typealias Transport = @Sendable (URLRequest) async throws -> (Data, URLResponse)
@@ -87,7 +88,8 @@ final class SpeedCameraService {
         now: @escaping () -> Date = { Date() },
         queue: OverpassQueue? = nil,
         refusals: OverpassRefusals? = nil,
-        networkReturns: @escaping @MainActor () -> Int = { 0 }
+        networkReturns: @escaping @MainActor () -> Int = { 0 },
+        files: RoadFiles? = nil
     ) {
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
@@ -104,7 +106,8 @@ final class SpeedCameraService {
             now: now,
             queue: queue,
             refusals: refusals,
-            networkReturns: networkReturns
+            networkReturns: networkReturns,
+            files: files
         )
         self.now = now
     }
