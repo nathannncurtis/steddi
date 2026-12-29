@@ -1,0 +1,73 @@
+import Testing
+import Foundation
+import CoreLocation
+@testable import Steddi
+
+@Suite("CarPlay route preview")
+@MainActor
+struct CarPlayRoutePreviewTests {
+
+    private struct Offline: Error {}
+
+    private func drivePreview(planned: [TimeInterval] = [600, 780]) -> DrivePreview {
+        let start = DriveTestRoad.point(east: 0)
+        let end = DriveTestRoad.point(east: 8_000)
+        return DrivePreview(
+            routes: planned.map { DriveTestRoad.fetched(from: start, to: end, seconds: $0) },
+            context: .place(name: "Library", coordinate: end),
+            preferences: RoutePreferences(avoidsTolls: true, avoidsHighways: false)
+        )
+    }
+
+    @Test("The minutes are the live-traffic ones, not the route's planned time")
+    func liveMinutes() async {
+        var asked: [CLLocationCoordinate2D] = []
+        let preview = CarPlayRoutePreview(preview: drivePreview()) { from, to in
+            asked = [from, to]
+            return 900
+        }
+        var changes = 0
+        preview.onChange = { changes += 1 }
+        preview.load()
+        await preview.loadTask?.value
+
+        #expect(preview.seconds(for: 0) == 900)
+        #expect(preview.seconds(for: 1) == 1080)
+        #expect(changes == 1)
+        #expect(asked.count == 2)
+        #expect(asked.last?.longitude == DriveTestRoad.point(east: 8_000).longitude)
+    }
+
+    @Test("The driver can pick a route and start while the minutes are still loading")
+    func usableWhileLoading() {
+        let preview = CarPlayRoutePreview(preview: drivePreview()) { _, _ in 900 }
+        preview.load()
+        #expect(preview.seconds(for: 0) == nil)
+        preview.select(1)
+        #expect(preview.selectedIndex == 1)
+        #expect(preview.startPlan?.context.destinationName == "Library")
+        #expect(preview.startPlan?.context.preferences?.avoidsTolls == true)
+    }
+
+    @Test("With no live time the planned minutes show and the drive can still start")
+    func usableAfterFailure() async {
+        let preview = CarPlayRoutePreview(preview: drivePreview()) { _, _ in throw Offline() }
+        preview.load()
+        await preview.loadTask?.value
+        #expect(preview.minutes == .unavailable)
+        #expect(preview.seconds(for: 0) == 600)
+        #expect(preview.startPlan != nil)
+    }
+
+    @Test("A live time that lands after the preview closed changes nothing")
+    func lateAnswerIsDropped() async {
+        let preview = CarPlayRoutePreview(preview: drivePreview()) { _, _ in 900 }
+        var changes = 0
+        preview.onChange = { changes += 1 }
+        preview.load()
+        preview.cancel()
+        await preview.loadTask?.value
+        #expect(changes == 0)
+        #expect(preview.minutes == .loading)
+    }
+}

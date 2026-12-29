@@ -1,0 +1,411 @@
+import Testing
+import Foundation
+import CoreLocation
+@testable import Steddi
+
+@MainActor
+private final class RecordingSurface: CarPlaySurface {
+    private(set) var log: [String] = []
+    private(set) var maneuvers: [CarPlayManeuver] = []
+    private(set) var maneuverMeters: Double?
+    private(set) var tripMeters: Double?
+    private(set) var pauses: [CarPlayPause] = []
+    private(set) var alert: CarPlayAlert?
+    private(set) var limit: String?
+
+    func count(_ entry: String) -> Int { log.filter { $0 == entry }.count }
+    func clearLog() { log = [] }
+
+    func beginTrip(to name: String, destination: CLLocationCoordinate2D?, route: [CLLocationCoordinate2D]) {
+        log.append("begin:\(name)")
+    }
+    func setManeuvers(_ maneuvers: [CarPlayManeuver]) {
+        self.maneuvers = maneuvers
+        log.append("maneuvers")
+    }
+    func updateManeuver(id: Int, _ estimate: CarPlayEstimate) {
+        maneuverMeters = estimate.meters
+        log.append("turn")
+    }
+    func updateTrip(_ estimate: CarPlayEstimate) {
+        tripMeters = estimate.meters
+        log.append("trip")
+    }
+    func pause(_ reason: CarPlayPause) {
+        pauses.append(reason)
+        log.append("pause")
+    }
+    func resume(_ maneuvers: [CarPlayManeuver], maneuver: CarPlayEstimate, trip: CarPlayEstimate) {
+        self.maneuvers = maneuvers
+        log.append("resume")
+    }
+    func finishTrip() { log.append("finish") }
+    func cancelTrip() { log.append("cancel") }
+    func showIdle() { log.append("idle") }
+    func present(_ alert: CarPlayAlert) {
+        self.alert = alert
+        log.append("alert")
+    }
+    func updateAlert(_ alert: CarPlayAlert) {
+        self.alert = alert
+        log.append("alertText")
+    }
+    func dismissAlert() {
+        alert = nil
+        log.append("dismiss")
+    }
+    func showSpeedLimit(_ text: String?) { limit = text }
+}
+
+@MainActor
+@Suite("CarPlay follows the drive session")
+struct CarPlayDriveCoordinatorTests {
+
+    private let surface = RecordingSurface()
+
+    private func started(lengthMeters: Double = 10_000) async -> DriveHarness {
+        let h = DriveHarness()
+        h.useSavedCommute(lengthMeters: lengthMeters)
+        _ = await h.session.start(.commute(id: nil, direction: .originToDestination))
+        return h
+    }
+
+    private func coordinator(_ h: DriveHarness) -> CarPlayDriveCoordinator {
+        let clock = h.clock
+        return CarPlayDriveCoordinator(
+            session: h.session, mirror: h.mirror, surface: surface,
+            unit: { .miles }, now: { clock.now }, sleep: { _ in }
+        )
+    }
+
+    // MARK: - Connecting
+
+    @Test("Plugged in mid-drive: the turn ahead and the distance to it show at once")
+    func connectMidDrive() async throws {
+        let h = await started()
+        h.drive(from: 0, to: 500)
+        let car = coordinator(h)
+        car.start()
+
+        #expect(surface.count("begin:Work") == 1)
+        #expect(surface.maneuvers == CarPlayGuidance.maneuvers(from: h.engine.upcomingManeuvers))
+        #expect(surface.maneuvers.first?.id == h.engine.currentManeuver?.id)
+        let along = try #require(h.engine.currentManeuver?.along)
+        let pose = try #require(h.engine.navPose?.distanceAlongRoute)
+        #expect(surface.maneuverMeters == along - pose)
+        #expect(surface.tripMeters == h.engine.distanceRemainingMeters)
+    }
+
+    @Test("Unplugged mid-drive: the drive keeps running, and plugging back in picks it up")
+    func disconnectKeepsTheDrive() async {
+        let h = await started()
+        h.drive(from: 0, to: 260)
+        let first = coordinator(h)
+        first.start()
+        first.stop()
+
+        #expect(h.session.phase == .active)
+        #expect(surface.log.last == "cancel")
+        surface.clearLog()
+        h.drive(from: 273, to: 520)
+        first.refresh()
+        #expect(surface.log.isEmpty)
+
+        let second = coordinator(h)
+        second.start()
+        #expect(surface.count("begin:Work") == 1)
+        #expect(h.session.phase == .active)
+    }
+
+    @Test("A drive started on the phone reaches the car without polling")
+    func observesTheSession() async {
+        let h = DriveHarness()
+        h.useSavedCommute()
+        let car = coordinator(h)
+        car.start()
+        #expect(surface.log == ["idle"])
+
+        _ = await h.session.start(.commute(id: nil, direction: .originToDestination))
+        for _ in 0..<50 where surface.count("begin:Work") == 0 { await Task.yield() }
+        #expect(surface.count("begin:Work") == 1)
+        withExtendedLifetime(car) {}
+    }
+
+    @Test("Parked: nothing is resent while nothing the driver reads has changed")
+    func unchangedEstimatesAreNotResent() async {
+        let h = await started()
+        h.drive(from: 0, to: 260)
+        let car = coordinator(h)
+        car.start()
+        surface.clearLog()
+        car.refresh()
+        #expect(surface.log.isEmpty)
+    }
+
+    // MARK: - Off route
+
+    private func leaveRoute(_ h: DriveHarness, _ car: CarPlayDriveCoordinator) async {
+        h.drive(from: 0, to: 260)
+        car.start()
+        h.fetcher.onCall = { car.refresh() }
+        h.drive(from: 273, to: 520, north: 150)
+        car.refresh()
+        for _ in 0..<100 where h.session.recoveryTask == nil { await Task.yield() }
+        await h.session.recoveryTask?.value
+        car.refresh()
+    }
+
+    @Test("Missed turn: the car says Rerouting, then shows the new turns on the same trip")
+    func rerouteResumes() async {
+        let h = await started()
+        let car = coordinator(h)
+        await leaveRoute(h, car)
+
+        #expect(surface.pauses.contains(.rerouting))
+        #expect(surface.log.contains("resume"))
+        #expect(surface.count("begin:Work") == 1)
+        #expect(surface.maneuvers == CarPlayGuidance.maneuvers(from: h.engine.upcomingManeuvers))
+    }
+
+    @Test("Missed turn with no signal: the car settles on Off route instead of an endless Rerouting")
+    func failedRerouteSaysOffRoute() async {
+        let h = await started()
+        h.fetcher.fails = true
+        let car = coordinator(h)
+        await leaveRoute(h, car)
+
+        #expect(surface.pauses.contains(.rerouting))
+        #expect(surface.pauses.last == .offRoute)
+        #expect(!surface.log.contains("resume"))
+    }
+
+    // MARK: - Ending
+
+    @Test("Arriving shows the arrival, then clears, and leaves the session to close itself")
+    func arrival() async {
+        let h = await started(lengthMeters: 1_000)
+        h.drive(from: 0, to: 950)
+        let car = coordinator(h)
+        car.start()
+        h.arrive(lengthMeters: 1_000)
+        car.refresh()
+        #expect(surface.pauses == [.arrived("Work")])
+        #expect(!surface.log.contains("finish"))
+
+        await car.arrivalTask?.value
+        #expect(Array(surface.log.suffix(2)) == ["finish", "idle"])
+        #expect(h.session.phase == .arrived)
+        car.refresh()
+        #expect(surface.count("begin:Work") == 1)
+    }
+
+    @Test("Plugged in after arriving: the car opens on the browse screen")
+    func connectAfterArrival() async {
+        let h = await started(lengthMeters: 1_000)
+        h.drive(from: 0, to: 950)
+        h.arrive(lengthMeters: 1_000)
+        coordinator(h).start()
+        #expect(surface.log == ["idle"])
+    }
+
+    @Test("End on the car ends the drive and clears the card at once")
+    func endFromTheCar() async {
+        let h = await started()
+        h.drive(from: 0, to: 260)
+        let car = coordinator(h)
+        car.start()
+        surface.clearLog()
+        car.endTapped()
+        #expect(h.session.phase == .idle)
+        #expect(h.store.savedDrives.count == 1)
+        #expect(surface.log == ["cancel", "idle"])
+    }
+
+    @Test("Ended on the phone: the car clears with no blank turn")
+    func endFromThePhone() async {
+        let h = await started()
+        h.drive(from: 0, to: 260)
+        let car = coordinator(h)
+        car.start()
+        surface.clearLog()
+        _ = h.session.end(.userEnded)
+        car.refresh()
+        #expect(surface.log == ["cancel", "idle"])
+    }
+
+    @Test("The car's own navigation takes over: the drive ends")
+    func systemCancel() async {
+        let h = await started()
+        let car = coordinator(h)
+        car.start()
+        car.systemCancelled()
+        #expect(h.session.phase == .idle)
+        #expect(surface.log.contains("cancel"))
+    }
+
+    // MARK: - Trips
+
+    private func atFirstStop(secondLegSaved: Bool = true) async -> (DriveHarness, CarPlayDriveCoordinator) {
+        let h = DriveHarness()
+        let trip = UUID()
+        h.store.legs = (1...2).map { index in
+            TripLeg(
+                context: DriveContext(
+                    commuteID: nil, direction: nil, tripID: trip,
+                    leg: TripLegInfo(tripName: "Errands", legIndex: index, totalLegs: 2),
+                    destinationName: "Stop \(index)", destination: DriveTestRoad.point(east: 1_000),
+                    origin: nil, preferences: nil
+                ),
+                address: nil,
+                savedPlan: index == 1 || secondLegSaved ? DriveTestRoad.savedPlan(lengthMeters: 1_000) : nil,
+                preferences: RoutePreferences(avoidsTolls: false, avoidsHighways: false),
+                isContinuous: false
+            )
+        }
+        _ = await h.session.start(.trip(id: trip))
+        h.drive(from: 0, to: 950)
+        let car = coordinator(h)
+        car.start()
+        h.arrive(lengthMeters: 1_000)
+        car.refresh()
+        return (h, car)
+    }
+
+    private func settle(_ h: DriveHarness, until done: () -> Bool) async {
+        for _ in 0..<200 where !done() { await Task.yield() }
+    }
+
+    @Test("Manual trip: the driver continues to the next stop from the car")
+    func continueTrip() async throws {
+        let (h, car) = await atFirstStop()
+        let alert = try #require(surface.alert)
+        guard case .nextLeg(_, let arrivedAt, let next, let failed) = alert else {
+            Issue.record("expected the next-stop question")
+            return
+        }
+        #expect(arrivedAt == "Stop 1")
+        #expect(next == "Stop 2")
+        #expect(!failed)
+        #expect(surface.pauses.last == .arrived("Stop 1"))
+
+        car.alertAccepted(alert)
+        await settle(h) { h.session.phase == .active }
+        car.refresh()
+        #expect(h.session.drive?.context.destinationName == "Stop 2")
+        #expect(surface.count("begin:Stop 2") == 1)
+        #expect(surface.count("finish") == 1)
+    }
+
+    @Test("The next stop's route cannot be fetched: the car asks again and says why")
+    func nextLegFails() async throws {
+        let (h, car) = await atFirstStop(secondLegSaved: false)
+        car.alertAccepted(try #require(surface.alert))
+        await settle(h) { h.session.awaitingNextLeg && !h.session.isCalculatingRoute }
+        car.refresh()
+        guard case .nextLeg(_, _, _, let failed)? = surface.alert else {
+            Issue.record("expected the question again")
+            return
+        }
+        #expect(failed)
+    }
+
+    @Test("Ending the trip at a stop pauses it")
+    func endTripAtStop() async throws {
+        let (h, car) = await atFirstStop()
+        car.alertDeclined(try #require(surface.alert))
+        #expect(h.session.phase == .idle)
+        #expect(h.store.pausedTrips == 1)
+        #expect(surface.log.last == "idle")
+    }
+
+    // MARK: - Alerts
+
+    private func suggest(_ h: DriveHarness, _ routeID: UUID) {
+        h.mirror.rerouteSuggestion = NavigationStateManager.RerouteSuggestionSnapshot(
+            routeID: routeID, routeName: "Canal Road", savingsMinutes: 6.4, savingsPercentage: 0.3
+        )
+    }
+
+    @Test("A faster route can be taken from the car, on the same trip")
+    func takeFasterRoute() async throws {
+        let h = await started()
+        h.drive(from: 0, to: 260)
+        let car = coordinator(h)
+        car.start()
+        let faster = UUID()
+        h.store.savedPlans[faster] = DriveTestRoad.savedPlan(routeID: faster)
+        suggest(h, faster)
+        car.refresh()
+        #expect(surface.alert == .fasterRoute(routeID: faster, name: "Canal Road", minutes: 6))
+
+        car.alertAccepted(try #require(surface.alert))
+        #expect(h.session.drive?.plan.savedRouteID == faster)
+        #expect(h.mirror.rerouteSuggestion == nil)
+        #expect(surface.count("begin:Work") == 1)
+    }
+
+    @Test("Staying on the route is remembered, so the same route is not offered again")
+    func stayOnRoute() async throws {
+        let h = await started()
+        let car = coordinator(h)
+        car.start()
+        let faster = UUID()
+        suggest(h, faster)
+        car.refresh()
+        car.alertDeclined(try #require(surface.alert))
+        #expect(h.mirror.rerouteSuggestion == nil)
+        #expect(h.mirror.isRerouteSuppressed(routeID: faster, savingsSeconds: 360))
+    }
+
+    @Test("Phone locked: an unanswered suggestion expires, so later ones can appear")
+    func suggestionExpires() async {
+        let h = await started()
+        let car = coordinator(h)
+        car.start()
+        let faster = UUID()
+        suggest(h, faster)
+        car.refresh()
+        await car.suggestionTask?.value
+        #expect(h.mirror.rerouteSuggestion == nil)
+        #expect(!h.mirror.isRerouteSuppressed(routeID: faster, savingsSeconds: 360))
+        car.refresh()
+        #expect(surface.alert == nil)
+    }
+
+    @Test("A camera ahead shows once with its distance and an estimated limit marked as such")
+    func cameraAlert() async throws {
+        let h = await started()
+        h.drive(from: 0, to: 260)
+        let car = coordinator(h)
+        car.start()
+        suggest(h, UUID())
+        car.refresh()
+
+        func camera(at meters: Double) -> SpeedCameraAlert {
+            SpeedCameraAlert(
+                alertID: "osm-1", kind: .speedCamera,
+                coordinate: DriveTestRoad.point(east: 1_000), distanceMeters: meters
+            )
+        }
+        h.engine.speedLimitMph = 35
+        h.engine.speedLimitIsEstimated = true
+        h.engine.approachingCamera = camera(at: 700)
+        car.refresh()
+        #expect(surface.limit == "~35 mph")
+        #expect(surface.alert == .camera(
+            id: "osm-1", title: "Speed Camera", detail: "In 0.4 mi, limit ~35 mph", icon: "camera.fill"
+        ))
+
+        surface.clearLog()
+        h.engine.approachingCamera = camera(at: 200)
+        car.refresh()
+        #expect(surface.log.contains("alertText"))
+        #expect(!surface.log.contains("alert"))
+
+        car.alertAccepted(try #require(surface.alert))
+        guard case .fasterRoute? = surface.alert else {
+            Issue.record("expected the waiting faster route to return")
+            return
+        }
+    }
+}
