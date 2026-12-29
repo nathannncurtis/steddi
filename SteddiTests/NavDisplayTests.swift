@@ -393,9 +393,10 @@ struct NavControlsDisplayTests {
 
     @Test("Minutes against the usual time")
     func delta() {
-        #expect(NavigationAttributes.ContentState.delta(minutes: 6) == "6 over usual")
+        #expect(NavigationAttributes.ContentState.delta(minutes: 6) == "6 min over usual")
         #expect(NavigationAttributes.ContentState.delta(minutes: 0) == "on time")
-        #expect(NavigationAttributes.ContentState.delta(minutes: -3) == "3 under usual")
+        #expect(NavigationAttributes.ContentState.delta(minutes: -3) == "3 min under usual")
+        #expect(NavigationAttributes.ContentState.delta(minutes: 75) == "1 hr 15 min over usual")
     }
 }
 
