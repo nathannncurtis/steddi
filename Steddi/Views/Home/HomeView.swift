@@ -960,13 +960,7 @@ struct HomeView: View {
 
     /// Resolve the raw direction result for a commute
     private func resolveCardResult(_ commute: Commute) -> CommuteDirectionResolver.Result {
-        guard let currentLoc = locationService.currentLocation else {
-            return .confident(.originToDestination, destinationName: commute.destination?.name ?? "—")
-        }
-        return CommuteDirectionResolver.resolve(
-            commute: commute,
-            currentLocation: currentLoc
-        )
+        CommuteDirectionResolver.resolve(commute: commute, currentLocation: locationService.currentLocation)
     }
 
     /// Routes that only change what this screen shows. Starts are the session's.
