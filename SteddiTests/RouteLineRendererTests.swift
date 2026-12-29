@@ -30,11 +30,26 @@ struct RouteLineRendererTests {
             ) else { return }
             let origin = renderer.point(for: rect.origin)
             context.translateBy(x: -origin.x, y: -origin.y)
-            renderer.draw(rect, zoomScale: 1, in: context)
+            renderer.draw(rect, zoomScale: pointScale(renderer, in: context), in: context)
         }
         return (0..<side * side).map {
             Pixel(red: bytes[$0 * 4], green: bytes[$0 * 4 + 1], blue: bytes[$0 * 4 + 2], alpha: bytes[$0 * 4 + 3])
         }
+    }
+
+    /// MapKit widens lines by the screen scale. This zoom cancels it, so one point of width is one pixel.
+    private static func pointScale(_ renderer: MKPolylineRenderer, in context: CGContext) -> MKZoomScale {
+        context.saveGState()
+        defer { context.restoreGState() }
+        renderer.applyStrokeProperties(to: context, atZoomScale: 1)
+        context.setLineCap(.butt)
+        context.beginPath()
+        context.move(to: .zero)
+        context.addLine(to: CGPoint(x: 100, y: 0))
+        context.replacePathWithStrokedPath()
+        let height = context.boundingBoxOfPath.height
+        context.beginPath()
+        return height > 0 ? height / renderer.lineWidth : 1
     }
 
     /// `offset` counts whole pixels above the center of the line.
@@ -46,7 +61,6 @@ struct RouteLineRendererTests {
         renderer.strokeColor = .red
         renderer.casingColor = .blue
         renderer.lineWidth = 8
-        renderer.contentScaleFactor = 1
     }
 
     @Test("Drawing on many threads never changes the line's color or width")
