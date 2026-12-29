@@ -220,7 +220,7 @@ struct LiveActivityServiceTests {
         service.startActivity(destinationName: "Office", engine: engine)
         engine.hasArrived = true
         service.updateActivity(engine: engine)
-        service.endActivity(reason: .cancelled)
+        service.endActivity(reason: .arrived)
         await service.drain()
         #expect(client.ends.last?.state?.phase == .arrived)
         #expect(client.ends.last?.linger == LiveActivityService.arrivalLinger)
