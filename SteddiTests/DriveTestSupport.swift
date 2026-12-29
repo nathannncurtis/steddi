@@ -220,10 +220,12 @@ final class FakeStore: DriveDataStore {
     func preferences(commuteID: UUID?) -> RoutePreferences {
         RoutePreferences(avoidsTolls: false, avoidsHighways: false)
     }
-    func beginTrip(id: UUID, now: Date) -> TripLeg? {
+    private(set) var startedLegs = 0
+    func nextTripLeg(id: UUID) -> TripLeg? {
         legIndex = 0
         return legs.first
     }
+    func tripLegStarted(id: UUID, now: Date) { startedLegs += 1 }
     func currentTripLeg(id: UUID) -> TripLeg? {
         legIndex < legs.count ? legs[legIndex] : nil
     }

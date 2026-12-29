@@ -321,7 +321,10 @@ protocol DriveDataStore: AnyObject {
     func needsRoadTurns(routeID: UUID) -> Bool
     func saveRoadTurns(_ turns: [Maneuver], routeID: UUID)
     func preferences(commuteID: UUID?) -> RoutePreferences
-    func beginTrip(id: UUID, now: Date) -> TripLeg?
+    /// The leg a trip would start or carry on with. Changes nothing.
+    func nextTripLeg(id: UUID) -> TripLeg?
+    /// The drive of a trip's leg has begun, so the trip counts as under way.
+    func tripLegStarted(id: UUID, now: Date)
     func currentTripLeg(id: UUID) -> TripLeg?
     func arriveAtTripStop(tripID: UUID, now: Date) -> TripArrivalResult
     func pauseTrip(id: UUID, now: Date)

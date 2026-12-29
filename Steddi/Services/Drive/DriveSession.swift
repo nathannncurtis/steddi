@@ -207,7 +207,7 @@ final class DriveSession {
             )
 
         case .trip(let id):
-            guard let leg = store.beginTrip(id: id, now: effects.now()) else { return .failed(.notFound) }
+            guard let leg = store.nextTripLeg(id: id) else { return .failed(.notFound) }
             activeTripID = id
             recovery.reset(keepingBudget: false)
             let outcome = await beginLeg(leg, token: token)
@@ -320,6 +320,7 @@ final class DriveSession {
     }
 
     private func begin(_ plan: RoutePlan, _ context: DriveContext, fresh: Bool) {
+        if let tripID = context.tripID { store.tripLegStarted(id: tripID, now: effects.now()) }
         if fresh {
             beginFresh(plan, context)
         } else {
