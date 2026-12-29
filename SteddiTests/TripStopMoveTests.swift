@@ -31,6 +31,26 @@ struct TripStopMoveTests {
     }
 }
 
+@Suite("Deleting a place")
+@MainActor
+struct PlaceDeletionTests {
+    @Test("A place no commute uses is asked about too, and a commute that loses it is named")
+    func question() throws {
+        let context = try inMemoryContext()
+        let gym = PinnedLocation(name: "Gym", latitude: 38.5, longitude: -98.5)
+        let work = PinnedLocation(name: "Work", latitude: 38.6, longitude: -98.5)
+        context.insert(gym)
+        context.insert(work)
+        #expect(gym.deletionRequest.id == gym.id)
+        #expect(gym.deletionRequest.title.contains("Gym"))
+        #expect(gym.deletionRequest.message.contains("No commute uses it"))
+
+        context.insert(Commute(name: "Work run", origin: gym, destination: work))
+        try context.save()
+        #expect(gym.deletionRequest.message.contains("Work run"))
+    }
+}
+
 @Suite("Deleting a trip")
 @MainActor
 struct TripDeletionTests {

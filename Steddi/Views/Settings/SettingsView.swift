@@ -194,7 +194,7 @@ struct SettingsView: View {
                 // MARK: - Commutes
                 Section {
                     NavigationLink {
-                        CommuteListView()
+                        CommuteListView(showsDone: false)
                     } label: {
                         Label("Manage Commutes", systemImage: "arrow.triangle.swap")
                     }

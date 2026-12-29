@@ -37,6 +37,9 @@ enum TripEditing {
 
 struct TripEditorView: View {
     @Bindable var trip: Trip
+    /// Set when the page is a sheet of its own, with no list to go back to.
+    var showsDone = false
+
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
     @AppStorage("accentColor") private var accentColor = "lavender"
@@ -113,7 +116,14 @@ struct TripEditorView: View {
         }
         .navigationTitle(trip.name)
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar { EditButton() }
+        .toolbar {
+            if showsDone {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Done") { dismiss() }
+                }
+            }
+            ToolbarItem(placement: .topBarTrailing) { EditButton() }
+        }
         .confirmsDeletion(of: $deletion) { _ in deleteTrip() }
         .alert("The trip wasn't deleted", isPresented: $deleteFailed) {
             Button("OK", role: .cancel) {}

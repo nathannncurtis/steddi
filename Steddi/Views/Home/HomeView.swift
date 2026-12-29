@@ -79,10 +79,11 @@ struct HomeView: View {
     @State private var addPlaceCategory: PlaceCategory = .other
     @State private var showAddPlaceFlow = false
     @State private var isResolvingCurrentLocation = false
-    @State private var showCommuteList = false
-    @State private var showTripList = false
+    @State private var openedList: OpenedList?
+    @State private var showTripPlanner = false
+    @State private var tripDeletion: DeletionRequest?
     @State private var postArrivalDrive: DriveRecord?
-    @State private var placeToDelete: PlaceDeletion?
+    @State private var placeDeletion: DeletionRequest?
     @State private var longPressCoordinate: CLLocationCoordinate2D?
 
     @State private var dismissedResumeBanners: Set<UUID> = []
@@ -132,9 +133,13 @@ struct HomeView: View {
     @AppStorage("milestoneDonationDismissCount") private var milestoneDonationDismissCount: Int = 0
     @State private var showMilestoneDonation = false
 
-    // Surfaced when a review link-out (Yelp / Google / Apple Maps) fails to open
-    // — e.g. the target app isn't installed or the URL can't be handled.
-    @State private var placeLinkErrorMessage: String?
+    @State private var problem: HomeProblem?
+
+    /// Ids, not models: reading a trip after its delete is saved crashes.
+    private enum OpenedList: Identifiable, Hashable {
+        case commutes, newCommute, trips, trip(UUID)
+        var id: Self { self }
+    }
 
     /// High-contrast promotion source — the app's Accessibility mode or the
     /// system "Increase Contrast" setting. Mirrors `SteddiNavOverlay`.
@@ -249,15 +254,19 @@ struct HomeView: View {
             )
             .presentationDetents([.medium, .large])
         }
-        .sheet(isPresented: afterEmergency($showCommuteList)) {
-            NavigationStack {
-                CommuteListView()
+        .sheet(item: afterEmergency($openedList)) { list in
+            switch list {
+            case .commutes: NavigationStack { CommuteListView() }
+            case .newCommute: NewCommuteSheet()
+            case .trips: NavigationStack { TripListView() }
+            case .trip(let id):
+                if let trip = trips.first(where: { $0.id == id }) {
+                    NavigationStack { TripEditorView(trip: trip, showsDone: true) }
+                }
             }
         }
-        .sheet(isPresented: afterEmergency($showTripList)) {
-            NavigationStack {
-                TripListView()
-            }
+        .fullScreenCover(isPresented: afterEmergency($showTripPlanner)) {
+            TripPlannerView()
         }
         .sheet(isPresented: afterEmergency(Binding(
             get: { session.awaitingNextLeg },
@@ -320,15 +329,19 @@ struct HomeView: View {
             }
         }
         .alert(
-            "Couldn’t Open Link",
+            problem?.title ?? "",
             isPresented: afterEmergency(Binding(
-                get: { placeLinkErrorMessage != nil },
-                set: { if !$0 { placeLinkErrorMessage = nil } }
-            ))
-        ) {
-            Button("OK", role: .cancel) { placeLinkErrorMessage = nil }
-        } message: {
-            Text(placeLinkErrorMessage ?? "")
+                get: { problem != nil },
+                set: { if !$0 { problem = nil } }
+            )),
+            presenting: problem
+        ) { problem in
+            if problem.isFixedInSettings, let settings = URL(string: UIApplication.openSettingsURLString) {
+                Button("Open Settings") { UIApplication.shared.open(settings) }
+            }
+            Button("OK", role: .cancel) {}
+        } message: { problem in
+            Text(problem.message)
         }
         .sheet(
             item: Binding(get: { emergency.visit }, set: { if $0 == nil { emergency.close() } }),
@@ -920,7 +933,7 @@ struct HomeView: View {
                         .font(SteddiTheme.body(14))
                         .foregroundStyle(SteddiTheme.textSecondary)
                     Button {
-                        showCommuteList = true
+                        openedList = .newCommute
                     } label: {
                         Label("New Commute", systemImage: "plus")
                             .font(SteddiTheme.heading(14))
@@ -950,16 +963,9 @@ struct HomeView: View {
                                 .offset(x: commuteCardsAppeared ? 0 : -24)
                                 .animation(TransitionKit.cardStagger(index: index), value: commuteCardsAppeared)
                         }
-                        Button {
-                            showCommuteList = true
-                        } label: {
-                            Label("New Commute", systemImage: "plus")
-                                .font(SteddiTheme.heading(13))
-                                .foregroundStyle(SteddiTheme.accent)
-                                // Bare text link is only ~22pt tall; expand the hit
-                                // area to the 44pt minimum without changing the type.
-                                .frame(maxWidth: .infinity, minHeight: 44)
-                                .contentShape(Rectangle())
+                        HStack(spacing: 0) {
+                            listLink("New Commute", icon: "plus") { openedList = .newCommute }
+                            listLink("All Commutes", icon: "list.bullet") { openedList = .commutes }
                         }
                         .padding(.top, 4)
                     }
@@ -979,6 +985,18 @@ struct HomeView: View {
                     }
                 }
             }
+        }
+    }
+
+    private func listLink(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: icon)
+                .font(SteddiTheme.heading(13))
+                .foregroundStyle(SteddiTheme.accent)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .contentShape(Rectangle())
         }
     }
 
@@ -1175,16 +1193,7 @@ struct HomeView: View {
                 }
             }
         }
-        .alert(
-            "Delete this place?",
-            isPresented: Binding(get: { placeToDelete != nil }, set: { if !$0 { placeToDelete = nil } }),
-            presenting: placeToDelete
-        ) { deletion in
-            Button("Delete", role: .destructive) { modelContext.delete(deletion.place) }
-            Button("Cancel", role: .cancel) {}
-        } message: { deletion in
-            Text(deletion.warning)
-        }
+        .confirmsDeletion(of: $placeDeletion, delete: deletePlace)
     }
 
     /// "Add Place" entry point on the Places tab. Mirrors the Commutes tab's
@@ -1244,18 +1253,14 @@ struct HomeView: View {
         }
         Button {
             if !ReviewURLs.appleMapsItem(name: location.name, coordinate: location.coordinate).openInMaps() {
-                placeLinkErrorMessage = "Couldn’t open Apple Maps. Make sure the app is installed and try again."
+                problem = .link("Couldn’t open Apple Maps. Make sure the app is installed and try again.")
             }
         } label: {
             Label("View in Apple Maps", systemImage: "map")
         }
         Divider()
         Button(role: .destructive) {
-            if let warning = location.deletionWarning {
-                placeToDelete = PlaceDeletion(place: location, warning: warning)
-            } else {
-                modelContext.delete(location)
-            }
+            placeDeletion = location.deletionRequest
         } label: {
             Label("Delete", systemImage: "trash")
         }
@@ -1270,14 +1275,14 @@ struct HomeView: View {
         Task {
             guard let address = await ReviewURLs.address(saved: saved, name: name, coordinate: coordinate),
                   let url = link(name, address) else {
-                placeLinkErrorMessage =
+                problem = .link(
                     "Steddi couldn’t find an address for \(name) to look up in \(target). View in Apple Maps works without one."
+                )
                 return
             }
             UIApplication.shared.open(url) { success in
                 if !success {
-                    placeLinkErrorMessage =
-                        "Couldn’t open \(target). Make sure the app is installed and try again."
+                    problem = .link("Couldn’t open \(target). Make sure the app is installed and try again.")
                 }
             }
         }
@@ -1311,23 +1316,21 @@ struct HomeView: View {
                         .font(SteddiTheme.body(14))
                         .foregroundStyle(SteddiTheme.textSecondary)
                     Button {
-                        showTripList = true
+                        showTripPlanner = true
                     } label: {
                         Label("New Trip", systemImage: "plus")
                             .font(SteddiTheme.heading(14))
-                            // Legible on-fill pairing — accentBrand fill + onAccent
-                            // label — matching TripCard/RoutePreview, not
-                            // accent-on-accentSubtle.
                             .foregroundStyle(SteddiTheme.onAccent)
                             .padding(.horizontal, 16)
                             .padding(.vertical, 8)
                             .background(SteddiTheme.accentBrand, in: Capsule())
-                            // Keep the pill's visual size but expand the tappable
-                            // area to the 44pt minimum (the capsule is ~34pt tall).
                             .frame(minHeight: 44)
                             .contentShape(Capsule())
                     }
                     .padding(.top, 4)
+                    if !trips.isEmpty {
+                        listLink("Archived Trips", icon: "archivebox") { openedList = .trips }
+                    }
                 }
                 .padding(.vertical, 24)
                 .padding(.horizontal, 20)
@@ -1337,17 +1340,9 @@ struct HomeView: View {
                         ForEach(activeTrips) { trip in
                             tripCard(trip)
                         }
-                        Button {
-                            showTripList = true
-                        } label: {
-                            Label("New Trip", systemImage: "plus")
-                                .font(SteddiTheme.heading(13))
-                                .foregroundStyle(SteddiTheme.accent)
-                                // Bare text link is only ~22pt tall; expand the
-                                // hit area to the 44pt minimum without changing
-                                // the type (matches the Commutes "New Commute").
-                                .frame(maxWidth: .infinity, minHeight: 44)
-                                .contentShape(Rectangle())
+                        HStack(spacing: 0) {
+                            listLink("New Trip", icon: "plus") { showTripPlanner = true }
+                            listLink("All Trips", icon: "list.bullet") { openedList = .trips }
                         }
                         .padding(.top, 4)
                     }
@@ -1357,6 +1352,7 @@ struct HomeView: View {
                 .frame(maxHeight: isLandscape ? .infinity : 160)
             }
         }
+        .confirmsDeletion(of: $tripDeletion, delete: deleteTrip)
     }
 
     private func tripCard(_ trip: Trip) -> some View {
@@ -1364,16 +1360,32 @@ struct HomeView: View {
             trip: trip,
             distanceToNextStop: trip.currentStop.flatMap { formattedDistance(to: $0.coordinate) },
             onTap: { startTrip(trip) },
-            onEdit: { showTripList = true },
+            onEdit: { openedList = .trip(trip.id) },
             onArchive: { trip.isArchived = true },
-            onDelete: { deleteTrip(trip) }
+            onDelete: {
+                tripDeletion = TripEditing.deletionRequest(for: trip, isDriving: session.activeTripID == trip.id)
+            }
         )
     }
 
-    /// A running trip ends first; its drive must not read a deleted trip.
-    private func deleteTrip(_ trip: Trip) {
-        if session.activeTripID == trip.id { _ = session.end(.tripDeleted) }
-        modelContext.delete(trip)
+    private func deleteTrip(_ id: UUID) {
+        guard let trip = trips.first(where: { $0.id == id }) else { return }
+        do {
+            try TripEditing.delete(trip, context: modelContext, session: session)
+        } catch {
+            problem = .notDeleted("trip")
+        }
+    }
+
+    private func deletePlace(_ id: UUID) {
+        guard let place = pinnedLocations.first(where: { $0.id == id }) else { return }
+        modelContext.delete(place)
+        do {
+            try modelContext.save()
+        } catch {
+            modelContext.rollback()
+            problem = .notDeleted("place")
+        }
     }
 
     // MARK: - Trip Navigation
@@ -1991,10 +2003,28 @@ private struct AddLocationSheet: View {
         .environment(PendingCommuteStartStore())
 }
 
-/// The warning is kept as text: the alert still reads it while closing, after the place is gone.
-private struct PlaceDeletion {
-    let place: PinnedLocation
-    let warning: String
+extension PinnedLocation {
+    var deletionRequest: DeletionRequest {
+        DeletionRequest(
+            id: id, title: "Delete \u{201C}\(name)\u{201D}?",
+            message: deletionWarning ?? "No commute uses it. You can add it again from search or the map."
+        )
+    }
+}
+
+/// Something asked for on Home that did not work.
+struct HomeProblem: Equatable {
+    let title: String
+    let message: String
+    var isFixedInSettings = false
+
+    static func link(_ message: String) -> HomeProblem {
+        HomeProblem(title: "Couldn’t Open Link", message: message)
+    }
+
+    static func notDeleted(_ thing: String) -> HomeProblem {
+        HomeProblem(title: "The \(thing) wasn’t deleted", message: "Steddi couldn’t save the change. Try again.")
+    }
 }
 
 /// Something else is on screen: what is asked for now shows once that is gone, and is not taken as dismissed.

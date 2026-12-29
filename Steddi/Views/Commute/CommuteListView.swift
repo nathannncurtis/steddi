@@ -136,7 +136,7 @@ struct CommuteListView: View {
 
 // MARK: - New Commute Sheet
 
-private struct NewCommuteSheet: View {
+struct NewCommuteSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
     @AppStorage(ThemeModeEx.defaultsKey) private var themeModeEx = ThemeModeEx.dynamic.rawValue
