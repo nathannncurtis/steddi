@@ -353,7 +353,7 @@ struct RoadGraphSourceNetworkTests {
         let g = await source.load(stops: corridor)
         #expect(transport.requests.count == 2)
         #expect(transport.requests.first?.url?.host?.contains("overpass-api.de") == true)
-        #expect(transport.requests.last?.url?.host?.contains("overpass.kumi.systems") == true)
+        #expect(transport.requests.last?.url?.host?.contains("overpass.private.coffee") == true)
         #expect(g != nil)
     }
 

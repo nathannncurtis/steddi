@@ -16,7 +16,7 @@ struct PostArrivalSheet: View {
     @AppStorage(ThemeModeEx.defaultsKey) private var themeModeEx = ThemeModeEx.dynamic.rawValue
 
     @State private var phase: Phase = .matching
-    @State private var matcher = MapMatchingService()
+    @State private var matcher = MapMatchingService(roads: RoadAheadCache.shared)
     @State private var saveFailed = false
     @State private var lineToConfirm: MatchedRoute?
     @State private var routeName = ""

@@ -20,13 +20,19 @@ final class RoadGraphSource {
     private let transport: Transport
     private let cache: RoadDataCache
     private let now: () -> Date
+    private let queue: OverpassQueue?
+    private let refusals: OverpassRefusals?
 
     init(
         transport: @escaping Transport = { try await URLSession.shared.data(for: $0) },
         cacheDirectory: URL? = nil,
-        now: @escaping () -> Date = { Date() }
+        now: @escaping () -> Date = { Date() },
+        queue: OverpassQueue? = nil,
+        refusals: OverpassRefusals? = nil
     ) {
         self.transport = transport
+        self.queue = queue
+        self.refusals = refusals
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
         cache = RoadDataCache(directory: cacheDirectory ?? caches.appendingPathComponent("RoadGraphs", isDirectory: true))
@@ -58,7 +64,8 @@ final class RoadGraphSource {
         }
 
         guard let loaded = await Self.loadGraph(
-            stops: stops, needed: tiles.needed, fetched: tiles.fetched, cache: cache, transport: transport, now: date
+            stops: stops, needed: tiles.needed, fetched: tiles.fetched, cache: cache, transport: transport,
+            queue: queue, refusals: refusals, now: date
         ), generation == loadGeneration else { return nil }
         graph = loaded.graph
         graphTiles = loaded.tiles
@@ -80,6 +87,8 @@ final class RoadGraphSource {
         fetched: Set<RoadTile>,
         cache: RoadDataCache,
         transport: Transport,
+        queue: OverpassQueue?,
+        refusals: OverpassRefusals?,
         now: Date
     ) async -> Loaded? {
         if let saved = await offMain({ cache.graph(for: needed, now: now) }) {
@@ -92,7 +101,10 @@ final class RoadGraphSource {
         if !needed.isSubset(of: covered) {
             let wanted = fetched.union(needed).subtracting(covered)
             let query = RoadTiles.overpassQuery(for: wanted)
-            guard let result = await download(query: query, acceptsNoRoads: !downloads.isEmpty, transport: transport) else {
+            guard let result = await download(
+                query: query, acceptsNoRoads: !downloads.isEmpty, transport: transport,
+                queue: queue, refusals: refusals, now: now
+            ) else {
                 return await offMain { expiredGraph(needed: needed, cache: cache, now: now) }
             }
             downloads.insert(.init(fetchedAt: now, tiles: wanted, roads: result.roads), at: 0)
@@ -134,20 +146,40 @@ final class RoadGraphSource {
 
     // MARK: - Network
 
-    private nonisolated static func download(
+    /// One request at a time through `queue`, skipping servers that `refusals` says are resting.
+    nonisolated static func download(
         query: String,
         acceptsNoRoads: Bool,
-        transport: Transport
+        transport: Transport,
+        queue: OverpassQueue? = nil,
+        refusals: OverpassRefusals? = nil,
+        now: Date = Date()
+    ) async -> (raw: Data, roads: OverpassGraphResponse)? {
+        await queue?.enter()
+        let result = await request(
+            query: query, acceptsNoRoads: acceptsNoRoads, transport: transport, refusals: refusals, now: now
+        )
+        await queue?.leave()
+        return result
+    }
+
+    private nonisolated static func request(
+        query: String,
+        acceptsNoRoads: Bool,
+        transport: Transport,
+        refusals: OverpassRefusals?,
+        now: Date
     ) async -> (raw: Data, roads: OverpassGraphResponse)? {
         guard let encoded = formURLEncoded(query) else { return nil }
         let body = Data("data=\(encoded)".utf8)
 
         for endpoint in endpoints {
             guard let url = URL(string: endpoint) else { continue }
+            if let refusals, await refusals.isResting(endpoint, at: now) { continue }
             var request = URLRequest(url: url)
             request.httpMethod = "POST"
             request.setValue("application/x-www-form-urlencoded; charset=utf-8", forHTTPHeaderField: "Content-Type")
-            request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+            request.setValue(OverpassEndpoints.userAgent, forHTTPHeaderField: "User-Agent")
             request.httpBody = body
             request.timeoutInterval = requestTimeout
 
@@ -156,6 +188,7 @@ final class RoadGraphSource {
                 if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
                     // Only 400 is about the query itself; the rest are one server's refusal.
                     if http.statusCode == 400 { return nil }
+                    await refusals?.note(http, from: endpoint, at: now)
                     continue
                 }
                 let roads = try JSONDecoder().decode(OverpassGraphResponse.self, from: data)
@@ -176,11 +209,7 @@ final class RoadGraphSource {
         return string.addingPercentEncoding(withAllowedCharacters: allowed)
     }
 
-    nonisolated static let endpoints = [
-        "https://overpass-api.de/api/interpreter",
-        "https://overpass.kumi.systems/api/interpreter",
-    ]
-    private nonisolated static let userAgent = "Steddi/1.0 (steddi.io)"
+    nonisolated static let endpoints = OverpassEndpoints.all
     private nonisolated static let requestTimeout: TimeInterval = 60
 }
 
