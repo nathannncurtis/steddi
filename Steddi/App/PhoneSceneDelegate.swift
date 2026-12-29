@@ -18,6 +18,15 @@ class PhoneSceneDelegate: UIResponder, UIWindowSceneDelegate {
         options connectionOptions: UIScene.ConnectionOptions
     ) {
         guard let windowScene = scene as? UIWindowScene else { return }
+        #if DEBUG
+        // The live map would compete with the tests for the main thread.
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
+            window = UIWindow(windowScene: windowScene)
+            window?.rootViewController = UIViewController()
+            window?.makeKeyAndVisible()
+            return
+        }
+        #endif
         guard let appDelegate = UIApplication.shared.delegate as? AppDelegate else { return }
 
         let container = appDelegate.modelContainer
