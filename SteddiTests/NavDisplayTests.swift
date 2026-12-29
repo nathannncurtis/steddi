@@ -84,6 +84,12 @@ struct NavBannerTests {
         #expect(banner.title == "Head north on Elm St")
     }
 
+    @Test("Without access to the position the banner gives the reason CarPlay gives")
+    func noAccess() {
+        #expect(NavGPS.off.notice == LocationProblem.off.shortMessage)
+        #expect(NavGPS.imprecise.notice == LocationProblem.approximate.shortMessage)
+    }
+
     @Test("Weak GPS keeps the live distance bright")
     func weakGPS() {
         let banner = NavDisplay.banner(driving("Turn right"), gps: .weak)
