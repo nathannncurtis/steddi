@@ -6,6 +6,7 @@ set -euo pipefail
 around=$1
 outlines=$2
 output=$3
+here=$(cd "$(dirname "$0")" && pwd)
 mkdir -p "$output"
 work=$(mktemp -d -p "$output")
 trap 'rm -rf "$work"' EXIT
@@ -15,9 +16,12 @@ kinds+=,tertiary,tertiary_link,unclassified,residential,living_street,service
 small=pbf,add_metadata=false
 plain=pbf,add_metadata=false,pbf_compression=none
 
-step() { printf '%s %s; disk free %s\n' "$(date -u +%H:%M:%S)" "$1" "$(df -h --output=avail "$output" | tail -1)" >&2; }
+size() { du -h "$work/$1" | cut -f1; }
+step() {
+  printf '%s %s; %s of disk free\n' "$(date -u +%H:%M:%S)" "$1" "$(df -h --output=avail "$output" | tail -1 | tr -d ' ')" >&2
+}
 
-# Nodes come before the roads that use them, so every node near the outlines is kept until the
+# Nodes come before the roads that use them, so every node inside the outline is kept until the
 # roads are known.
 step "reading"
 mkfifo "$work/for-nodes" "$work/for-roads"
@@ -30,26 +34,21 @@ osmium extract --strategy simple -p "$around" -F pbf -f "$plain" -o - - |
   tee "$work/for-nodes" >"$work/for-roads"
 wait "$nodes"
 wait "$roads"
-step "read; $(du -h "$work/nodes.pbf" | cut -f1) of nodes, $(du -h "$work/roads.pbf" | cut -f1) of roads"
+step "read $(size nodes.pbf) of nodes and $(size roads.pbf) of roads"
 
-# getid ends with 1 when an id is missing, as they are for roads that leave the outline.
-if ! osmium getid --no-progress -f "$small" -o "$work/used.pbf" -I "$work/roads.pbf" "$work/nodes.pbf" 2>"$work/said"; then
-  if ! grep -q '^Did not find' "$work/said"; then
-    cat "$work/said" >&2
-    exit 1
-  fi
-fi
+python3 "$here/keep_nodes.py" "$work/roads.pbf" "$work/nodes.pbf" "$work/used.pbf"
 rm "$work/nodes.pbf"
 osmium merge --no-progress -f "$small" -o "$work/all.pbf" "$work/used.pbf" "$work/roads.pbf"
 rm "$work/used.pbf" "$work/roads.pbf"
-step "kept the nodes of roads; $(du -h "$work/all.pbf" | cut -f1) in all"
+step "kept the nodes of roads, $(size all.pbf) in all"
 
 mkdir "$work/cut"
-find "$outlines" -name '*.poly' | sort | xargs -n 3 | while read -ra batch; do
+find "$outlines" -name '*.poly' | sort | xargs -n 3 >"$work/batches"
+while read -ra batch; do
   jq -n --arg folder "$work/cut" '{directory: $folder, extracts: [$ARGS.positional[] | {
     output: (split("/")[-1] | sub("poly$"; "osm.pbf")), polygon: {file_name: ., file_type: "poly"}}]}' \
     --args "${batch[@]}" >"$work/config"
   osmium extract --no-progress --strategy complete_ways -f "$small" -c "$work/config" "$work/all.pbf" </dev/null
-done
+done <"$work/batches"
 mv "$work/cut"/* "$output/"
 step "cut the outlines"

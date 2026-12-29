@@ -6,7 +6,6 @@ import http.client
 import json
 import re
 import sys
-import threading
 import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
@@ -26,18 +25,15 @@ class Refused(Exception):
 
 
 class Source:
-    """The mirror, with a connection for each thread that asks."""
+    """The mirror. Each request has its own connection: one kept open is closed while osmium catches up."""
 
     def __init__(self, connect=http.client.HTTPSConnection, wait=time.sleep):
         self.connect = connect
         self.wait = wait
-        self.local = threading.local()
         self.dropped = 0
 
     def ask(self, method, path, headers, expected, read):
-        connection = getattr(self.local, "connection", None)
-        if connection is None:
-            connection = self.local.connection = self.connect(HOST, timeout=60)
+        connection = self.connect(HOST, timeout=60)
         try:
             connection.request(method, path, headers={"User-Agent": "Mozilla/5.0", **headers})
             answer = connection.getresponse()
@@ -46,10 +42,8 @@ class Source:
             if answer.status not in expected:
                 raise Refused(f"{HOST}{path} answered {answer.status}")
             return read(answer)
-        except BaseException:
+        finally:
             connection.close()
-            self.local.connection = None
-            raise
 
     def retry(self, attempt):
         for tried in range(TRIES):
