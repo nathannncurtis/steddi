@@ -8,7 +8,7 @@ struct CheckCommuteETAIntent: AppIntent {
     static var description: IntentDescription = "Check how long your commute will take right now."
 
     func perform() async throws -> some IntentResult & ProvidesDialog & ReturnsValue<String> {
-        if let reply = await MainActor.run(body: { Self.runningDriveReply() }) {
+        if let reply = await MainActor.run(body: { Self.runningDriveReply(session: DriveSession.shared, drive: NavigationStateManager.shared) }) {
             return respond(reply)
         }
 
@@ -89,10 +89,9 @@ struct CheckCommuteETAIntent: AppIntent {
     }
 
     @MainActor
-    private static func runningDriveReply() -> String? {
+    static func runningDriveReply(session: DriveSession?, drive: NavigationStateManager) -> String? {
         // A drive that ended while iOS had the app suspended is still open; this closes it.
-        DriveSession.shared?.housekeep()
-        let drive = NavigationStateManager.shared
+        session?.housekeep()
         guard drive.isNavigating else { return nil }
         let destination = UserDefaults(suiteName: ModelStoreLocator.appGroupIdentifier)?
             .string(forKey: NavigationStateManager.kDestinationName)

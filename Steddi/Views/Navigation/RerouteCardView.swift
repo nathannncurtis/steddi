@@ -71,7 +71,7 @@ struct RerouteCardView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Faster route available")
                         .font(SteddiTheme.body(screen.base(.card), highContrast: highContrast).weight(.semibold))
-                    Text("Save ~\(timeSavingsMinutes) min (\(percentageSavings)%)")
+                    Text("Save ~\(NavigationAttributes.ContentState.duration(minutes: timeSavingsMinutes)) (\(percentageSavings)%)")
                         .font(SteddiTheme.heading(screen.base(.savings)))
                     if !routeName.isEmpty {
                         Text(routeName)

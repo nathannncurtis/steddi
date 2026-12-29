@@ -129,11 +129,6 @@ final class CommuteWeatherService {
     /// Whether weather features are usable at all right now (budget remaining).
     var hasBudget: Bool { budgetRemaining > 0 }
 
-    /// Percentage of the monthly budget consumed, 0...1, for the Settings bar.
-    var budgetUsedFraction: Double {
-        1.0 - (Double(budgetRemaining) / Double(Self.monthlyBudget))
-    }
-
     // MARK: - Fetch + Mapping
 
     /// Outcome of a single WeatherKit fetch, distinguishing a hard/entitlement

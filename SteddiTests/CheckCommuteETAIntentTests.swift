@@ -294,6 +294,25 @@ struct CheckCommuteETAReplyTests {
         #expect(CheckCommuteETAIntent.spokenDuration(minutes: 61) == "1 hour 1 minute")
     }
 
+    @Test("Asked hours after arriving with the phone locked, Siri no longer talks about that drive")
+    @MainActor
+    func arrivalGoesOutOfDate() async {
+        let h = DriveHarness()
+        h.useSavedCommute(lengthMeters: 1_000)
+        _ = await h.session.start(.commute(id: nil, direction: .originToDestination))
+        h.drive(from: 0, to: 950)
+        h.arrive(lengthMeters: 1_000)
+        h.mirror.hasArrived = true
+
+        h.clock.advance(60)
+        let justArrived = CheckCommuteETAIntent.runningDriveReply(session: h.session, drive: h.mirror)
+        #expect(justArrived?.hasPrefix("You've arrived at") == true)
+
+        h.clock.advance(8 * 3600)
+        #expect(CheckCommuteETAIntent.runningDriveReply(session: h.session, drive: h.mirror) == nil)
+        #expect(h.session.phase == .idle)
+    }
+
     @Test("With location off, the answer names where the drive is counted from and says what to turn on")
     func withoutLocation() {
         let reply = CheckCommuteETAIntent.etaReply(

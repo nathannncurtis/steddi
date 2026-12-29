@@ -165,19 +165,20 @@ struct CommuteNotificationDecisionEngine {
             && (delayFraction ?? weatherDelayThreshold) >= weatherDelayThreshold
 
         let minutesEarly = roundedUpToFive(delayMinutes)
+        let delayText = NavigationAttributes.ContentState.duration(minutes: delayMinutes)
         let advice = leaveAdvice(minutesEarly: minutesEarly, departure: departure, now: input.now)
 
         switch (trafficTriggered, weatherTriggered) {
         case (true, true):
             let phrase = input.weather.summary.isEmpty ? "Rough weather" : input.weather.summary
             return .notify(
-                message: "\(phrase) and about \(delayMinutes) min slower than usual to \(input.destinationName).\(advice)",
+                message: "\(phrase) and about \(delayText) slower than usual to \(input.destinationName).\(advice)",
                 actionType: .combinedDelay,
                 minutesEarly: minutesEarly
             )
         case (true, false):
             return .notify(
-                message: "About \(delayMinutes) min slower than usual to \(input.destinationName).\(advice)",
+                message: "About \(delayText) slower than usual to \(input.destinationName).\(advice)",
                 actionType: .leaveEarly,
                 minutesEarly: minutesEarly
             )
