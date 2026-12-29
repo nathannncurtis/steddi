@@ -17,14 +17,6 @@ struct OffRouteEvent {
     let currentStepIndex: Int
 }
 
-/// When the off-route recovery budget resets: at the start of a standalone drive and at the
-/// first leg of a trip, never on a later leg.
-enum RecoveryBudget {
-    static func shouldReset(isContinuingTripLeg: Bool) -> Bool {
-        !isContinuingTripLeg
-    }
-}
-
 /// What guidance is doing about the car's position relative to the route.
 enum GuidanceState: Equatable {
     case onRoute
@@ -101,17 +93,18 @@ final class NavigationEngine {
     @ObservationIgnored
     var speedLimitProvider: ((CLLocationCoordinate2D, Double?, Bool) -> (mph: Double, isEstimated: Bool)?)? = nil
 
-    /// Road-condition proximity lookup. Returns a snapshot, never a model object: it runs every
-    /// fix for the whole drive and must survive the model being deleted mid-drive.
+    /// Conditions ahead of a position at a speed in m/s, nearest first. Snapshots, never model
+    /// objects: it runs every fix and must survive the model being deleted mid-drive.
     @ObservationIgnored
-    var roadConditionProvider: ((CLLocationCoordinate2D) -> RoadConditionSnapshot?)? = nil
+    var roadConditionProvider: ((CLLocationCoordinate2D, Double) -> [RoadConditionSnapshot])? = nil
     @ObservationIgnored
     var onRoadConditionApproaching: ((RoadConditionSnapshot) -> Void)? = nil
     @ObservationIgnored
     private var alertedConditionIDs: Set<UUID> = []
 
+    /// Cameras ahead of a position and bearing, nearest first.
     @ObservationIgnored
-    var speedCameraProvider: ((CLLocationCoordinate2D, Double?) -> SpeedCameraAlert?)? = nil
+    var speedCameraProvider: ((CLLocationCoordinate2D, Double?) -> [SpeedCameraAlert])? = nil
     @ObservationIgnored
     var onSpeedCameraApproaching: ((SpeedCameraAlert) -> Void)? = nil
     @ObservationIgnored
@@ -188,6 +181,8 @@ final class NavigationEngine {
     @ObservationIgnored private var wrongWaySeconds: TimeInterval = 0
     @ObservationIgnored private var leavingSeconds: TimeInterval = 0
     @ObservationIgnored private var isOffCorridor = false
+    /// A reported deviation the car has not driven back from, with or without a fetch running.
+    @ObservationIgnored private var isDeviationOpen = false
     @ObservationIgnored private var headingFollowsCourse = false
     @ObservationIgnored private var maneuversShown: Set<Int> = []
     @ObservationIgnored private var lostPromptKeys: Set<String> = []
@@ -209,6 +204,7 @@ final class NavigationEngine {
     ///     line is not spoken and off-route detection re-arms after a short grace.
     ///   - destination: the real destination when it is not the polyline's last point.
     ///   - spans: where each stretch of the polyline came from.
+    ///   - checksSavedTime: false when `expectedTravelTime` just came from Apple.
     func startNavigation(
         polyline: [CLLocationCoordinate2D],
         steps: [NavStep],
@@ -216,12 +212,13 @@ final class NavigationEngine {
         preservingAlerts: Bool = false,
         destination: CLLocationCoordinate2D? = nil,
         offRouteGrace: TimeInterval? = nil,
-        spans: [RouteSpan]? = nil
+        spans: [RouteSpan]? = nil,
+        checksSavedTime: Bool = true
     ) {
         begin(
             polyline: polyline, steps: steps, expectedTravelTime: expectedTravelTime,
             preservingAlerts: preservingAlerts, destination: destination,
-            offRouteGrace: offRouteGrace, spans: spans, checksSavedTime: true
+            offRouteGrace: offRouteGrace, spans: spans, checksSavedTime: checksSavedTime
         )
     }
 
@@ -280,6 +277,7 @@ final class NavigationEngine {
         offCorridorSeconds = 0
         isOffCorridor = false
         isOffRouteLatched = false
+        isDeviationOpen = false
         isWrongWay = false
         isGPSWeak = false
         headingFollowsCourse = false
@@ -336,15 +334,8 @@ final class NavigationEngine {
         )
     }
 
-    /// The alerts already given this session, for carrying across a stop and restart.
-    var alertedSetsSnapshot: (cameraIDs: Set<String>, conditionIDs: Set<UUID>) {
-        (alertedCameraIDs, alertedConditionIDs)
-    }
-
-    func restoreAlertedSets(cameraIDs: Set<String>, conditionIDs: Set<UUID>) {
-        alertedCameraIDs.formUnion(cameraIDs)
-        alertedConditionIDs.formUnion(conditionIDs)
-    }
+    /// The driver just reported these; alerting them to their own report is noise.
+    func markCameraAlerted(_ id: String) { alertedCameraIDs.insert(id) }
 
     func stopNavigation() {
         speech.stop()
@@ -402,22 +393,20 @@ final class NavigationEngine {
         offCorridorSeconds = 0
         isOffCorridor = false
         isOffRouteLatched = false
+        isDeviationOpen = false
         isWrongWay = false
         isGPSWeak = false
         headingFollowsCourse = false
         guidanceState = .onRoute
         alertedConditionIDs.removeAll()
         alertedCameraIDs.removeAll()
-
-        // The closure captures the view that owns this engine; clearing it breaks that cycle.
-        onOffRoute = nil
     }
 
-    /// Re-arm off-route detection after a reported deviation that produced no new route.
+    /// The reported deviation produced no new route. Guidance says "Off route" until the car is
+    /// back, and the deviation is reported again if it goes on.
     func clearOffRouteRecovery() {
         guard isNavigating else { return }
         isOffRouteLatched = false
-        isWrongWay = false
         offRouteSeconds = nil
         wrongWaySeconds = 0
         updateGuidanceState()
@@ -468,8 +457,6 @@ final class NavigationEngine {
     func updateLocation(_ location: CLLocation) {
         guard isNavigating else { return }
 
-        TunnelDetectionService.shared.updateLocation(location)
-
         let now = clock()
         let verdict = fixGate.evaluate(location, receivedAt: now)
         if case .rejected = verdict { return }
@@ -519,12 +506,12 @@ final class NavigationEngine {
         updateSpeedLimit(location: location)
 
         // Alerts probe the matched position, which means nothing once the car has left the route.
-        let offCorridor = isOffRouteLatched
+        let offCorridor = isDeviationOpen
             || (projection.map { $0.perpendicularDistance > offRouteDistance } ?? false)
         if offCorridor {
             approachingCamera = nil
         } else {
-            checkRoadConditionProximity()
+            checkRoadConditionProximity(speedMPS: speedMPS)
             checkSpeedCameraProximity()
         }
 
@@ -640,11 +627,14 @@ final class NavigationEngine {
             || wrongWaySeconds >= 2 - timeEpsilon || isWrongWay
 
         let deviating = (outside || diverging || backward) && !nearDestination
+        if !deviating {
+            isDeviationOpen = false
+            isWrongWay = false
+        }
 
         if isOffRouteLatched {
             if !deviating {
                 isOffRouteLatched = false
-                isWrongWay = false
                 offRouteSeconds = nil
             }
         } else if !deviating || inGrace {
@@ -656,6 +646,7 @@ final class NavigationEngine {
             if elapsed >= Self.offRouteConfirmSeconds - timeEpsilon {
                 projector?.resetWindow()
                 isOffRouteLatched = true
+                isDeviationOpen = true
                 isWrongWay = backward
                 offRouteSeconds = nil
                 updateGuidanceState()
@@ -670,13 +661,13 @@ final class NavigationEngine {
         }
 
         updateGuidanceState()
-        return outside || isOffRouteLatched
+        return outside || isDeviationOpen
     }
 
     private func updateGuidanceState() {
         if isOffRouteLatched {
             guidanceState = .rerouting
-        } else if isOffCorridor {
+        } else if isOffCorridor || isDeviationOpen {
             guidanceState = .offRoute
         } else {
             guidanceState = .onRoute
@@ -712,13 +703,11 @@ final class NavigationEngine {
 
     // MARK: - Alerts
 
-    private func checkRoadConditionProximity() {
-        guard let provider = roadConditionProvider else { return }
-        let probe = snappedCoordinate ?? currentCoordinate
-        guard let probe, let condition = provider(probe) else { return }
-        guard !alertedConditionIDs.contains(condition.id) else { return }
-        alertedConditionIDs.insert(condition.id)
-        onRoadConditionApproaching?(condition)
+    private func checkRoadConditionProximity(speedMPS: Double) {
+        guard let provider = roadConditionProvider, let probe = snappedCoordinate ?? currentCoordinate else { return }
+        for condition in provider(probe, speedMPS) where alertedConditionIDs.insert(condition.id).inserted {
+            onRoadConditionApproaching?(condition)
+        }
     }
 
     private func checkSpeedCameraProximity() {
@@ -727,15 +716,15 @@ final class NavigationEngine {
             approachingCamera = nil
             return
         }
-        let probe = snappedCoordinate ?? currentCoordinate
-        guard let probe, let alert = provider(probe, bearing) else {
+        guard let probe = snappedCoordinate ?? currentCoordinate else {
             approachingCamera = nil
             return
         }
-        approachingCamera = alert
-        guard !alertedCameraIDs.contains(alert.alertID) else { return }
-        alertedCameraIDs.insert(alert.alertID)
-        onSpeedCameraApproaching?(alert)
+        let ahead = provider(probe, bearing)
+        approachingCamera = ahead.first
+        for alert in ahead where alertedCameraIDs.insert(alert.alertID).inserted {
+            onSpeedCameraApproaching?(alert)
+        }
     }
 
     // MARK: - Speed Limit

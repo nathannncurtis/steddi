@@ -717,7 +717,7 @@ struct CameraAlertDebounceTests {
         engine.startNavigation(polyline: polyline, steps: silentSteps(along: polyline))
 
         let camera = alert("cam-1", .speedCamera, at: CLLocationCoordinate2D(latitude: 33.005, longitude: -117.0))
-        engine.speedCameraProvider = { _, _ in camera }
+        engine.speedCameraProvider = { _, _ in [camera] }
         var fireCount = 0
         engine.onSpeedCameraApproaching = { _ in fireCount += 1 }
 
@@ -735,7 +735,7 @@ struct CameraAlertDebounceTests {
         engine.startNavigation(polyline: polyline, steps: silentSteps(along: polyline))
 
         var current: SpeedCameraAlert? = alert("cam-1", .redLightCamera, at: CLLocationCoordinate2D(latitude: 33.005, longitude: -117.0))
-        engine.speedCameraProvider = { _, _ in current }
+        engine.speedCameraProvider = { _, _ in current.map { [$0] } ?? [] }
 
         engine.updateLocation(fix(lat: 33.002, lon: -117.0, t: 0))
         #expect(engine.approachingCamera?.alertID == "cam-1")
@@ -755,7 +755,7 @@ struct CameraAlertDebounceTests {
         let camA = alert("cam-A", .speedCamera, at: CLLocationCoordinate2D(latitude: 33.004, longitude: -117.0))
         let camB = alert("cam-B", .speedCamera, at: CLLocationCoordinate2D(latitude: 33.010, longitude: -117.0))
         var current: SpeedCameraAlert? = camA
-        engine.speedCameraProvider = { _, _ in current }
+        engine.speedCameraProvider = { _, _ in current.map { [$0] } ?? [] }
         var fired: [String] = []
         engine.onSpeedCameraApproaching = { fired.append($0.alertID) }
 
@@ -773,7 +773,7 @@ struct CameraAlertDebounceTests {
         let engine = NavigationEngine()
         let polyline = straightRoute(segments: 20)
         let camera = alert("cam-1", .speedCamera, at: CLLocationCoordinate2D(latitude: 33.005, longitude: -117.0))
-        engine.speedCameraProvider = { _, _ in camera }
+        engine.speedCameraProvider = { _, _ in [camera] }
         var fireCount = 0
         engine.onSpeedCameraApproaching = { _ in fireCount += 1 }
 

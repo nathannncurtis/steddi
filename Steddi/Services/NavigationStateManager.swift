@@ -40,6 +40,10 @@ final class NavigationStateManager {
 
     var currentSpeedMph: Double = 0
     var speedLimitMph: Double? = nil
+    var speedLimitIsEstimated = false
+    var guidanceState: GuidanceState = .onRoute
+    /// The maneuver being approached and every one after it.
+    var upcomingManeuvers: [Maneuver] = []
     var headingDegrees: Double? = nil
     var currentCoordinate: CLLocationCoordinate2D? = nil
     /// Engine-snapped navigation pose — CarPlay reads the same projection the
@@ -515,6 +519,7 @@ final class NavigationStateManager {
     struct RerouteCandidate: Sendable {
         let id: UUID
         let encodedPolyline: String
+        var zones: [ZoneSnapshot] = []
     }
 
     /// Everything the reroute decision reads off the `@Model Commute`/`Route`
@@ -605,10 +610,15 @@ final class NavigationStateManager {
         direction: CommuteDirection,
         excludingRouteID activeRouteID: UUID?
     ) -> RerouteSnapshot? {
-        guard isLive(commute) else { return nil }
-        let candidates = commute.orderedRoutes(for: direction)
+        guard isLive(commute), let context = commute.modelContext else { return nil }
+        let candidates = commute.drivableRoutes(for: direction)
             .filter { !$0.isDeleted && $0.modelContext != nil && $0.id != activeRouteID }
-            .map { RerouteCandidate(id: $0.id, encodedPolyline: $0.encodedPolyline) }
+            .map {
+                RerouteCandidate(
+                    id: $0.id, encodedPolyline: $0.encodedPolyline,
+                    zones: ZoneAvoidanceService(in: context, route: $0).zones
+                )
+            }
         return RerouteSnapshot(
             thresholdPercentage: commute.thresholdPercentage,
             hardMinuteFloor: commute.hardMinuteFloor,
@@ -702,6 +712,10 @@ final class NavigationStateManager {
                 of: candidateCoords,
                 from: currentCoord
             )
+            guard candidate.zones.isEmpty || ZoneAvoidanceService(zones: candidate.zones).validate(
+                ZoneCandidate(coordinates: candidateRemaining, duration: remainingETASeconds),
+                timing: .departing([now])
+            ).isValid else { continue }
 
             let candidateETA: RouteETA
             do {
@@ -771,6 +785,9 @@ final class NavigationStateManager {
         followOnManeuverSymbol = engine.followOnManeuverSymbol
         currentSpeedMph = engine.currentSpeedMph
         speedLimitMph = engine.speedLimitMph
+        speedLimitIsEstimated = engine.speedLimitIsEstimated
+        guidanceState = engine.guidanceState
+        upcomingManeuvers = engine.upcomingManeuvers
         headingDegrees = engine.headingDegrees
         currentCoordinate = engine.currentCoordinate
         currentPose = engine.navPose
@@ -876,7 +893,7 @@ final class NavigationStateManager {
         }
         activeEngine?.stopNavigation()
         stopObserving()
-        LiveActivityService.shared.endActivity()
+        LiveActivityService.shared.endActivity(reason: .cancelled)
     }
 
     /// The driver DELIBERATELY tapped "Stay". Clear the visible suggestion AND
@@ -985,6 +1002,9 @@ final class NavigationStateManager {
         followOnManeuverSymbol = ""
         currentSpeedMph = 0
         speedLimitMph = nil
+        speedLimitIsEstimated = false
+        guidanceState = .onRoute
+        upcomingManeuvers = []
         headingDegrees = nil
         currentCoordinate = nil
         currentPose = nil

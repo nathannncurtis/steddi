@@ -792,8 +792,8 @@ struct NavigationEngineLatchReArmTests {
 /// restart must NOT wipe the per-session camera/condition debounce sets, or a
 /// camera the driver already physically passed (and was warned about) that still
 /// falls inside the new corridor near the restart origin re-chimes. The
-/// `preservingAlerts` flag (and restoreAlertedSets for the stop()/start() path)
-/// carry the one-shot-per-session guarantee across an in-place restart.
+/// `preservingAlerts` flag carries the one-shot-per-session guarantee across an
+/// in-place restart.
 @Suite("NavigationEngine alert preservation across in-place restart")
 @MainActor
 struct NavigationEngineAlertPreservationTests {
@@ -831,7 +831,7 @@ struct NavigationEngineAlertPreservationTests {
             coordinate: CLLocationCoordinate2D(latitude: 34.0, longitude: -118.45),
             distanceMeters: 120
         )
-        engine.speedCameraProvider = { _, _ in camera }
+        engine.speedCameraProvider = { _, _ in [camera] }
         var fires = 0
         engine.onSpeedCameraApproaching = { _ in fires += 1 }
 
@@ -868,30 +868,25 @@ struct NavigationEngineAlertPreservationTests {
         engine.stopNavigation()
     }
 
-    @Test("Snapshot + restore carries the debounce across a stop()/start() reroute")
-    func stopStartRerouteRestoresDebounce() {
-        let (engine, fireCount) = engineWithFiredCamera()
-        #expect(fireCount() == 1)
-
-        // Apple-route reroute pattern: snapshot, stop (wipes sets), start, restore.
-        let snapshot = engine.alertedSetsSnapshot
-        #expect(snapshot.cameraIDs.contains("cam-A"))
-        engine.stopNavigation()
-        engine.startNavigation(polyline: Self.route, steps: Self.steps(Self.route), preservingAlerts: true)
-        engine.restoreAlertedSets(cameraIDs: snapshot.cameraIDs, conditionIDs: snapshot.conditionIDs)
-        // Re-wire the provider/handler (stopNavigation left them, but be explicit).
-        let camera = SpeedCameraAlert(
-            alertID: "cam-A", kind: .speedCamera,
-            coordinate: CLLocationCoordinate2D(latitude: 34.0, longitude: -118.45),
-            distanceMeters: 120
-        )
-        engine.speedCameraProvider = { _, _ in camera }
-        var fires2 = 0
-        engine.onSpeedCameraApproaching = { _ in fires2 += 1 }
-        engine.updateLocation(Self.movingFix(Self.route[0], course: 90, t: 2))
-        engine.updateLocation(Self.movingFix(CLLocationCoordinate2D(latitude: 34.0, longitude: -118.49), course: 90, t: 3))
-        // The carried-over "cam-A" suppresses the re-chime.
-        #expect(fires2 == 0)
+    @Test("Two cameras close together are both announced, and one the driver reported is not")
+    func everyCameraAheadIsAnnounced() {
+        let engine = NavigationEngine()
+        engine.startNavigation(polyline: Self.route, steps: Self.steps(Self.route))
+        let cameras = ["near", "own-report", "far"].enumerated().map { index, id in
+            SpeedCameraAlert(
+                alertID: id, kind: .speedCamera,
+                coordinate: CLLocationCoordinate2D(latitude: 34.0, longitude: -118.48 + Double(index) * 0.0005),
+                distanceMeters: 120 + Double(index) * 46
+            )
+        }
+        engine.speedCameraProvider = { _, _ in cameras }
+        engine.markCameraAlerted("own-report")
+        var fired: [String] = []
+        engine.onSpeedCameraApproaching = { fired.append($0.alertID) }
+        engine.updateLocation(Self.movingFix(Self.route[0], course: 90, t: 0))
+        engine.updateLocation(Self.movingFix(CLLocationCoordinate2D(latitude: 34.0, longitude: -118.49), course: 90, t: 1))
+        #expect(fired == ["near", "far"])
+        #expect(engine.approachingCamera?.alertID == "near")
         engine.stopNavigation()
     }
 }
@@ -1500,13 +1495,13 @@ struct NavigationEngineCameraHeadingTests {
         // spurious case the fix must prevent.
         engine.speedCameraProvider = { coord, heading in
             receivedHeadings.append(heading)
-            guard heading == nil else { return nil }
-            return SpeedCameraAlert(
+            guard heading == nil else { return [] }
+            return [SpeedCameraAlert(
                 alertID: "behind-1",
                 kind: .speedCamera,
                 coordinate: coord,
                 distanceMeters: 120
-            )
+            )]
         }
         var fired: [SpeedCameraAlert] = []
         engine.onSpeedCameraApproaching = { fired.append($0) }
@@ -1547,7 +1542,7 @@ struct NavigationEngineCameraHeadingTests {
         var providerCalled = false
         engine.speedCameraProvider = { coord, _ in
             providerCalled = true
-            return SpeedCameraAlert(alertID: "any", kind: .speedCamera, coordinate: coord, distanceMeters: 100)
+            return [SpeedCameraAlert(alertID: "any", kind: .speedCamera, coordinate: coord, distanceMeters: 100)]
         }
         var fired: [SpeedCameraAlert] = []
         engine.onSpeedCameraApproaching = { fired.append($0) }

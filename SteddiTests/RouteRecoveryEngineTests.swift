@@ -270,33 +270,3 @@ struct ChooseTests {
         #expect(RouteRecoveryEngine.proratedRemainingETA(fromAlong: 10000, totalDistance: 10000, expectedTravelTime: 1000) == 0)
     }
 }
-
-// MARK: - Per-trip recovery budget reset
-
-/// The 3-recovery cap (`RouteRecoveryEngine.choose`) is PER-TRIP. The reset
-/// decision (`RecoveryBudget.shouldReset`) is what keeps it per-trip rather than
-/// per-leg: a multi-stop trip must NOT re-arm the budget on every leg, or the
-/// cap would never bind. These tests pin that contract.
-@Suite("RecoveryBudget.shouldReset")
-struct RecoveryBudgetTests {
-
-    @Test("Standalone drive (no active trip) resets at its start")
-    func standaloneDriveResets() {
-        // begin* with activeTrip == nil → not a continuing leg → reset.
-        #expect(RecoveryBudget.shouldReset(isContinuingTripLeg: false))
-    }
-
-    @Test("First leg of a trip resets once (trip start)")
-    func firstLegResets() {
-        // startTrip resets the counter directly; the helper also confirms that
-        // a non-continuing start (the trip's first leg) is a reset point.
-        #expect(RecoveryBudget.shouldReset(isContinuingTripLeg: false))
-    }
-
-    @Test("Continuing trip leg does NOT reset — the cap holds across legs")
-    func continuingLegDoesNotReset() {
-        // begin* with activeTrip != nil (every leg after the first) → continuing
-        // leg → no reset, so the running count survives across legs.
-        #expect(!RecoveryBudget.shouldReset(isContinuingTripLeg: true))
-    }
-}
