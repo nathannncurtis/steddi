@@ -64,8 +64,11 @@ struct SteddiRoutePrefBadge: View {
         )
     }
 
+    static let noTraffic = "No live traffic"
+
     static func symbol(for label: String) -> String {
         switch label {
+        case noTraffic: return "wifi.slash"
         case "Tolls": return "dollarsign.circle.fill"
         case "Highways": return "road.lanes"
         default: return "checkmark.shield.fill"

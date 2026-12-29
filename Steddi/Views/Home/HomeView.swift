@@ -165,6 +165,9 @@ struct HomeView: View {
             guard !Task.isCancelled else { return }
             withAnimation(.easeOut(duration: 0.3)) { session.dismissTripArrival() }
         }
+        .modifier(UnattendedStartAlert(isHidden: startFailure != nil || session.awaitingNextLeg) {
+            run($0, preview: .never)
+        })
         .alert(
             "Couldn’t Start Navigation",
             isPresented: Binding(
@@ -268,6 +271,7 @@ struct HomeView: View {
                         _ = session.end(.userEnded)
                     }
                 )
+                .modifier(UnattendedStartAlert())
                 .presentationDetents([.medium, .large])
             }
         }
@@ -473,8 +477,8 @@ struct HomeView: View {
         switch failure {
         case .noLocation:
             return "Steddi can’t find your location yet. Check that location access is on, then try again."
-        case .noRoute:
-            return "No route came back. Check your connection, then try again."
+        case .noRoute(let gap, let name):
+            return gap.message(to: name)
         case .notFound, .none:
             return "That destination is no longer available."
         }
