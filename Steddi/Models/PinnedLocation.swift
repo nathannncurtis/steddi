@@ -10,19 +10,7 @@ final class PinnedLocation {
     var longitude: Double
     var address: String?
     var icon: String // SF Symbol name
-    /// Category key (see `PlaceCategory`). Stored as a String so the category
-    /// set can grow without a SwiftData migration.
-    ///
-    /// The STORED default is "" (uncategorized), NOT a concrete category. This is
-    /// load-bearing: SwiftData's automatic lightweight migration stamps the
-    /// *declared* default onto rows persisted before this property existed, so a
-    /// non-empty default ("other") would migrate every legacy pin to "other" and
-    /// the `.isEmpty` backfill trigger in `HomeView.migrateExistingPinsToCategories()`
-    /// would never match — the icon-inference backfill would be dead. Declaring ""
-    /// keeps that trigger reachable: legacy pins migrate to "", the backfill infers
-    /// a category from their icon, and `resolvedCategory` maps any residual "" to
-    /// `.other` so nothing ever renders uncategorized. New pins are created with an
-    /// explicit non-empty category (see `init`), so they are never re-backfilled.
+    /// `PlaceCategory` key. The default must stay "": the icon backfill looks for empty categories on migrated pins.
     var category: String = ""
     var createdAt: Date
     var sortOrder: Int
@@ -57,10 +45,22 @@ final class PinnedLocation {
         self.sortOrder = sortOrder
     }
 
-    /// Resolved category enum for this pin. Unknown or uncategorized ("") keys
-    /// fall back to `.other` (see `PlaceCategory.category(for:)`), so a legacy pin
-    /// whose backfill hasn't run yet still renders as Other rather than blank.
     var resolvedCategory: PlaceCategory {
         PlaceCategory.category(for: category)
+    }
+
+    /// Names of commutes that stop working if this place is deleted.
+    var dependentCommuteNames: [String] {
+        Set(((commutesAsOrigin ?? []) + (commutesAsDestination ?? [])).map(\.name)).sorted()
+    }
+
+    /// Shown before deleting the place, or nil when no commute uses it.
+    var deletionWarning: String? {
+        let names = dependentCommuteNames
+        guard !names.isEmpty else { return nil }
+        let list = names.formatted(.list(type: .and))
+        return names.count == 1
+            ? "\(list) uses this place. It can't start until you pick a new one."
+            : "\(list) use this place. They can't start until you pick a new one."
     }
 }
