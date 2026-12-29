@@ -39,6 +39,8 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         container: modelContainer, location: locationService, offline: offlineCacheService
     )
 
+    lazy var tripRoads = TripRoadKeeper.live(container: modelContainer, session: driveSession)
+
     func application(
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
@@ -117,6 +119,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
             NavigationStateManager.shared.reconcileWidgetSessionAtLaunch()
 
             driveSession.attach()
+            tripRoads.registerBackgroundTask()
         }
 
         return true
@@ -125,6 +128,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     /// Called by the phone scene: UIKit does not call `applicationDidBecomeActive` in a scene-based app.
     func phoneSceneDidBecomeActive() {
         LiveActivityService.shared.restoreIfNeeded()
+        tripRoads.wake()
         Task {
             await commuteNotificationService.refreshIdleCommuteETA()
         }

@@ -77,9 +77,9 @@ final class RoadAheadCache: RoadLookup {
 
     static let shared = RoadAheadCache()
     /// Everything saved about roads for a drive is in here, and is erased with it.
-    static let folder = URL.cachesDirectory.appending(path: "RoadAhead", directoryHint: .isDirectory)
+    nonisolated static let folder = URL.cachesDirectory.appending(path: "RoadAhead", directoryHint: .isDirectory)
 
-    static let pieceMeters = 6_000.0
+    nonisolated static let pieceMeters = 6_000.0
     static let behindMeters = 1_500.0
     static let aheadShare = 0.3
     static let aheadMinMeters = 8_000.0
@@ -344,7 +344,7 @@ final class RoadAheadCache: RoadLookup {
             for tile in data.tiles { saved?[tile] = time }
             remaining.subtract(data.tiles)
         }
-        if remaining.count < tiles.count { await trim() }
+        if remaining.count < tiles.count { await trim(to: Self.maxDiskBytes, givingUp: .savedRoutes) }
         return remaining.isEmpty
     }
 
@@ -366,12 +366,25 @@ final class RoadAheadCache: RoadLookup {
         if saved == nil { saved = found }
     }
 
-    private func trim() async {
+    /// Gives up roads nobody planned for. False when what is left still reaches the limit.
+    func makeRoom(under limit: Int) async -> Bool {
+        await trim(to: limit, givingUp: .unplanned) < limit
+    }
+
+    /// Everything on disk was erased.
+    func forget() {
+        saved = nil
+    }
+
+    @discardableResult
+    private func trim(to limit: Int, givingUp most: RoadShelf.Need) async -> Int {
         let store = self.store
         let driving = pieces.reduce(into: stray) { $0.formUnion($1.tiles) }
-        let removed = await Task.detached(priority: .utility) {
-            RoadShelf.trim(store, to: Self.maxDiskBytes, driving: driving, givingUp: .savedRoutes)
+        let (removed, bytes) = await Task.detached(priority: .utility) { () -> (Set<RoadTile>, Int) in
+            let removed = RoadShelf.trim(store, to: limit, driving: driving, givingUp: most)
+            return (removed, store.savedFiles().reduce(0) { $0 + $1.bytes })
         }.value
         for tile in removed { saved?[tile] = nil }
+        return bytes
     }
 }

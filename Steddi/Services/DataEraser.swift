@@ -1,5 +1,6 @@
 import Foundation
 import SwiftData
+import UIKit
 import WidgetKit
 import os
 
@@ -46,6 +47,8 @@ struct DataEraser {
     let widgetDefaults: UserDefaults?
     let emergencyContact: EmergencyContactStore
     let clearLiveState: @MainActor () async -> Void
+    /// Runs first, so that nothing writes behind the erase.
+    var stopWork: @MainActor () -> Void = {}
 
     static func live(context: ModelContext) -> DataEraser {
         let caches = URL.cachesDirectory
@@ -57,7 +60,9 @@ struct DataEraser {
                 caches.appending(path: "SteadyRouteCache"),
                 caches.appending(path: "SpeedLimits"),
                 caches.appending(path: "SpeedCameras"),
-                caches.appending(path: "RoadGraphs")
+                caches.appending(path: "RoadGraphs"),
+                caches.appending(path: "RoadFiles"),
+                RoadAheadCache.folder
             ],
             files: ModelStoreLocator.unusedStoreFiles(activeStores: context.container.configurations.map(\.url)),
             defaults: .standard,
@@ -69,13 +74,16 @@ struct DataEraser {
                 _ = PendingCommuteStartStore.shared.consume()
                 _ = PendingUIRouteStore.shared.consume()
                 SpeedCameraService.shared.loadOSMCameras([], routeKey: "")
+                RoadAheadCache.shared.forget()
                 WidgetCenter.shared.reloadAllTimelines()
-            }
+            },
+            stopWork: { (UIApplication.shared.delegate as? AppDelegate)?.tripRoads.stop() }
         )
     }
 
     /// Runs every step even when one fails, and returns what could not be deleted.
     func eraseAll() async -> [Failure] {
+        stopWork()
         var failures: [Failure] = []
         if !eraseSavedData() { failures.append(.savedData) }
         if !eraseFiles() { failures.append(.files) }

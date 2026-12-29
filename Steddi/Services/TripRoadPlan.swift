@@ -45,10 +45,10 @@ struct TripRoadNeeds: Sendable {
         links.forEach(add)
         let between = self.places.indices.flatMap { index -> [Link] in
             let here = self.places[index]
-            return self.places[..<index].map { Link(from: $0, to: here) }
+            let near = self.places[..<index].map { Link(from: $0, to: here) }
                 .filter { $0.meters <= Self.neighborMeters }
                 .sorted { $0.meters < $1.meters }
-                .prefix(Self.neighborsPerPlace)
+            return Array(near.prefix(Self.neighborsPerPlace))
         }
         for link in between.sorted(by: { $0.meters < $1.meters })
         where !known.contains(Link(from: link.to, to: link.from).key) { add(link) }
@@ -76,7 +76,7 @@ struct TripRoadNeeds: Sendable {
         for trip in (try? context.fetch(FetchDescriptor<Trip>())) ?? [] where !trip.isArchived {
             let stops = trip.orderedStops
             places += stops.map(\.coordinate)
-            for stop in stops { stop.savedRoute.map(add) }
+            stops.compactMap(\.savedRoute).forEach(add)
             for (stop, next) in zip(stops, stops.dropFirst()) where next.savedRoute == nil {
                 links.append(Link(from: stop.coordinate, to: next.coordinate))
             }

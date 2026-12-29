@@ -73,6 +73,7 @@ enum RoadShelf {
         _ cache: RoadDataCache, to limit: Int, driving: Set<RoadTile>, givingUp most: Need
     ) -> Set<RoadTile> {
         let files = cache.savedFiles()
+        guard files.reduce(0, { $0 + $1.bytes }) > limit else { return [] }
         let doomed = removals(
             from: files, limit: limit, driving: driving, kept: .read(in: cache.directory), givingUp: most
         )

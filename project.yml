@@ -38,8 +38,10 @@ targets:
           - audio
           - location
           - fetch
+          - processing
         BGTaskSchedulerPermittedIdentifiers:
           - to.nathancurtis.steddi.commutecheck
+          - to.nathancurtis.steddi.roads
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: true
           CPSupportsDashboardNavigationScene: true
