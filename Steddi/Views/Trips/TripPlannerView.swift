@@ -43,6 +43,10 @@ struct TripPlannerView: View {
     @State private var avoidsTolls = false
     @State private var avoidsHighways = false
     @State private var plannerMapView: MKMapView?
+    @State private var saveFailed = false
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+
+    private var isLandscape: Bool { verticalSizeClass == .compact }
 
     var body: some View {
         let _ = accentColor // force SwiftUI re-render on accent change
@@ -65,10 +69,13 @@ struct TripPlannerView: View {
             .shadow(color: .black.opacity(0.3), radius: 8, y: 3)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
             .padding(.trailing, 16)
-            .padding(.top, 180)
+            .padding(.top, isLandscape ? 64 : 180)
 
+            bottomCard
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+
+            // Pinned on its own, so a card taller than a landscape screen can't push Cancel and Save off it.
             VStack {
-                // Top bar
                 HStack {
                     // Keep the compact capsule visuals but route each control through
                     // the shared `steddiGlass` treatment (SOLID surface fallback
@@ -121,9 +128,12 @@ struct TripPlannerView: View {
                 .padding(.top, 8)
 
                 Spacer()
-
-                bottomCard
             }
+        }
+        .alert("The trip wasn't saved", isPresented: $saveFailed) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Steddi couldn't save it. Try again.")
         }
         .preferredColorScheme(resolvedColorScheme)
     }
@@ -275,7 +285,7 @@ struct TripPlannerView: View {
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .environment(\.editMode, .constant(.active)) // always show drag handles
-        .frame(height: min(CGFloat(draftStops.count) * 44 + 8, 176))
+        .frame(height: min(CGFloat(draftStops.count) * 44 + 8, isLandscape ? 88 : 176))
     }
 
     // MARK: - Save
@@ -301,7 +311,13 @@ struct TripPlannerView: View {
             trip.stops?.append(stop)
         }
 
-        try? modelContext.save()
+        do {
+            try modelContext.save()
+        } catch {
+            modelContext.rollback()
+            saveFailed = true
+            return
+        }
         dismiss()
     }
 }

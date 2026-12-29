@@ -2,6 +2,39 @@ import SwiftUI
 import SwiftData
 import CoreLocation
 
+enum TripEditing {
+    static func deletionRequest(for trip: Trip, isDriving: Bool) -> DeletionRequest {
+        let loss = "Its stops are deleted too."
+        let message: String
+        if isDriving {
+            message = "You're driving this trip now. Deleting it ends the directions. \(loss)"
+        } else if trip.isInProgress {
+            message = "It's paused on leg \(trip.currentStopIndex + 1) of \(trip.orderedStops.count). \(loss)"
+        } else {
+            message = loss
+        }
+        return DeletionRequest(id: trip.id, title: "Delete \u{201C}\(trip.name)\u{201D}?", message: message)
+    }
+
+    /// A running trip ends first; its drive must not read a deleted trip.
+    @MainActor
+    static func delete(_ trip: Trip, context: ModelContext, session: DriveSession?) throws {
+        if let session, session.activeTripID == trip.id { session.end(.tripDeleted) }
+        context.delete(trip)
+        do {
+            try context.save()
+        } catch {
+            context.rollback()
+            throw error
+        }
+    }
+
+    /// The stop being driven to has to stay until the drive ends, and a trip needs at least one.
+    static func canDelete(_ stop: TripStop, from trip: Trip, isDriving: Bool) -> Bool {
+        trip.orderedStops.count > 1 && !(isDriving && stop.id == trip.currentStopId)
+    }
+}
+
 struct TripEditorView: View {
     @Bindable var trip: Trip
     @Environment(\.modelContext) private var modelContext
@@ -9,10 +42,25 @@ struct TripEditorView: View {
     @AppStorage("accentColor") private var accentColor = "lavender"
     @AppStorage(ThemeModeEx.defaultsKey) private var themeModeEx: String = ThemeModeEx.dynamic.rawValue
 
-    @State private var showDeleteInProgressConfirm = false
+    @Environment(DriveSession.self) private var session: DriveSession?
+
+    @State private var deletion: DeletionRequest?
+    @State private var deleteFailed = false
+    /// Reading a trip after its delete is saved crashes, so the page stops drawing it first.
+    @State private var isDeleted = false
+
+    private var isDriving: Bool { session?.activeTripID == trip.id }
 
     var body: some View {
         let _ = accentColor // force SwiftUI re-render on accent change
+        if isDeleted {
+            Color.clear
+        } else {
+            editor
+        }
+    }
+
+    private var editor: some View {
         Form {
             Section("Trip") {
                 TextField("Trip name", text: $trip.name)
@@ -24,16 +72,23 @@ struct TripEditorView: View {
                 .pickerStyle(.menu)
             }
 
-            Section("Stops") {
+            Section {
                 ForEach(trip.orderedStops) { stop in
                     NavigationLink {
                         TripStopEditorView(stop: stop)
                     } label: {
                         stopRow(stop)
                     }
+                    .deleteDisabled(!TripEditing.canDelete(stop, from: trip, isDriving: isDriving))
                 }
                 .onMove(perform: moveStops)
                 .onDelete(perform: deleteStops)
+            } header: {
+                Text("Stops")
+            } footer: {
+                if isDriving, let stop = trip.currentStop {
+                    Text("You're driving to \(stop.name). End the drive to delete that stop or start the trip over.")
+                }
             }
 
             Section("Route Preferences") {
@@ -42,7 +97,7 @@ struct TripEditorView: View {
             }
 
             Section {
-                if trip.isInProgress {
+                if trip.isInProgress, !isDriving {
                     Button("Start Over") {
                         trip.resetProgress()
                     }
@@ -52,22 +107,18 @@ struct TripEditorView: View {
                     if !trip.isArchived { trip.completedAt = nil }
                 }
                 Button("Delete Trip", role: .destructive) {
-                    if trip.isInProgress {
-                        showDeleteInProgressConfirm = true
-                    } else {
-                        deleteTrip()
-                    }
+                    deletion = TripEditing.deletionRequest(for: trip, isDriving: isDriving)
                 }
             }
         }
         .navigationTitle(trip.name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { EditButton() }
-        .alert("Delete trip in progress?", isPresented: $showDeleteInProgressConfirm) {
-            Button("Delete", role: .destructive) { deleteTrip() }
-            Button("Cancel", role: .cancel) {}
+        .confirmsDeletion(of: $deletion) { _ in deleteTrip() }
+        .alert("The trip wasn't deleted", isPresented: $deleteFailed) {
+            Button("OK", role: .cancel) {}
         } message: {
-            Text("This trip is being navigated. Deleting it will end the active trip session.")
+            Text("Steddi couldn't save the change. Try again.")
         }
         .preferredColorScheme(resolvedColorScheme)
     }
@@ -77,12 +128,14 @@ struct TripEditorView: View {
     }
 
     private func deleteTrip() {
-        let navState = NavigationStateManager.shared
-        if navState.activeTrip?.id == trip.id {
-            navState.endActiveTripSession()
+        isDeleted = true
+        do {
+            try TripEditing.delete(trip, context: modelContext, session: session)
+            dismiss()
+        } catch {
+            isDeleted = false
+            deleteFailed = true
         }
-        modelContext.delete(trip)
-        dismiss()
     }
 
     private func stopRow(_ stop: TripStop) -> some View {
@@ -191,6 +244,7 @@ struct TripStopEditorView: View {
                         Spacer()
                         Button("Remove", role: .destructive) {
                             stop.savedRoute = nil
+                            route.modelContext?.delete(route)
                         }
                         .font(.caption)
                     }
@@ -212,98 +266,9 @@ struct TripStopEditorView: View {
         .navigationTitle(stop.name)
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showPlacePicker) {
-            TripStopPlacePicker { name, address, coordinate in
-                stop.move(to: name, address: address, coordinate: coordinate)
+            LocationPickerView(title: "Change Stop") { place in
+                stop.move(to: place.name, address: place.address, coordinate: place.coordinate)
             }
-        }
-    }
-}
-
-/// Finds a new place for a stop without adding it to the driver's saved places.
-struct TripStopPlacePicker: View {
-    @Environment(\.dismiss) private var dismiss
-    @Environment(LocationService.self) private var locationService
-    @Query(sort: \PinnedLocation.sortOrder) private var places: [PinnedLocation]
-
-    let onSelect: (_ name: String, _ address: String?, _ coordinate: CLLocationCoordinate2D) -> Void
-
-    @State private var query = ""
-    @State private var results: [GeocodingResult] = []
-    @State private var status: Status = .idle
-
-    private enum Status { case idle, searching, empty, failed }
-
-    var body: some View {
-        NavigationStack {
-            List {
-                if query.isEmpty {
-                    Section("Saved places") {
-                        ForEach(places) { place in
-                            row(place.name, place.address, place.coordinate)
-                        }
-                    }
-                } else {
-                    switch status {
-                    case .searching where results.isEmpty: ProgressView()
-                    case .empty: Text("No places found").foregroundStyle(.secondary)
-                    case .failed: Text("Search failed. Check your connection.").foregroundStyle(.secondary)
-                    default: EmptyView()
-                    }
-                    ForEach(results) { row($0.name, $0.address, $0.coordinate) }
-                }
-            }
-            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search an address")
-            .autocorrectionDisabled()
-            .navigationTitle("Change stop")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                }
-            }
-            .task(id: query) { await search() }
-        }
-    }
-
-    private func row(_ name: String, _ address: String?, _ coordinate: CLLocationCoordinate2D) -> some View {
-        Button {
-            onSelect(name, address, coordinate)
-            dismiss()
-        } label: {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(name)
-                    .foregroundStyle(.primary)
-                if let address, !address.isEmpty, address != name {
-                    Text(address)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-            }
-        }
-    }
-
-    private func search() async {
-        guard !query.isEmpty else {
-            results = []
-            status = .idle
-            return
-        }
-        status = .searching
-        try? await Task.sleep(for: .milliseconds(250))
-        guard !Task.isCancelled else { return }
-        do {
-            let found = try await GeocodingService().search(
-                query: query,
-                proximity: locationService.currentLocation?.coordinate
-            )
-            guard !Task.isCancelled else { return }
-            results = found
-            status = found.isEmpty ? .empty : .idle
-        } catch {
-            guard !Task.isCancelled else { return }
-            results = []
-            status = .failed
         }
     }
 }

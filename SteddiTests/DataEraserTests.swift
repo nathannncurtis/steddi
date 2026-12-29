@@ -2,6 +2,7 @@ import CoreLocation
 import Foundation
 import SwiftData
 import Testing
+import UserNotifications
 @testable import Steddi
 
 @Suite("Delete All Data")
@@ -192,8 +193,10 @@ struct CommuteEditingTests {
     func deletePromotes() throws {
         let container = try makeContainer()
         let work = try commute(in: container.mainContext)
-        CommuteEditing.deleteRoutes(
-            in: work, direction: .originToDestination, at: IndexSet(integer: 0), context: container.mainContext
+        let preferred = try #require(work.preferredRoute(for: .originToDestination))
+        CommuteEditing.deleteRoute(
+            preferred.id, from: work, context: container.mainContext,
+            downloads: OfflineCacheService(directory: temporaryDirectory(), turnFinder: { _ in nil })
         )
         try container.mainContext.save()
         #expect(names(work, .originToDestination) == ["Out 2"])
@@ -207,8 +210,107 @@ struct CommuteEditingTests {
         let work = try commute(in: container.mainContext)
         let newJob = PinnedLocation(name: "New Office", latitude: 40.4, longitude: -100.0)
         let samePlace = PinnedLocation(name: "Office Garage", latitude: 40.2005, longitude: -100.0)
-        #expect(CommuteEditing.routesLeftBehind(by: newJob, replacing: work.destination, in: work).count == 4)
-        #expect(CommuteEditing.routesLeftBehind(by: samePlace, replacing: work.destination, in: work).isEmpty)
+        #expect(CommuteEditing.routesLeftBehind(by: newJob.coordinate, replacing: work.destination, in: work).count == 4)
+        #expect(CommuteEditing.routesLeftBehind(by: samePlace.coordinate, replacing: work.destination, in: work).isEmpty)
+    }
+
+    @Test("Deleting a commute from the list or its page also removes its offline copies, and only its own")
+    func deleteRemovesDownloads() throws {
+        let container = try makeContainer()
+        let context = container.mainContext
+        let work = roadCommute(in: context)
+        let gym = roadCommute(in: context)
+        let gone = addRoute(TestRoad.bend.line, to: work, in: context)
+        let kept = addRoute(TestRoad.bend.line, to: gym, in: context)
+        gone.typicalDurationSeconds = 600
+        kept.typicalDurationSeconds = 600
+        try context.save()
+        let keptID = kept.id
+        let folder = temporaryDirectory()
+        let downloads = OfflineCacheService(directory: folder, turnFinder: { _ in nil })
+        try downloads.downloadRoute(gone)
+        try downloads.downloadRoute(kept)
+
+        try CommuteEditing.delete(work, context: context, downloads: downloads, session: nil)
+        #expect(downloads.downloadedRouteIDs == [keptID])
+        #expect(OfflineCacheService(directory: folder, turnFinder: { _ in nil }).downloadedRouteIDs == [keptID])
+        #expect(try context.fetchCount(FetchDescriptor<Commute>()) == 1)
+        #expect(try context.fetchCount(FetchDescriptor<Route>()) == 1)
+    }
+
+    @Test("Deleting the commute being driven keeps the directions going and is said beforehand")
+    func deleteWhileDriving() async throws {
+        let h = DriveHarness()
+        h.useSavedCommute()
+        _ = await h.session.start(.commute(id: nil, direction: .originToDestination))
+        h.drive(from: 0, to: 500)
+        let context = h.container.mainContext
+        let work = roadCommute(in: context)
+        work.id = try #require(h.session.drive?.context.commuteID)
+        try context.save()
+
+        let quiet = CommuteEditing.deletionRequest(for: work, isDriving: false)
+        let driven = CommuteEditing.deletionRequest(for: work, isDriving: true)
+        #expect(quiet.title.contains("Work"))
+        #expect(quiet.title == driven.title)
+        #expect(driven.message.contains("Directions keep going"))
+        #expect(!quiet.message.contains("Directions"))
+
+        try CommuteEditing.delete(
+            work, context: context,
+            downloads: OfflineCacheService(directory: temporaryDirectory(), turnFinder: { _ in nil }),
+            session: h.session
+        )
+        h.drive(from: 500, to: 1_000)
+        #expect(h.session.phase == .active)
+        _ = h.session.end(.userEnded)
+        #expect(h.records.count == 1)
+        #expect(h.records.first?.associatedCommute == nil)
+    }
+
+    @Test("Deleting a commute withdraws the offer to save a route for it")
+    func deleteWithdrawsRouteOffer() async throws {
+        let h = DriveHarness()
+        h.useSavedCommute(lengthMeters: 1_000)
+        h.store.wantsRoute = true
+        _ = await h.session.start(.commute(id: nil, direction: .originToDestination))
+        h.drive(from: 0, to: 950)
+        h.arrive(lengthMeters: 1_000)
+        let context = h.container.mainContext
+        let work = roadCommute(in: context)
+        work.id = try #require(h.session.routeSaveOffer?.commuteID)
+        try context.save()
+        try CommuteEditing.delete(
+            work, context: context,
+            downloads: OfflineCacheService(directory: temporaryDirectory(), turnFinder: { _ in nil }),
+            session: h.session
+        )
+        #expect(h.session.routeSaveOffer == nil)
+    }
+
+    @Test("Permission for alerts is asked only when iOS was never asked and alerts could arrive")
+    func alertPermission() {
+        func asks(_ permission: UNAuthorizationStatus?, on: Bool = true, settings: Bool = true) -> Bool {
+            CommuteEditing.shouldAskPermission(alertsOn: on, onInSettings: settings, permission: permission)
+        }
+        #expect(asks(.notDetermined))
+        #expect(!asks(.authorized))
+        #expect(!asks(.denied))
+        #expect(!asks(nil))
+        #expect(!asks(.notDetermined, on: false))
+        #expect(!asks(.notDetermined, settings: false))
+    }
+
+    @Test("The commute page promises alerts only when iOS allows them")
+    func alertsFooter() {
+        func text(_ permission: UNAuthorizationStatus) -> String {
+            CommuteEditing.alertsFooter(
+                alertsOn: true, onInSettings: true, permission: permission, knowsDeparture: true
+            )
+        }
+        #expect(text(.notDetermined).contains("until you allow notifications"))
+        #expect(text(.denied).contains("iOS Settings"))
+        #expect(text(.authorized).contains("tells you how much earlier to go"))
     }
 
     @Test("Schedule days round-trip, and no days stays no days")
@@ -217,5 +319,44 @@ struct CommuteEditingTests {
         #expect(CommuteEditing.days(from: "2,3,6") == [2, 3, 6])
         #expect(CommuteEditing.stored([]) == "")
         #expect(CommuteEditing.days(from: nil).isEmpty)
+    }
+}
+
+@Suite("Picked places")
+struct PickedPlaceTests {
+    private func result(_ name: String, _ address: String, latitude: Double = 38.5) -> GeocodingResult {
+        GeocodingResult(
+            name: name, address: address, coordinate: CLLocationCoordinate2D(latitude: latitude, longitude: -98.5)
+        )
+    }
+
+    private func places(in context: ModelContext) throws -> [PinnedLocation] {
+        try context.fetch(FetchDescriptor<PinnedLocation>())
+    }
+
+    @Test("Picking an address saves nothing until the commute is saved, and then saves it once")
+    func savesOnCommitOnly() throws {
+        let context = try inMemoryContext()
+        let found = result("Lake Cafe", "1 Shore Rd, Lakeside")
+        let first = PickedPlace.found(found, among: try places(in: context))
+        let again = PickedPlace.found(found, among: try places(in: context))
+        #expect(try places(in: context).isEmpty)
+
+        let saved = first.savedPlace(in: context)
+        #expect(again.savedPlace(in: context).id == saved.id)
+        try context.save()
+        #expect(try places(in: context).count == 1)
+    }
+
+    @Test("The address of Home is Home, the shop next door is not")
+    func reusesSavedPlace() throws {
+        let context = try inMemoryContext()
+        let home = PinnedLocation(name: "Home", latitude: 38.5, longitude: -98.5, address: "1 Shore Rd, Lakeside")
+        context.insert(home)
+        #expect(PickedPlace.found(result("1 Shore Rd", "1 Shore Rd, Lakeside"), among: [home]).name == "Home")
+        #expect(PickedPlace.found(result("home", "Elsewhere"), among: [home]).name == "Home")
+        #expect(PickedPlace.found(result("Lake Cafe", "1 Shore Rd, Lakeside"), among: [home]).name == "Lake Cafe")
+        #expect(PickedPlace.found(result("3 Shore Rd", "3 Shore Rd, Lakeside"), among: [home]).name == "3 Shore Rd")
+        #expect(PickedPlace.found(result("Home", "Far away", latitude: 38.6), among: [home]).isSameSpot(as: home.coordinate) == false)
     }
 }

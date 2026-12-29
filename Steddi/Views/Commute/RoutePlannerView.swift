@@ -19,6 +19,8 @@ struct RoutePlannerView: View {
     @State private var saveAsPreferred = true
     @State private var showDetails = false
     @State private var plannerMapView: MKMapView?
+    @State private var pickingEnd: CommuteEnd?
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     init(commute: Commute) {
         _model = State(initialValue: RoutePlannerModel(commute: commute))
@@ -72,9 +74,12 @@ struct RoutePlannerView: View {
             .shadow(color: .black.opacity(0.3), radius: 8, y: 3)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
             .padding(.trailing, 16)
-            .padding(.top, 180)
+            .padding(.top, verticalSizeClass == .compact ? 64 : 180)
 
-            // Top bar
+            bottomCard
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+
+            // Pinned on its own, so a card taller than a landscape screen can't push Cancel off it.
             VStack {
                 HStack {
                     Button("Cancel") { dismiss() }
@@ -126,9 +131,6 @@ struct RoutePlannerView: View {
                 .padding(.top, 8)
 
                 Spacer()
-
-                // Bottom card
-                bottomCard
             }
 
             if model.isCalculating {
@@ -142,6 +144,16 @@ struct RoutePlannerView: View {
         }
         .preferredColorScheme(resolvedColorScheme)
         .task { model.calculate() }
+        .sheet(item: $pickingEnd) { end in
+            LocationPickerView(title: end.pickerTitle) { model.pick($0, for: end, in: modelContext) }
+        }
+    }
+
+    private func remedyTitle(_ remedy: RoutePlannerModel.Remedy) -> String {
+        switch remedy {
+        case .retry: return "Try again"
+        case .pick(let end): return end.pickerTitle
+        }
     }
 
     // MARK: - Bottom Card
@@ -195,10 +207,20 @@ struct RoutePlannerView: View {
                         .font(SteddiTheme.body(14))
                         .foregroundStyle(SteddiTheme.textPrimary)
                         .multilineTextAlignment(.center)
-                    Button("Try again") { model.calculate() }
-                        .font(SteddiTheme.body(14))
-                        .foregroundStyle(SteddiTheme.accent)
-                        .frame(minHeight: 44)
+                    if let remedy = model.remedy {
+                        Button {
+                            switch remedy {
+                            case .retry: model.calculate()
+                            case .pick(let end): pickingEnd = end
+                            }
+                        } label: {
+                            Text(remedyTitle(remedy))
+                                .font(SteddiTheme.body(14))
+                                .foregroundStyle(SteddiTheme.accent)
+                                .frame(minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
+                    }
                 }
             }
 

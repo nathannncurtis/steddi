@@ -22,6 +22,13 @@ final class RoutePlannerModel {
     private(set) var isCalculating = false
     private(set) var message: String?
 
+    /// What can clear `message`; nil when nothing on this card can.
+    enum Remedy: Equatable {
+        case retry
+        case pick(CommuteEnd)
+    }
+    private(set) var remedy: Remedy?
+
     @ObservationIgnored let commute: Commute
     @ObservationIgnored private let router: Router
     @ObservationIgnored private var task: Task<Void, Never>?
@@ -66,9 +73,14 @@ final class RoutePlannerModel {
         requestNumber += 1
         route = nil
         message = nil
+        remedy = nil
         guard let start, let target else {
             isCalculating = false
-            message = "Pick both places for this commute first."
+            let missing: CommuteEnd = commute.origin == nil ? .origin : .destination
+            message = missing == .origin
+                ? "This commute has no origin. Pick one to plan a route."
+                : "This commute has no destination. Pick one to plan a route."
+            remedy = .pick(missing)
             return nil
         }
 
@@ -117,7 +129,7 @@ final class RoutePlannerModel {
             if preferred { for other in others { other.rank -= 1 } }
             commute.routes?.removeAll { $0.id == saved.id }
             context.delete(saved)
-            message = "The route couldn't be saved. Try again."
+            message = "The route couldn't be saved. Tap Save to try again."
             return false
         }
     }
@@ -126,21 +138,51 @@ final class RoutePlannerModel {
         guard number == requestNumber else { return }
         isCalculating = false
         guard let result else {
-            message = "Couldn't get a route. Check your connection and try again."
+            message = waypoints.isEmpty
+                ? "Couldn't get a route. Check your connection and try again."
+                : "Couldn't get a route through your points. Check your connection, or undo the last point."
+            remedy = .retry
             return
         }
         let line = PolylineEncoder.decode(result.encodedPolyline, precision: 6)
         guard line.count >= 2, let first = line.first, let last = line.last else {
             message = "Couldn't get a route. Check your connection and try again."
+            remedy = .retry
             return
         }
         switch CommuteRouteCheck.verdict(from: first, to: last, commute: commute, direction: direction) {
         case .complete, .tooShort:
             route = result
             orderingLine = line
-        case .startsElsewhere(let place), .endsShort(let place, _):
-            message = "No road reaches \(place). Move that place closer to a road."
+        case .startsElsewhere(let place):
+            reportUnreachable(place, at: .start(of: direction))
+        case .endsShort(let place, _):
+            reportUnreachable(place, at: CommuteEnd.start(of: direction).other)
         }
+    }
+
+    private func reportUnreachable(_ place: String, at end: CommuteEnd) {
+        message = "No road reaches \(place). Pick a place closer to a road."
+        remedy = .pick(end)
+    }
+
+    /// Fills the end the planner asked for, then plans with it.
+    func pick(_ place: PickedPlace, for end: CommuteEnd, in context: ModelContext) {
+        if let other = commute.place(at: end.other), place.isSameSpot(as: other.coordinate) {
+            message = "\(place.name) is already the other end of this commute. Pick a different place."
+            remedy = .pick(end)
+            return
+        }
+        commute.setPlace(place.savedPlace(in: context), at: end)
+        do {
+            try context.save()
+        } catch {
+            context.rollback()
+            message = "The place couldn't be saved. Pick it again."
+            remedy = .pick(end)
+            return
+        }
+        calculate()
     }
 
     static func insertionIndex(
