@@ -1174,7 +1174,7 @@ struct SavedETASanityTests {
 
 @Suite("NavigationEngine speed limit")
 @MainActor
-struct NavigationEngineSpeedLimitTests {
+struct NavigationEngineSpeedLimitLookupTests {
 
     private func straightRoute(segments: Int) -> [CLLocationCoordinate2D] {
         (0...segments).map { CLLocationCoordinate2D(latitude: 33.0 + Double($0) * 0.001, longitude: -117.0) }
