@@ -301,7 +301,8 @@ struct GuidanceRoute {
 
             let draft = Draft(along: along, kind: kind, side: ManeuverText.side(of: text), text: text, duration: carriedDuration)
             carriedDuration = 0
-            if let last = drafts.last, along - last.along < minimumSeparation {
+            // The arrival never takes the place of a turn just before it, however short the last leg.
+            if kind != .arrive, let last = drafts.last, along - last.along < minimumSeparation {
                 // Two maneuvers at one point: keep the one that names a road.
                 if last.kind != .depart,
                    ManeuverText.roadAfter(text) != nil || ManeuverText.roadAfter(last.text) == nil {

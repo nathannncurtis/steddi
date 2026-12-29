@@ -237,7 +237,9 @@ struct EnginePositionTrackingTests {
         engine.startNavigation(polyline: street, steps: [])
         let events = countEvents(engine)
         let replay = DriveReplay(polyline: street)
-        DriveReplay.feed(replay.fixes(speed: 10, to: 950), to: engine, clock: clock)
+        // The car leaves the road 100 m short of the end and never comes within 50 m of it,
+        // so it has not "reached and passed" the destination.
+        DriveReplay.feed(replay.fixes(speed: 10, to: 900), to: engine, clock: clock)
 
         let centre = RouteGeometry.offsetCoordinate(replay.coordinate(at: 1000), distanceMeters: 120, bearingDegrees: 90)
         var time = clock.now
