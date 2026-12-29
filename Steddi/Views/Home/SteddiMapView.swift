@@ -63,7 +63,6 @@ class SteddiMapContainer: UIViewController, UIGestureRecognizerDelegate {
 
     private var roadConditionAnnotations: [UUID: RoadConditionAnnotation] = [:]
     private var pendingRoadConditions: [RoadCondition] = []
-    private var recenterButton: UIButton?
 
     deinit {
         NotificationCenter.default.removeObserver(self)
@@ -131,23 +130,6 @@ class SteddiMapContainer: UIViewController, UIGestureRecognizerDelegate {
             width: view.bounds.width + insets.left + insets.right,
             height: view.bounds.height + insets.top
         )
-        // The overlay's controls sit trailing in portrait and leading in landscape; the chip takes the free side.
-        let recenterSize: CGFloat = 44
-        let isLandscape = view.bounds.width > view.bounds.height
-        let recenterX: CGFloat = isLandscape
-            ? view.bounds.width - insets.right - 16 - recenterSize
-            : insets.left + 16
-        let iconScale = CGFloat(DisplayModeService.shared.iconScale)
-        let scaledBottomBarHeight = 64 * iconScale + 28
-        let clearance: CGFloat = 24
-        let dynamicBottomOffset = insets.bottom + scaledBottomBarHeight + clearance
-        let recenterY = view.bounds.height - max(200, dynamicBottomOffset + recenterSize)
-        recenterButton?.frame = CGRect(
-            x: recenterX,
-            y: recenterY,
-            width: recenterSize,
-            height: recenterSize
-        )
     }
 
     override func viewDidLoad() {
@@ -198,37 +180,6 @@ class SteddiMapContainer: UIViewController, UIGestureRecognizerDelegate {
             mapView.addGestureRecognizer(recognizer)
         }
 
-        let btn = UIButton(type: .system)
-        let recenterGlyph = UIImage(
-            systemName: "location.fill",
-            withConfiguration: UIImage.SymbolConfiguration(textStyle: .body)
-        )
-        btn.setImage(recenterGlyph, for: .normal)
-        btn.accessibilityLabel = NSLocalizedString("Recenter map", comment: "Recenter button accessibility label")
-        btn.accessibilityTraits = .button
-        btn.tintColor = UIColor { traits in
-            let white: Double = traits.userInterfaceStyle == .dark ? 0.1 : 0.96
-            let fill = RGBColor(white, white, white)
-            return ContrastRatio.contrastingForeground(on: fill).uiColor
-        }
-        btn.backgroundColor = UIColor { traits in
-            let white: CGFloat = traits.userInterfaceStyle == .dark ? 0.1 : 0.96
-            let alpha: CGFloat = traits.accessibilityContrast == .high ? 1.0 : 0.95
-            return UIColor(white: white, alpha: alpha)
-        }
-        btn.layer.borderWidth = 1
-        Self.applyRecenterBorderColor(to: btn)
-        btn.layer.shadowColor = UIColor.black.cgColor
-        btn.layer.shadowOpacity = 0.2
-        btn.layer.shadowRadius = 6
-        btn.layer.shadowOffset = CGSize(width: 0, height: 2)
-        btn.layer.cornerRadius = 22
-        btn.frame = CGRect(x: 0, y: 0, width: 44, height: 44)
-        btn.addTarget(self, action: #selector(recenterTapped), for: .touchUpInside)
-        btn.isHidden = true
-        view.addSubview(btn)
-        recenterButton = btn
-
         NotificationCenter.default.addObserver(self, selector: #selector(accentColorChanged), name: .steddiAccentColorChanged, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(themeModeChanged), name: .steddiThemeModeChanged, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(appDidEnterBackground), name: UIApplication.didEnterBackgroundNotification, object: nil)
@@ -254,28 +205,11 @@ class SteddiMapContainer: UIViewController, UIGestureRecognizerDelegate {
         // The container needs it too: before the map is in a window it loads tiles in the inherited style.
         view.overrideUserInterfaceStyle = style
         mapView.overrideUserInterfaceStyle = style
-        if let recenterButton { Self.applyRecenterBorderColor(to: recenterButton) }
         follower?.refreshColors()
     }
 
     @objc private func themeModeChanged() {
         applyThemeStyle()
-    }
-
-    /// A layer border cannot hold a dynamic color, so it is set again on every style change.
-    private static func applyRecenterBorderColor(to btn: UIButton) {
-        let style = SteddiTheme.currentThemeMode.mapInterfaceStyle
-        let isDark: Bool = {
-            switch style {
-            case .dark: return true
-            case .light: return false
-            default: return UITraitCollection.current.userInterfaceStyle == .dark
-            }
-        }()
-        let white: Double = isDark ? 0.1 : 0.96
-        let fill = RGBColor(white, white, white)
-        btn.layer.borderColor = ContrastRatio.contrastingForeground(on: fill).uiColor
-            .withAlphaComponent(0.25).cgColor
     }
 
     @objc private func accentColorChanged() {
@@ -307,12 +241,7 @@ class SteddiMapContainer: UIViewController, UIGestureRecognizerDelegate {
         }
     }
 
-    @objc private func recenterTapped() {
-        follower?.recenter()
-    }
-
     private func followingChanged() {
-        recenterButton?.isHidden = !(follower?.isFreeLook ?? false)
         syncRoadConditionAnnotations()
     }
 

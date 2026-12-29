@@ -130,83 +130,15 @@ struct HomeView: View {
 
     var body: some View {
         let _ = accentColor // force SwiftUI re-render on accent change
-        ZStack(alignment: .bottom) {
-            // Background behind safe area — dark so no white gaps in landscape
-            Color.black.ignoresSafeArea()
-
-            // Unified map — same instance for home + navigation
-            SteddiMapView(
-                isNavigating: Binding(get: { session.isDriving }, set: { _ in }),
-                is3DView: $is3DNav,
-                navigationRoute: session.drive?.plan.mkRoute,
-                savedRoutePolyline: session.drive.flatMap { $0.plan.mkRoute == nil ? $0.plan.polyline : nil },
-                engine: session.drive?.engine,
-                roadConditions: activeRoadConditions,
-                onLongPress: { coord in
-                    longPressCoordinate = coord
-                    showAddLocation = true
-                }
-            )
-            .ignoresSafeArea() // map fills everything, UI floats on top
-
-            if let drive = session.drive {
-                SteddiNavOverlay(
-                    engine: drive.engine,
-                    onEndNavigation: { _ = session.end(.userEnded) },
-                    onToggleView: { is3D in
-                        is3DNav = is3D
-                    },
-                    onSwitchRoute: { routeID in
-                        _ = session.switchRoute(to: routeID)
-                    },
-                    onReport: { type, coordinate in
-                        let report = Report(type: type, latitude: coordinate.latitude, longitude: coordinate.longitude)
-                        modelContext.insert(report)
-                        do {
-                            try modelContext.save()
-                        } catch {
-                            print("[STEDDI-NAV] failed to save in-drive Report: \(error.localizedDescription)")
-                        }
-                    },
-                    onReportCamera: { kind, coordinate in
-                        session.reportCamera(kind, at: coordinate, heading: drive.engine.headingDegrees)
-                    },
-                    commute: activeCommute,
-                    direction: activeDirection,
-                    tripContext: tripNavContext(engine: drive.engine)
-                )
-                .transition(TransitionKit.steddiSheet)
-            }
-
-            if let notice = session.tripArrival, !session.awaitingNextLeg {
-                TripArrivalCard(
-                    stopName: notice.arrivedStopName,
-                    nextStopName: notice.nextStopName,
-                    onTap: { tripArrivalCardTapped(notice) }
-                )
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                .padding(.top, isLandscape ? 16 : 130)
-                .transition(.move(edge: .top).combined(with: .opacity))
-            }
-
-            // Home UI — hides during navigation
-            if !isNavigating && !isCalculatingRoute {
-                if isLandscape {
-                    landscapeLayout
-                } else {
-                    portraitLayout
-                }
-            }
-
-            // Loading overlay — centered in the ZStack rather than pinned to the
-            // bottom alignment guide. Wrapping just the overlay keeps the rest of
-            // the bottom-aligned content (sheet, controls) in place.
-            if isCalculatingRoute {
-                routeLoadingOverlay
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+        ZStack {
+            mainScreen
+            if showsCompanion {
+                PhoneCompanionView(onSwitchRoute: { routeID in
+                    _ = session.switchRoute(to: routeID)
+                })
+                .transition(.opacity)
             }
         }
-        .ignoresSafeArea()
         .animation(TransitionKit.standardEntrance, value: session.isDriving)
         .onAppear {
             locationService.startUpdating()
@@ -247,6 +179,22 @@ struct HomeView: View {
             Button("Cancel", role: .cancel) { startFailure = nil }
         } message: {
             Text(Self.message(for: startFailure))
+        }
+        .confirmationDialog(
+            session.directionQuestion?.commuteName ?? "",
+            isPresented: Binding(
+                get: { session.directionQuestion != nil },
+                set: { if !$0 { session.dismissDirectionQuestion() } }
+            ),
+            titleVisibility: .visible,
+            presenting: session.directionQuestion
+        ) { question in
+            ForEach(question.choices, id: \.direction) { choice in
+                Button("To \(choice.destinationName)") {
+                    run(.commute(id: question.commuteID, direction: choice.direction), preview: .never)
+                }
+            }
+            Button("Cancel", role: .cancel) {}
         }
         .fullScreenCover(isPresented: Binding(
             get: { preview != nil },
@@ -359,16 +307,6 @@ struct HomeView: View {
                 RoutePlannerView(commute: commute)
             }
         }
-        .fullScreenCover(isPresented: Binding(
-            get: { navStateManager.isCarPlayActive && session.isDriving },
-            set: { _ in }
-        )) {
-            PhoneCompanionView(onSwitchRoute: { routeID in
-                _ = session.switchRoute(to: routeID)
-            })
-            .environment(navStateManager)
-            .environment(session)
-        }
         .alert(
             "Couldn’t Open Link",
             isPresented: Binding(
@@ -380,6 +318,90 @@ struct HomeView: View {
         } message: {
             Text(placeLinkErrorMessage ?? "")
         }
+    }
+
+    /// While CarPlay shows the map, the phone lists the turns instead.
+    private var showsCompanion: Bool { navStateManager.isCarPlayActive && session.isDriving }
+
+    private var mainScreen: some View {
+        ZStack(alignment: .bottom) {
+            // Background behind safe area — dark so no white gaps in landscape
+            Color.black.ignoresSafeArea()
+
+            // Unified map — same instance for home + navigation
+            SteddiMapView(
+                isNavigating: Binding(get: { session.isDriving }, set: { _ in }),
+                is3DView: $is3DNav,
+                navigationRoute: session.drive?.plan.mkRoute,
+                savedRoutePolyline: session.drive.flatMap { $0.plan.mkRoute == nil ? $0.plan.polyline : nil },
+                engine: session.drive?.engine,
+                roadConditions: activeRoadConditions,
+                onLongPress: { coord in
+                    guard !session.isDriving else { return }
+                    longPressCoordinate = coord
+                    showAddLocation = true
+                }
+            )
+            .ignoresSafeArea() // map fills everything, UI floats on top
+
+            if let drive = session.drive, !showsCompanion {
+                SteddiNavOverlay(
+                    engine: drive.engine,
+                    onEndNavigation: { _ = session.end(.userEnded) },
+                    onToggleView: { is3D in
+                        is3DNav = is3D
+                    },
+                    onSwitchRoute: { routeID in
+                        _ = session.switchRoute(to: routeID)
+                    },
+                    onReport: { type, coordinate in
+                        let report = Report(type: type, latitude: coordinate.latitude, longitude: coordinate.longitude)
+                        modelContext.insert(report)
+                        do {
+                            try modelContext.save()
+                        } catch {
+                            print("[STEDDI-NAV] failed to save in-drive Report: \(error.localizedDescription)")
+                        }
+                    },
+                    onReportCameraHeading: { kind, coordinate, heading in
+                        session.reportCamera(kind, at: coordinate, heading: heading)
+                    },
+                    commute: activeCommute,
+                    direction: activeDirection,
+                    tripContext: tripNavContext(engine: drive.engine)
+                )
+                .transition(TransitionKit.steddiSheet)
+            }
+
+            if let notice = session.tripArrival, !session.awaitingNextLeg {
+                TripArrivalCard(
+                    stopName: notice.arrivedStopName,
+                    nextStopName: notice.nextStopName,
+                    onTap: { tripArrivalCardTapped(notice) }
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .padding(.top, isLandscape ? 16 : 130)
+                .transition(.move(edge: .top).combined(with: .opacity))
+            }
+
+            // Home UI — hides during navigation
+            if !isNavigating && !isCalculatingRoute {
+                if isLandscape {
+                    landscapeLayout
+                } else {
+                    portraitLayout
+                }
+            }
+
+            // Loading overlay — centered in the ZStack rather than pinned to the
+            // bottom alignment guide. Wrapping just the overlay keeps the rest of
+            // the bottom-aligned content (sheet, controls) in place.
+            if isCalculatingRoute {
+                routeLoadingOverlay
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+            }
+        }
+        .ignoresSafeArea()
     }
 
     // MARK: - Donation Milestone
@@ -420,7 +442,7 @@ struct HomeView: View {
                 preview = routes
             case .failed(let failure):
                 startFailure = failure
-            case .started, .busy:
+            case .started, .busy, .needsDirection:
                 break
             }
         }
