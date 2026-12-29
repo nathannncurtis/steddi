@@ -1,6 +1,7 @@
 import UIKit
 import CarPlay
 import CoreLocation
+import Observation
 import SwiftData
 
 /// A commute as one row, read once so the list never touches a model that was deleted since.
@@ -93,6 +94,7 @@ final class CarPlayBrowser {
         self.session = session
         self.location = location
         self.showPreview = showPreview
+        watchFailedStarts()
     }
 
     // MARK: - Lists
@@ -241,22 +243,26 @@ final class CarPlayBrowser {
             case .needsDirection:
                 self.showError("Pick a direction for \(name).")
             case .failed(let failure):
-                self.showError(Self.message(for: failure, name: name))
+                self.session.dismissFailedStart()
+                self.showError(failure.message)
             }
         }
     }
 
-    static func message(for failure: DriveStartFailure, name: String) -> String {
-        switch failure {
-        case .noLocation: return "Your location is not available yet. Try again in a moment."
-        case .noRoute(let gap, let stop): return gap.message(to: stop)
-        case .notFound: return "\(name) is no longer saved."
+    /// Siri and notifications start a drive without this list, so their failures are shown as they happen.
+    private func watchFailedStarts() {
+        let failed = withObservationTracking {
+            session.failedStart
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in self?.watchFailedStarts() }
         }
+        if let failed, failed.isUnattended, failed.request != nil { showError(failed.failure.message) }
     }
 
     private func showError(_ message: String) {
         guard interfaceController.presentedTemplate == nil else { return }
         let done = CPAlertAction(title: "OK", style: .default) { [weak self] _ in
+            self?.session.dismissFailedStart()
             self?.interfaceController.dismissTemplate(animated: true) { _, _ in }
         }
         interfaceController.presentTemplate(

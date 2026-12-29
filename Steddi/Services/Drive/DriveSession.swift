@@ -49,8 +49,7 @@ final class DriveSession {
     private(set) var awaitingNextLeg = false
     private(set) var activeTripID: UUID?
     private(set) var routeSaveOffer: EndedDrive?
-    private(set) var lastStartFailure: DriveStartFailure?
-    private(set) var unattendedFailure: UnattendedStartFailure?
+    private(set) var failedStart: FailedStart?
     /// The time on screen comes from speed limits alone, until Apple's replaces it.
     private(set) var lacksLiveTraffic = false
     /// A start waiting for the driver to say which way; Siri and notifications have no screen of their own to ask on.
@@ -151,19 +150,18 @@ final class DriveSession {
         routingToken = token
         phase = .routing
         isCalculatingRoute = true
-        lastStartFailure = nil
-        unattendedFailure = nil
+        failedStart = nil
         directionQuestion = nil
 
         let outcome = await resolveAndBegin(request, preview: preview, token: token)
 
-        if routingToken == token {
-            routingToken = nil
-            isCalculatingRoute = false
-            if phase == .routing { phase = .idle }
-        }
+        // Cancelled, so whatever became of it no longer matters.
+        guard routingToken == token else { return .busy }
+        routingToken = nil
+        isCalculatingRoute = false
+        if phase == .routing { phase = .idle }
         switch outcome {
-        case .failed(let failure): lastStartFailure = failure
+        case .failed(let failure): failedStart = FailedStart(failure: failure, request: request, preview: preview)
         case .needsDirection(let question): directionQuestion = question
         case .started, .needsPreview, .busy: break
         }
@@ -174,13 +172,13 @@ final class DriveSession {
         directionQuestion = nil
     }
 
-    func dismissUnattendedFailure() {
-        unattendedFailure = nil
+    func dismissFailedStart() {
+        failedStart = nil
     }
 
-    private func reportUnattended(_ outcome: DriveStartOutcome, retry: DriveStartRequest?) {
+    private func reportUnattended(_ outcome: DriveStartOutcome, request: DriveStartRequest?) {
         guard case .failed(let failure) = outcome else { return }
-        unattendedFailure = UnattendedStartFailure(failure: failure, retry: retry)
+        failedStart = FailedStart(failure: failure, request: request, isUnattended: true)
         effects.speak(failure.message)
     }
 
@@ -871,7 +869,7 @@ final class DriveSession {
             activity.end(.cancelled)
             tripArrival = notice
             awaitingNextLeg = true
-            reportUnattended(outcome, retry: nil)
+            reportUnattended(outcome, request: nil)
         }
     }
 
@@ -1069,7 +1067,7 @@ final class DriveSession {
     private func startUnattended(_ request: DriveStartRequest) {
         pendingStartTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            self.reportUnattended(await self.start(request), retry: request)
+            self.reportUnattended(await self.start(request), request: request)
         }
     }
 

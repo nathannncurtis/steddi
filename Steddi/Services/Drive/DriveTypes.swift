@@ -145,24 +145,24 @@ enum DriveStartFailure: Equatable {
     case noRoute(PhoneRouteGap, to: String)
     case notFound
 
-    /// What is said when nothing on screen asked for the start.
+    /// The same words on the phone, in the car and spoken.
     var message: String {
         switch self {
-        case .noLocation: return "Steddi can’t find your location yet. Try again in a moment."
+        case .noLocation: return "Steddi can’t find your location yet. Check that location access is on, then try again."
         case .noRoute(let gap, let name): return gap.message(to: name)
         case .notFound: return "That destination is no longer available."
         }
     }
 }
 
-/// A start from Siri, a notification, a link or a trip carrying on, which no screen is waiting to hear about.
-struct UnattendedStartFailure: Identifiable, Equatable {
-    let id = UUID()
+/// A start that failed, kept until the driver has seen why.
+struct FailedStart {
     let failure: DriveStartFailure
     /// Nil for a trip's next leg, which has its own way to try again.
-    let retry: DriveStartRequest?
-
-    static func == (a: UnattendedStartFailure, b: UnattendedStartFailure) -> Bool { a.id == b.id }
+    var request: DriveStartRequest?
+    var preview = DrivePreviewPolicy.never
+    /// Siri, a notification, a link or a trip carrying on: no list or button is waiting for the answer.
+    var isUnattended = false
 }
 
 enum DriveStartOutcome {

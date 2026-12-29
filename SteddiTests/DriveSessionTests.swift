@@ -158,7 +158,7 @@ struct DriveSessionTests {
             .place(name: "Depot", coordinate: DriveTestRoad.point(east: 5_000), address: nil)
         )
         #expect(!outcome.didStart)
-        #expect(h.session.lastStartFailure == .noLocation)
+        #expect(h.session.failedStart?.failure == .noLocation)
         #expect(h.session.phase == .idle)
         #expect(h.fetcher.calls.isEmpty)
     }
