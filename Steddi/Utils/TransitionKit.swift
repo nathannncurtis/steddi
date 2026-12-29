@@ -9,12 +9,16 @@ enum TransitionKit {
     static let durationQuick: Double = 0.2
     /// Overlay / card / sheet entrance and exit.
     static let durationStandard: Double = 0.35
+    /// Camera transitions, route draw-on.
+    static let durationSlow: Double = 0.6
 
     /// Per-card stagger step for the commute card entrance.
     static let staggerStep: Double = 0.08
     /// Lead-in delay before the floating button spring fires, so the sheet and
     /// banner have started moving first.
     static let floatingButtonDelay: Double = 0.15
+    /// Banner entrance trails the sheet by a beat.
+    static let bannerDelay: Double = 0.05
 
     /// Route draw-on duration (matches the renderer's CADisplayLink schedule).
     static let routeDrawDuration: Double = 1.2
