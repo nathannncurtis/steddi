@@ -110,3 +110,15 @@ struct HomeSheetsBehindEmergencyTests {
         #expect(sheet.wrappedValue == "Work")
     }
 }
+
+@Suite("Adding a place at the current location")
+struct CurrentLocationProblemTests {
+    @Test("Each cause is named, and Settings is offered only where it helps", arguments: [
+        (LocationProblem.off, true), (.approximate, true), (.restricted, false), (.waiting, false)
+    ])
+    func causes(cause: LocationProblem, offersSettings: Bool) {
+        let problem = HomeProblem.noPosition(cause)
+        #expect(problem.message == cause.message)
+        #expect(problem.isFixedInSettings == offersSettings)
+    }
+}

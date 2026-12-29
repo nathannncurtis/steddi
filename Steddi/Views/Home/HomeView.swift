@@ -1226,8 +1226,10 @@ struct HomeView: View {
                 Label("Use Current Location", systemImage: "location.fill")
             }
         } label: {
+            let title = isResolvingCurrentLocation ? "Finding your location…" : "Add Place"
+            let icon = isResolvingCurrentLocation ? "location.fill" : "plus"
             if compact {
-                Label("Add Place", systemImage: "plus")
+                Label(title, systemImage: icon)
                     .font(SteddiTheme.heading(13))
                     .foregroundStyle(SteddiTheme.accent)
                     // Bare text link is only ~22pt tall; expand the hit area to
@@ -1236,7 +1238,7 @@ struct HomeView: View {
                     .frame(minHeight: 44)
                     .contentShape(Rectangle())
             } else {
-                Label("Add Place", systemImage: "plus")
+                Label(title, systemImage: icon)
                     .font(SteddiTheme.heading(14))
                     // Legible on-fill pairing — accentBrand fill + onAccent label
                     // — matching TripCard/RoutePreview, not accent-on-accentSubtle.
@@ -1250,6 +1252,7 @@ struct HomeView: View {
                     .contentShape(Capsule())
             }
         }
+        .disabled(isResolvingCurrentLocation)
     }
 
     @ViewBuilder
@@ -1580,22 +1583,26 @@ struct HomeView: View {
         showAddPlaceFlow = true
     }
 
-    /// "Use Current Location" flow: reverse-geocode the user's position, then
-    /// open the category + icon picker seeded with the resolved address. Falls
-    /// back to raw coordinates if geocoding fails.
     private func startCurrentLocationAddFlow() {
         guard !isResolvingCurrentLocation else { return }
         isResolvingCurrentLocation = true
         Task {
-            // Wait briefly for a fix if we don't have one yet.
-            locationService.startUpdating()
-            var location = locationService.currentLocation
-            for _ in 0..<10 where location == nil {
-                try? await Task.sleep(for: .milliseconds(300))
-                location = locationService.currentLocation
-            }
             defer { isResolvingCurrentLocation = false }
-            guard let location else { return }
+            if locationService.authorizationStatus == .notDetermined { locationService.requestPermission() }
+            // Time spent reading the permission question is not time spent looking for a position.
+            for _ in 0..<300 where locationService.authorizationStatus == .notDetermined {
+                try? await Task.sleep(for: .milliseconds(200))
+            }
+            if let blocked = LocationProblem.access(
+                locationService.authorizationStatus, isReducedAccuracy: locationService.isReducedAccuracy
+            ) {
+                problem = .noPosition(blocked)
+                return
+            }
+            guard let location = await locationService.freshLocation(maxAge: 60) else {
+                problem = .noPosition(.waiting)
+                return
+            }
 
             let coord = location.coordinate
             var resolvedAddress: String?
@@ -2022,6 +2029,13 @@ struct HomeProblem: Equatable {
 
     static func link(_ message: String) -> HomeProblem {
         HomeProblem(title: "Couldn’t Open Link", message: message)
+    }
+
+    static func noPosition(_ cause: LocationProblem) -> HomeProblem {
+        HomeProblem(
+            title: "Couldn’t Use Your Location", message: cause.message,
+            isFixedInSettings: cause == .off || cause == .approximate
+        )
     }
 
     static func notDeleted(_ thing: String) -> HomeProblem {
