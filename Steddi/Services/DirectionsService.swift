@@ -49,14 +49,16 @@ struct RoutePreferences {
     }
 }
 
-/// Wraps Apple MapKit MKDirections for route fetching and ETA estimation,
-/// plus OSRM via-routing for multi-point planned routes.
+/// Routes from Apple, drive times with live traffic from Apple, and OSRM for a road line through
+/// many points. An OSRM time knows no traffic and is never shown or compared.
 final class DirectionsService {
 
     private let session: URLSession
+    private let driveTimes: AppleDriveTimes
 
-    init(session: URLSession = .shared) {
+    init(session: URLSession = .shared, driveTimes: AppleDriveTimes = .shared) {
         self.session = session
+        self.driveTimes = driveTimes
     }
 
     /// Fetch a route between two points.
@@ -72,6 +74,7 @@ final class DirectionsService {
         request.transportType = .automobile
         preferences.apply(to: request)
 
+        await AppleRequestBudget.shared.count()
         let directions = MKDirections(request: request)
         let response = try await directions.calculate()
 
@@ -82,26 +85,8 @@ final class DirectionsService {
         return Self.directionsRoute(from: mkRoute)
     }
 
-    /// Path-aware ETA: the live travel time from `origin` to the destination
-    /// *following the given polyline's geometry*, not the open-road shortest
-    /// path to its endpoint.
-    ///
-    /// This is what makes route-vs-route comparison meaningful. All routes in a
-    /// commute share one origin/destination, so two routes only differ by the
-    /// path between them — a plain point-to-point ETA collapses every candidate
-    /// to the same number (MKDirections picks its own fastest path regardless of
-    /// which saved polyline we passed), which is exactly the bug that made the
-    /// opportunistic reroute unable to ever fire. Here the polyline is pinned as
-    /// OSRM via points so the duration reflects the candidate's actual roads.
-    ///
-    /// Falls back to the direct origin-to-endpoint ETA only if the via-route
-    /// can't be computed, so a transient OSRM failure degrades gracefully rather
-    /// than throwing the cycle away.
-    ///
-    /// Use this for one-off "how long along this path" estimates where a less
-    /// precise number still beats nothing. The reroute loop instead uses
-    /// `fetchPathAwareETA`, which exposes WHICH basis was used so two ETAs are
-    /// never compared across mismatched bases.
+    // MARK: - Drive Times
+
     func fetchETA(
         from origin: CLLocationCoordinate2D,
         along encodedPolyline: String
@@ -109,61 +94,58 @@ final class DirectionsService {
         try await fetchPathAwareETA(from: origin, along: encodedPolyline).duration
     }
 
-    /// Path-aware ETA tagged with WHICH basis produced it.
-    ///
-    /// Identical computation to `fetchETA` — pin the polyline as OSRM via points
-    /// and return its path-following duration, degrading to the direct
-    /// endpoint estimate if the via-route can't be computed — but the result
-    /// carries `isPathAware` so a caller can refuse to compare a path-aware
-    /// number against a degraded direct one.
-    ///
-    /// This is the comparability fix for the reroute loop: the via-route call
-    /// hits a public, rate-limited router and fails independently per route, so
-    /// a transient one-sided failure mid-cycle could leave the active route's
-    /// baseline on the path-aware basis while a candidate silently degraded to
-    /// the direct (open-road, generally shorter) basis — manufacturing phantom
-    /// "faster route" savings. With the basis exposed, the loop compares only
-    /// like-for-like and skips the cycle/candidate otherwise.
+    /// The time along the saved line's own roads. When Apple can't be held to them, its best time
+    /// to the same place, marked so the two kinds are never compared.
     func fetchPathAwareETA(
         from origin: CLLocationCoordinate2D,
         along encodedPolyline: String
     ) async throws -> RouteETA {
-        let routeCoords = PolylineEncoder.decode(encodedPolyline, precision: 6)
-        guard let destinationCoord = routeCoords.last else {
-            throw DirectionsError.noRoute
+        let line = PolylineEncoder.decode(encodedPolyline, precision: 6)
+        guard let end = line.last else { throw DirectionsError.noRoute }
+        do {
+            if let seconds = try await driveTimes.seconds(from: origin, along: line) {
+                return RouteETA(duration: seconds, isPathAware: true)
+            }
+        } catch let error where error is AppleRequestBudget.Spent || error is CancellationError {
+            throw error
+        } catch {
+            // The single request below may still get through.
         }
-
-        // Pin the route's own geometry as via points so the ETA follows the
-        // path. Prepend the current origin so the leg from the driver's
-        // position onto the route is included. Spike-clean and down-sample to
-        // stay within OSRM's coordinate limit / URL size (the same pattern as
-        // the inflated-planned-duration migration in HomeView).
-        let pinned = [origin] + Self.sampledViaPoints(from: RouteGeometry.removeSpikes(routeCoords))
-        if let viaRoute = try? await fetchViaRoute(points: pinned), viaRoute.duration > 0 {
-            return RouteETA(duration: viaRoute.duration, isPathAware: true)
-        }
-
-        // Via-route unavailable — degrade to a direct endpoint estimate so the
-        // caller still gets a (less precise) number, tagged as NOT path-aware.
-        let direct = try await fetchDirectETA(from: origin, to: destinationCoord)
-        return RouteETA(duration: direct, isPathAware: false)
+        return RouteETA(duration: try await fetchDirectETA(from: origin, to: end), isPathAware: false)
     }
 
-    /// Direct origin-to-destination travel time estimate from MKDirections.
-    /// Used as a sanity reference for saved route durations.
+    /// Apple's best time between two places.
     func fetchDirectETA(
         from origin: CLLocationCoordinate2D,
-        to destination: CLLocationCoordinate2D
+        to destination: CLLocationCoordinate2D,
+        preferences: RoutePreferences = .resolve()
     ) async throws -> TimeInterval {
-        let request = MKDirections.Request()
-        request.source = MKMapItem(location: CLLocation(latitude: origin.latitude, longitude: origin.longitude), address: nil)
-        request.destination = MKMapItem(location: CLLocation(latitude: destination.latitude, longitude: destination.longitude), address: nil)
-        request.transportType = .automobile
+        try await driveTimes.estimate(from: origin, to: destination, preferences: preferences).seconds
+    }
 
-        let directions = MKDirections(request: request)
-        let eta = try await directions.calculateETA()
+    /// The commute along its saved route when the drive starts on it, else Apple's best time.
+    func fetchCommuteETA(
+        from start: CLLocationCoordinate2D,
+        to end: CLLocationCoordinate2D,
+        savedLine: String?
+    ) async throws -> RouteETA {
+        if let savedLine, let first = PolylineEncoder.decode(savedLine, precision: 6).first,
+           RouteGeometry.haversineDistance(from: start, to: first) <= Self.commuteStartMeters {
+            return try await fetchPathAwareETA(from: start, along: savedLine)
+        }
+        return RouteETA(duration: try await fetchDirectETA(from: start, to: end), isPathAware: false)
+    }
 
-        return eta.expectedTravelTime
+    private static let commuteStartMeters: Double = 1_000
+
+    /// The same route with Apple's time in place of one that knows no traffic. Nil offline.
+    func withTrafficTime(_ route: DirectionsRoute) async -> DirectionsRoute? {
+        guard let start = PolylineEncoder.decode(route.encodedPolyline, precision: 6).first,
+              let eta = try? await fetchPathAwareETA(from: start, along: route.encodedPolyline),
+              eta.isPathAware else { return nil }
+        return DirectionsRoute(
+            encodedPolyline: route.encodedPolyline, distance: route.distance, duration: eta.duration, legs: route.legs
+        )
     }
 
     // MARK: - Via Routing (OSRM)
@@ -469,6 +451,7 @@ final class DirectionsService {
         request.requestsAlternateRoutes = true
         preferences.apply(to: request)
 
+        await AppleRequestBudget.shared.count()
         let directions = MKDirections(request: request)
         let response = try await directions.calculate()
         return response.routes.map { Self.directionsRoute(from: $0) }
@@ -644,12 +627,9 @@ final class DirectionsService {
 
 // MARK: - Route Types
 
-/// A travel-time estimate tagged with the basis that produced it, so two ETAs
-/// are never compared across mismatched bases (path-aware via-route vs. a
-/// degraded direct open-road estimate). `isPathAware` is true when the duration
-/// followed the requested polyline's geometry, false when it fell back to a
-/// straight origin-to-endpoint estimate.
-struct RouteETA {
+/// `isPathAware` is true when the time follows the asked line's own roads, false when it is
+/// Apple's best time to the same end. The two are never compared.
+struct RouteETA: Sendable {
     let duration: TimeInterval
     let isPathAware: Bool
 }
