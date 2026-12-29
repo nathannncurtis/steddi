@@ -31,9 +31,9 @@ If you back up your device, this data may be part of that backup.
 - Points along a saved route, if its stored travel time looks wrong
 - Your current location and points along the rest of your route, about every five minutes while you drive a saved commute, to compare travel times
 
-**OpenStreetMap data servers, known as Overpass** (`overpass-api.de`, `overpass.kumi.systems` and `maps.mail.ru`)
+**OpenStreetMap data servers, known as Overpass** (`overpass-api.de` and `overpass.private.coffee`)
 - Points along your route, to download speed limits, cameras, tunnels and road data
-- Steddi asks these servers in the order listed and moves to the next one only if the one before it fails. The last is run by a company in Russia.
+- Steddi asks these servers in the order listed and moves to the next one only if the one before it fails.
 
 These requests identify the app as Steddi. They do not identify you. We do not control how long these services keep their logs.
 
