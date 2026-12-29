@@ -128,7 +128,13 @@ enum ManeuverText {
         case .roundabout: return "arrow.triangle.2.circlepath"
         case .merge: return "arrow.merge"
         case .rampOn, .exit: return side == .left ? "arrow.up.left" : "arrow.up.right"
-        case .turn, .bear, .sharp, .fork:
+        case .bear, .fork:
+            switch side {
+            case .left: return "arrow.up.left"
+            case .right: return "arrow.up.right"
+            case .none: return "arrow.up"
+            }
+        case .turn, .sharp:
             switch side {
             case .left: return "arrow.turn.up.left"
             case .right: return "arrow.turn.up.right"
