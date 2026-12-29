@@ -204,10 +204,20 @@ struct TimeWindowTests {
         #expect(!w.isActive(now: date(weekday: 1, hour: 7), calendar: utc))  // Sun 7am
     }
 
-    @Test("Zero-length window (start == end) is never active")
-    func zeroLength() {
-        let w = TimeWindow(daysOfWeek: [2], startHour: 9, endHour: 9)
+    @Test("Equal start and end hours last 24 hours from the selected day")
+    func equalHoursLastADay() {
+        let w = TimeWindow(daysOfWeek: [2], startHour: 10, endHour: 10)
         #expect(!w.isActive(now: date(weekday: 2, hour: 9), calendar: utc))
+        #expect(w.isActive(now: date(weekday: 2, hour: 11), calendar: utc))
+        #expect(w.isActive(now: date(weekday: 3, hour: 9), calendar: utc))
+        #expect(!w.isActive(now: date(weekday: 3, hour: 10), calendar: utc))
+    }
+
+    @Test("Summary reads as days and hours")
+    func summary() {
+        #expect(TimeWindow(daysOfWeek: [2, 3, 4, 5, 6], startHour: 7, endHour: 18).summary == "Weekdays, 7 AM to 6 PM")
+        #expect(TimeWindow(daysOfWeek: [2, 4], startHour: 12, endHour: 24).summary == "Mon Wed, 12 PM to 12 AM")
+        #expect(TimeWindow(daysOfWeek: [1, 7], startHour: 0, endHour: 0).summary == "Weekends, 24 hours from 12 AM")
     }
 
     @Test("Same-day window ending at hour 24 covers the late evening hours")

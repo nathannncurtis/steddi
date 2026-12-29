@@ -1,8 +1,42 @@
 import Foundation
+import Observation
 import UserNotifications
 
 extension Notification.Name {
     static let steddiSaveRouteFromNotification = Notification.Name("steddiSaveRouteFromNotification")
+}
+
+/// The "Save Route" tap, kept on disk until the home screen takes it. The tap can launch the app,
+/// and the app can be killed again before the sheet opens.
+@Observable
+@MainActor
+final class PendingRouteSaveStore {
+    static let shared = PendingRouteSaveStore()
+
+    private static let key = "steddi.pendingRouteSaveDriveID"
+
+    private(set) var driveRecordID: UUID?
+    private(set) var version = 0
+    @ObservationIgnored private let defaults: UserDefaults
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        driveRecordID = defaults.string(forKey: Self.key).flatMap(UUID.init(uuidString:))
+    }
+
+    func request(driveRecordID: UUID) {
+        self.driveRecordID = driveRecordID
+        defaults.set(driveRecordID.uuidString, forKey: Self.key)
+        version &+= 1
+    }
+
+    func consume() -> UUID? {
+        defer {
+            driveRecordID = nil
+            defaults.removeObject(forKey: Self.key)
+        }
+        return driveRecordID
+    }
 }
 
 /// Schedules a local notification after arrival to offer saving a recorded route.
@@ -11,6 +45,7 @@ final class ArrivalNotificationService {
     static let shared = ArrivalNotificationService()
     static let notificationIdentifier = "steddi.save-route"
     static let categoryIdentifier = "SAVE_ROUTE"
+    static let driveRecordIDKey = "driveRecordID"
 
     private init() {}
 
@@ -49,30 +84,38 @@ final class ArrivalNotificationService {
         )
     }
 
-    /// Schedule a "save this route?" notification 2 minutes from now. This is the
-    /// in-context moment the notification permission is first requested (the user
-    /// just finished a drive worth saving) — the prompt is only added once we have
-    /// authorization, so a denied/undetermined user never gets a silent no-op.
-    func scheduleRoutePrompt(commuteName: String, destinationName: String) {
-        requestPermissionIfNeeded { [weak self] granted in
-            guard granted, let self else { return }
-
-            let content = UNMutableNotificationContent()
-            content.title = "Route recorded"
-            content.body = "Want to save this route for your \(commuteName) commute to \(destinationName)?"
-            content.sound = .default
-            content.categoryIdentifier = Self.categoryIdentifier
-
-            let trigger = UNTimeIntervalNotificationTrigger(timeInterval: 120, repeats: false) // 2 minutes
-
-            let request = UNNotificationRequest(
+    /// Offer to save the route two minutes after arrival. This is when notification permission is
+    /// first asked for, with a drive worth saving just finished.
+    func scheduleRoutePrompt(commuteName: String, destinationName: String, driveRecordID: UUID? = nil) {
+        let content = Self.promptContent(
+            commuteName: commuteName, destinationName: destinationName, driveRecordID: driveRecordID
+        )
+        requestPermissionIfNeeded { granted in
+            guard granted else { return }
+            UNUserNotificationCenter.current().add(UNNotificationRequest(
                 identifier: Self.notificationIdentifier,
                 content: content,
-                trigger: trigger
-            )
-
-            UNUserNotificationCenter.current().add(request)
+                trigger: UNTimeIntervalNotificationTrigger(timeInterval: 120, repeats: false)
+            ))
         }
+    }
+
+    static func promptContent(
+        commuteName: String, destinationName: String, driveRecordID: UUID?
+    ) -> UNMutableNotificationContent {
+        let content = UNMutableNotificationContent()
+        content.title = "Save the route you just drove?"
+        content.body = "Steddi can guide you the same way to \(destinationName) next time (\(commuteName))."
+        content.sound = .default
+        content.categoryIdentifier = categoryIdentifier
+        if let driveRecordID {
+            content.userInfo = [driveRecordIDKey: driveRecordID.uuidString]
+        }
+        return content
+    }
+
+    static func driveRecordID(from userInfo: [AnyHashable: Any]) -> UUID? {
+        (userInfo[driveRecordIDKey] as? String).flatMap(UUID.init(uuidString:))
     }
 
     /// Cancel any pending route prompt.
@@ -110,7 +153,11 @@ class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
         // SAVE_ROUTE — post-arrival "save this route?" prompt.
         if request.identifier == ArrivalNotificationService.notificationIdentifier {
             if response.actionIdentifier == "SAVE" || response.actionIdentifier == UNNotificationDefaultActionIdentifier {
-                NotificationCenter.default.post(name: .steddiSaveRouteFromNotification, object: nil)
+                let recordID = ArrivalNotificationService.driveRecordID(from: request.content.userInfo)
+                await MainActor.run {
+                    if let recordID { PendingRouteSaveStore.shared.request(driveRecordID: recordID) }
+                    NotificationCenter.default.post(name: .steddiSaveRouteFromNotification, object: nil)
+                }
             }
             return
         }

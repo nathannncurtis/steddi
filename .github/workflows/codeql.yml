@@ -2,8 +2,9 @@ name: codeql
 
 on:
   pull_request:
-  push:
     branches: [main]
+  push:
+    branches: [main, polish]
   schedule:
     - cron: "23 6 * * 2"
 

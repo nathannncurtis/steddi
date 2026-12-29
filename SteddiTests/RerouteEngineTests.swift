@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import Steddi
 
@@ -248,5 +249,63 @@ struct RerouteEngineTests {
         if case .percentageThresholdMet = decision.reason {} else {
             Issue.record("Expected percentageThresholdMet reason")
         }
+    }
+}
+
+@Suite("Reroute defaults from Settings")
+struct RerouteDefaultsTests {
+
+    private func shouldReroute(
+        saving minutes: Double, of remaining: Double = 60, percentage: Double, floor: Int?, settings: RerouteDefaults
+    ) -> Bool {
+        RerouteEngine.evaluate(
+            remainingETASeconds: remaining * 60, fallbackETASeconds: (remaining - minutes) * 60,
+            basePercentage: percentage, hardMinuteFloor: floor, defaults: settings
+        ).shouldReroute
+    }
+
+    @Test("A driver who asks for fewer suggestions in Settings gets fewer")
+    func settingsReachCommutes() {
+        let calm = RerouteDefaults(percentage: 0.50, floorMinutes: 25)
+        let eager = RerouteDefaults(percentage: 0.50, floorMinutes: 5)
+        #expect(!shouldReroute(saving: 12, percentage: RerouteDefaults.followsSettings, floor: nil, settings: calm))
+        #expect(shouldReroute(saving: 12, percentage: RerouteDefaults.followsSettings, floor: nil, settings: eager))
+    }
+
+    @Test("A commute with its own values ignores Settings")
+    func ownValuesWin() {
+        let calm = RerouteDefaults(percentage: 0.50, floorMinutes: 30)
+        #expect(shouldReroute(saving: 12, percentage: 0.50, floor: 10, settings: calm))
+    }
+
+    @Test("Stored values are read, and missing or zero values fall back to 20% and 10 minutes")
+    func stored() throws {
+        let defaults = try #require(UserDefaults(suiteName: "reroute.\(UUID().uuidString)"))
+        #expect(RerouteDefaults.stored(in: defaults) == RerouteDefaults(percentage: 0.20, floorMinutes: 10))
+        defaults.set(0.35, forKey: RerouteDefaults.thresholdKey)
+        defaults.set(0, forKey: RerouteDefaults.floorKey)
+        #expect(RerouteDefaults.stored(in: defaults) == RerouteDefaults(percentage: 0.35, floorMinutes: 10))
+    }
+
+    @Test("The examples in Settings are exactly where suggestions start", arguments: [15, 30, 60, 90])
+    func examplesMatchTheEngine(remaining: Int) throws {
+        let settings = RerouteDefaults(percentage: 0.20, floorMinutes: 10)
+        let saving = try #require(RerouteEngine.smallestSuggestedSaving(remainingMinutes: remaining, settings: settings))
+        let suggests = { (minutes: Int) in
+            shouldReroute(
+                saving: Double(minutes), of: Double(remaining),
+                percentage: settings.percentage, floor: settings.floorMinutes, settings: settings
+            )
+        }
+        #expect(suggests(saving))
+        #expect(!suggests(saving - 1))
+    }
+
+    @MainActor
+    @Test("The help screen says either rule is enough")
+    func helpText() {
+        let text = ThresholdExplainerView.ruleText(for: RerouteDefaults(percentage: 0.20, floorMinutes: 10))
+        #expect(text.contains("or at least 10 minutes"))
+        #expect(text.contains("20%"))
     }
 }

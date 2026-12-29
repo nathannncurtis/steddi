@@ -246,6 +246,7 @@ enum ModelStoreLocator {
                         configurations: [ModelConfiguration(url: url)]
                     )
                     defaults.set(true, forKey: groupStoreEstablishedKey)
+                    adoptRerouteDefaults(in: container, defaults: defaults)
                     storeLog.info("Opened SwiftData store in app group container: \(url.path)")
                     return ContainerResult(container: container, warning: nil)
                 } catch {
@@ -311,6 +312,7 @@ enum ModelStoreLocator {
                 for: schema,
                 configurations: [ModelConfiguration(url: legacyURL)]
             )
+            adoptRerouteDefaults(in: container, defaults: defaults)
             storeLog.info("Opened SwiftData store at legacy location: \(legacyURL.path)")
             return ContainerResult(container: container, warning: nil)
         } catch {
@@ -318,6 +320,50 @@ enum ModelStoreLocator {
         }
 
         return inMemoryFallback()
+    }
+
+    static let rerouteDefaultsAdoptedKey = "steddi.commutesFollowRerouteDefaults"
+
+    // Every commute used to be created with 20% and 10 minutes, which hid the values set in Settings.
+    static func adoptRerouteDefaults(in container: ModelContainer, defaults: UserDefaults) {
+        guard !defaults.bool(forKey: rerouteDefaultsAdoptedKey) else { return }
+        let context = ModelContext(container)
+        do {
+            for commute in try context.fetch(FetchDescriptor<Commute>())
+            where abs(commute.thresholdPercentage - RerouteDefaults.standardPercentage) < 0.001
+                && commute.hardMinuteFloor == RerouteDefaults.standardFloorMinutes {
+                commute.thresholdPercentage = RerouteDefaults.followsSettings
+                commute.hardMinuteFloor = nil
+            }
+            if context.hasChanges { try context.save() }
+            defaults.set(true, forKey: rerouteDefaultsAdoptedKey)
+        } catch {
+            storeLog.error("Couldn't move commutes to the reroute defaults: \(error.localizedDescription)")
+        }
+    }
+
+    /// Every store file on disk that is not open right now: the store from before the
+    /// move to the App Group, and set-aside copies of a store that would not open.
+    static func unusedStoreFiles(
+        activeStores: [URL],
+        groupURL: URL? = groupStoreURL(),
+        legacyCandidates: [URL] = legacyStoreCandidates(),
+        fileManager: FileManager = .default
+    ) -> [URL] {
+        let active = Set(activeStores.map { $0.resolvingSymlinksInPath().path })
+        var files = ([groupURL].compactMap { $0 } + legacyCandidates)
+            .filter { !active.contains($0.resolvingSymlinksInPath().path) }
+            .flatMap { store in ["", "-shm", "-wal"].map { URL(fileURLWithPath: store.path + $0) } }
+        if let groupURL {
+            let siblings = (try? fileManager.contentsOfDirectory(
+                at: groupURL.deletingLastPathComponent(), includingPropertiesForKeys: nil
+            )) ?? []
+            files += siblings.filter {
+                $0.lastPathComponent.hasPrefix(groupURL.lastPathComponent)
+                    && $0.lastPathComponent.contains(".quarantine-")
+            }
+        }
+        return files.filter { fileManager.fileExists(atPath: $0.path) }
     }
 
     /// Move a suspect (copied-but-never-successfully-opened) group store and its

@@ -4,433 +4,242 @@ import SwiftData
 struct CommuteDetailView: View {
     @Bindable var commute: Commute
     @AppStorage("accentColor") private var accentColor = "lavender"
+    @AppStorage(RerouteDefaults.thresholdKey) private var defaultPercentage = RerouteDefaults.standardPercentage
+    @AppStorage(RerouteDefaults.floorKey) private var defaultFloorMinutes = RerouteDefaults.standardFloorMinutes
+    @AppStorage(RoutePreferenceDefaultsKey.avoidsTolls) private var defaultAvoidsTolls = false
+    @AppStorage(RoutePreferenceDefaultsKey.avoidsHighways) private var defaultAvoidsHighways = false
+    @AppStorage(CommuteNotificationService.globalEnabledKey) private var alertsEnabledInSettings = true
 
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
     @Environment(OfflineCacheService.self) private var offlineCacheService
+    @Environment(CommuteNotificationService.self) private var notificationService: CommuteNotificationService?
 
     @State private var showDeleteConfirmation = false
-    @State private var downloadingRouteIDs: Set<UUID> = []
     @State private var showAddRoute = false
-    @State private var showOriginPicker = false
-    @State private var showDestinationPicker = false
+    @State private var editingPlace: Endpoint?
+    @State private var pickedPlace: PlaceChange?
+    @State private var placeChange: PlaceChange?
+    @State private var problem: String?
+    /// Reading a commute after its delete is saved crashes, so the page stops drawing it first.
+    @State private var isDeleted = false
 
-    // Schedule UI state
-    @State private var useSchedule = false
+    private enum Endpoint: String, Identifiable {
+        case origin, destination
+        var id: String { rawValue }
+        var title: String { self == .origin ? "Pick Origin" : "Pick Destination" }
+    }
+
+    private struct PlaceChange {
+        let endpoint: Endpoint
+        let place: PinnedLocation
+    }
 
     var body: some View {
-        let _ = accentColor // force SwiftUI re-render on accent change
+        let _ = accentColor
+        if isDeleted {
+            Color.clear
+        } else {
+            editor
+        }
+    }
+
+    private var editor: some View {
         Form {
-            // MARK: - Basic Info
-            Section {
-                TextField("Name", text: $commute.name)
+            placesSection
+            routesSection(.originToDestination)
+            routesSection(.destinationToOrigin)
+            planRouteSection
+            preferencesSection
+            rerouteSection
+            scheduleSection
+            alertsSection
 
-                Button {
-                    showOriginPicker = true
-                } label: {
-                    HStack {
-                        Text("Origin")
-                            .foregroundStyle(.primary)
-                        Spacer()
-                        Text(commute.origin?.name ?? "Select")
-                            .foregroundStyle(commute.origin != nil ? SteddiTheme.accent : .secondary)
-                        Image(systemName: "chevron.right")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-
-                Button {
-                    showDestinationPicker = true
-                } label: {
-                    HStack {
-                        Text("Destination")
-                            .foregroundStyle(.primary)
-                        Spacer()
-                        Text(commute.destination?.name ?? "Select")
-                            .foregroundStyle(commute.destination != nil ? SteddiTheme.accent : .secondary)
-                        Image(systemName: "chevron.right")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            }
-
-            // MARK: - Routes
-            Section {
-                if commute.orderedRoutes.isEmpty {
-                    VStack(spacing: 12) {
-                        Image(systemName: "road.lanes")
-                            .font(.title3)
-                            .foregroundStyle(.secondary)
-                        Text("No routes yet")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-
-                        Button {
-                            showAddRoute = true
-                        } label: {
-                            Label("Plan a route", systemImage: "map")
-                                .font(.body.weight(.medium))
-                                .foregroundStyle(SteddiTheme.accent)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 12)
-                                .background(SteddiTheme.accentSubtle, in: RoundedRectangle(cornerRadius: 12))
-                        }
-                    }
-                    .padding(.vertical, 12)
-                } else {
-                    ForEach(commute.orderedRoutes) { route in
-                        routeRow(route)
-                    }
-                    .onMove(perform: reorderRoutes)
-                    .onDelete(perform: deleteRoutes)
-                }
-
-                Button {
-                    showAddRoute = true
-                } label: {
-                    Label("Add another route", systemImage: "plus.circle")
-                }
-            } header: {
-                HStack {
-                    Text("Routes")
-                    Spacer()
-                    if !commute.orderedRoutes.isEmpty {
-                        Text("Drag to reorder")
-                            .font(.caption)
-                            .foregroundStyle(.tertiary)
-                    }
-                }
-            } footer: {
-                Text("The top route is preferred. Fallback routes are used for reroute suggestions.")
-            }
-
-            // MARK: - Threshold Settings
-            Section {
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Text("Reroute threshold")
-                        Spacer()
-                        Text("\(Int(commute.thresholdPercentage * 100))%")
-                            .foregroundStyle(.secondary)
-                            .monospacedDigit()
-                    }
-                    Slider(value: $commute.thresholdPercentage, in: 0.05...0.50, step: 0.05)
-                        .tint(SteddiTheme.accent)
-                }
-
-                Stepper(
-                    "Hard floor: \(commute.hardMinuteFloor ?? 10) min",
-                    value: Binding(
-                        get: { commute.hardMinuteFloor ?? 10 },
-                        set: { commute.hardMinuteFloor = $0 }
-                    ),
-                    in: 2...30
-                )
-            } header: {
-                Text("Reroute Sensitivity")
-            } footer: {
-                Text("Override the global defaults for this commute.")
-            }
-
-            // MARK: - Auto-Direction Schedule
-            Section {
-                Toggle("Use time-based direction", isOn: $useSchedule)
-                    .onChange(of: useSchedule) { _, newValue in
-                        if !newValue {
-                            commute.scheduleToDestDays = nil
-                            commute.scheduleToDestStartHour = nil
-                            commute.scheduleToDestEndHour = nil
-                            commute.scheduleToOriginDays = nil
-                            commute.scheduleToOriginStartHour = nil
-                            commute.scheduleToOriginEndHour = nil
-                        } else {
-                            // Set defaults: Mon-Fri
-                            if commute.scheduleToDestDays == nil {
-                                commute.scheduleToDestDays = "2,3,4,5,6"
-                                commute.scheduleToDestStartHour = 6
-                                commute.scheduleToDestEndHour = 10
-                            }
-                            if commute.scheduleToOriginDays == nil {
-                                commute.scheduleToOriginDays = "2,3,4,5,6"
-                                commute.scheduleToOriginStartHour = 15
-                                commute.scheduleToOriginEndHour = 19
-                            }
-                        }
-                    }
-
-                if useSchedule {
-                    // Go to destination schedule
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Go to \(commute.destination?.name ?? "Destination")")
-                            .font(.subheadline.weight(.semibold))
-
-                        DaysOfWeekPicker(
-                            selected: Binding(
-                                get: { parseDays(commute.scheduleToDestDays) },
-                                set: { commute.scheduleToDestDays = encodeDays($0) }
-                            )
-                        )
-
-                        HStack {
-                            Text("From")
-                                .foregroundStyle(.secondary)
-                            Picker("Start", selection: Binding(
-                                get: { commute.scheduleToDestStartHour ?? 6 },
-                                set: { commute.scheduleToDestStartHour = $0 }
-                            )) {
-                                ForEach(0..<24, id: \.self) { h in
-                                    Text(formatHour(h)).tag(h)
-                                }
-                            }
-                            .labelsHidden()
-
-                            Text("to")
-                                .foregroundStyle(.secondary)
-                            Picker("End", selection: Binding(
-                                get: { commute.scheduleToDestEndHour ?? 10 },
-                                set: { commute.scheduleToDestEndHour = $0 }
-                            )) {
-                                ForEach(0..<24, id: \.self) { h in
-                                    Text(formatHour(h)).tag(h)
-                                }
-                            }
-                            .labelsHidden()
-                        }
-                    }
-                    .padding(.vertical, 4)
-
-                    // Go to origin schedule
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Go to \(commute.origin?.name ?? "Origin")")
-                            .font(.subheadline.weight(.semibold))
-
-                        DaysOfWeekPicker(
-                            selected: Binding(
-                                get: { parseDays(commute.scheduleToOriginDays) },
-                                set: { commute.scheduleToOriginDays = encodeDays($0) }
-                            )
-                        )
-
-                        HStack {
-                            Text("From")
-                                .foregroundStyle(.secondary)
-                            Picker("Start", selection: Binding(
-                                get: { commute.scheduleToOriginStartHour ?? 15 },
-                                set: { commute.scheduleToOriginStartHour = $0 }
-                            )) {
-                                ForEach(0..<24, id: \.self) { h in
-                                    Text(formatHour(h)).tag(h)
-                                }
-                            }
-                            .labelsHidden()
-
-                            Text("to")
-                                .foregroundStyle(.secondary)
-                            Picker("End", selection: Binding(
-                                get: { commute.scheduleToOriginEndHour ?? 19 },
-                                set: { commute.scheduleToOriginEndHour = $0 }
-                            )) {
-                                ForEach(0..<24, id: \.self) { h in
-                                    Text(formatHour(h)).tag(h)
-                                }
-                            }
-                            .labelsHidden()
-                        }
-                    }
-                    .padding(.vertical, 4)
-                }
-            } header: {
-                Text("Auto-Direction Schedule")
-            } footer: {
-                Text("When not near either endpoint, use these rules to pick direction automatically.")
-            }
-
-            // MARK: - Notifications
-            Section {
-                Toggle("Leave-early alerts", isOn: $commute.notificationsEnabled)
-
-                if commute.notificationsEnabled {
-                    Stepper(
-                        "Alert \(commute.notificationLeadMinutes) min early",
-                        value: $commute.notificationLeadMinutes,
-                        in: 15...120,
-                        step: 5
-                    )
-
-                    Toggle("Quiet hours", isOn: useQuietHours)
-
-                    if useQuietHours.wrappedValue {
-                        HStack {
-                            Text("From")
-                                .foregroundStyle(.secondary)
-                            Picker("Quiet start", selection: Binding(
-                                get: { commute.quietHoursStart ?? 22 },
-                                set: { commute.quietHoursStart = $0 }
-                            )) {
-                                ForEach(0..<24, id: \.self) { h in
-                                    Text(formatHour(h)).tag(h)
-                                }
-                            }
-                            .labelsHidden()
-
-                            Text("to")
-                                .foregroundStyle(.secondary)
-                            Picker("Quiet end", selection: Binding(
-                                get: { commute.quietHoursEnd ?? 7 },
-                                set: { commute.quietHoursEnd = $0 }
-                            )) {
-                                ForEach(0..<24, id: \.self) { h in
-                                    Text(formatHour(h)).tag(h)
-                                }
-                            }
-                            .labelsHidden()
-                        }
-                    }
-                }
-            } header: {
-                Text("Notifications")
-            } footer: {
-                Text("Alerts you to leave early for this commute when traffic or weather slows you down. Quiet hours suppress alerts overnight.")
-            }
-
-            // MARK: - Active Toggle
             Section {
                 Toggle("Active", isOn: $commute.isActive)
             } footer: {
-                Text("Inactive commutes will not trigger reroute checks.")
+                Text("Turn this off to pause a commute. It gets no alerts, and the widget, Siri and CarPlay skip it. Its routes stay saved.")
             }
 
-            // MARK: - Delete
             Section {
-                Button(role: .destructive) {
+                Button("Delete Commute", role: .destructive) {
                     showDeleteConfirmation = true
-                } label: {
-                    HStack {
-                        Spacer()
-                        Text("Delete Commute")
-                        Spacer()
-                    }
                 }
+                .frame(maxWidth: .infinity)
             }
         }
         .navigationTitle(commute.name)
         .navigationBarTitleDisplayMode(.inline)
+        .onDisappear(perform: saveAndRearmAlerts)
         .confirmationDialog("Delete this commute?", isPresented: $showDeleteConfirmation, titleVisibility: .visible) {
-            Button("Delete", role: .destructive) {
-                modelContext.delete(commute)
-                dismiss()
-            }
+            Button("Delete", role: .destructive, action: deleteCommute)
         } message: {
-            Text("This will also delete all routes associated with this commute.")
+            Text("Its saved routes are deleted too. Past drives stay in Analytics.")
+        }
+        .confirmationDialog(
+            "Your saved routes don't go to the new place",
+            isPresented: Binding(get: { placeChange != nil }, set: { if !$0 { placeChange = nil } }),
+            titleVisibility: .visible,
+            presenting: placeChange
+        ) { change in
+            Button("Change Place and Delete Routes", role: .destructive) { apply(change, deletingRoutes: true) }
+            Button("Change Place and Keep Routes") { apply(change, deletingRoutes: false) }
+            Button("Cancel", role: .cancel) {}
+        } message: { change in
+            Text("They lead to the old place. Keep them only if they still work for \(change.place.name).")
+        }
+        .alert(
+            "That didn't work",
+            isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } }),
+            presenting: problem
+        ) { _ in
+            Button("OK", role: .cancel) {}
+        } message: { message in
+            Text(message)
         }
         .sheet(isPresented: $showAddRoute) {
             RoutePlannerView(commute: commute)
         }
-        .onAppear {
-            useSchedule = commute.scheduleToDestDays != nil || commute.scheduleToOriginDays != nil
-        }
-        .sheet(isPresented: $showOriginPicker) {
-            LocationPickerView(title: "Pick Origin") { location in
-                commute.origin = location
-            }
-        }
-        .sheet(isPresented: $showDestinationPicker) {
-            LocationPickerView(title: "Pick Destination") { location in
-                commute.destination = location
+        .sheet(item: $editingPlace, onDismiss: reviewPickedPlace) { endpoint in
+            LocationPickerView(title: endpoint.title) { place in
+                pickedPlace = PlaceChange(endpoint: endpoint, place: place)
             }
         }
     }
 
-    // MARK: - Notification Helpers
+    // MARK: - Places
 
-    /// Quiet-hours toggle backed by the optional start/end fields: on when a
-    /// band is set, clearing both when switched off.
-    private var useQuietHours: Binding<Bool> {
-        Binding(
-            get: { commute.quietHoursStart != nil && commute.quietHoursEnd != nil },
-            set: { isOn in
-                if isOn {
-                    if commute.quietHoursStart == nil { commute.quietHoursStart = 22 }
-                    if commute.quietHoursEnd == nil { commute.quietHoursEnd = 7 }
+    private var placesSection: some View {
+        Section {
+            TextField("Name", text: $commute.name)
+            placeRow("Origin", place: commute.origin, endpoint: .origin)
+            placeRow("Destination", place: commute.destination, endpoint: .destination)
+        } footer: {
+            if commute.origin == nil || commute.destination == nil {
+                Text("Pick both places to start this commute.")
+            }
+        }
+    }
+
+    private func placeRow(_ title: String, place: PinnedLocation?, endpoint: Endpoint) -> some View {
+        Button {
+            editingPlace = endpoint
+        } label: {
+            HStack {
+                Text(title)
+                    .foregroundStyle(.primary)
+                Spacer()
+                Text(place?.name ?? "Select")
+                    .foregroundStyle(place != nil ? SteddiTheme.accent : .secondary)
+                Image(systemName: "chevron.right")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+            }
+        }
+    }
+
+    private func reviewPickedPlace() {
+        guard let change = pickedPlace else { return }
+        pickedPlace = nil
+        let current = change.endpoint == .origin ? commute.origin : commute.destination
+        if CommuteEditing.routesLeftBehind(by: change.place, replacing: current, in: commute).isEmpty {
+            apply(change, deletingRoutes: false)
+        } else {
+            placeChange = change
+        }
+    }
+
+    private func apply(_ change: PlaceChange, deletingRoutes: Bool) {
+        if deletingRoutes {
+            let routes = commute.orderedRoutes
+            routes.forEach { offlineCacheService.deleteDownloadedRoute($0) }
+            CommuteEditing.remove(routes, from: commute, context: modelContext)
+        }
+        switch change.endpoint {
+        case .origin: commute.origin = change.place
+        case .destination: commute.destination = change.place
+        }
+    }
+
+    private func placeName(for direction: CommuteDirection) -> String {
+        direction == .originToDestination
+            ? commute.destination?.name ?? "Destination"
+            : commute.origin?.name ?? "Origin"
+    }
+
+    // MARK: - Routes
+
+    @ViewBuilder
+    private func routesSection(_ direction: CommuteDirection) -> some View {
+        let routes = commute.orderedRoutes(for: direction)
+        Section {
+            if routes.isEmpty {
+                Text("No saved route. Steddi uses the fastest one.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(Array(routes.enumerated()), id: \.element.id) { index, route in
+                routeRow(route, position: index)
+            }
+            .onMove { source, destination in
+                CommuteEditing.moveRoutes(in: commute, direction: direction, from: source, to: destination)
+            }
+            .onDelete { offsets in
+                offsets.forEach { offlineCacheService.deleteDownloadedRoute(routes[$0]) }
+                CommuteEditing.deleteRoutes(in: commute, direction: direction, at: offsets, context: modelContext)
+            }
+        } header: {
+            Text("Routes to \(placeName(for: direction))")
+        } footer: {
+            if routes.count > 1 {
+                Text("Steddi drives the starred route and suggests the others when they save enough time. Drag to change the order.")
+            }
+        }
+    }
+
+    private var planRouteSection: some View {
+        Section {
+            Button {
+                showAddRoute = true
+            } label: {
+                Label("Plan a route", systemImage: "map")
+            }
+        }
+    }
+
+    private func routeRow(_ route: Route, position: Int) -> some View {
+        let isDownloaded = offlineCacheService.downloadedRouteIDs.contains(route.id)
+        return HStack {
+            Group {
+                if position == 0 {
+                    Image(systemName: "star.fill")
+                        .foregroundStyle(SteddiTheme.amberText)
+                        .accessibilityLabel("Preferred")
                 } else {
-                    commute.quietHoursStart = nil
-                    commute.quietHoursEnd = nil
+                    Text("#\(position + 1)")
+                        .foregroundStyle(.secondary)
                 }
             }
-        )
-    }
-
-    // MARK: - Schedule Helpers
-
-    private func parseDays(_ str: String?) -> Set<Int> {
-        guard let str else { return [] }
-        return Set(str.split(separator: ",").compactMap { Int($0) })
-    }
-
-    private func encodeDays(_ days: Set<Int>) -> String {
-        days.sorted().map(String.init).joined(separator: ",")
-    }
-
-    private func formatHour(_ hour: Int) -> String {
-        if hour == 0 { return "12 AM" }
-        if hour < 12 { return "\(hour) AM" }
-        if hour == 12 { return "12 PM" }
-        return "\(hour - 12) PM"
-    }
-
-    private func routeRow(_ route: Route) -> some View {
-        HStack {
-            if route.rank == 0 {
-                Image(systemName: "star.fill")
-                    .font(.caption)
-                    // Surface-adaptive amber/gold rather than raw system `.yellow`
-                    // (~1.4:1 on the light Form surface). This star REPLACES the
-                    // `#N` rank for the preferred route, so it must stay legible on
-                    // both light and dark; `amberText` keeps the gold identity and
-                    // clears AA.
-                    .foregroundStyle(SteddiTheme.amberText)
-            } else {
-                Text("#\(route.rank + 1)")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 24)
-            }
+            .font(.caption.weight(.medium))
+            .frame(width: 24)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(route.name ?? "Route \(route.rank + 1)")
+                Text(route.name ?? "Route \(position + 1)")
                     .font(.body)
-
                 HStack(spacing: 8) {
-                    Text(route.source.rawValue.capitalized)
-                        .font(.caption2)
-                        // On-fill caption: pick black/white per the fill hue
-                        // (contrastingForeground on the sage fill, onAccent on
-                        // the accent-brand fill). Hard-coded white failed AA on
-                        // the sage fill (2.45:1) and on the text-safe accent in
-                        // dark/grey.
-                        .foregroundStyle(route.source == .recorded
+                    badge(
+                        route.source == .recorded ? "Recorded" : "Planned",
+                        text: route.source == .recorded
                             ? SteddiTheme.contrastingForeground(on: SteddiTheme.sageRGB)
-                            : SteddiTheme.onAccent)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(route.source == .recorded ? SteddiTheme.sage : SteddiTheme.accentBrand, in: Capsule())
-
-                    if offlineCacheService.downloadedRouteIDs.contains(route.id) {
-                        Text("Offline")
-                            .font(.caption2)
-                            // Solid brand-hue fill + onAccent so the on-fill
-                            // contrast math holds; the previous 0.6-opacity fill
-                            // let the surface bleed through and white failed AA.
-                            .foregroundStyle(SteddiTheme.onAccent)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(SteddiTheme.accentBrand, in: Capsule())
+                            : SteddiTheme.onAccent,
+                        fill: route.source == .recorded ? SteddiTheme.sage : SteddiTheme.accentBrand
+                    )
+                    if isDownloaded {
+                        badge("Offline", text: SteddiTheme.onAccent, fill: SteddiTheme.accentBrand)
                     }
-
                     if let duration = route.typicalDurationSeconds {
-                        Text("\(Int(duration / 60)) min typical")
+                        Text("Usually \(Int((duration / 60).rounded())) min")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -439,65 +248,278 @@ struct CommuteDetailView: View {
 
             Spacer()
 
-            if downloadingRouteIDs.contains(route.id) {
-                ProgressView()
-                    .controlSize(.small)
-            } else {
-                Button {
-                    toggleDownload(route)
-                } label: {
-                    let isDownloaded = offlineCacheService.downloadedRouteIDs.contains(route.id)
-                    Image(systemName: isDownloaded ? "arrow.down.circle.fill" : "arrow.down.circle")
-                        .font(.title3)
-                        .foregroundStyle(isDownloaded ? SteddiTheme.accent : .secondary)
-                }
-                .buttonStyle(.plain)
+            Button {
+                toggleDownload(route)
+            } label: {
+                Image(systemName: isDownloaded ? "arrow.down.circle.fill" : "arrow.down.circle")
+                    .font(.title3)
+                    .foregroundStyle(isDownloaded ? SteddiTheme.accent : .secondary)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel(isDownloaded ? "Remove offline copy" : "Save for offline use")
         }
+    }
+
+    private func badge(_ label: String, text: Color, fill: Color) -> some View {
+        Text(label)
+            .font(.caption2)
+            .foregroundStyle(text)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(fill, in: Capsule())
     }
 
     private func toggleDownload(_ route: Route) {
         if offlineCacheService.downloadedRouteIDs.contains(route.id) {
             offlineCacheService.deleteDownloadedRoute(route)
-        } else {
-            downloadingRouteIDs.insert(route.id)
-            Task {
-                do {
-                    try offlineCacheService.downloadRoute(route)
-                } catch {
-                    // Download failed silently; the button stays hollow
+            return
+        }
+        do {
+            try offlineCacheService.downloadRoute(route)
+        } catch {
+            problem = "Steddi couldn't save this route for offline use. Check that your iPhone has free space."
+        }
+    }
+
+    // MARK: - Route Preferences
+
+    private var preferencesSection: some View {
+        Section {
+            avoidPicker("Tolls", selection: $commute.avoidsTolls, settingsValue: defaultAvoidsTolls)
+            avoidPicker("Highways", selection: $commute.avoidsHighways, settingsValue: defaultAvoidsHighways)
+            Toggle("Start without the route preview", isOn: Binding(
+                get: { commute.skipRoutePreview ?? false },
+                set: { commute.skipRoutePreview = $0 }
+            ))
+        } header: {
+            Text("Route Preferences")
+        } footer: {
+            Text("Used when Steddi picks the route. A route you saved is driven as saved, and always starts right away.")
+        }
+    }
+
+    private func avoidPicker(_ title: String, selection: Binding<Bool?>, settingsValue: Bool) -> some View {
+        Picker(title, selection: selection) {
+            Text("Same as Settings (\(settingsValue ? "avoid" : "allow"))").tag(Bool?.none)
+            Text("Avoid").tag(Bool?.some(true))
+            Text("Allow").tag(Bool?.some(false))
+        }
+    }
+
+    // MARK: - Reroute Suggestions
+
+    private var rerouteSection: some View {
+        let settings = RerouteDefaults(percentage: defaultPercentage, floorMinutes: defaultFloorMinutes)
+        return Section {
+            Toggle("Same as Settings", isOn: Binding(
+                get: { followsSettings },
+                set: { follow in
+                    commute.thresholdPercentage = follow ? RerouteDefaults.followsSettings : defaultPercentage
+                    commute.hardMinuteFloor = follow ? nil : defaultFloorMinutes
                 }
-                downloadingRouteIDs.remove(route.id)
+            ))
+            if followsSettings {
+                RerouteExamplesView(settings: settings)
+            } else {
+                RerouteSensitivityControls(
+                    percentage: $commute.thresholdPercentage,
+                    floorMinutes: Binding(
+                        get: { commute.hardMinuteFloor ?? defaultFloorMinutes },
+                        set: { commute.hardMinuteFloor = $0 }
+                    )
+                )
             }
+        } header: {
+            Text("Reroute Suggestions")
         }
     }
 
-    private func reorderRoutes(_ source: IndexSet, _ destination: Int) {
-        var routes = commute.orderedRoutes
-        routes.move(fromOffsets: source, toOffset: destination)
-        for (index, route) in routes.enumerated() {
-            route.rank = index
+    private var followsSettings: Bool {
+        commute.thresholdPercentage <= RerouteDefaults.followsSettings
+    }
+
+    // MARK: - Schedule
+
+    private var usesSchedule: Binding<Bool> {
+        Binding(
+            get: { commute.scheduleToDestDays != nil || commute.scheduleToOriginDays != nil },
+            set: { isOn in
+                commute.scheduleToDestDays = isOn ? "2,3,4,5,6" : nil
+                commute.scheduleToDestStartHour = isOn ? 6 : nil
+                commute.scheduleToDestEndHour = isOn ? 10 : nil
+                commute.scheduleToOriginDays = isOn ? "2,3,4,5,6" : nil
+                commute.scheduleToOriginStartHour = isOn ? 15 : nil
+                commute.scheduleToOriginEndHour = isOn ? 19 : nil
+            }
+        )
+    }
+
+    private var scheduleSection: some View {
+        Section {
+            Toggle("Use a schedule", isOn: usesSchedule.animation())
+            if usesSchedule.wrappedValue {
+                scheduleRule(
+                    .originToDestination,
+                    days: $commute.scheduleToDestDays,
+                    start: $commute.scheduleToDestStartHour,
+                    end: $commute.scheduleToDestEndHour,
+                    fallback: 6...10
+                )
+                scheduleRule(
+                    .destinationToOrigin,
+                    days: $commute.scheduleToOriginDays,
+                    start: $commute.scheduleToOriginStartHour,
+                    end: $commute.scheduleToOriginEndHour,
+                    fallback: 15...19
+                )
+            }
+        } header: {
+            Text("Schedule")
+        } footer: {
+            Text("Tells Steddi which way you're going when you aren't near either place, and when to check traffic.")
         }
     }
 
-    private func deleteRoutes(at offsets: IndexSet) {
-        let routes = commute.orderedRoutes
-        for index in offsets {
-            modelContext.delete(routes[index])
+    private func scheduleRule(
+        _ direction: CommuteDirection,
+        days: Binding<String?>,
+        start: Binding<Int?>,
+        end: Binding<Int?>,
+        fallback: ClosedRange<Int>
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("To \(placeName(for: direction))")
+                .font(.subheadline.weight(.semibold))
+            DaysOfWeekPicker(selected: Binding(
+                get: { CommuteEditing.days(from: days.wrappedValue) },
+                set: { days.wrappedValue = CommuteEditing.stored($0) }
+            ))
+            hourRange(start: start, end: end, fallback: fallback)
         }
-        // Re-rank remaining routes
-        let remaining = commute.orderedRoutes
-        for (index, route) in remaining.enumerated() {
-            route.rank = index
+        .padding(.vertical, 4)
+    }
+
+    /// The picker shows midnight as an end hour of 24, while commutes store hours 0 to 23.
+    private func hourRange(
+        start: Binding<Int?>, end: Binding<Int?>, fallback: ClosedRange<Int>
+    ) -> some View {
+        HourRangePicker(
+            start: Binding(
+                get: { start.wrappedValue ?? fallback.lowerBound },
+                set: { newStart in
+                    start.wrappedValue = newStart
+                    if end.wrappedValue == newStart { end.wrappedValue = (newStart + 1) % 24 }
+                }
+            ),
+            end: Binding(
+                get: {
+                    let hour = end.wrappedValue ?? fallback.upperBound
+                    return hour == 0 ? 24 : hour
+                },
+                set: { newEnd in
+                    let hour = newEnd % 24
+                    let startHour = start.wrappedValue ?? fallback.lowerBound
+                    start.wrappedValue = startHour
+                    end.wrappedValue = hour == startHour ? (hour + 1) % 24 : hour
+                }
+            )
+        )
+    }
+
+    // MARK: - Alerts
+
+    private var alertsSection: some View {
+        Section {
+            Toggle("Leave-early alerts", isOn: $commute.notificationsEnabled)
+
+            if commute.notificationsEnabled {
+                LabeledContent("Next departure", value: nextDepartureText ?? "Not known yet")
+
+                Stepper(
+                    "Check from \(commute.notificationLeadMinutes) min before",
+                    value: $commute.notificationLeadMinutes,
+                    in: 15...120,
+                    step: 5
+                )
+
+                Toggle("Quiet hours", isOn: useQuietHours.animation())
+                if useQuietHours.wrappedValue {
+                    hourRange(start: $commute.quietHoursStart, end: $commute.quietHoursEnd, fallback: 7...22)
+                }
+            }
+        } header: {
+            Text("Alerts")
+        } footer: {
+            Text(alertsFooter)
+        }
+    }
+
+    private var alertsFooter: String {
+        if !commute.notificationsEnabled {
+            return "Steddi won't tell you when this commute is slower than usual."
+        }
+        if !alertsEnabledInSettings {
+            return "Commute alerts are off in Settings, so this commute gets none."
+        }
+        if notificationService?.authorizationStatus == .denied {
+            return "Notifications are off for Steddi in iOS Settings, so no alerts can arrive."
+        }
+        if nextDepartureText == nil {
+            return "Alerts start once Steddi knows when you leave. Set a schedule above, or drive this commute about five times."
+        }
+        return "Steddi checks traffic and weather before you leave and tells you how much earlier to go. No alerts arrive during quiet hours."
+    }
+
+    private var nextDepartureText: String? {
+        guard let next = CommuteNotificationService.upcomingDeparture(
+            of: commute, trips: commute.trips ?? [], now: Date()
+        ) else { return nil }
+        let day = next.window.opens.formatted(.dateTime.weekday(.abbreviated))
+        let opens = next.window.opens.formatted(date: .omitted, time: .shortened)
+        if next.window.isExact { return "\(day) \(opens)" }
+        return "\(day) \(opens) to \(next.window.closes.formatted(date: .omitted, time: .shortened))"
+    }
+
+    private var useQuietHours: Binding<Bool> {
+        Binding(
+            get: { commute.quietHoursStart != nil && commute.quietHoursEnd != nil },
+            set: { isOn in
+                commute.quietHoursStart = isOn ? 22 : nil
+                commute.quietHoursEnd = isOn ? 7 : nil
+            }
+        )
+    }
+
+    // MARK: - Saving
+
+    private func saveAndRearmAlerts() {
+        do {
+            try modelContext.save()
+        } catch {
+            return
+        }
+        notificationService?.scheduleBackgroundRefresh()
+    }
+
+    private func deleteCommute() {
+        commute.orderedRoutes.forEach { offlineCacheService.deleteDownloadedRoute($0) }
+        isDeleted = true
+        do {
+            try CommuteEditing.delete(commute, context: modelContext)
+            dismiss()
+        } catch {
+            isDeleted = false
+            problem = "Steddi couldn't delete this commute. Try again."
         }
     }
 }
 
 #Preview {
     NavigationStack {
-        CommuteDetailView(
-            commute: Commute(name: "Work Commute")
-        )
+        CommuteDetailView(commute: Commute(name: "Work Commute"))
     }
     .modelContainer(for: Commute.self, inMemory: true)
+    .environment(OfflineCacheService())
 }

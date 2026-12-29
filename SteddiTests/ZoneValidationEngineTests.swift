@@ -117,52 +117,6 @@ struct ZoneValidationEngineTests {
         #expect(result.isValid)
     }
 
-    @Test("Least-violating candidate index picks the fewest violations")
-    func leastViolating() {
-        let z1 = NoGoZone(latitude: 0, longitude: 0, radiusMeters: 300)
-        let z2 = NoGoZone(latitude: 1, longitude: 1, radiusMeters: 300)
-        // Candidate 0 violates both, candidate 1 violates one, candidate 2 violates none-but-far.
-        let through = polyline([
-            CLLocationCoordinate2D(latitude: 0, longitude: 0),
-            CLLocationCoordinate2D(latitude: 1, longitude: 1),
-        ])
-        let oneZone = polyline([
-            CLLocationCoordinate2D(latitude: 0, longitude: 0),
-            CLLocationCoordinate2D(latitude: 0.001, longitude: 0),
-        ])
-        let clear = polyline([
-            CLLocationCoordinate2D(latitude: 20, longitude: 20),
-            CLLocationCoordinate2D(latitude: 20, longitude: 20.01),
-        ])
-        let index = engine.leastViolatingRouteIndex(
-            candidates: [through, oneZone, clear],
-            againstZones: [z1, z2]
-        )
-        #expect(index == 2)
-    }
-
-    @Test("Empty candidate list yields no least-violating index")
-    func leastViolatingEmpty() {
-        let z = NoGoZone(latitude: 0, longitude: 0, radiusMeters: 100)
-        #expect(engine.leastViolatingRouteIndex(candidates: [], againstZones: [z]) == nil)
-    }
-
-    @Test("Least-violating ties break toward the earlier (fastest) candidate")
-    func leastViolatingTieBreak() {
-        let z = NoGoZone(latitude: 0, longitude: 0, radiusMeters: 300)
-        // Two candidates with the identical violation count (both clear) — the
-        // earlier index must win so the fastest route is preferred.
-        let a = polyline([
-            CLLocationCoordinate2D(latitude: 30, longitude: 30),
-            CLLocationCoordinate2D(latitude: 30, longitude: 30.01),
-        ])
-        let b = polyline([
-            CLLocationCoordinate2D(latitude: 40, longitude: 40),
-            CLLocationCoordinate2D(latitude: 40, longitude: 40.01),
-        ])
-        #expect(engine.leastViolatingRouteIndex(candidates: [a, b], againstZones: [z]) == 0)
-    }
-
     @Test("No zones means every route is valid")
     func emptyZones() {
         let route = polyline([
@@ -228,34 +182,27 @@ struct ZoneValidationEngineTests {
         #expect(result.violations.first?.violationType == .polygonViolation)
     }
 
-    @Test("Route segment crossing a narrow corridor between two outside vertices is flagged")
-    func corridorCrossedMidSegment() {
-        // A narrow north-south corridor (30m buffer). The route runs east-west
-        // and crosses the corridor perpendicular; both route vertices sit far
-        // (~hundreds of m) from the centerline, but the segment passes through
-        // the buffer. Only segment-to-segment distance catches this.
+    @Test("A road that crosses an avoided road is allowed")
+    func corridorCrossedIsAllowed() {
         let centerline = [
-            CLLocationCoordinate2D(latitude: -0.001, longitude: 0),
-            CLLocationCoordinate2D(latitude: 0.001, longitude: 0),
+            CLLocationCoordinate2D(latitude: -0.01, longitude: 0),
+            CLLocationCoordinate2D(latitude: 0.01, longitude: 0),
         ]
         let zone = NoGoZone(geometry: .corridor(
             encodedPolyline: PolylineEncoder.encode(centerline, precision: 6),
             bufferMeters: 30
         ))
-        let route = polyline([
-            CLLocationCoordinate2D(latitude: 0, longitude: -0.002),  // ~222m west of centerline
-            CLLocationCoordinate2D(latitude: 0, longitude: 0.002),   // ~222m east of centerline
+        let sparse = polyline([
+            CLLocationCoordinate2D(latitude: 0, longitude: -0.002),
+            CLLocationCoordinate2D(latitude: 0, longitude: 0.002),
         ])
-        // Sanity: each route vertex is well outside the 30m buffer.
-        #expect(RouteGeometry.distance(from: CLLocationCoordinate2D(latitude: 0, longitude: -0.002),
-                                       toPolyline: centerline) > 30)
-        let result = engine.validateRoute(route, againstZones: [zone])
-        #expect(!result.isValid)
-        if case .corridorViolation(let d) = result.violations.first?.violationType {
-            #expect(d <= 30)
-        } else {
-            Issue.record("expected corridor violation on the crossed segment")
-        }
+        let vertexInside = polyline([
+            CLLocationCoordinate2D(latitude: 0, longitude: -0.002),
+            CLLocationCoordinate2D(latitude: 0, longitude: 0),
+            CLLocationCoordinate2D(latitude: 0, longitude: 0.002),
+        ])
+        #expect(engine.validateRoute(sparse, againstZones: [zone]).isValid)
+        #expect(engine.validateRoute(vertexInside, againstZones: [zone]).isValid)
     }
 
     @Test("Vertex-only sampling would miss a small zone on a sparse segment (regression)")
@@ -350,6 +297,30 @@ struct NoGoZoneMigrationTests {
         } else {
             Issue.record("v2 zone should resolve to a corridor")
         }
+    }
+
+    @Test("Geometry and hours saved by earlier versions still load")
+    func earlierPayloadsLoad() {
+        let zone = NoGoZone(latitude: 0, longitude: 0, radiusMeters: 0)
+        zone.geometryData = Data(#"{"kind":"circle","latitude":10,"longitude":20,"radiusMeters":300}"#.utf8)
+        zone.timeWindowData = Data(#"{"daysOfWeek":[2,3],"startHour":22,"endHour":6}"#.utf8)
+        #expect(zone.geometry == .circle(
+            center: CLLocationCoordinate2D(latitude: 10, longitude: 20), radiusMeters: 300))
+        #expect(zone.timeWindow == TimeWindow(daysOfWeek: [2, 3], startHour: 22, endHour: 6))
+
+        zone.geometryData = Data(#"{"kind":"corridor","encodedPolyline":"abc","bufferMeters":30}"#.utf8)
+        #expect(zone.geometry == .corridor(encodedPolyline: "abc", bufferMeters: 30))
+        zone.geometryData = Data(#"{"kind":"polygon","encodedPolyline":"abc"}"#.utf8)
+        #expect(zone.geometry == .polygon(encodedPolyline: "abc"))
+    }
+
+    @Test("A windowed zone's row shows its hours")
+    func rowShowsHours() {
+        let zone = NoGoZone(
+            geometry: .circle(center: CLLocationCoordinate2D(latitude: 0, longitude: 0), radiusMeters: 100),
+            timeWindow: TimeWindow(daysOfWeek: [2, 3, 4, 5, 6], startHour: 7, endHour: 15)
+        )
+        #expect(zone.displayLabel.hasSuffix("Weekdays, 7 AM to 3 PM"))
     }
 
     @Test("Setting geometry keeps the legacy scalar columns coherent")

@@ -279,16 +279,14 @@ struct MidnightWrapDayAttributionTests {
     }
 
     /// `windowActive` must agree with `NoGoZone.TimeWindow.isActive` for every
-    /// (day, hour) over a full week, across same-day, wrapping, and zero-length
-    /// windows on a sparse day set — the two implementations the resolver claims
-    /// to share must be identical.
+    /// (day, hour) over a full week, across same-day and wrapping windows on a
+    /// sparse day set. Equal hours differ: a zone lasts 24 hours, a schedule is off.
     @Test("windowActive matches TimeWindow.isActive for all weekday/hour combinations")
     func parityWithTimeWindowIsActive() throws {
         let cal = Calendar.current
         let windows: [(start: Int, end: Int)] = [
             (6, 10),    // same-day
             (22, 6),    // wrapping
-            (0, 0),     // zero-length (never active)
             (23, 1),    // narrow wrap
             (0, 23),    // nearly full day
         ]

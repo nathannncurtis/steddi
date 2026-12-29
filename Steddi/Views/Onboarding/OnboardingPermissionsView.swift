@@ -60,7 +60,7 @@ struct OnboardingPermissionsView: View {
                     // near-black in Light and vanish here).
                     .foregroundStyle(SteddiTheme.onboardingTextPrimary)
 
-                Text("Steddi tracks the route you actually take, not a guess. Your location stays on your device.")
+                Text("Steddi tracks the route you actually take, not a guess. Your drives are saved on this iPhone, not on a Steddi server. Apple Maps and OpenStreetMap services get locations to find routes, traffic and speed limits.")
                     .font(.body)
                     .foregroundStyle(SteddiTheme.onboardingTextSecondary)
                     .multilineTextAlignment(.center)

@@ -10,7 +10,10 @@ import MapKit
 /// and the decoded payload dies with this view's @State on dismissal.
 struct DriveDetailView: View {
     let record: DriveRecord
+    let onDelete: () -> Void
 
+    @Environment(\.dismiss) private var dismiss
+    @State private var confirmDelete = false
     @State private var detail: DriveDetail?
     @AppStorage("steddi.units") private var unitsRaw: String = MeasurementUnit.miles.rawValue
 
@@ -35,6 +38,21 @@ struct DriveDetailView: View {
         .background(SteddiTheme.surfacePrimary)
         .navigationTitle("Drive")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("Delete Drive", systemImage: "trash", role: .destructive) {
+                    confirmDelete = true
+                }
+            }
+        }
+        .confirmationDialog("Delete this drive?", isPresented: $confirmDelete, titleVisibility: .visible) {
+            Button("Delete Drive", role: .destructive) {
+                dismiss()
+                onDelete()
+            }
+        } message: {
+            Text("It will no longer count toward your averages and trends.")
+        }
         .task {
             guard detail == nil else { return }
             // Capture the record into a Sendable snapshot ON the MainActor (this

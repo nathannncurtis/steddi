@@ -188,12 +188,26 @@ final class CommuteNotificationCenter {
         )
     }
 
-    /// Cancel every pending commute alert (e.g. when notifications are disabled).
+    /// Cancel waiting commute alerts and clear the ones already on the lock screen.
     func cancelAllCommuteAlerts() async {
-        let pending = await center.pendingNotificationRequests()
-        let ids = pending.map(\.identifier).filter { $0.hasPrefix(Self.identifierPrefix) }
-        guard !ids.isEmpty else { return }
+        let isCommuteAlert = { (id: String) in id.hasPrefix(Self.identifierPrefix) }
+        center.removePendingNotificationRequests(
+            withIdentifiers: await center.pendingNotificationRequests().map(\.identifier).filter(isCommuteAlert)
+        )
+        center.removeDeliveredNotifications(
+            withIdentifiers: await center.deliveredNotifications().map(\.request.identifier).filter(isCommuteAlert)
+        )
+    }
+
+    /// Drop everything kept outside the store for a commute that is being deleted.
+    func forget(commuteId: UUID) {
+        let ids = [CommuteDirection.originToDestination, .destinationToOrigin].map {
+            Self.identifier(commuteId: commuteId, direction: $0)
+        }
         center.removePendingNotificationRequests(withIdentifiers: ids)
+        center.removeDeliveredNotifications(withIdentifiers: ids)
+        defaults.removeObject(forKey: Self.cooldownKey(commuteId: commuteId))
+        CommuteETABaseline(defaults: defaults).forget(commuteId: commuteId)
     }
 
     // MARK: - Deep Link

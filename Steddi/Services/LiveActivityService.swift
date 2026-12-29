@@ -1,63 +1,93 @@
 import ActivityKit
 import Foundation
+import WidgetKit
 
-/// Trip context attached to a navigation Live Activity — drives the
-/// "Leg 2 of 5" presentation for multi-stop trips.
+/// Trip context attached to a navigation Live Activity, for "Leg 2 of 5".
 struct TripActivityContext {
     let tripName: String
     let legIndex: Int    // 1-based
     let totalLegs: Int
 }
 
-/// Manages the navigation Live Activity lifecycle.
-/// Starts activity when nav begins, updates on each engine tick, ends on arrival or stop.
+enum LiveActivityStatus {
+    /// On screen, including when the system has marked its content stale.
+    case running
+    /// Ended by the app or by the system's time limit.
+    case ended
+    /// Swiped away by the user.
+    case dismissed
+}
+
+@MainActor
+protocol LiveActivityHandle: AnyObject {
+    var status: LiveActivityStatus { get }
+    func update(_ state: NavigationAttributes.ContentState, staleDate: Date?) async
+    func end(_ state: NavigationAttributes.ContentState?, lingerSeconds: TimeInterval) async
+}
+
+@MainActor
+protocol LiveActivityClient: AnyObject {
+    var isEnabled: Bool { get }
+    var existing: [any LiveActivityHandle] { get }
+    func request(_ state: NavigationAttributes.ContentState, staleDate: Date?) throws -> any LiveActivityHandle
+    func endAllBlocking(timeout: TimeInterval)
+}
+
+/// Owns the one navigation Live Activity: started with a drive, kept across trip legs and
+/// route switches, ended with the drive.
 @MainActor
 final class LiveActivityService {
-    static let shared = LiveActivityService()
+    static let shared = LiveActivityService(client: ActivityKitClient())
 
-    private var currentActivity: Activity<NavigationAttributes>?
-    /// Trip context for the current session — folded into every update.
+    enum EndReason {
+        case arrived
+        case cancelled
+    }
+
+    private struct Push {
+        let state: NavigationAttributes.ContentState
+        let staleDate: Date
+        let at: Date
+    }
+
+    nonisolated static let staleAfter: TimeInterval = 60
+    nonisolated static let minimumTextInterval: TimeInterval = 5
+    nonisolated static let staleRenewal: TimeInterval = 20
+    nonisolated static let arrivalLinger: TimeInterval = 30
+
+    private let client: any LiveActivityClient
+    private let now: () -> Date
+    private let legHandoffTimeout: Duration
+
+    private var activity: (any LiveActivityHandle)?
+    private var isSessionActive = false
+    private var destinationName = ""
     private var tripContext: TripActivityContext?
+    private var latest: (state: NavigationAttributes.ContentState, staleDate: Date)?
+    private var lastPush: Push?
+    private var handoffTask: Task<Void, Never>?
 
-    /// Tail of the serialized ActivityKit-mutation chain. Every update/end is
-    /// appended here and awaits the previous link before touching the activity,
-    /// so the out-of-process ActivityKit calls happen in strict submission order
-    /// — an update can never land *after* a later end and resurrect a just-ended
-    /// activity. Reset per session in `startActivity`.
+    /// ActivityKit calls run one at a time in submission order.
     private var lifecycleTail: Task<Void, Never>?
-
-    /// Set once this session's activity has been ended. Any update enqueued after
-    /// the end sees this and drops, so a late tick can't re-push an active
-    /// ContentState onto an activity that's already dismissing. Reset per session.
-    /// `private(set)` so tests can observe the latch (writes stay internal).
-    private(set) var sessionEnded = false
-
-    /// App Group shared with the Live Activity extension. The extension can't read
-    /// `UserDefaults.standard` (where `@AppStorage("accentColor")` lives), so the
-    /// accent is mirrored here for the extension to read live on each render.
-    private static let appGroupSuite = "group.to.nathancurtis.steddi"
-    private static let accentColorKey = "accentColor"
-
-    /// Observer that keeps the App Group accent in sync with the user's choice.
     private var accentObserver: NSObjectProtocol?
 
-    private init() {
-        // The Live Activity extension reads the App Group `accentColor` LIVE on
-        // every render, but the app only WROTE it at session start — so changing
-        // the accent mid-drive left the running activity tinted to the old accent
-        // until the next session. Observe the accent-change broadcast (posted by
-        // Settings / Onboarding when the user picks an accent) and re-mirror the
-        // current accent into the App Group, so the live-reading activity adopts
-        // the new tint on its next system-driven render. We only refresh the
-        // shared value — no ActivityKit push — so this can't cause an update storm.
-        // The notification is posted on the main thread (UI), matching this
-        // MainActor type. Self-contained: registered here, torn down in deinit.
+    var sessionEnded: Bool { !isSessionActive }
+
+    init(
+        client: any LiveActivityClient,
+        now: @escaping () -> Date = { Date() },
+        legHandoffTimeout: Duration = .seconds(60)
+    ) {
+        self.client = client
+        self.now = now
+        self.legHandoffTimeout = legHandoffTimeout
+        Self.mirrorAccentToAppGroup()
         accentObserver = NotificationCenter.default.addObserver(
             forName: .steddiAccentColorChanged,
             object: nil,
             queue: .main
         ) { _ in
-            MainActor.assumeIsolated { LiveActivityService.shared.mirrorAccentToAppGroup() }
+            MainActor.assumeIsolated { LiveActivityService.mirrorAccentToAppGroup() }
         }
     }
 
@@ -67,24 +97,187 @@ final class LiveActivityService {
         }
     }
 
-    /// Mirror the user's chosen accent into the shared App Group so the Live
-    /// Activity (a separate extension target that can't see SteddiTheme or
-    /// `UserDefaults.standard`) can tint its accent elements to match the in-app
-    /// HUD. Written at session start AND whenever the accent changes, so a
-    /// mid-drive accent change reaches the live-reading activity.
-    private func mirrorAccentToAppGroup() {
-        UserDefaults(suiteName: Self.appGroupSuite)?.set(
-            SteddiTheme.currentAccentOption.rawValue,
-            forKey: Self.accentColorKey
-        )
+    /// The extensions cannot read the app's own defaults, so the accent is copied to the App Group.
+    static func mirrorAccentToAppGroup() {
+        let shared = UserDefaults(suiteName: "group.to.nathancurtis.steddi")
+        let accent = SteddiTheme.currentAccentOption.rawValue
+        guard shared?.string(forKey: "accentColor") != accent else { return }
+        shared?.set(accent, forKey: "accentColor")
+        WidgetCenter.shared.reloadAllTimelines()
     }
 
-    /// Append an ActivityKit mutation to the serial lifecycle chain. Each op runs
-    /// on the MainActor and awaits the prior op's completion, so update/end ordering
-    /// matches submission order regardless of the underlying ActivityKit await
-    /// latencies. State reads/writes (`currentActivity`, `sessionEnded`) inside
-    /// `op` are MainActor-isolated, so they observe the effects of earlier links.
-    private func enqueueLifecycle(_ op: @escaping @MainActor () async -> Void) {
+    // MARK: - Session
+
+    /// Show the drive. An activity that is already up is updated in place, because iOS refuses
+    /// to start a new one while the phone is locked.
+    func startActivity(
+        destinationName: String,
+        engine: NavigationEngine? = nil,
+        tripContext: TripActivityContext? = nil
+    ) {
+        handoffTask?.cancel()
+        handoffTask = nil
+        self.destinationName = destinationName
+        self.tripContext = tripContext
+        let isSameDrive = isSessionActive
+        isSessionActive = true
+        Self.mirrorAccentToAppGroup()
+
+        let state = makeState(engine: engine, isOffRoute: false)
+        let staleDate = now().addingTimeInterval(Self.staleAfter)
+        latest = (state, staleDate)
+
+        switch activity?.status {
+        case .running:
+            push(state, staleDate: staleDate)
+        case .dismissed where isSameDrive:
+            break
+        default:
+            requestActivity()
+        }
+    }
+
+    /// Call on every accepted fix; redundant pushes are dropped here.
+    func updateActivity(engine: NavigationEngine, isOffRoute: Bool = false) {
+        guard isSessionActive, handoffTask == nil, engine.isNavigating else { return }
+
+        let state = makeState(engine: engine, isOffRoute: isOffRoute)
+        let staleDate = engine.navPose?.fixTimestamp.addingTimeInterval(Self.staleAfter)
+            ?? latest?.staleDate
+            ?? now().addingTimeInterval(Self.staleAfter)
+        latest = (state, staleDate)
+
+        guard activity != nil, shouldPush(state, staleDate: staleDate) else { return }
+        push(state, staleDate: staleDate)
+    }
+
+    /// A trip stop was reached and the next leg is on its way. The activity stays up, since the
+    /// next leg could not start another one with the phone locked, and closes if no leg follows.
+    func holdForNextLeg() {
+        guard isSessionActive, var state = latest?.state else { return }
+        state.phase = .stopReached
+        let staleDate = now().addingTimeInterval(Self.staleAfter)
+        latest = (state, staleDate)
+        if activity != nil { push(state, staleDate: staleDate) }
+
+        handoffTask?.cancel()
+        handoffTask = Task { [weak self, legHandoffTimeout] in
+            try? await Task.sleep(for: legHandoffTimeout)
+            guard !Task.isCancelled else { return }
+            self?.endActivity(reason: .cancelled)
+        }
+    }
+
+    /// Only an arrival says so and lingers; a cancelled drive clears at once.
+    func endActivity(reason: EndReason) {
+        handoffTask?.cancel()
+        handoffTask = nil
+        isSessionActive = false
+        tripContext = nil
+        lastPush = nil
+        let final = latest?.state
+        latest = nil
+        guard let ending = activity else { return }
+        activity = nil
+
+        switch reason {
+        case .arrived:
+            let state = final.map { shown in
+                var arrived = shown
+                arrived.phase = .arrived
+                return arrived
+            }
+            enqueue { await ending.end(state, lingerSeconds: Self.arrivalLinger) }
+        case .cancelled:
+            enqueue { await ending.end(nil, lingerSeconds: 0) }
+        }
+    }
+
+    /// For callers that do not state a reason: an arrival counts only if one was shown.
+    func endActivity(immediate: Bool = false) {
+        if immediate {
+            holdForNextLeg()
+        } else {
+            endActivity(reason: latest?.state.phase == .arrived ? .arrived : .cancelled)
+        }
+    }
+
+    /// Call when the phone app becomes active. Shows the drive if it began while the phone was
+    /// locked or outlived the system limit. One the user swiped away stays away.
+    func restoreIfNeeded() {
+        guard isSessionActive, latest != nil else { return }
+        if let activity, activity.status != .ended { return }
+        requestActivity()
+    }
+
+    /// End everything on screen that no running drive owns.
+    func cleanupOrphanedActivities() {
+        handoffTask?.cancel()
+        handoffTask = nil
+        isSessionActive = false
+        activity = nil
+        latest = nil
+        lastPush = nil
+        endLeftovers(client.existing)
+    }
+
+    /// Termination path only: blocks briefly so the end request lands before the process dies.
+    func endActivityImmediately() {
+        handoffTask?.cancel()
+        isSessionActive = false
+        activity = nil
+        client.endAllBlocking(timeout: 2)
+    }
+
+    // MARK: - Pushing
+
+    private func requestActivity() {
+        activity = nil
+        lastPush = nil
+        guard client.isEnabled, let latest else { return }
+        let leftovers = client.existing
+        do {
+            activity = try client.request(latest.state, staleDate: latest.staleDate)
+            lastPush = Push(state: latest.state, staleDate: latest.staleDate, at: now())
+        } catch {
+            print("[STEDDI] Failed to start Live Activity: \(error)")
+        }
+        endLeftovers(leftovers)
+    }
+
+    private func endLeftovers(_ leftovers: [any LiveActivityHandle]) {
+        for leftover in leftovers {
+            enqueue { await leftover.end(nil, lingerSeconds: 0) }
+        }
+    }
+
+    /// A new maneuver or phase goes out at once. Countdown text waits its turn, and unchanged text
+    /// goes out only to keep a drive stopped at a light from turning stale.
+    private func shouldPush(_ state: NavigationAttributes.ContentState, staleDate: Date) -> Bool {
+        guard let lastPush else { return true }
+        let old = lastPush.state
+        if state.phase != old.phase
+            || state.instruction != old.instruction
+            || state.maneuverSymbol != old.maneuverSymbol
+            || state.destinationName != old.destinationName
+            || state.legIndex != old.legIndex {
+            return true
+        }
+        if state != old, now().timeIntervalSince(lastPush.at) >= Self.minimumTextInterval {
+            return true
+        }
+        return staleDate.timeIntervalSince(lastPush.staleDate) >= Self.staleRenewal
+    }
+
+    private func push(_ state: NavigationAttributes.ContentState, staleDate: Date) {
+        lastPush = Push(state: state, staleDate: staleDate, at: now())
+        enqueue { [weak self] in
+            guard let activity = self?.activity, activity.status == .running else { return }
+            await activity.update(state, staleDate: staleDate)
+        }
+    }
+
+    private func enqueue(_ op: @escaping @MainActor () async -> Void) {
         let previous = lifecycleTail
         lifecycleTail = Task { @MainActor in
             await previous?.value
@@ -92,209 +285,124 @@ final class LiveActivityService {
         }
     }
 
-    /// Start a Live Activity for the current navigation session.
-    ///
-    /// `engine` seeds the initial ContentState from the route's real estimate
-    /// (`originalExpectedTravelTime` / `totalRouteDistance`, both set by
-    /// `startNavigation` before this is called) so the Lock Screen / Dynamic Island
-    /// never flash "0 min" / "0m" for the first few seconds until the first update
-    /// tick lands. Pass `nil` only if no engine estimate exists yet.
-    func startActivity(
-        destinationName: String,
-        engine: NavigationEngine? = nil,
-        tripContext: TripActivityContext? = nil
-    ) {
-        guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
-
-        self.tripContext = tripContext
-        // Fresh session — clear the prior session's end latch so updates flow.
-        self.sessionEnded = false
-        // Fresh session — reset the serial lifecycle chain per its documented
-        // contract. The prior session's end (and launch cleanup) leave a completed
-        // tail link here; nilling it stops this session's first update from
-        // needlessly awaiting that stale work, and guards against a future chain op
-        // that doesn't short-circuit on `sessionEnded` serializing behind it.
-        self.lifecycleTail = nil
-
-        // Mirror the user's chosen accent into the shared App Group so the Live
-        // Activity (a separate extension target that can't see SteddiTheme) can
-        // tint its maneuver glyph / trip-leg label to match the in-app HUD
-        // instead of a hardcoded lavender. The accent observer (see init) keeps
-        // this fresh across mid-drive accent changes too; this seeds it for the
-        // session start. The accent lives in UserDefaults.standard (@AppStorage),
-        // which the extension can't read — only the App Group is shared.
-        mirrorAccentToAppGroup()
-
-        let attributes = NavigationAttributes(destinationName: destinationName)
-
-        // Seed from the route's expected travel time / total distance so the very
-        // first render shows a real ETA. The location-driven fields aren't known
-        // yet, so the engine's own `etaMinutes`/`distanceRemaining` are 0 at start
-        // — derive the seed straight from the route estimate instead.
-        let seedEtaSeconds = engine?.originalExpectedTravelTime ?? 0
-        let seedDistanceMeters = engine?.totalRouteDistance ?? 0
-        let seedEtaMinutes = seedEtaSeconds > 0 ? max(1, Int((seedEtaSeconds / 60).rounded())) : 0
-        let seedDistance = seedDistanceMeters > 0
-            ? NavigationEngine.formatDistance(seedDistanceMeters) : ""
-        let seedArrival = seedEtaSeconds > 0
-            ? NavigationEngine.formatArrivalTime(seedEtaSeconds) : ""
-
-        let initialState = NavigationAttributes.ContentState(
-            instruction: engine?.instruction.isEmpty == false
-                ? engine!.instruction : "Starting navigation...",
-            stepDistance: engine?.stepDistance ?? "",
-            etaMinutes: seedEtaMinutes,
-            distanceRemaining: seedDistance,
-            arrivalTime: seedArrival,
-            maneuverSymbol: engine?.maneuverType ?? "arrow.up",
-            speedMph: 0,
-            roadName: engine?.roadName ?? "",
-            tripName: tripContext?.tripName,
-            legIndex: tripContext?.legIndex,
-            totalLegs: tripContext?.totalLegs
-        )
-
-        let content = ActivityContent(state: initialState, staleDate: Date().addingTimeInterval(600))
-
-        do {
-            currentActivity = try Activity.request(
-                attributes: attributes,
-                content: content,
-                pushType: nil
-            )
-        } catch {
-            print("[STEDDI] Failed to start Live Activity: \(error)")
-        }
+    /// Returns once every call submitted so far has finished.
+    func drain() async {
+        await lifecycleTail?.value
     }
 
-    /// Update the Live Activity with current navigation state.
-    ///
-    /// Enqueued on the serial lifecycle chain so it can never apply after a
-    /// subsequent `endActivity` and resurrect a just-ended activity: by the time
-    /// this link runs, an earlier-submitted end has completed and cleared
-    /// `currentActivity` / set `sessionEnded`, so the guards below drop the update.
-    func updateActivity(engine: NavigationEngine) {
-        guard currentActivity != nil, !sessionEnded else { return }
+    // MARK: - Content
 
-        let state = NavigationAttributes.ContentState(
-            instruction: engine.instruction,
-            stepDistance: engine.stepDistance,
-            etaMinutes: engine.etaMinutes,
-            distanceRemaining: engine.distanceRemaining,
-            arrivalTime: engine.arrivalTime,
-            maneuverSymbol: engine.maneuverType,
-            speedMph: Int(engine.currentSpeedMph),
-            roadName: engine.roadName,
-            tripName: tripContext?.tripName,
-            legIndex: tripContext?.legIndex,
-            totalLegs: tripContext?.totalLegs
-        )
-
-        let content = ActivityContent(state: state, staleDate: Date().addingTimeInterval(600))
-
-        enqueueLifecycle { [weak self] in
-            guard let self else { return }
-            // Re-resolve the live handle now that prior links (incl. any end) have
-            // run. If the session ended or the handle was cleared, drop the update.
-            guard !self.sessionEnded, let activity = self.currentActivity else {
-                print("[STEDDI] Skipping Live Activity update — session ended or no active activity")
-                return
-            }
-            // Guard against updating an activity the system has already torn down
-            // (permission revoked, dismissed, or ended): a stale handle reports a
-            // non-active state. Surface it instead of silently no-oping.
-            guard activity.activityState == .active else {
-                print("[STEDDI] Skipping Live Activity update — activity not active (state: \(activity.activityState))")
-                return
-            }
-            await activity.update(content)
-        }
-    }
-
-    /// End the Live Activity.
-    ///
-    /// Claims `currentActivity` atomically on the MainActor (reads, sets the
-    /// `sessionEnded` latch, then nils it before enqueuing the async end) so a
-    /// second concurrent call's guard fails and can't double-end / clobber the
-    /// handle. All end paths (endActivity, endActivityImmediately, the auto-end on
-    /// arrival) share this claim-then-act discipline.
-    ///
-    /// The end is enqueued on the serial lifecycle chain alongside updates, so an
-    /// in-flight update submitted on an earlier tick runs to completion BEFORE
-    /// this end (preserving order), and any update submitted AFTER this end sees
-    /// the cleared handle / `sessionEnded` latch and drops — closing the
-    /// lost-update window where a late update could resurrect a just-ended activity.
-    ///
-    /// `immediate` removes the activity from the Lock Screen / Dynamic Island
-    /// right away instead of letting it linger 30s. Pass `true` for a trip leg
-    /// handoff — the next leg's activity starts almost immediately, so the
-    /// finished leg must clear at once or two nav activities stack. Reserve the
-    /// default 30s linger for a true final arrival, where a brief "You have
-    /// arrived" glance is wanted and nothing replaces it.
-    func endActivity(immediate: Bool = false) {
-        tripContext = nil
-        // Atomic claim: latch ended + read + clear on the MainActor before any
-        // await. Latching here (not inside the async link) means a later update
-        // enqueued after this call already sees `sessionEnded == true` and drops.
-        sessionEnded = true
-        guard let activity = currentActivity else { return }
-        currentActivity = nil
-
-        let finalState = NavigationAttributes.ContentState(
-            instruction: "You have arrived",
+    private func makeState(engine: NavigationEngine?, isOffRoute: Bool) -> NavigationAttributes.ContentState {
+        var state = NavigationAttributes.ContentState(
+            phase: .navigating,
+            destinationName: destinationName,
+            instruction: "Starting navigation",
             stepDistance: "",
+            maneuverSymbol: "arrow.up",
+            nextManeuverSymbol: "",
             etaMinutes: 0,
             distanceRemaining: "",
             arrivalTime: "",
-            maneuverSymbol: "flag.fill",
-            speedMph: 0,
-            roadName: ""
+            roadName: "",
+            tripName: tripContext?.tripName,
+            legIndex: tripContext?.legIndex,
+            totalLegs: tripContext?.totalLegs
         )
+        guard let engine else { return state }
 
-        let content = ActivityContent(state: finalState, staleDate: nil)
-        let policy: ActivityUIDismissalPolicy = immediate ? .immediate : .after(.now + 30)
-
-        enqueueLifecycle {
-            await activity.end(content, dismissalPolicy: policy)
+        if engine.hasArrived {
+            state.phase = .arrived
+        } else if isOffRoute {
+            state.phase = .offRoute
         }
-    }
+        if !engine.instruction.isEmpty { state.instruction = engine.instruction }
+        if !engine.stepDistance.isEmpty {
+            state.stepDistance = Self.glanceDistance(meters: engine.stepDistanceRaw)
+        }
+        state.maneuverSymbol = engine.maneuverType
+        state.nextManeuverSymbol = engine.followOnManeuverSymbol
+        state.roadName = engine.roadName
 
-    /// End any Live Activity without blocking the caller — for paths where the
-    /// process keeps running (a routine `sceneDidDisconnect` scene reclaim), so
-    /// the main thread is never stalled. Fire-and-forget: the end request is
-    /// dispatched and the next launch's `cleanupOrphanedActivities()` backstops
-    /// anything that didn't land. Use `endActivityImmediately()` only when the
-    /// process is actually dying (applicationWillTerminate), where the blocking
-    /// wait is justified to make the end request land before we're killed.
-    func endActivityAsync() {
-        let activities = Activity<NavigationAttributes>.activities
-        guard !activities.isEmpty else { return }
-        // Latch ended + clear the handle on the MainActor so a concurrent update
-        // tick drops, then route the end through the serial chain so any update
-        // already submitted this session is ordered before it.
-        sessionEnded = true
-        currentActivity = nil
-        enqueueLifecycle {
-            for activity in activities {
-                await activity.end(nil, dismissalPolicy: .immediate)
+        // Until the first fix the engine has no live estimate, so the route's own stands in.
+        let hasLiveEstimate = engine.etaMinutes > 0 || engine.hasArrived
+        if hasLiveEstimate {
+            state.etaMinutes = engine.etaMinutes
+            state.distanceRemaining = engine.distanceRemaining
+            state.arrivalTime = engine.arrivalTime
+        } else {
+            let seconds = engine.originalExpectedTravelTime
+            if seconds > 0 {
+                state.etaMinutes = max(1, Int((seconds / 60).rounded()))
+                state.arrivalTime = NavigationEngine.formatArrivalTime(seconds, now: now())
+            }
+            if engine.totalRouteDistance > 0 {
+                state.distanceRemaining = NavigationEngine.formatDistance(engine.totalRouteDistance)
             }
         }
+        return state
     }
 
-    /// End the Live Activity right now — termination path for
-    /// applicationWillTerminate, where the normal async lifecycle never gets a
-    /// chance to run before the process dies. Blocks the caller briefly (bounded
-    /// at 2s) so the end request lands; without it the activity lingers on the
-    /// Lock Screen as a zombie. Do NOT use this on a routine scene reclaim where
-    /// the process survives — use `endActivityAsync()` to avoid stalling the UI.
-    func endActivityImmediately() {
-        // Latch ended + clear so any racing update tick drops; the process is
-        // dying, so we end synchronously below rather than via the async chain.
-        sessionEnded = true
-        currentActivity = nil
+    /// Close-range distances in steps of 50 ft or 10 m: iOS limits how often this refreshes,
+    /// so single feet would always be out of date.
+    nonisolated static func glanceDistance(meters: Double, unit: MeasurementUnit = .current) -> String {
+        guard meters < 160 else { return unit.formatNavDistance(meters: meters) }
+        switch unit {
+        case .miles: return "\(max(50, Int((meters * 3.281 / 50).rounded()) * 50)) ft"
+        case .kilometers: return "\(max(10, Int((meters / 10).rounded()) * 10)) m"
+        }
+    }
+}
+
+// MARK: - ActivityKit
+
+@MainActor
+private final class ActivityKitHandle: LiveActivityHandle {
+    private let activity: Activity<NavigationAttributes>
+
+    init(_ activity: Activity<NavigationAttributes>) {
+        self.activity = activity
+    }
+
+    var status: LiveActivityStatus {
+        switch activity.activityState {
+        case .dismissed: return .dismissed
+        case .ended: return .ended
+        default: return .running
+        }
+    }
+
+    func update(_ state: NavigationAttributes.ContentState, staleDate: Date?) async {
+        await activity.update(ActivityContent(state: state, staleDate: staleDate))
+    }
+
+    func end(_ state: NavigationAttributes.ContentState?, lingerSeconds: TimeInterval) async {
+        let content = state.map { ActivityContent(state: $0, staleDate: nil) }
+        let policy: ActivityUIDismissalPolicy = lingerSeconds > 0
+            ? .after(Date().addingTimeInterval(lingerSeconds))
+            : .immediate
+        await activity.end(content, dismissalPolicy: policy)
+    }
+}
+
+@MainActor
+private final class ActivityKitClient: LiveActivityClient {
+    var isEnabled: Bool { ActivityAuthorizationInfo().areActivitiesEnabled }
+
+    var existing: [any LiveActivityHandle] {
+        Activity<NavigationAttributes>.activities.map { ActivityKitHandle($0) }
+    }
+
+    func request(_ state: NavigationAttributes.ContentState, staleDate: Date?) throws -> any LiveActivityHandle {
+        ActivityKitHandle(try Activity.request(
+            attributes: NavigationAttributes(),
+            content: ActivityContent(state: state, staleDate: staleDate),
+            pushType: nil
+        ))
+    }
+
+    func endAllBlocking(timeout: TimeInterval) {
         let activities = Activity<NavigationAttributes>.activities
         guard !activities.isEmpty else { return }
-
         let semaphore = DispatchSemaphore(value: 0)
         Task.detached(priority: .userInitiated) {
             for activity in activities {
@@ -302,78 +410,6 @@ final class LiveActivityService {
             }
             semaphore.signal()
         }
-        // Best-effort at process death: the system gives terminating apps only a
-        // short grace window, so we cap the wait at 2s. A longer block risks the
-        // watchdog killing us before the end request lands anyway; if it times
-        // out the activity may briefly linger, which the next launch's
-        // `cleanupOrphanedActivities` sweeps up. This is an inherent
-        // termination-path tradeoff, not a fixable race.
-        _ = semaphore.wait(timeout: .now() + 2)
+        _ = semaphore.wait(timeout: .now() + timeout)
     }
-
-    /// Kill any orphaned activities from previous sessions. Runs at launch before
-    /// any session starts; `startActivity` resets `sessionEnded`, so latching it
-    /// here only ensures no stray update can sneak in before the next session.
-    func cleanupOrphanedActivities() {
-        sessionEnded = true
-        currentActivity = nil
-        for activity in Activity<NavigationAttributes>.activities {
-            enqueueLifecycle {
-                await activity.end(nil, dismissalPolicy: .immediate)
-            }
-        }
-    }
-
-    // MARK: - Test Seam
-
-    // ActivityKit can't vend a real `Activity` in a unit test (no entitlement /
-    // host), so these internal hooks exercise the exact serialization + end-latch
-    // logic the production update/end paths use — the serial chain
-    // (`enqueueLifecycle`) and the `sessionEnded` drop — over a recordable sink
-    // instead of a live activity. They reproduce the end-then-late-update race:
-    // an update submitted before an end stays ordered before it, and an update
-    // submitted after the end is dropped (never resurrects the activity).
-
-    #if DEBUG
-    /// Reset to a "session in progress" baseline (an active, non-nil-ish handle is
-    /// simulated by clearing the ended latch). Test-only.
-    func resetForTesting() {
-        sessionEnded = false
-        lifecycleTail = nil
-    }
-
-    /// Simulate `updateActivity`'s ordering+drop discipline over a sink: the op is
-    /// enqueued on the real serial chain and only records `marker` if the session
-    /// hasn't ended by the time the link runs — mirroring the production guard.
-    func enqueueSimulatedUpdateForTesting(_ marker: String, into sink: LifecycleRecorder) {
-        guard !sessionEnded else { return }
-        enqueueLifecycle { [weak self] in
-            guard let self, !self.sessionEnded else { return }
-            await sink.record(marker)
-        }
-    }
-
-    /// Simulate `endActivity`'s latch-then-enqueue: latches the ended flag on the
-    /// MainActor synchronously (so later updates drop), then records the end on the
-    /// serial chain after any earlier-submitted updates.
-    func enqueueSimulatedEndForTesting(_ marker: String, into sink: LifecycleRecorder) {
-        sessionEnded = true
-        enqueueLifecycle {
-            await sink.record(marker)
-        }
-    }
-
-    /// Await the serial chain draining so tests can assert the final recording.
-    func drainLifecycleForTesting() async {
-        await lifecycleTail?.value
-    }
-    #endif
 }
-
-#if DEBUG
-/// Ordered, thread-safe sink for the LiveActivityService lifecycle test seam.
-actor LifecycleRecorder {
-    private(set) var applied: [String] = []
-    func record(_ marker: String) { applied.append(marker) }
-}
-#endif

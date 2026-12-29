@@ -2,75 +2,93 @@ import Foundation
 import CoreLocation
 import Observation
 import UIKit
+import os
+
+/// How far the current position can be trusted, worst condition first.
+enum LocationHealth: Equatable {
+    case denied
+    case reduced
+    case lost
+    case weak
+    case ok
+
+    static let weakAccuracyMeters: CLLocationAccuracy = 50
+    static let lostAfterSeconds: TimeInterval = 10
+
+    /// `waitingSince` is when updates started, so a drive that never gets a first fix still becomes `lost`.
+    static func evaluate(
+        authorization: CLAuthorizationStatus,
+        isReducedAccuracy: Bool,
+        lastFixAccuracy: CLLocationAccuracy?,
+        lastFixAt: Date?,
+        waitingSince: Date?,
+        now: Date
+    ) -> LocationHealth {
+        if authorization == .denied || authorization == .restricted { return .denied }
+        if isReducedAccuracy { return .reduced }
+        if let reference = [lastFixAt, waitingSince].compactMap({ $0 }).max(),
+           now.timeIntervalSince(reference) > lostAfterSeconds {
+            return .lost
+        }
+        if let lastFixAccuracy, lastFixAccuracy > weakAccuracyMeters { return .weak }
+        return .ok
+    }
+}
 
 /// Manages location permissions and continuous location updates.
 @Observable
 @MainActor
 final class LocationService {
+    nonisolated static let maxFixAge: TimeInterval = 10
+    nonisolated static let commuteFixMaxAge: TimeInterval = 15 * 60
+    static let temporaryAccuracyPurposeKey = "Navigation"
+
     var currentLocation: CLLocation?
     var deviceHeading: Double = 0 // magnetometer heading (direction phone is facing)
     var authorizationStatus: CLAuthorizationStatus = .notDetermined
     var isRecording: Bool = false
 
+    private(set) var isReducedAccuracy = false
+    private(set) var updatingSince: Date?
+
+    var lastFixAt: Date? { currentLocation?.timestamp }
+
+    /// Called once per accepted fix, oldest first, before the call that delivered the batch returns.
+    @ObservationIgnored var onFix: ((CLLocation) -> Void)?
+
+    @ObservationIgnored private(set) var recordedPoints: [GPSPoint] = []
+
     private let delegate: LocationDelegate
+    private let refreshWeather: @MainActor (CLLocation) -> Void
     private let locationManager = CLLocationManager()
-    private var recordedPoints: [GPSPoint] = []
-    // nonisolated so the (nonisolated) deinit can remove it; written once on the
-    // main actor during init, read only in deinit — no concurrent access.
+    @ObservationIgnored private var isNavigationMode = false
     nonisolated(unsafe) private var orientationObserver: NSObjectProtocol?
 
-    init() {
+    /// Readable off the main actor, for the background commute check.
+    nonisolated private static let latestFix = OSAllocatedUnfairLock<CLLocation?>(initialState: nil)
+
+    init(refreshWeather: @escaping @MainActor (CLLocation) -> Void = LocationService.refreshThemeWeather) {
+        self.refreshWeather = refreshWeather
         delegate = LocationDelegate()
         locationManager.delegate = delegate
+        locationManager.activityType = .automotiveNavigation
         locationManager.desiredAccuracy = kCLLocationAccuracyHundredMeters
         locationManager.allowsBackgroundLocationUpdates = false
         locationManager.pausesLocationUpdatesAutomatically = false
+        authorizationStatus = locationManager.authorizationStatus
+        isReducedAccuracy = locationManager.accuracyAuthorization == .reducedAccuracy
 
-        delegate.onLocationUpdate = { [weak self] location in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                self.currentLocation = location
-                // Publish every fix to the process-wide store so the dynamic
-                // theme's solar day/night check (SteddiTheme.isDaytime) has a
-                // fresh coordinate whether or not navigation is running.
-                // Previously only NavigationEngine wrote here, so on the Home
-                // screen (the most common state) the solar check fell back to a
-                // crude clock heuristic until a drive began. Last-writer-wins, so
-                // the navigation feed forwarding the same fix is harmless.
-                LastKnownLocation.update(location.coordinate)
-                // Theming: every fix feeds tunnel detection. The service
-                // dedupes by fix timestamp, so the navigation loop forwarding
-                // the same fix is harmless.
-                TunnelDetectionService.shared.updateLocation(location)
-                // Theming: every fix also refreshes weather so the weather and
-                // temperature theme layers actually move. Only while dynamic
-                // theming is active — a fixed Dark/Light/Grey theme ignores
-                // these inputs, so there's no reason to spend WeatherKit quota
-                // on them. The service's own budget guard (10-min min spacing +
-                // 60/day cap) throttles the per-fix call rate down to at most a
-                // handful of fetches an hour; refresh() is async so we hop into
-                // a child task rather than block the fix delivery.
-                if ThemeEngine.shared.isDynamicTheming {
-                    Task { await WeatherKitService.shared.refresh(at: location) }
-                }
-                if self.isRecording, location.horizontalAccuracy <= 20 {
-                    self.recordedPoints.append(GPSPoint(from: location))
-                }
-            }
+        delegate.onLocations = { [weak self] locations in
+            self?.ingest(locations)
         }
-        delegate.onAuthChange = { [weak self] status in
-            Task { @MainActor [weak self] in
-                self?.authorizationStatus = status
-            }
+        delegate.onAuthChange = { [weak self] status, accuracy in
+            self?.authorizationStatus = status
+            self?.isReducedAccuracy = accuracy == .reducedAccuracy
         }
         delegate.onHeadingUpdate = { [weak self] heading in
-            Task { @MainActor [weak self] in
-                self?.deviceHeading = heading
-            }
+            self?.deviceHeading = heading
         }
 
-        // Keep the magnetometer reference frame in sync with how the phone is
-        // actually held — a portrait frame in a landscape mount skews headings.
         UIDevice.current.beginGeneratingDeviceOrientationNotifications()
         orientationObserver = NotificationCenter.default.addObserver(
             forName: UIDevice.orientationDidChangeNotification,
@@ -84,9 +102,6 @@ final class LocationService {
     }
 
     deinit {
-        // NotificationCenter.removeObserver is thread-safe; safe from the
-        // nonisolated deinit. (UIDevice orientation generation is left as-is —
-        // this service is app-lifetime, so this is belt-and-suspenders.)
         if let orientationObserver {
             NotificationCenter.default.removeObserver(orientationObserver)
         }
@@ -96,14 +111,17 @@ final class LocationService {
         locationManager.requestWhenInUseAuthorization()
     }
 
-    func requestAlwaysPermission() {
-        locationManager.requestAlwaysAuthorization()
-    }
-
     func startUpdating() {
+        if updatingSince == nil { updatingSince = Date() }
         updateHeadingOrientation()
         locationManager.startUpdatingLocation()
         locationManager.startUpdatingHeading()
+    }
+
+    func stopUpdating() {
+        updatingSince = nil
+        locationManager.stopUpdatingLocation()
+        locationManager.stopUpdatingHeading()
     }
 
     /// Point the heading reference frame at the device's physical orientation.
@@ -120,28 +138,137 @@ final class LocationService {
         locationManager.headingOrientation = orientation
     }
 
-    func stopUpdating() {
-        locationManager.stopUpdatingLocation()
-        locationManager.stopUpdatingHeading()
-    }
-
     /// Enable high-accuracy background location for active navigation.
     func enableNavigationMode() {
+        isNavigationMode = true
         locationManager.desiredAccuracy = kCLLocationAccuracyBestForNavigation
         locationManager.allowsBackgroundLocationUpdates = true
+        if isReducedAccuracy {
+            locationManager.requestTemporaryFullAccuracyAuthorization(
+                withPurposeKey: Self.temporaryAccuracyPurposeKey
+            )
+        }
     }
 
-    /// Downgrade to foreground-only, lower accuracy when not navigating.
-    /// Location still updates for the map dot but doesn't track in the background.
+    /// Foreground-only, lower accuracy: enough for the map dot when not navigating.
     func disableNavigationMode() {
+        isNavigationMode = false
         locationManager.desiredAccuracy = kCLLocationAccuracyHundredMeters
         locationManager.allowsBackgroundLocationUpdates = false
     }
 
+    // MARK: - Fix Quality
+
+    func lastFixAge(now: Date = Date()) -> TimeInterval? {
+        lastFixAt.map { max(0, now.timeIntervalSince($0)) }
+    }
+
+    func health(now: Date = Date()) -> LocationHealth {
+        LocationHealth.evaluate(
+            authorization: authorizationStatus,
+            isReducedAccuracy: isReducedAccuracy,
+            lastFixAccuracy: currentLocation?.horizontalAccuracy,
+            lastFixAt: lastFixAt,
+            waitingSince: updatingSince,
+            now: now
+        )
+    }
+
+    /// A position good enough to start a drive from, or nil when permission is refused or none arrives in time.
+    func freshLocation(
+        maxAge: TimeInterval = LocationService.maxFixAge,
+        maxAccuracy: CLLocationAccuracy = 100,
+        timeout: TimeInterval = 10
+    ) async -> CLLocation? {
+        startUpdating()
+        if !isNavigationMode { locationManager.desiredAccuracy = kCLLocationAccuracyBest }
+        defer {
+            if !isNavigationMode { locationManager.desiredAccuracy = kCLLocationAccuracyHundredMeters }
+        }
+
+        let deadline = Date().addingTimeInterval(timeout)
+        while !Task.isCancelled {
+            if authorizationStatus == .denied || authorizationStatus == .restricted { return nil }
+            if let location = currentLocation,
+               location.horizontalAccuracy <= maxAccuracy,
+               Date().timeIntervalSince(location.timestamp) <= maxAge {
+                return location
+            }
+            if Date() >= deadline { return nil }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        return nil
+    }
+
+    // MARK: - Fix Delivery
+
+    /// The fixes in a delivery that are real, new and in time order. Fixes held back while the
+    /// app was suspended are kept when the same delivery ends in a live one.
+    nonisolated static func usableFixes(
+        in batch: [CLLocation],
+        after lastAccepted: Date?,
+        updatingSince: Date?,
+        now: Date
+    ) -> [CLLocation] {
+        let valid = batch.filter {
+            $0.horizontalAccuracy >= 0 && CLLocationCoordinate2DIsValid($0.coordinate)
+        }
+        func isLive(_ fix: CLLocation) -> Bool { now.timeIntervalSince(fix.timestamp) <= maxFixAge }
+        let endsLive = valid.last.map(isLive) ?? false
+
+        // A clock corrected backwards would otherwise reject every later fix.
+        var previous = lastAccepted.flatMap { $0 <= now ? $0 : nil }
+        var accepted: [CLLocation] = []
+        for fix in valid {
+            let heldBack = endsLive && (updatingSince.map { fix.timestamp >= $0 } ?? false)
+            guard isLive(fix) || heldBack else { continue }
+            if let previous, fix.timestamp <= previous { continue }
+            previous = fix.timestamp
+            accepted.append(fix)
+        }
+        return accepted
+    }
+
+    func ingest(_ batch: [CLLocation], now: Date = Date()) {
+        let fixes = Self.usableFixes(
+            in: batch, after: lastFixAt, updatingSince: updatingSince, now: now
+        )
+        guard let newest = fixes.last else { return }
+
+        for fix in fixes {
+            currentLocation = fix
+            TunnelDetectionService.shared.updateLocation(fix)
+            if isRecording { recordedPoints.append(GPSPoint(from: fix)) }
+            onFix?(fix)
+        }
+
+        LastKnownLocation.update(newest.coordinate)
+        Self.latestFix.withLock { $0 = newest }
+        refreshWeather(newest)
+    }
+
+    static func refreshThemeWeather(at location: CLLocation) {
+        guard ThemeEngine.shared.isDynamicTheming else { return }
+        Task { await WeatherKitService.shared.refresh(at: location) }
+    }
+
+    /// Where a commute check may assume the driver is; nil once the last fix is too old to say.
+    nonisolated static func recentCoordinate(now: Date = Date()) -> CLLocationCoordinate2D? {
+        recentCoordinate(of: latestFix.withLock { $0 }, now: now)
+    }
+
+    nonisolated static func recentCoordinate(of fix: CLLocation?, now: Date) -> CLLocationCoordinate2D? {
+        guard let fix, now.timeIntervalSince(fix.timestamp) <= commuteFixMaxAge else { return nil }
+        return fix.coordinate
+    }
+
     // MARK: - GPS Trace Recording
 
-    func startRecording() {
-        recordedPoints = []
+    /// Starts a trace, optionally from points saved earlier in the same drive. A trace that is
+    /// already running continues, so switching routes mid-drive keeps the first half.
+    func startRecording(continuing points: [GPSPoint] = []) {
+        guard !isRecording else { return }
+        recordedPoints = points
         isRecording = true
     }
 
@@ -154,31 +281,32 @@ final class LocationService {
 }
 
 /// Separate delegate class since CLLocationManagerDelegate requires NSObject,
-/// which conflicts with @Observable.
-private class LocationDelegate: NSObject, CLLocationManagerDelegate {
-    var onLocationUpdate: ((CLLocation) -> Void)?
-    var onAuthChange: ((CLAuthorizationStatus) -> Void)?
+/// which conflicts with @Observable. Core Location calls it on the main thread,
+/// where the manager was created.
+@MainActor
+private final class LocationDelegate: NSObject, CLLocationManagerDelegate {
+    var onLocations: (([CLLocation]) -> Void)?
+    var onAuthChange: ((CLAuthorizationStatus, CLAccuracyAuthorization) -> Void)?
     var onHeadingUpdate: ((Double) -> Void)?
 
-    func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
-        guard let location = locations.last else { return }
-        onLocationUpdate?(location)
+    nonisolated func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+        MainActor.assumeIsolated { onLocations?(locations) }
     }
 
-    func locationManager(_ manager: CLLocationManager, didUpdateHeading newHeading: CLHeading) {
-        // Negative accuracy means the magnetometer reading is invalid — discard
+    nonisolated func locationManager(_ manager: CLLocationManager, didUpdateHeading newHeading: CLHeading) {
+        // Negative accuracy means the magnetometer reading is invalid.
         guard newHeading.headingAccuracy >= 0 else { return }
-        // trueHeading is relative to true north, -1 if unavailable
         let heading = newHeading.trueHeading >= 0 ? newHeading.trueHeading : newHeading.magneticHeading
-        onHeadingUpdate?(heading)
+        MainActor.assumeIsolated { onHeadingUpdate?(heading) }
     }
 
-    func locationManagerShouldDisplayHeadingCalibration(_ manager: CLLocationManager) -> Bool {
-        // Let iOS prompt for the figure-eight wave when calibration is needed
+    nonisolated func locationManagerShouldDisplayHeadingCalibration(_ manager: CLLocationManager) -> Bool {
         true
     }
 
-    func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
-        onAuthChange?(manager.authorizationStatus)
+    nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        let status = manager.authorizationStatus
+        let accuracy = manager.accuracyAuthorization
+        MainActor.assumeIsolated { onAuthChange?(status, accuracy) }
     }
 }
