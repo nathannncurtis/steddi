@@ -1,62 +1,158 @@
 import MapKit
 import UIKit
 
-/// Shared route-casing constants + helpers. A route line stroked in the raw
-/// brand accent (a mid/light hue for several swatches) can wash out over light
-/// cartography, park-green fills, and bright traffic overlays. A wider
-/// contrasting outline ("casing") under the colored line guarantees a legible
-/// edge over any tile — the same technique Apple/Google use, and the same reason
-/// the custom puck carries a white border.
+/// Contrasting outline under a route line, so any accent stays legible on any tile.
 enum RouteCasing {
-    /// How much wider the casing is than the colored line, in points. Half on
-    /// each side, so a 6pt line + 3 → a ~9pt casing showing ~1.5pt of edge.
+    /// Extra width of the casing over the line, in points, split across both sides.
     static let extraWidth: CGFloat = 3
 
-    /// Casing color for the given map interface style: white under the light
-    /// basemap, near-black under the dark one — whichever maximizes the edge
-    /// against the accent line and the tiles beneath it.
     static func color(for style: UIUserInterfaceStyle) -> UIColor {
         style == .dark
             ? UIColor(white: 0.0, alpha: 0.55)
             : UIColor(white: 1.0, alpha: 0.9)
     }
 
-    /// Casing color resolved against the current Steddi map interface style.
     static var current: UIColor {
         color(for: SteddiTheme.currentThemeMode.mapInterfaceStyle)
     }
 }
 
-/// `MKPolylineRenderer` that draws a contrasting casing under its stroke. Use in
-/// place of a plain `MKPolylineRenderer` for any route line that must stay
-/// legible over varied map tiles (remaining/active/preview lines). The colored
-/// `strokeColor`/`lineWidth` are set by the caller as usual; this just adds the
-/// wider outline pass beneath.
-final class CasedPolylineRenderer: MKPolylineRenderer {
-    /// Casing color. Defaults to the current map style's contrast color; the
-    /// caller can override (e.g. to match a per-overlay alpha).
+/// Shared drawing for route lines. MapKit calls `draw` on several queues at once, so nothing
+/// here writes to the renderer while drawing.
+class RouteLineRenderer: MKPolylineRenderer {
     var casingColor: UIColor = RouteCasing.current
 
-    override func draw(_ mapRect: MKMapRect, zoomScale: MKZoomScale, in context: CGContext) {
-        // Casing pass: a wider outline in the contrast color, under the line.
-        let saved = (color: strokeColor, width: lineWidth)
-        strokeColor = casingColor
-        lineWidth = saved.width + RouteCasing.extraWidth
-        super.draw(mapRect, zoomScale: zoomScale, in: context)
-        // Colored pass: the original stroke on top.
-        strokeColor = saved.color
-        lineWidth = saved.width
-        super.draw(mapRect, zoomScale: zoomScale, in: context)
+    fileprivate private(set) var coords: [CLLocationCoordinate2D] = []
+    fileprivate private(set) var cumulative: [Double] = []
+    private var mapPoints: [MKMapPoint] = []
+
+    override init(polyline: MKPolyline) {
+        super.init(polyline: polyline)
+        load(polyline)
+    }
+
+    override init(overlay: MKOverlay) {
+        super.init(overlay: overlay)
+        if let polyline = overlay as? MKPolyline { load(polyline) }
+    }
+
+    private func load(_ polyline: MKPolyline) {
+        let count = polyline.pointCount
+        var loaded = [CLLocationCoordinate2D](repeating: CLLocationCoordinate2D(), count: count)
+        polyline.getCoordinates(&loaded, range: NSRange(location: 0, length: count))
+        coords = loaded
+        cumulative = RouteGeometry.cumulativeDistances(loaded)
+        mapPoints = loaded.map { MKMapPoint($0) }
+        lineWidth = 6
+        lineCap = .round
+        lineJoin = .round
+    }
+
+    fileprivate var lineColor: UIColor { strokeColor ?? SteddiTheme.accentUIColor }
+
+    /// The line width MapKit itself would use here, in the context's units.
+    fileprivate func strokeWidth(in context: CGContext, zoomScale: MKZoomScale) -> CGFloat {
+        context.saveGState()
+        defer { context.restoreGState() }
+        applyStrokeProperties(to: context, atZoomScale: zoomScale)
+        context.beginPath()
+        context.move(to: .zero)
+        context.addLine(to: CGPoint(x: 100 / zoomScale, y: 0))
+        context.replacePathWithStrokedPath()
+        let width = context.boundingBoxOfPath.height
+        context.beginPath()
+        return width > 0 ? width : lineWidth / zoomScale
+    }
+
+    /// Vertex position (index plus fraction) at a distance in meters along the line.
+    fileprivate func position(atDistance distance: Double) -> Double {
+        guard let total = cumulative.last, total > 0, distance > 0 else { return 0 }
+        guard distance < total else { return Double(cumulative.count - 1) }
+        var low = 0
+        var high = cumulative.count - 1
+        while low + 1 < high {
+            let middle = (low + high) / 2
+            if cumulative[middle] <= distance { low = middle } else { high = middle }
+        }
+        let length = cumulative[low + 1] - cumulative[low]
+        return Double(low) + (length > 0 ? (distance - cumulative[low]) / length : 0)
+    }
+
+    /// The part of the line between two vertex positions that can touch `mapRect`.
+    fileprivate func visiblePath(
+        from start: Double,
+        to end: Double,
+        in mapRect: MKMapRect,
+        margin: CGFloat,
+        zoomScale: MKZoomScale
+    ) -> CGPath? {
+        guard mapPoints.count >= 2, end > start else { return nil }
+        let clip = mapRect.insetBy(dx: -Double(margin), dy: -Double(margin))
+        let minimumStep = 0.5 / Double(zoomScale)
+        let path = CGMutablePath()
+        var previous = mapPoint(at: start)
+        var penDown = false
+        var index = Int(start) + 1
+        while true {
+            let isLast = Double(index) >= end
+            let next = isLast ? mapPoint(at: end) : mapPoints[index]
+            index += 1
+            if !isLast, abs(next.x - previous.x) < minimumStep, abs(next.y - previous.y) < minimumStep { continue }
+
+            let touches = max(previous.x, next.x) >= clip.minX && min(previous.x, next.x) <= clip.maxX
+                && max(previous.y, next.y) >= clip.minY && min(previous.y, next.y) <= clip.maxY
+            if touches {
+                if !penDown { path.move(to: point(for: previous)) }
+                path.addLine(to: point(for: next))
+            }
+            penDown = touches
+            previous = next
+            if isLast { break }
+        }
+        return path.isEmpty ? nil : path
+    }
+
+    private func mapPoint(at position: Double) -> MKMapPoint {
+        let index = min(max(0, Int(position)), mapPoints.count - 1)
+        let fraction = position - Double(index)
+        guard fraction > 0, index + 1 < mapPoints.count else { return mapPoints[index] }
+        let from = mapPoints[index]
+        let to = mapPoints[index + 1]
+        return MKMapPoint(x: from.x + (to.x - from.x) * fraction, y: from.y + (to.y - from.y) * fraction)
+    }
+
+    fileprivate func stroke(_ path: CGPath, color: UIColor, width: CGFloat, in context: CGContext) {
+        context.setLineCap(.round)
+        context.setLineJoin(.round)
+        context.addPath(path)
+        context.setStrokeColor(color.cgColor)
+        context.setLineWidth(width)
+        context.strokePath()
+    }
+
+    fileprivate func casingWidth(for width: CGFloat) -> CGFloat {
+        width * (lineWidth + RouteCasing.extraWidth) / max(lineWidth, 0.1)
+    }
+
+    fileprivate func drawWholeLine(_ mapRect: MKMapRect, zoomScale: MKZoomScale, in context: CGContext) {
+        let width = strokeWidth(in: context, zoomScale: zoomScale)
+        let casing = casingWidth(for: width)
+        guard let path = visiblePath(
+            from: 0, to: Double(coords.count - 1), in: mapRect, margin: casing, zoomScale: zoomScale
+        ) else { return }
+        stroke(path, color: casingColor, width: casing, in: context)
+        stroke(path, color: lineColor, width: width, in: context)
     }
 }
 
-/// Pure geometry for the route draw-on animation, factored out of the renderer
-/// so the partial-path math is unit-testable without a live MapKit context.
-///
-/// Given a route's vertices, their cumulative arc lengths, and a progress in
-/// `0...1`, ``RouteDrawGeometry.partialPath`` returns the run of coordinates that
-/// should be stroked — every fully-revealed vertex plus one interpolated tip on
-/// the boundary segment. The renderer turns these into device points.
+/// A route line with a casing, for previews and alternates.
+final class CasedPolylineRenderer: RouteLineRenderer {
+    override func draw(_ mapRect: MKMapRect, zoomScale: MKZoomScale, in context: CGContext) {
+        drawWholeLine(mapRect, zoomScale: zoomScale, in: context)
+    }
+}
+
+/// Path math for the route draw-on, free of any map context.
 enum RouteDrawGeometry {
 
     /// The visible prefix of `coords` at `progress`, ending at an interpolated
@@ -108,22 +204,9 @@ enum RouteDrawGeometry {
     }
 }
 
-/// Custom polyline renderer for the route draw-on (trace-on) animation.
-///
-/// While `animationProgress < 1`, only the eased prefix of the line is stroked,
-/// so the route traces from the user toward the destination. `SteddiMapContainer`
-/// drives `animationProgress` 0→1 over ~1.2s on a CADisplayLink; each set calls
-/// `setNeedsDisplay()`. At `1` it falls back to `MKPolylineRenderer`'s optimized
-/// path. Reduce Motion jumps straight to 1.
-///
-/// The traveled-portion fade is handled separately by the map container, which
-/// swaps this single overlay for a dimmed/bright split pair once tracing ends.
-/// Keep the role surgical — this is a drop-in replacement for the plain
-/// `MKPolylineRenderer` the map used before, returned from the rendererFor
-/// delegate only for the active nav route overlay.
-final class RouteDrawRenderer: MKPolylineRenderer {
+/// Traces the line on from start to destination as `animationProgress` goes from 0 to 1.
+class RouteDrawRenderer: RouteLineRenderer {
 
-    /// 0 = nothing drawn, 1 = full polyline. Already eased by the driver.
     var animationProgress: CGFloat = 1.0 {
         didSet {
             guard oldValue != animationProgress else { return }
@@ -131,89 +214,81 @@ final class RouteDrawRenderer: MKPolylineRenderer {
         }
     }
 
-    private let coords: [CLLocationCoordinate2D]
-    private let cumulative: [Double]
-
-    override init(polyline: MKPolyline) {
-        var c = [CLLocationCoordinate2D](
-            repeating: CLLocationCoordinate2D(), count: polyline.pointCount
-        )
-        polyline.getCoordinates(&c, range: NSRange(location: 0, length: polyline.pointCount))
-        self.coords = c
-        self.cumulative = RouteGeometry.cumulativeDistances(c)
-        super.init(polyline: polyline)
-        self.lineWidth = 6
-        self.lineCap = .round
-        self.lineJoin = .round
-    }
-
-    /// MapKit constructs overlay renderers through the `init(overlay:)`
-    /// designated initializer in some paths (e.g. recreating a renderer for a
-    /// re-added overlay). A Swift subclass with non-optional stored properties
-    /// must implement it or hit the "unimplemented initializer" trap. Recover
-    /// the coordinates when the overlay is a polyline; otherwise degrade to an
-    /// empty draw set (the full-line path falls back to the superclass anyway).
-    override init(overlay: MKOverlay) {
-        if let polyline = overlay as? MKPolyline {
-            var c = [CLLocationCoordinate2D](
-                repeating: CLLocationCoordinate2D(), count: polyline.pointCount
-            )
-            polyline.getCoordinates(&c, range: NSRange(location: 0, length: polyline.pointCount))
-            self.coords = c
-            self.cumulative = RouteGeometry.cumulativeDistances(c)
-        } else {
-            self.coords = []
-            self.cumulative = []
-        }
-        super.init(overlay: overlay)
-        self.lineWidth = 6
-        self.lineCap = .round
-        self.lineJoin = .round
-    }
-
-    /// Contrasting outline drawn under the colored line so the route stays
-    /// legible over varied map tiles. Resolved against the live map style.
-    var casingColor: UIColor = RouteCasing.current
-
     override func draw(_ mapRect: MKMapRect, zoomScale: MKZoomScale, in context: CGContext) {
-        // Full line: defer to MKPolylineRenderer's optimized clipping path, but
-        // add the casing pass underneath first (wider outline, then the color).
-        guard animationProgress < 1 else {
-            let saved = (color: strokeColor, width: lineWidth)
-            strokeColor = casingColor
-            lineWidth = saved.width + RouteCasing.extraWidth
-            super.draw(mapRect, zoomScale: zoomScale, in: context)
-            strokeColor = saved.color
-            lineWidth = saved.width
-            super.draw(mapRect, zoomScale: zoomScale, in: context)
+        let progress = animationProgress
+        guard progress < 1 else {
+            drawWholeLine(mapRect, zoomScale: zoomScale, in: context)
             return
         }
 
         let visible = RouteDrawGeometry.partialPath(
             coords: coords,
             cumulative: cumulative,
-            progress: Double(animationProgress)
+            progress: Double(progress)
         )
         guard visible.count >= 2 else { return }
 
         let path = CGMutablePath()
-        for (i, coord) in visible.enumerated() {
-            let mapPoint = MKMapPoint(coord)
-            let p = point(for: mapPoint)
-            if i == 0 { path.move(to: p) } else { path.addLine(to: p) }
-        }
+        path.addLines(between: visible.map { point(for: MKMapPoint($0)) })
+        let width = strokeWidth(in: context, zoomScale: zoomScale)
+        stroke(path, color: casingColor, width: casingWidth(for: width), in: context)
+        stroke(path, color: lineColor, width: width, in: context)
+    }
+}
 
-        context.setLineCap(.round)
-        context.setLineJoin(.round)
-        // Casing pass: wider contrast outline under the traced colored line.
-        context.addPath(path)
-        context.setStrokeColor(casingColor.cgColor)
-        context.setLineWidth((lineWidth + RouteCasing.extraWidth) / zoomScale)
-        context.strokePath()
-        // Colored pass on top.
-        context.addPath(path)
-        context.setStrokeColor((strokeColor ?? SteddiTheme.accentUIColor).cgColor)
-        context.setLineWidth(lineWidth / zoomScale)
-        context.strokePath()
+/// The active route. The driven part is dimmed; the road ahead is drawn as two solid edges
+/// around a translucent center, so MapKit's traffic colors show through the line.
+final class NavRouteRenderer: RouteDrawRenderer {
+    static let traveledAlpha: CGFloat = 0.3
+    static let centerAlpha: CGFloat = 0.35
+    static let centerShare: CGFloat = 0.5
+
+    /// Meters driven from the start of the line. Moves on one renderer for the whole drive, so
+    /// the line is never taken down and rebuilt.
+    var traveledDistance: Double = 0 {
+        didSet {
+            guard oldValue != traveledDistance, coords.count >= 2 else { return }
+            setNeedsDisplay(rect(from: min(oldValue, traveledDistance), to: max(oldValue, traveledDistance)))
+        }
+    }
+
+    private func rect(from start: Double, to end: Double) -> MKMapRect {
+        let low = Int(position(atDistance: start))
+        let high = min(coords.count - 1, Int(position(atDistance: end)) + 1)
+        var rect = MKMapRect.null
+        for index in low...high {
+            rect = rect.union(MKMapRect(origin: MKMapPoint(coords[index]), size: MKMapSize(width: 1, height: 1)))
+        }
+        let margin = 50 * MKMapPointsPerMeterAtLatitude(coords[low].latitude)
+        return rect.insetBy(dx: -margin, dy: -margin)
+    }
+
+    override func draw(_ mapRect: MKMapRect, zoomScale: MKZoomScale, in context: CGContext) {
+        guard animationProgress >= 1 else {
+            super.draw(mapRect, zoomScale: zoomScale, in: context)
+            return
+        }
+        let width = strokeWidth(in: context, zoomScale: zoomScale)
+        let casing = casingWidth(for: width)
+        let split = position(atDistance: traveledDistance)
+        let end = Double(coords.count - 1)
+        let color = lineColor
+
+        if let driven = visiblePath(from: 0, to: split, in: mapRect, margin: casing, zoomScale: zoomScale) {
+            stroke(driven, color: color.withAlphaComponent(Self.traveledAlpha), width: width, in: context)
+        }
+        guard let ahead = visiblePath(from: split, to: end, in: mapRect, margin: casing, zoomScale: zoomScale) else {
+            return
+        }
+        let center = width * Self.centerShare
+        context.saveGState()
+        context.beginTransparencyLayer(auxiliaryInfo: nil)
+        stroke(ahead, color: casingColor, width: casing, in: context)
+        stroke(ahead, color: color, width: width, in: context)
+        context.setBlendMode(.clear)
+        stroke(ahead, color: .black, width: center, in: context)
+        context.endTransparencyLayer()
+        context.restoreGState()
+        stroke(ahead, color: color.withAlphaComponent(Self.centerAlpha), width: center, in: context)
     }
 }
