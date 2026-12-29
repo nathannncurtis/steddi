@@ -766,6 +766,63 @@ struct DriveSessionTests {
         #expect(relaunched.records.first?.rawGPSPoints.count == 81)
     }
 
+    @Test("App swiped away while it runs: the drive ends and is saved")
+    func swipedAwayWhileRunning() async {
+        let h = await startedHarness()
+        h.drive(from: 0, to: 780)
+        h.session.appWasClosed(.now)
+
+        #expect(h.session.phase == .idle)
+        #expect(h.records.count == 1)
+        #expect(h.archive.load() == nil)
+        #expect(h.traceFiles.isEmpty)
+    }
+
+    @Test("App swiped away after iOS stopped it: the next launch does not resume the drive, and saves it", arguments: [true, false])
+    func swipedAwayBeforeLaunch(heardFirst: Bool) async {
+        let first = await startedHarness()
+        first.drive(from: 0, to: 780)
+        let driveID = first.session.drive?.id
+
+        let relaunched = DriveHarness(relaunching: first)
+        relaunched.clock.now = first.clock.now.addingTimeInterval(120)
+        if heardFirst { relaunched.session.appWasClosed(.beforeThisLaunch) }
+        relaunched.session.resumeInterruptedDrive()
+        if !heardFirst { relaunched.session.appWasClosed(.beforeThisLaunch) }
+
+        #expect(relaunched.session.phase == .idle)
+        #expect(relaunched.records.map(\.id) == [driveID].compactMap { $0 })
+        #expect(relaunched.archive.load() == nil)
+        #expect(relaunched.traceFiles.isEmpty)
+    }
+
+    @Test("A drive started since the swipe goes on when iOS reports the swipe late")
+    func lateSwipeLeavesNewDrive() async {
+        let h = await startedHarness()
+        h.drive(from: 0, to: 390)
+        h.session.appWasClosed(.beforeThisLaunch)
+        #expect(h.session.phase == .active)
+        #expect(h.archive.load() != nil)
+    }
+
+    @Test("Only closing the last phone window counts as closing the app")
+    func phoneWindows() {
+        var windows = PhoneWindows(lastLaunch: "old")
+        #expect(windows.closed(["unknown"]) == nil)
+        #expect(windows.closed(["old"]) == .beforeThisLaunch)
+        windows.connected("a")
+        windows.connected("b")
+        #expect(windows.closed(["a"]) == nil)
+        #expect(windows.closed(["b"]) == .now)
+
+        var never = PhoneWindows(lastLaunch: nil)
+        #expect(never.closed(["old"]) == nil)
+
+        var reopened = PhoneWindows(lastLaunch: "same")
+        reopened.connected("same")
+        #expect(reopened.closed(["same"]) == .now)
+    }
+
     @Test("Motion is felt from the start of a drive, through a relaunch, until arrival, and loose fixes are kept")
     func motionRunsForTheWholeDrive() async {
         let first = DriveHarness()
