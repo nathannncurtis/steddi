@@ -192,7 +192,11 @@ final class CustomRouter: RouteProvider {
         let active = request.noGoZones.filter { $0.isActive(now: request.departureDate) }
         // Today's product semantics are hard exclusion (§5.3); soft zones are a
         // future toggle, so every active zone resolves to a hard exclusion here.
-        context.hardZones = active.compactMap { Self.routedZone(from: $0) }
+        // A zone around either end cannot be avoided: excluding it would leave no route at all.
+        context.hardZones = active.filter { zone in
+            guard let shape = ZoneShape(zone.geometry) else { return false }
+            return !shape.contains(request.origin) && !shape.contains(request.destination)
+        }.compactMap { Self.routedZone(from: $0) }
         return context
     }
 

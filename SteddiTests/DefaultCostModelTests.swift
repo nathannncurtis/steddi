@@ -514,8 +514,8 @@ struct ZoneCostTests {
         ]
     }
 
-    @Test("Corridor zone catches an edge crossing it between vertices")
-    func corridorCrossingEdgeExcluded() {
+    @Test("A road that only crosses a corridor zone stays open")
+    func corridorCrossingEdgePassable() {
         // lineGraph: a straight S->N edge from (34.0000,-107) to (34.0050,-107).
         let g = lineGraph()
         let e = edge(in: g, from: 1, to: 2)!
@@ -527,6 +527,19 @@ struct ZoneCostTests {
             #expect(RouteGeometry.distance(from: v, toPolyline: centerline) > width)
         }
         let zone = RoutedZone(shape: .corridor(polyline: centerline, widthMeters: width))
+        let cost = DefaultCostModel(context: RoutingContext(hardZones: [zone])).edgeCost(e, in: g)
+        #expect(cost < .infinity)
+    }
+
+    @Test("A road that runs along a corridor zone is excluded")
+    func corridorFollowedByEdgeExcluded() {
+        let g = lineGraph()
+        let e = edge(in: g, from: 1, to: 2)!
+        let along = [
+            CLLocationCoordinate2D(latitude: 34.0010, longitude: -107.0000),
+            CLLocationCoordinate2D(latitude: 34.0040, longitude: -107.0000),
+        ]
+        let zone = RoutedZone(shape: .corridor(polyline: along, widthMeters: 30))
         let cost = DefaultCostModel(context: RoutingContext(hardZones: [zone])).edgeCost(e, in: g)
         #expect(cost == .infinity)
     }

@@ -214,6 +214,25 @@ struct RoutingContextMappingTests {
         #expect(context.softZones.isEmpty)
     }
 
+    @Test("a zone around the start or the destination does not block the whole trip")
+    func zoneAroundAnEndIsDropped() {
+        func hardZones(centeredAt longitude: Double) -> Int {
+            let zone = NoGoZone(
+                latitude: 0, longitude: longitude, radiusMeters: 150, name: "School", isGlobal: true
+            )
+            let request = RouteRequest(
+                origin: CLLocationCoordinate2D(latitude: 0, longitude: 0),
+                destination: CLLocationCoordinate2D(latitude: 0, longitude: 0.01),
+                preferences: RoutePreferences(avoidsTolls: false, avoidsHighways: false),
+                noGoZones: [zone]
+            )
+            return CustomRouter.routingContext(for: request).hardZones.count
+        }
+        #expect(hardZones(centeredAt: 0) == 0)
+        #expect(hardZones(centeredAt: 0.01) == 0)
+        #expect(hardZones(centeredAt: 0.005) == 1)
+    }
+
     @Test("a time-windowed zone inactive at departure is actually dropped")
     func inactiveTimeWindowedZoneDropped() {
         // Departure is a Tuesday (2026-06-09, weekday 3). The zone's window only

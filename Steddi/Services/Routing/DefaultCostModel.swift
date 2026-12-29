@@ -69,9 +69,17 @@ struct RoutedZone: Sendable, Equatable {
     }
     let shape: Shape
     private let bounds: GeoBounds
+    private let corridor: ZoneShape?
 
     init(shape: Shape) {
         self.shape = shape
+        if case let .corridor(polyline, width) = shape {
+            corridor = ZoneShape(.corridor(
+                encodedPolyline: PolylineEncoder.encode(polyline, precision: 6), bufferMeters: width
+            ))
+        } else {
+            corridor = nil
+        }
         switch shape {
         case let .circle(center, radius): bounds = GeoBounds([center], paddedBy: radius)
         case let .polygon(vertices): bounds = GeoBounds(vertices, paddedBy: Self.containedVertexToleranceMeters)
@@ -125,29 +133,11 @@ struct RoutedZone: Sendable, Equatable {
                 }
             }
             return false
-        case let .corridor(polyline, width):
-            guard polyline.count >= 2 else { return false }
-            let reach = GeoBounds(coords, paddedBy: width)
-            let nearby = (0..<(polyline.count - 1)).filter {
-                reach.overlaps(GeoBounds(polyline[$0...($0 + 1)], paddedBy: 0))
-            }
-            for p in pts {
-                for j in nearby {
-                    if RouteGeometry.projectOntoSegment(point: p, segStart: polyline[j], segEnd: polyline[j + 1]).distance <= width {
-                        return true
-                    }
-                }
-            }
-            guard pts.count >= 2 else { return false }
-            for i in 0..<(pts.count - 1) {
-                let a = pts[i], b = pts[i + 1]
-                for j in nearby {
-                    if RoutedZone.segmentToSegmentDistance(a, b, polyline[j], polyline[j + 1]) <= width {
-                        return true
-                    }
-                }
-            }
-            return false
+        case .corridor:
+            // Edges are often shorter than a full run, so half an edge along the corridor counts.
+            let length = RouteGeometry.cumulativeDistances(pts).last ?? 0
+            let run = min(ZoneShape.minimumRunMeters, length / 2)
+            return corridor?.visits(by: pts, minimumRunMeters: run).isEmpty == false
         }
     }
 
@@ -186,19 +176,6 @@ struct RoutedZone: Sendable, Equatable {
         if d3 == 0 && onSegment(p1, p2, p3) { return true }
         if d4 == 0 && onSegment(p1, p2, p4) { return true }
         return false
-    }
-
-    static func segmentToSegmentDistance(
-        _ a: CLLocationCoordinate2D, _ b: CLLocationCoordinate2D,
-        _ c: CLLocationCoordinate2D, _ d: CLLocationCoordinate2D
-    ) -> Double {
-        if segmentsIntersect(a, b, c, d) { return 0 }
-        return min(
-            RouteGeometry.projectOntoSegment(point: a, segStart: c, segEnd: d).distance,
-            RouteGeometry.projectOntoSegment(point: b, segStart: c, segEnd: d).distance,
-            RouteGeometry.projectOntoSegment(point: c, segStart: a, segEnd: b).distance,
-            RouteGeometry.projectOntoSegment(point: d, segStart: a, segEnd: b).distance
-        )
     }
 
     private static func orientation(
