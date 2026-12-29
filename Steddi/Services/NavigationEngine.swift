@@ -173,7 +173,6 @@ final class NavigationEngine {
     @ObservationIgnored private var fixGate = FixGate()
 
     @ObservationIgnored private var isRestart = false
-    @ObservationIgnored private var hasAnnounced = false
     @ObservationIgnored private var offRouteGrace: TimeInterval = NavigationEngine.offRouteGraceSeconds
     @ObservationIgnored private var firstFixTime: Date?
     @ObservationIgnored private var lastFixTime: Date?
@@ -269,7 +268,6 @@ final class NavigationEngine {
         fixGate.reset()
 
         isRestart = preservingAlerts
-        hasAnnounced = false
         self.offRouteGrace = offRouteGrace ?? (preservingAlerts ? Self.restartGraceSeconds : Self.offRouteGraceSeconds)
         firstFixTime = nil
         lastFixTime = nil

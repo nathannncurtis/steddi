@@ -1,6 +1,5 @@
 import AVFoundation
 import CallKit
-import os
 
 /// Available voice options for navigation guidance.
 enum VoiceOption: String, CaseIterable, Identifiable {
@@ -86,7 +85,6 @@ final class VoiceGuidanceService: GuidanceSpeaking {
     private let defaults: UserDefaults
     private let clock: () -> Date
     private let schedule: Scheduler
-    private let log = Logger(subsystem: "to.nathancurtis.steddi", category: "voice")
 
     private var arbiter = SpeechArbiter()
     private var nextID = 0
