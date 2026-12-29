@@ -47,7 +47,8 @@ extension Maneuver {
     var navStep: NavStep {
         NavStep(
             instruction: display, distance: leadDistance, coordinate: coordinate,
-            maneuverSymbol: symbol, duration: plannedLeadSeconds
+            maneuverSymbol: symbol, duration: plannedLeadSeconds,
+            kind: kind, side: side, roadAfter: roadAfter
         )
     }
 }

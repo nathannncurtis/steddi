@@ -399,7 +399,8 @@ struct WayBackSearch {
             let instruction = "Make a U-turn"
             steps[0] = NavStep(
                 instruction: instruction, distance: first.distance, coordinate: first.coordinate,
-                maneuverSymbol: NavigationEngine.sfSymbolFromInstruction(instruction)
+                maneuverSymbol: ManeuverText.symbol(kind: .uturn, side: .none),
+                kind: .uturn, side: ManeuverSide.none, roadAfter: first.roadAfter
             )
         }
         let polyline: [CLLocationCoordinate2D] = Array(leadLine.dropLast()) + synthesis.coordinates

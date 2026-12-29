@@ -244,6 +244,7 @@ extension DriveSession {
             mirror: .shared,
             commuteStarts: .shared,
             uiRoutes: .shared,
+            roads: RoadAheadCache.shared,
             makeEngine: { NavigationEngine() }
         ))
     }

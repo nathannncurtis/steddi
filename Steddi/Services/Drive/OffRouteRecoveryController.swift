@@ -16,17 +16,23 @@ final class OffRouteRecoveryController {
         let position: () -> CLLocationCoordinate2D?
         let isLive: () -> Bool
         let isOffRoute: () -> Bool
+        /// The way back from the roads on the phone; nil when they do not reach.
+        let wayBack: () async -> WayBack?
     }
 
     enum Outcome {
         case spliced(RoutePlan, abandonedRouteID: UUID?)
         case rerouted(RoutePlan)
         case directToDestination(RoutePlan)
+        /// From the roads on the phone, so without traffic.
+        case foundOnPhone(RoutePlan, abandonedRouteID: UUID?)
         case failed
         case dropped
     }
 
     static let retryBackoff: [TimeInterval] = [30, 60, 120, 240]
+    /// Apple's answer is waited for this long before the roads on the phone are used.
+    static let liveAnswerSeconds: Double = 3
     static let leadSeconds: Double = 4
     static let leadMinimumSpeedMPS: Double = 5
     static let failureLine = "Off route. Still looking for a way back."
@@ -96,21 +102,41 @@ final class OffRouteRecoveryController {
 
     func attempt(_ input: Input) async -> Outcome {
         isInFlight = true
+        let live = Task { await self.liveOutcome(input) }
         let outcome: Outcome
-        if input.plan.isSaved {
-            outcome = await recoverOntoSavedRoute(input)
+        if let quick = await TimeLimit.value(within: Self.liveAnswerSeconds, of: { await live.value.unlessFailed }) {
+            outcome = quick
+        } else if let own = await outcomeOnPhone(input) {
+            live.cancel()
+            outcome = own
         } else {
-            outcome = await rerouteToDestination(input, alternates: true).map(Outcome.rerouted) ?? missing(input)
+            outcome = await live.value
         }
         isInFlight = false
         settle(outcome, input: input)
         return outcome
     }
 
+    private func liveOutcome(_ input: Input) async -> Outcome {
+        if input.plan.isSaved { return await recoverOntoSavedRoute(input) }
+        return await rerouteToDestination(input, alternates: true).map(Outcome.rerouted) ?? missing(input)
+    }
+
+    private func outcomeOnPhone(_ input: Input) async -> Outcome? {
+        guard let found = await input.wayBack() else { return nil }
+        guard input.isLive(), input.isOffRoute() else { return .dropped }
+        return Self.plan(for: found, input: input).map {
+            .foundOnPhone($0, abandonedRouteID: input.plan.savedRouteID)
+        }
+    }
+
     private func settle(_ outcome: Outcome, input: Input) {
         switch outcome {
         case .spliced:
             rejoinTimes.append(now())
+            returnedToRoute()
+        case .foundOnPhone(let plan, _):
+            if plan.isSaved { rejoinTimes.append(now()) }
             returnedToRoute()
         case .rerouted, .directToDestination:
             returnedToRoute()
@@ -245,6 +271,43 @@ final class OffRouteRecoveryController {
         return DriveGeometry.offset(base, meters: event.speedMPS * leadSeconds, bearingDegrees: course)
     }
 
+    /// The whole route after a way back found on the phone. Where the cached roads stop short, the
+    /// line runs on to the route, and the car leaving that line asks again with the roads loaded by then.
+    static func plan(for found: WayBack, input: Input) -> RoutePlan? {
+        let recovery = FetchedRoute(
+            polyline: found.polyline, steps: found.steps, expectedTravelTime: found.expectedTravelTime,
+            distance: found.distanceMeters, name: "", mkRoute: nil
+        )
+        guard recovery.polyline.count >= 2, let end = recovery.polyline.last else { return nil }
+        let line = input.plan.polyline
+        let cumulative = RouteGeometry.cumulativeDistances(line)
+        let rejoin: Double
+        switch found.reach {
+        case .destination:
+            return recovery.adhocPlan
+        case .route(let along):
+            rejoin = along
+        case .towardRoute:
+            guard let nearest = RouteGeometry.alongDistance(
+                of: end, polyline: line, cumulative: cumulative,
+                notBefore: input.event.distanceAlongRoute, expected: nil
+            ) else { return nil }
+            rejoin = nearest.along
+        }
+        guard let point = RouteGeometry.coordinate(atDistance: rejoin, polyline: line, cumulative: cumulative) else {
+            return nil
+        }
+        return splicedPlan(
+            recovery: recovery, onto: line, cumulative: cumulative,
+            at: RejoinCandidate(coordinate: point, alongDistance: rejoin, kind: .lookAhead),
+            steps: input.steps,
+            alongs: input.steps.map {
+                RouteGeometry.alongDistance(of: $0.coordinate, polyline: line, cumulative: cumulative)
+            },
+            expectedTravelTime: input.expectedTravelTime, kind: input.plan.kind
+        )
+    }
+
     static func splicedPlan(
         recovery: FetchedRoute,
         onto saved: [CLLocationCoordinate2D],
@@ -284,5 +347,12 @@ final class OffRouteRecoveryController {
             expectedTravelTime: recovery.expectedTravelTime + remaining,
             mkRoute: nil
         )
+    }
+}
+
+private extension OffRouteRecoveryController.Outcome {
+    var unlessFailed: Self? {
+        if case .failed = self { return nil }
+        return self
     }
 }

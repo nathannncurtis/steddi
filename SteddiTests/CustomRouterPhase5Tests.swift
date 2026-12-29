@@ -23,9 +23,7 @@ private func p5graph(_ elements: String...) -> RoadGraph {
     return RoadGraphBuilder.buildGraph(from: response)
 }
 
-/// A simple connected grid-ish graph: an L-shaped pair of primary ways so a
-/// route has at least one real turn for step synthesis.
-///   1 --(100)-- 2 --(101)-- 3
+///   1 --(100)-- 2 --(101)-- 3 --(103)-- 5
 ///                            |(102)
 ///                            4
 private func lShapedGraph() -> RoadGraph {
@@ -34,9 +32,11 @@ private func lShapedGraph() -> RoadGraph {
         p5node(2, 0.0, 0.001, tags: ["highway": "traffic_signals"]),
         p5node(3, 0.0, 0.002),
         p5node(4, -0.001, 0.002),
+        p5node(5, 0.0, 0.003),
         p5way(100, [1, 2], tags: ["highway": "primary", "maxspeed": "35 mph"]),
         p5way(101, [2, 3], tags: ["highway": "primary", "maxspeed": "35 mph"]),
-        p5way(102, [3, 4], tags: ["highway": "primary", "maxspeed": "35 mph"])
+        p5way(102, [3, 4], tags: ["highway": "primary", "maxspeed": "35 mph"]),
+        p5way(103, [3, 5], tags: ["highway": "primary", "maxspeed": "35 mph"])
     )
 }
 
@@ -296,7 +296,7 @@ struct RoutedZoneConversionTests {
     @Test("circle zone converts to circle RoutedZone")
     func circleConversion() {
         let zone = NoGoZone(latitude: 34.0, longitude: -118.0, radiusMeters: 200, name: "Circle", isGlobal: true)
-        let routed = CustomRouter.routedZone(from: zone)
+        let routed = CustomRouter.routedZone(from: zone.geometry)
         guard case let .circle(center, radius)? = routed?.shape else {
             Issue.record("expected circle"); return
         }
@@ -312,7 +312,7 @@ struct RoutedZoneConversionTests {
             CLLocationCoordinate2D(latitude: 34.001, longitude: -118.001),
         ]
         let zone = NoGoZone(geometry: .corridor(encodedPolyline: PolylineEncoder.encode(coords, precision: 6), bufferMeters: 50), isGlobal: true)
-        let routed = CustomRouter.routedZone(from: zone)
+        let routed = CustomRouter.routedZone(from: zone.geometry)
         guard case let .corridor(polyline, width)? = routed?.shape else {
             Issue.record("expected corridor"); return
         }
@@ -329,7 +329,7 @@ struct RoutedZoneConversionTests {
             CLLocationCoordinate2D(latitude: 34.0, longitude: -118.0),
         ]
         let zone = NoGoZone(geometry: .polygon(encodedPolyline: PolylineEncoder.encode(coords, precision: 6)), isGlobal: true)
-        let routed = CustomRouter.routedZone(from: zone)
+        let routed = CustomRouter.routedZone(from: zone.geometry)
         guard case let .polygon(vertices)? = routed?.shape else {
             Issue.record("expected polygon"); return
         }
@@ -340,7 +340,7 @@ struct RoutedZoneConversionTests {
     func degenerateCorridorNil() {
         let single = [CLLocationCoordinate2D(latitude: 34.0, longitude: -118.0)]
         let zone = NoGoZone(geometry: .corridor(encodedPolyline: PolylineEncoder.encode(single, precision: 6), bufferMeters: 50), isGlobal: true)
-        #expect(CustomRouter.routedZone(from: zone) == nil)
+        #expect(CustomRouter.routedZone(from: zone.geometry) == nil)
     }
 
     @Test("degenerate polygon (fewer than 3 vertices) yields nil")
@@ -353,7 +353,7 @@ struct RoutedZoneConversionTests {
             CLLocationCoordinate2D(latitude: 34.001, longitude: -118.0),
         ]
         let zone = NoGoZone(geometry: .polygon(encodedPolyline: PolylineEncoder.encode(twoPoints, precision: 6)), isGlobal: true)
-        #expect(CustomRouter.routedZone(from: zone) == nil)
+        #expect(CustomRouter.routedZone(from: zone.geometry) == nil)
     }
 }
 
@@ -631,15 +631,6 @@ struct CustomRouterEndToEndTests {
 @Suite("Phase5 StepSynthesizer")
 struct StepSynthesizerTests {
 
-    @Test("instruction grammar matches sfSymbolFromInstruction classification")
-    func grammarMatchesSymbols() {
-        #expect(NavigationEngine.sfSymbolFromInstruction(StepSynthesizer.instruction(for: .left)!) == "arrow.turn.up.left")
-        #expect(NavigationEngine.sfSymbolFromInstruction(StepSynthesizer.instruction(for: .right)!) == "arrow.turn.up.right")
-        #expect(NavigationEngine.sfSymbolFromInstruction(StepSynthesizer.instruction(for: .slightLeft)!) == "arrow.up.left")
-        #expect(NavigationEngine.sfSymbolFromInstruction(StepSynthesizer.instruction(for: .uTurn)!) == "arrow.uturn.down")
-        #expect(StepSynthesizer.instruction(for: .straight) == nil)
-    }
-
     @Test("stitched polyline has no large gaps between consecutive edges")
     func stitchedPolylineContiguous() {
         let graph = lShapedGraph()
@@ -779,8 +770,8 @@ struct StepSynthesizerTests {
         // same physical edge is also the trailing edge. The leading copy is trimmed
         // to [startFraction, 1.0]; the trailing copy to [0, endFraction]. With the
         // old value-based test both isFirst and isLast matched the FIRST occurrence,
-        // so it was charged the full (untrimmed) length and the summed step distance
-        // diverged from the polyline actually drawn.
+        // so it was charged the full (untrimmed) length and the time diverged from
+        // the polyline actually drawn.
         let graph = lShapedGraph()
         // Edge indices for ways 100 (1->2) and 101 (2->3), both ~111 m primaries.
         guard let e0 = graph.edges.firstIndex(where: { $0.osmWayID == 100 }).map({ EdgeIndex($0) }),
@@ -803,12 +794,10 @@ struct StepSynthesizerTests {
             endFraction: endFraction
         )
 
-        guard let synth = StepSynthesizer.synthesize(result, in: graph) else {
-            Issue.record("no synthesis"); return
-        }
-        let stepSum = synth.steps.map(\.distance).reduce(0, +)
+        let speed = Double(graph.edges[Int(e0)].freeFlowSpeedMPS)
+        let driven = StepSynthesizer.freeFlowSeconds(result, in: graph) * speed
 
-        // The summed step distance must charge each POSITION its own trimmed length:
+        // The time must charge each POSITION its own trimmed length:
         //   position 0 (leading e0)  -> [0.6, 1.0] ≈ 0.4 * e0
         //   position 1 (interior e1) -> full e1
         //   position 2 (trailing e0) -> [0.0, 0.4] ≈ 0.4 * e0
@@ -819,14 +808,14 @@ struct StepSynthesizerTests {
         let leadingLen = (1 - startFraction) * fullE0   // ~0.4 * e0
         let trailingLen = endFraction * fullE0          // ~0.4 * e0
         let expectedTotal = leadingLen + middle + trailingLen
-        #expect(abs(stepSum - expectedTotal) < 2.0)
+        #expect(abs(driven - expectedTotal) < 2.0)
 
         // Guard against the old value-based bug: BOTH e0 occurrences matched
         // `edgeIndex == first` AND `== last`, so each ran trimSubSegment(from: 0.6,
         // to: 0.4); with from > to its `from < to` guard failed and the FULL
         // untrimmed length was charged for both, overstating the total.
         let buggyTotal = fullE0 + middle + fullE0
-        #expect(abs(stepSum - buggyTotal) > 2.0)
+        #expect(abs(driven - buggyTotal) > 2.0)
     }
 }
 

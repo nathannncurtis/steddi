@@ -17,10 +17,29 @@ struct SavedRouteTurns {
         self.matcher = matcher
     }
 
+    static var live: SavedRouteTurns {
+        SavedRouteTurns(roads: RoadAheadCache.shared, matcher: RoadLineMatcher())
+    }
+
+    /// Fetches the roads along a saved route and stores the turns they give it. Without them the
+    /// route keeps the turns it has, and its next drive looks again.
+    func update(_ route: Route) async {
+        guard route.roadTurnsVersion != SavedStep.roadTurns, let context = route.modelContext else { return }
+        let id = route.id
+        let encoded = route.encodedPolyline
+        guard let found = await maneuvers(
+            along: PolylineEncoder.decode(encoded, precision: 6), download: true
+        ) else { return }
+        // The route may have been deleted or redrawn while its roads were loading.
+        guard let saved = NavigationStateManager.fetchLiveRoute(id: id, in: context),
+              saved.encodedPolyline == encoded else { return }
+        saved.useRoadTurns(found)
+    }
+
     /// Nil until the roads along the line are cached, or when the line does not follow them;
-    /// the caller then keeps the turns it has. Never downloads.
-    func maneuvers(along line: [CLLocationCoordinate2D]) async -> [Maneuver]? {
-        guard line.count >= 2, let graph = await roads.roads(along: line, download: false) else { return nil }
+    /// the caller then keeps the turns it has.
+    func maneuvers(along line: [CLLocationCoordinate2D], download: Bool = false) async -> [Maneuver]? {
+        guard line.count >= 2, let graph = await roads.roads(along: line, download: download) else { return nil }
         let matcher = self.matcher
         return await Task.detached(priority: .userInitiated) {
             matcher.match(line, in: graph).flatMap { Self.maneuvers(from: $0, in: graph, line: line) }

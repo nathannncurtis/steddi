@@ -489,7 +489,10 @@ final class DirectionsService {
             distance: step.distance,
             maneuverType: step.maneuverSymbol,
             coordinate: step.coordinate,
-            duration: step.duration
+            duration: step.duration,
+            kind: step.kind,
+            side: step.side,
+            roadAfter: step.roadAfter
         )
     }
 
@@ -635,19 +638,29 @@ struct DirectionsStep {
     let coordinate: CLLocationCoordinate2D
     /// Planned seconds for the lead-up, when the router gives one.
     let duration: TimeInterval?
+    /// As in `NavStep`.
+    let kind: ManeuverKind?
+    let side: ManeuverSide?
+    let roadAfter: String?
 
     init(
         instructions: String,
         distance: Double,
         maneuverType: String,
         coordinate: CLLocationCoordinate2D,
-        duration: TimeInterval? = nil
+        duration: TimeInterval? = nil,
+        kind: ManeuverKind? = nil,
+        side: ManeuverSide? = nil,
+        roadAfter: String? = nil
     ) {
         self.instructions = instructions
         self.distance = distance
         self.maneuverType = maneuverType
         self.coordinate = coordinate
         self.duration = duration
+        self.kind = kind
+        self.side = side
+        self.roadAfter = roadAfter
     }
 }
 

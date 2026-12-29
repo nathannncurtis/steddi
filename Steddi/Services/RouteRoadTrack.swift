@@ -100,6 +100,9 @@ struct RouteRoadTrack: Sendable {
         tunnels = covered
     }
 
+    /// False when the route's roads are not known, only its drawn line.
+    var isMatched: Bool { !matched.isEmpty }
+
     // MARK: - Questions
 
     func place(of position: RoadPosition, near along: Double) -> Place {
