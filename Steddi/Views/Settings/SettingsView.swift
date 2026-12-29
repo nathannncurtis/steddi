@@ -26,7 +26,7 @@ struct SettingsView: View {
     @State private var showDeleteAllConfirmation = false
     @State private var isErasing = false
     @State private var eraseResult: EraseResult?
-    @AppStorage(EmergencyActions.contactKey) private var emergencyContact = ""
+    private var emergencyContact: String { EmergencyContactStore.shared.phone }
 
     private enum EraseResult {
         case done
