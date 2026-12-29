@@ -37,7 +37,7 @@ BUILT FOR THE DRIVE
 - Offline caching — start a route and stay on it even if signal drops
 
 PRIVACY FIRST
-All your data stays on your device. No accounts, no tracking, no analytics, no ads. Your commute is nobody's business.
+No accounts, no tracking, no analytics, no ads. Your drive history stays on your device. To find routes, speed limits and weather, Steddi sends locations to map and weather services, without your name. The privacy policy lists every one.
 
 Free. No ads. No subscriptions. No nonsense.
 
@@ -49,3 +49,11 @@ Navigation
 
 ## Content Rating
 4+
+
+## App Privacy Answers
+Must match `Shared/PrivacyInfo.xcprivacy` and `docs/PRIVACY_POLICY.md`.
+- Data collected: Precise Location
+- Used for: App Functionality
+- Linked to the user: No
+- Used for tracking: No
+- Why it counts as collected: OSRM and Overpass receive route points, and how long they keep them is not in our control
