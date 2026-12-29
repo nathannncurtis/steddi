@@ -263,3 +263,65 @@ struct ETAOvernightWindowTests {
         #expect(scheduled == nil, "Monday-only 22→6 must not be active Monday 02:00")
     }
 }
+
+@Suite("CheckCommuteETAIntent replies")
+struct CheckCommuteETAReplyTests {
+
+    @Test("Mid-drive, the answer is about the running drive")
+    func liveDrive() {
+        let reply = CheckCommuteETAIntent.liveReply(
+            destination: "Office", etaMinutes: 12, arrivalTime: "8:42 AM", hasArrived: false
+        )
+        #expect(reply == "You're 12 minutes from Office, arriving around 8:42 AM.")
+        #expect(CheckCommuteETAIntent.liveReply(
+            destination: "Office", etaMinutes: 0, arrivalTime: "", hasArrived: false
+        ) == nil)
+    }
+
+    @Test("Says when traffic is worse than usual, and only when it matters")
+    func comparison() {
+        func reply(typical: TimeInterval?) -> String {
+            CheckCommuteETAIntent.etaReply(
+                destination: "Office", seconds: 35 * 60, typicalSeconds: typical, arrivalTime: "8:42 AM"
+            )
+        }
+        #expect(reply(typical: 25 * 60).contains("35 minutes right now, 10 minutes longer than usual."))
+        #expect(!reply(typical: 33 * 60).contains("usual"))
+        #expect(!reply(typical: nil).contains("usual"))
+        #expect(CheckCommuteETAIntent.spokenDuration(minutes: 1) == "1 minute")
+        #expect(CheckCommuteETAIntent.spokenDuration(minutes: 61) == "1 hour 1 minute")
+    }
+
+    @Test("With several commutes, the next one to leave is the one answered")
+    func picksNextCommute() throws {
+        let config = ModelConfiguration(isStoredInMemoryOnly: true)
+        let container = try ModelContainer(for: ModelStoreLocator.schema, configurations: [config])
+        let context = ModelContext(container)
+        func snapshot(_ name: String, start: Int?) throws -> CommuteETASnapshot {
+            let commute = Commute(
+                name: name,
+                origin: PinnedLocation(name: "Home", latitude: 40, longitude: -100),
+                destination: PinnedLocation(name: name, latitude: 41, longitude: -100)
+            )
+            if let start {
+                commute.scheduleToDestDays = "1,2,3,4,5,6,7"
+                commute.scheduleToDestStartHour = start
+                commute.scheduleToDestEndHour = start + 2
+            }
+            context.insert(commute)
+            return try #require(CommuteETASnapshot(commute: commute))
+        }
+        let unscheduled = try snapshot("Cabin", start: nil)
+        let morning = try snapshot("Office", start: 7)
+        let evening = try snapshot("Gym", start: 18)
+        let all = [unscheduled, evening, morning]
+
+        func pick(hour: Int) throws -> String? {
+            CheckCommuteETAIntent.nextCommute(in: all, now: try date(day: 8, hour: hour))?.destinationName
+        }
+        #expect(try pick(hour: 5) == "Office")
+        #expect(try pick(hour: 12) == "Gym")
+        #expect(try pick(hour: 19) == "Gym")
+        #expect(CheckCommuteETAIntent.nextCommute(in: [unscheduled])?.destinationName == "Cabin")
+    }
+}
