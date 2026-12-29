@@ -89,6 +89,22 @@ enum MeasurementUnit: String, CaseIterable, Identifiable {
         return "\(Int(whole)) \(abbreviation)"
     }
 
+    /// Distance to the next maneuver, rounded the way a driver reads it: steps of 10 then 50 in
+    /// the short range, then tenths of the unit. A steady number, not one that changes every fix.
+    func formatManeuverDistance(meters: Double) -> String {
+        let distance = max(0, meters)
+        switch self {
+        case .miles:
+            let feet = distance * 3.28084
+            if feet < 100 { return "\(Int((feet / 10).rounded() * 10)) ft" }
+            if feet < 1000 { return "\(Int((feet / 50).rounded() * 50)) ft" }
+        case .kilometers:
+            if distance < 100 { return "\(Int((distance / 10).rounded() * 10)) m" }
+            if distance < 1000 { return "\(Int((distance / 50).rounded() * 50)) m" }
+        }
+        return formatNavDistance(meters: max(distance, 160))
+    }
+
     /// Turn-by-turn distance string with a short-range sub-unit (feet for miles,
     /// meters for kilometers): "350 ft" / "0.3 mi" / "11 mi" — or "150 m" /
     /// "0.3 km" / "11 km". The single source for the nav HUD / Live Activity /

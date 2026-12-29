@@ -275,20 +275,31 @@ final class DirectionsService {
         guard stitched.count >= 2 else { return nil }
         let totalDistance = RouteGeometry.cumulativeDistances(stitched).last ?? 0
 
-        // Drop each intermediate leg's arrival step and the next leg's depart
-        // steps — plot points are pass-throughs, not stops.
+        // Plot points are pass-throughs: an intermediate arrival or depart is dropped and its
+        // lead-up length joins the next maneuver.
         var steps: [DirectionsStep] = []
+        var carriedDistance = 0.0
+        var carriedDuration: TimeInterval?
         for (i, leg) in legs.enumerated() {
-            var legSteps = leg.legs.flatMap { $0.steps }
-            if i > 0 {
-                legSteps = Array(legSteps.drop { $0.instructions.isEmpty || isDepartStep($0) })
-            }
-            if i < legs.count - 1 {
-                while let last = legSteps.last, isArrivalStep(last) {
-                    legSteps.removeLast()
+            for step in leg.legs.flatMap({ $0.steps }) {
+                let dropped = step.instructions.isEmpty
+                    || (i > 0 && isDepartStep(step))
+                    || (i < legs.count - 1 && isArrivalStep(step))
+                if dropped {
+                    carriedDistance += step.distance
+                    if let duration = step.duration { carriedDuration = (carriedDuration ?? 0) + duration }
+                    continue
                 }
+                steps.append(DirectionsStep(
+                    instructions: step.instructions,
+                    distance: step.distance + carriedDistance,
+                    maneuverType: step.maneuverType,
+                    coordinate: step.coordinate,
+                    duration: step.duration.map { $0 + (carriedDuration ?? 0) }
+                ))
+                carriedDistance = 0
+                carriedDuration = nil
             }
-            steps.append(contentsOf: legSteps)
         }
 
         return DirectionsRoute(
@@ -476,22 +487,10 @@ final class DirectionsService {
 
     // MARK: - Private
 
-    /// Convert an MKRoute into a DirectionsRoute.
     private static func directionsRoute(from mkRoute: MKRoute) -> DirectionsRoute {
         let coordinates = polylineCoordinates(from: mkRoute.polyline)
         let encoded = PolylineEncoder.encode(coordinates, precision: 6)
-
-        let steps: [DirectionsStep] = mkRoute.steps.compactMap { step in
-            // MKRoute.Step includes empty-instruction entries for route segments;
-            // keep them but fall back to empty string.
-            let instruction = step.instructions
-            return DirectionsStep(
-                instructions: instruction,
-                distance: step.distance,
-                maneuverType: sfSymbol(for: instruction),
-                coordinate: step.polyline.coordinate
-            )
-        }
+        let steps = MapKitStepAdapter.navSteps(from: mkRoute).map(directionsStep(from:))
 
         return DirectionsRoute(
             encodedPolyline: encoded,
@@ -501,46 +500,57 @@ final class DirectionsService {
         )
     }
 
-    /// Flatten OSRM legs into the app's step model. Intermediate vias are
-    /// pass-throughs, so the arrive/depart pair OSRM emits at every waypoint
-    /// is dropped — only the first depart and the final arrival survive.
-    /// Falls back to geometry-derived steps when OSRM steps are unusable.
-    private static func viaSteps(
+    static func directionsStep(from step: NavStep) -> DirectionsStep {
+        DirectionsStep(
+            instructions: step.instruction,
+            distance: step.distance,
+            maneuverType: step.maneuverSymbol,
+            coordinate: step.coordinate,
+            duration: step.duration
+        )
+    }
+
+    /// The OSRM adapter. OSRM puts a step's maneuver at the step's START and its distance and
+    /// duration after it, so each maneuver takes the previous step's length and time as its lead-up.
+    /// Intermediate vias are pass-throughs: their arrive and depart are dropped.
+    static func viaSteps(
         from route: ViaRouteResponse.Route,
         fullGeometry: [CLLocationCoordinate2D]
     ) -> [DirectionsStep] {
         var steps: [DirectionsStep] = []
+        var leadDistance = 0.0
+        var leadDuration = 0.0
         for (legIndex, leg) in route.legs.enumerated() {
             for step in leg.steps ?? [] {
-                if step.maneuver.type == "arrive" && legIndex < route.legs.count - 1 { continue }
-                if step.maneuver.type == "depart" && legIndex > 0 { continue }
-
+                let dropped = (step.maneuver.type == "arrive" && legIndex < route.legs.count - 1)
+                    || (step.maneuver.type == "depart" && legIndex > 0)
+                if dropped {
+                    leadDistance += step.distance
+                    leadDuration += step.duration
+                    continue
+                }
                 let instruction = Self.instruction(for: step)
+                let kind = ManeuverText.kind(of: instruction)
                 steps.append(DirectionsStep(
                     instructions: instruction,
-                    distance: step.distance,
-                    maneuverType: NavigationEngine.sfSymbolFromInstruction(instruction),
-                    coordinate: step.maneuver.coordinate
+                    distance: leadDistance,
+                    maneuverType: ManeuverText.symbol(kind: kind, side: ManeuverText.side(of: instruction)),
+                    coordinate: step.maneuver.coordinate,
+                    duration: leadDuration
                 ))
+                leadDistance = step.distance
+                leadDuration = step.duration
             }
         }
 
         if steps.count < 2 {
-            return CustomRouteBuilder.buildSteps(from: fullGeometry).map { navStep in
-                DirectionsStep(
-                    instructions: navStep.instruction,
-                    distance: navStep.distance,
-                    maneuverType: navStep.maneuverSymbol,
-                    coordinate: navStep.coordinate
-                )
-            }
+            return CustomRouteBuilder.buildSteps(from: fullGeometry).map(directionsStep(from:))
         }
 
         return steps
     }
 
-    /// Map an OSRM maneuver to the app's instruction phrasing — the same
-    /// phrases NavigationEngine.sfSymbolFromInstruction classifies.
+    /// Map an OSRM maneuver to the app's instruction phrasing.
     private static func instruction(for step: ViaRouteResponse.Step) -> String {
         let road = step.name.trimmingCharacters(in: .whitespaces)
         let onto = road.isEmpty ? "" : " onto \(road)"
@@ -554,6 +564,8 @@ final class DirectionsService {
             }
             return "Head out\(on)"
         case "arrive":
+            if modifier.contains("left") { return "Your destination is on the left" }
+            if modifier.contains("right") { return "Your destination is on the right" }
             return "Arrive at your destination"
         case "merge":
             return "Merge\(onto)"
@@ -562,6 +574,7 @@ final class DirectionsService {
             if modifier.contains("right") { return "Take the ramp on the right\(onto)" }
             return "Take the ramp\(onto)"
         case "off ramp":
+            if modifier.contains("left") { return "Take the exit on the left\(onto)" }
             return "Take the exit\(onto)"
         case "fork":
             if modifier.contains("left") { return "Keep left at the fork\(onto)" }
@@ -609,37 +622,6 @@ final class DirectionsService {
         return coords
     }
 
-    /// Map an instruction string to an SF Symbol name for the maneuver type.
-    private static func sfSymbol(for instruction: String) -> String {
-        let lower = instruction.lowercased()
-
-        if lower.contains("u-turn") {
-            return "arrow.uturn.down"
-        }
-        if lower.contains("roundabout") {
-            return "arrow.triangle.2.circlepath"
-        }
-        if lower.contains("merge") {
-            return "arrow.merge"
-        }
-        if lower.contains("arrive") || lower.contains("destination") {
-            return "flag.fill"
-        }
-        if lower.contains("ramp") && lower.contains("left") {
-            return "arrow.up.left"
-        }
-        if lower.contains("ramp") && lower.contains("right") {
-            return "arrow.up.right"
-        }
-        if lower.contains("left") {
-            return "arrow.turn.up.left"
-        }
-        if lower.contains("right") {
-            return "arrow.turn.up.right"
-        }
-
-        return "arrow.up"
-    }
 }
 
 // MARK: - Route Types
@@ -665,11 +647,28 @@ struct DirectionsLeg {
     let steps: [DirectionsStep]
 }
 
+/// One maneuver: performed at `coordinate`, after `distance` meters of lead-up.
 struct DirectionsStep {
     let instructions: String
     let distance: Double
-    let maneuverType: String                 // SF Symbol name
-    let coordinate: CLLocationCoordinate2D   // maneuver location
+    let maneuverType: String
+    let coordinate: CLLocationCoordinate2D
+    /// Planned seconds for the lead-up, when the router gives one.
+    let duration: TimeInterval?
+
+    init(
+        instructions: String,
+        distance: Double,
+        maneuverType: String,
+        coordinate: CLLocationCoordinate2D,
+        duration: TimeInterval? = nil
+    ) {
+        self.instructions = instructions
+        self.distance = distance
+        self.maneuverType = maneuverType
+        self.coordinate = coordinate
+        self.duration = duration
+    }
 }
 
 // MARK: - OSRM API Response Types
