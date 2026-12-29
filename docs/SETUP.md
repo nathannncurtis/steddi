@@ -56,4 +56,4 @@ Waypoint files live in `TestLocations/` (one `lat,lon` per line):
 - `sample_offroute_drive.waypoints` — same drive with a ~150m+ deviation mid-drive, then rejoin (exercises off-route detection and reroute)
 - `sample_short_smoke.waypoints` — first ~1km only, for quick smoke runs
 
-Screenshots land in the screenshot dir as `01-nav-start` through `05-arrival`. Arrival is forced at the end via `steddi://arrive`.
+Screenshots land in the screenshot dir as `01-nav-start` through `05-arrival`.

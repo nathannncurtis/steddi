@@ -82,9 +82,6 @@ shot 03-off-route
 drive_sleep 50
 shot 04-post-reroute
 drive_sleep 90
-
-xcrun simctl openurl "$UDID" "steddi://arrive"
-sleep 3
 shot 05-arrival
 
 echo "== done"
