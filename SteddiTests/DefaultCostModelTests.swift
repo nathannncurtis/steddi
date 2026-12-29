@@ -40,11 +40,11 @@ struct TurnClassificationTests {
     // Approaching the centre from the south (3 -> 1, heading north).
     private func plusGraph() -> RoadGraph {
         buildGraph(
-            node(1, 34.0000, -117.0000),
-            node(2, 34.0010, -117.0000),  // north
-            node(3, 33.9990, -117.0000),  // south
-            node(4, 34.0000, -116.9988),  // east
-            node(5, 34.0000, -117.0012),  // west
+            node(1, 34.0000, -107.0000),
+            node(2, 34.0010, -107.0000),  // north
+            node(3, 33.9990, -107.0000),  // south
+            node(4, 34.0000, -106.9988),  // east
+            node(5, 34.0000, -107.0012),  // west
             way(10, [3, 1, 2], tags: ["highway": "secondary"]),     // S-N through
             way(11, [5, 1, 4], tags: ["highway": "secondary"])      // W-E through
         )
@@ -99,22 +99,22 @@ struct TurnClassificationTests {
         // nearest distinct pair, so the approach reads WEST and the turn stays
         // straight — matching the clean-geometry reference exactly.
         let degenerate = buildGraph(
-            node(1, 34.0000, -117.0000),               // junction
-            node(2, 34.0000, -116.9980),               // east endpoint
-            node(3, 34.0000, -117.0020),               // west endpoint
-            node(4, 34.0010, -117.0000),               // north (crossing road)
-            node(5, 33.9990, -117.0000),               // south (crossing road)
-            node(6, 34.0000, -117.0000),               // through-point DUPLICATING node 1
+            node(1, 34.0000, -107.0000),               // junction
+            node(2, 34.0000, -106.9980),               // east endpoint
+            node(3, 34.0000, -107.0020),               // west endpoint
+            node(4, 34.0010, -107.0000),               // north (crossing road)
+            node(5, 33.9990, -107.0000),               // south (crossing road)
+            node(6, 34.0000, -107.0000),               // through-point DUPLICATING node 1
             way(10, [2, 6, 1, 3], tags: ["highway": "secondary"]),  // E-W with dup node before the junction
             way(11, [4, 1, 5], tags: ["highway": "secondary"])      // N-S crossing road
         )
         // Reference graph: identical layout WITHOUT the duplicate node.
         let clean = buildGraph(
-            node(1, 34.0000, -117.0000),
-            node(2, 34.0000, -116.9980),
-            node(3, 34.0000, -117.0020),
-            node(4, 34.0010, -117.0000),
-            node(5, 33.9990, -117.0000),
+            node(1, 34.0000, -107.0000),
+            node(2, 34.0000, -106.9980),
+            node(3, 34.0000, -107.0020),
+            node(4, 34.0010, -107.0000),
+            node(5, 33.9990, -107.0000),
             way(10, [2, 1, 3], tags: ["highway": "secondary"]),
             way(11, [4, 1, 5], tags: ["highway": "secondary"])
         )
@@ -166,15 +166,15 @@ struct LeftTurnCostTests {
     /// Approach node 1 from the south (3->1) and turn left/west toward 5.
     private func graph(signal: Bool, leftLane: Bool, oncomingLanes: Int) -> RoadGraph {
         let nodeTags = signal ? ["highway": "traffic_signals"] : [:]
-        var westTags = ["highway": "primary", "lanes": "\(max(2, oncomingLanes * 2))"]
-        if leftLane { westTags["turn:lanes"] = "left|through" }
+        var approachTags = ["highway": "primary", "lanes": "\(max(2, oncomingLanes * 2))"]
+        if leftLane { approachTags["turn:lanes"] = "left|through" }
         return buildGraph(
-            node(1, 34.0000, -117.0000, tags: nodeTags),
-            node(2, 34.0010, -117.0000),
-            node(3, 33.9990, -117.0000),
-            node(5, 34.0000, -117.0012),
-            way(10, [3, 1, 2], tags: ["highway": "primary"]),
-            way(11, [1, 5], tags: westTags)
+            node(1, 34.0000, -107.0000, tags: nodeTags),
+            node(2, 34.0010, -107.0000),
+            node(3, 33.9990, -107.0000),
+            node(5, 34.0000, -107.0012),
+            way(10, [3, 1, 2], tags: approachTags),
+            way(11, [1, 5], tags: ["highway": "primary"])
         )
     }
 
@@ -226,10 +226,10 @@ struct LeftTurnCostTests {
     /// resolves a real oncoming count.
     private func forkGraph() -> RoadGraph {
         buildGraph(
-            node(1, 34.0000, -117.0000),
-            node(3, 33.9985, -117.0000),               // south approach
-            node(5, 34.001359, -117.000765),           // ~25° west of north (slight left)
-            node(6, 34.000634, -117.001640),           // ~65° west of north (hard left)
+            node(1, 34.0000, -107.0000),
+            node(3, 33.9985, -107.0000),               // south approach
+            node(5, 34.001359, -107.000765),           // ~25° west of north (slight left)
+            node(6, 34.000634, -107.001640),           // ~65° west of north (hard left)
             way(10, [3, 1], tags: ["highway": "secondary"]),
             way(11, [1, 5], tags: ["highway": "secondary", "lanes": "2"]),
             way(12, [1, 6], tags: ["highway": "secondary", "lanes": "2"])
@@ -289,15 +289,15 @@ struct LeftTurnCostTests {
 struct EdgeCostTests {
     private func highwayGraph() -> RoadGraph {
         buildGraph(
-            node(1, 34.0000, -117.0000),
-            node(2, 34.0100, -117.0000),
+            node(1, 34.0000, -107.0000),
+            node(2, 34.0100, -107.0000),
             way(10, [1, 2], tags: ["highway": "motorway", "maxspeed": "65 mph"])
         )
     }
     private func tollGraph() -> RoadGraph {
         buildGraph(
-            node(1, 34.0000, -117.0000),
-            node(2, 34.0100, -117.0000),
+            node(1, 34.0000, -107.0000),
+            node(2, 34.0100, -107.0000),
             way(10, [1, 2], tags: ["highway": "primary", "toll": "yes", "maxspeed": "45 mph"])
         )
     }
@@ -347,8 +347,8 @@ struct EdgeCostTests {
 struct ZoneCostTests {
     private func lineGraph() -> RoadGraph {
         buildGraph(
-            node(1, 34.0000, -117.0000),
-            node(2, 34.0050, -117.0000),
+            node(1, 34.0000, -107.0000),
+            node(2, 34.0050, -107.0000),
             way(10, [1, 2], tags: ["highway": "primary", "maxspeed": "40 mph"])
         )
     }
@@ -357,7 +357,7 @@ struct ZoneCostTests {
     func hardExclude() {
         let g = lineGraph()
         let e = edge(in: g, from: 1, to: 2)!
-        let zone = RoutedZone(shape: .circle(center: CLLocationCoordinate2D(latitude: 34.0025, longitude: -117.0000), radiusMeters: 300))
+        let zone = RoutedZone(shape: .circle(center: CLLocationCoordinate2D(latitude: 34.0025, longitude: -107.0000), radiusMeters: 300))
         let cost = DefaultCostModel(context: RoutingContext(hardZones: [zone])).edgeCost(e, in: g)
         #expect(cost == .infinity)
     }
@@ -366,7 +366,7 @@ struct ZoneCostTests {
     func softPenalty() {
         let g = lineGraph()
         let e = edge(in: g, from: 1, to: 2)!
-        let zone = RoutedZone(shape: .circle(center: CLLocationCoordinate2D(latitude: 34.0025, longitude: -117.0000), radiusMeters: 300))
+        let zone = RoutedZone(shape: .circle(center: CLLocationCoordinate2D(latitude: 34.0025, longitude: -107.0000), radiusMeters: 300))
         let plain = DefaultCostModel().edgeCost(e, in: g)
         let soft = DefaultCostModel(context: RoutingContext(softZones: [zone])).edgeCost(e, in: g)
         #expect(soft > plain)
@@ -381,11 +381,11 @@ struct ZoneCostTests {
         // what `RoadGraph.geometry(of: index)` returns. Use a multi-edge junction
         // so several edges share a from-node (the case the relookup scanned).
         let g = buildGraph(
-            node(1, 34.0000, -117.0000),
-            node(2, 34.0010, -117.0000),  // north
-            node(3, 33.9990, -117.0000),  // south
-            node(4, 34.0000, -116.9988),  // east
-            node(5, 34.0000, -117.0012),  // west
+            node(1, 34.0000, -107.0000),
+            node(2, 34.0010, -107.0000),  // north
+            node(3, 33.9990, -107.0000),  // south
+            node(4, 34.0000, -106.9988),  // east
+            node(5, 34.0000, -107.0012),  // west
             way(10, [3, 1, 2], tags: ["highway": "secondary"]),
             way(11, [5, 1, 4], tags: ["highway": "secondary"])
         )
@@ -409,16 +409,16 @@ struct ZoneCostTests {
         // The far edge staying finite while the near edge goes impassable proves
         // the O(1) slice resolves the SAME geometry the index lookup did.
         let g = buildGraph(
-            node(1, 34.0000, -117.0000),
-            node(2, 34.0020, -117.0000),   // NEAR edge 1->2 (will be zoned)
-            node(3, 34.0000, -116.9000),   // far west, well clear (~9 km away)
-            node(4, 34.0020, -116.9000),   // FAR edge 3->4
+            node(1, 34.0000, -107.0000),
+            node(2, 34.0020, -107.0000),   // NEAR edge 1->2 (will be zoned)
+            node(3, 34.0000, -106.9000),   // far west, well clear (~9 km away)
+            node(4, 34.0020, -106.9000),   // FAR edge 3->4
             way(10, [1, 2], tags: ["highway": "secondary"]),
             way(11, [3, 4], tags: ["highway": "secondary"])
         )
         // Zone squarely over the NEAR edge's midpoint; the far edge is ~9 km off.
         let zone = RoutedZone(shape: .circle(
-            center: CLLocationCoordinate2D(latitude: 34.0010, longitude: -117.0000),
+            center: CLLocationCoordinate2D(latitude: 34.0010, longitude: -107.0000),
             radiusMeters: 300
         ))
         let model = DefaultCostModel(context: RoutingContext(hardZones: [zone]))
@@ -446,22 +446,22 @@ struct ZoneCostTests {
     // catch it.
     private func crossSquare() -> [CLLocationCoordinate2D] {
         [
-            CLLocationCoordinate2D(latitude: 34.0024, longitude: -117.0001),
-            CLLocationCoordinate2D(latitude: 34.0024, longitude: -116.9999),
-            CLLocationCoordinate2D(latitude: 34.0026, longitude: -116.9999),
-            CLLocationCoordinate2D(latitude: 34.0026, longitude: -117.0001),
+            CLLocationCoordinate2D(latitude: 34.0024, longitude: -107.0001),
+            CLLocationCoordinate2D(latitude: 34.0024, longitude: -106.9999),
+            CLLocationCoordinate2D(latitude: 34.0026, longitude: -106.9999),
+            CLLocationCoordinate2D(latitude: 34.0026, longitude: -107.0001),
         ]
     }
 
     @Test("Polygon zone catches an edge crossing it with neither endpoint inside")
     func polygonCrossingEdgeExcluded() {
-        // lineGraph: a straight S->N edge from (34.0000,-117) to (34.0050,-117).
+        // lineGraph: a straight S->N edge from (34.0000,-107) to (34.0050,-107).
         // Both endpoints are far outside the tiny mid-edge square.
         let g = lineGraph()
         let e = edge(in: g, from: 1, to: 2)!
         let square = crossSquare()
-        #expect(!RoutedZone.polygonContains(square, CLLocationCoordinate2D(latitude: 34.0000, longitude: -117.0000)))
-        #expect(!RoutedZone.polygonContains(square, CLLocationCoordinate2D(latitude: 34.0050, longitude: -117.0000)))
+        #expect(!RoutedZone.polygonContains(square, CLLocationCoordinate2D(latitude: 34.0000, longitude: -107.0000)))
+        #expect(!RoutedZone.polygonContains(square, CLLocationCoordinate2D(latitude: 34.0050, longitude: -107.0000)))
         let zone = RoutedZone(shape: .polygon(vertices: square))
         let cost = DefaultCostModel(context: RoutingContext(hardZones: [zone])).edgeCost(e, in: g)
         #expect(cost == .infinity)
@@ -469,15 +469,15 @@ struct ZoneCostTests {
 
     @Test("Polygon zone leaves an edge that does not cross it passable")
     func polygonNonCrossingEdgePassable() {
-        // A square well to the east of the S->N edge (which sits at lon -117):
+        // A square well to the east of the S->N edge (which sits at lon -107):
         // no crossing, no vertex inside, no polygon vertex on the road.
         let g = lineGraph()
         let e = edge(in: g, from: 1, to: 2)!
         let away = [
-            CLLocationCoordinate2D(latitude: 34.0024, longitude: -116.9000),
-            CLLocationCoordinate2D(latitude: 34.0024, longitude: -116.8998),
-            CLLocationCoordinate2D(latitude: 34.0026, longitude: -116.8998),
-            CLLocationCoordinate2D(latitude: 34.0026, longitude: -116.9000),
+            CLLocationCoordinate2D(latitude: 34.0024, longitude: -106.9000),
+            CLLocationCoordinate2D(latitude: 34.0024, longitude: -106.8998),
+            CLLocationCoordinate2D(latitude: 34.0026, longitude: -106.8998),
+            CLLocationCoordinate2D(latitude: 34.0026, longitude: -106.9000),
         ]
         let zone = RoutedZone(shape: .polygon(vertices: away))
         let cost = DefaultCostModel(context: RoutingContext(hardZones: [zone])).edgeCost(e, in: g)
@@ -502,28 +502,28 @@ struct ZoneCostTests {
     }
 
     // A narrow E-W corridor centerline that crosses the S->N road perpendicular
-    // at its midpoint (lat 34.0025). The road runs along lon -117.0000; the
-    // corridor centerline spans lon -117.0010..-116.9990, so BOTH corridor
+    // at its midpoint (lat 34.0025). The road runs along lon -107.0000; the
+    // corridor centerline spans lon -107.0010..-106.9990, so BOTH corridor
     // endpoints are ~90 m from the road (> 30 m width) and BOTH road endpoints
     // (lat 34.0000 / 34.0050) are ~277 m from the centerline. No route vertex is
     // within the buffer, yet the edge runs straight through the corridor.
     private func crossCorridor() -> [CLLocationCoordinate2D] {
         [
-            CLLocationCoordinate2D(latitude: 34.0025, longitude: -117.0010),
-            CLLocationCoordinate2D(latitude: 34.0025, longitude: -116.9990),
+            CLLocationCoordinate2D(latitude: 34.0025, longitude: -107.0010),
+            CLLocationCoordinate2D(latitude: 34.0025, longitude: -106.9990),
         ]
     }
 
     @Test("Corridor zone catches an edge crossing it between vertices")
     func corridorCrossingEdgeExcluded() {
-        // lineGraph: a straight S->N edge from (34.0000,-117) to (34.0050,-117).
+        // lineGraph: a straight S->N edge from (34.0000,-107) to (34.0050,-107).
         let g = lineGraph()
         let e = edge(in: g, from: 1, to: 2)!
         let centerline = crossCorridor()
         // Sanity: neither route endpoint is within the 30 m buffer of the corridor.
         let width = 30.0
-        for v in [CLLocationCoordinate2D(latitude: 34.0000, longitude: -117.0000),
-                  CLLocationCoordinate2D(latitude: 34.0050, longitude: -117.0000)] {
+        for v in [CLLocationCoordinate2D(latitude: 34.0000, longitude: -107.0000),
+                  CLLocationCoordinate2D(latitude: 34.0050, longitude: -107.0000)] {
             #expect(RouteGeometry.distance(from: v, toPolyline: centerline) > width)
         }
         let zone = RoutedZone(shape: .corridor(polyline: centerline, widthMeters: width))
@@ -538,8 +538,8 @@ struct ZoneCostTests {
         let g = lineGraph()
         let e = edge(in: g, from: 1, to: 2)!
         let away = [
-            CLLocationCoordinate2D(latitude: 34.0025, longitude: -116.9010),
-            CLLocationCoordinate2D(latitude: 34.0025, longitude: -116.8990),
+            CLLocationCoordinate2D(latitude: 34.0025, longitude: -106.9010),
+            CLLocationCoordinate2D(latitude: 34.0025, longitude: -106.8990),
         ]
         let zone = RoutedZone(shape: .corridor(polyline: away, widthMeters: 30))
         let cost = DefaultCostModel(context: RoutingContext(hardZones: [zone])).edgeCost(e, in: g)
@@ -554,8 +554,8 @@ struct AccessRestrictionCostTests {
     /// A straight S->N road, tagged via `access`.
     private func accessGraph(_ access: String) -> RoadGraph {
         buildGraph(
-            node(1, 34.0000, -117.0000),
-            node(2, 34.0050, -117.0000),
+            node(1, 34.0000, -107.0000),
+            node(2, 34.0050, -107.0000),
             way(10, [1, 2], tags: ["highway": "service", "maxspeed": "15 mph", "access": access])
         )
     }
@@ -601,14 +601,14 @@ struct AccessRestrictionCostTests {
         // Public ring: 1-2-3-6-9 and 1-4-7-8-9. The direct private diagonal would
         // win on time alone, so it is the temptation A* must refuse.
         let g = buildGraph(
-            node(1, 34.0000, -117.0020),
-            node(2, 34.0000, -117.0010),
-            node(3, 34.0000, -117.0000),
-            node(4, 34.0010, -117.0020),
-            node(6, 34.0010, -117.0000),
-            node(7, 34.0020, -117.0020),
-            node(8, 34.0020, -117.0010),
-            node(9, 34.0020, -117.0000),
+            node(1, 34.0000, -107.0020),
+            node(2, 34.0000, -107.0010),
+            node(3, 34.0000, -107.0000),
+            node(4, 34.0010, -107.0020),
+            node(6, 34.0010, -107.0000),
+            node(7, 34.0020, -107.0020),
+            node(8, 34.0020, -107.0010),
+            node(9, 34.0020, -107.0000),
             // Public block ring.
             way(10, [1, 2, 3], tags: ["highway": "residential"]),
             way(11, [3, 6, 9], tags: ["highway": "residential"]),
@@ -649,15 +649,15 @@ struct UPSScenarioTests {
     /// We instead make the natural short route require a left and the detour all rights.
     private func blockGraph() -> RoadGraph {
         buildGraph(
-            node(1, 34.0000, -117.0020),
-            node(2, 34.0000, -117.0010),
-            node(3, 34.0000, -117.0000),
-            node(4, 34.0010, -117.0020),
-            node(5, 34.0010, -117.0010),
-            node(6, 34.0010, -117.0000),
-            node(7, 34.0020, -117.0020),
-            node(8, 34.0020, -117.0010),
-            node(9, 34.0020, -117.0000),
+            node(1, 34.0000, -107.0020),
+            node(2, 34.0000, -107.0010),
+            node(3, 34.0000, -107.0000),
+            node(4, 34.0010, -107.0020),
+            node(5, 34.0010, -107.0010),
+            node(6, 34.0010, -107.0000),
+            node(7, 34.0020, -107.0020),
+            node(8, 34.0020, -107.0010),
+            node(9, 34.0020, -107.0000),
             // horizontal streets
             way(10, [1, 2, 3], tags: ["highway": "secondary"]),
             way(11, [4, 5, 6], tags: ["highway": "secondary"]),
@@ -710,10 +710,10 @@ struct AdmissibilityTests {
     @Test("Heuristic never exceeds true remaining cost under DefaultCostModel")
     func heuristicAdmissible() throws {
         let g = buildGraph(
-            node(1, 34.0000, -117.0020),
-            node(2, 34.0000, -117.0010),
-            node(3, 34.0000, -117.0000),
-            node(4, 34.0010, -117.0010),
+            node(1, 34.0000, -107.0020),
+            node(2, 34.0000, -107.0010),
+            node(3, 34.0000, -107.0000),
+            node(4, 34.0010, -107.0010),
             way(10, [1, 2, 3], tags: ["highway": "primary", "maxspeed": "50 mph"]),
             way(11, [2, 4], tags: ["highway": "residential"])
         )

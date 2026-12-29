@@ -214,13 +214,13 @@ struct RoadGraphBuilderAttributeTests {
     @Test("Edge length matches RouteGeometry.cumulativeDistances")
     func edgeLength() {
         let graph = buildGraph(
-            nodeJSON(1, 33.0, -117.0),
-            nodeJSON(2, 33.001, -117.0),
+            nodeJSON(1, 33.0, -107.0),
+            nodeJSON(2, 33.001, -107.0),
             wayElementJSON(100, nodes: [1, 2], tags: ["highway": "residential"])
         )
         let coords = [
-            CLLocationCoordinate2D(latitude: 33.0, longitude: -117.0),
-            CLLocationCoordinate2D(latitude: 33.001, longitude: -117.0)
+            CLLocationCoordinate2D(latitude: 33.0, longitude: -107.0),
+            CLLocationCoordinate2D(latitude: 33.001, longitude: -107.0)
         ]
         let expected = RouteGeometry.cumulativeDistances(coords).last!
         #expect(abs(Double(graph.edges[0].lengthMeters) - expected) < 0.5)
@@ -444,12 +444,12 @@ struct RoadGraphSnapTests {
     @Test("Snap finds the nearest edge and a fractional position")
     func snapNearest() {
         let graph = buildGraph(
-            nodeJSON(1, 33.0, -117.0),
-            nodeJSON(2, 33.0, -116.999),
+            nodeJSON(1, 33.0, -107.0),
+            nodeJSON(2, 33.0, -106.999),
             wayElementJSON(100, nodes: [1, 2], tags: ["highway": "residential"])
         )
         // A point ~10m north of the midpoint of the edge.
-        let mid = CLLocationCoordinate2D(latitude: 33.00009, longitude: -116.9995)
+        let mid = CLLocationCoordinate2D(latitude: 33.00009, longitude: -106.9995)
         let snap = graph.snap(mid)
         #expect(snap != nil)
         #expect(snap!.distanceMeters < 20)
@@ -459,8 +459,8 @@ struct RoadGraphSnapTests {
     @Test("Snap returns nil when nothing is within range")
     func snapMiss() {
         let graph = buildGraph(
-            nodeJSON(1, 33.0, -117.0),
-            nodeJSON(2, 33.0, -116.999),
+            nodeJSON(1, 33.0, -107.0),
+            nodeJSON(2, 33.0, -106.999),
             wayElementJSON(100, nodes: [1, 2], tags: ["highway": "residential"])
         )
         let faraway = CLLocationCoordinate2D(latitude: 40.0, longitude: -100.0)
@@ -493,13 +493,13 @@ struct RoadGraphSnapTests {
     @Test("NaN or infinite coordinate snaps to nil instead of trapping")
     func snapNonFiniteCoordinate() {
         let graph = buildGraph(
-            nodeJSON(1, 33.0, -117.0),
-            nodeJSON(2, 33.0, -116.999),
+            nodeJSON(1, 33.0, -107.0),
+            nodeJSON(2, 33.0, -106.999),
             wayElementJSON(100, nodes: [1, 2], tags: ["highway": "residential"])
         )
-        let nanLat = CLLocationCoordinate2D(latitude: .nan, longitude: -116.9995)
+        let nanLat = CLLocationCoordinate2D(latitude: .nan, longitude: -106.9995)
         let nanLon = CLLocationCoordinate2D(latitude: 33.00009, longitude: .nan)
-        let infLat = CLLocationCoordinate2D(latitude: .infinity, longitude: -116.9995)
+        let infLat = CLLocationCoordinate2D(latitude: .infinity, longitude: -106.9995)
         let negInfLon = CLLocationCoordinate2D(latitude: 33.00009, longitude: -.infinity)
         #expect(graph.snap(nanLat) == nil)
         #expect(graph.snap(nanLon) == nil)
@@ -517,11 +517,11 @@ struct RoadGraphSnapTests {
     @Test("Out-of-range (but finite) coordinate snaps to nil instead of trapping")
     func snapOutOfRangeCoordinate() {
         let graph = buildGraph(
-            nodeJSON(1, 33.0, -117.0),
-            nodeJSON(2, 33.0, -116.999),
+            nodeJSON(1, 33.0, -107.0),
+            nodeJSON(2, 33.0, -106.999),
             wayElementJSON(100, nodes: [1, 2], tags: ["highway": "residential"])
         )
-        let bigLat = CLLocationCoordinate2D(latitude: 9999, longitude: -116.9995)
+        let bigLat = CLLocationCoordinate2D(latitude: 9999, longitude: -106.9995)
         let bigLon = CLLocationCoordinate2D(latitude: 33.00009, longitude: 1e6)
         let hugeFinite = CLLocationCoordinate2D(latitude: 1e30, longitude: 1e30)
         let negOutOfRange = CLLocationCoordinate2D(latitude: -91, longitude: -181)
@@ -530,7 +530,7 @@ struct RoadGraphSnapTests {
         #expect(graph.snap(hugeFinite) == nil)
         #expect(graph.snap(negOutOfRange) == nil)
         // A just-in-range coordinate near the edge still snaps (no over-rejection).
-        let inRange = CLLocationCoordinate2D(latitude: 33.00009, longitude: -116.9995)
+        let inRange = CLLocationCoordinate2D(latitude: 33.00009, longitude: -106.9995)
         #expect(graph.snap(inRange) != nil)
     }
 
@@ -568,11 +568,11 @@ struct RoadGraphSnapTests {
         // NaN lon, node 4 has a +∞ lat. All three must be dropped; the build must
         // not trap. Only nodes 1 and 5 carry valid coordinates.
         let response = OverpassGraphResponse(elements: [
-            .init(type: "node", id: 1, tags: nil, nodes: nil, lat: 33.0, lon: -117.0),
-            .init(type: "node", id: 2, tags: nil, nodes: nil, lat: 9_999_999.0, lon: -117.0),
+            .init(type: "node", id: 1, tags: nil, nodes: nil, lat: 33.0, lon: -107.0),
+            .init(type: "node", id: 2, tags: nil, nodes: nil, lat: 9_999_999.0, lon: -107.0),
             .init(type: "node", id: 3, tags: nil, nodes: nil, lat: 33.0, lon: .nan),
-            .init(type: "node", id: 4, tags: nil, nodes: nil, lat: .infinity, lon: -117.0),
-            .init(type: "node", id: 5, tags: nil, nodes: nil, lat: 33.0, lon: -116.997),
+            .init(type: "node", id: 4, tags: nil, nodes: nil, lat: .infinity, lon: -107.0),
+            .init(type: "node", id: 5, tags: nil, nodes: nil, lat: 33.0, lon: -106.997),
             .init(type: "way", id: 100, tags: ["highway": "residential"], nodes: [1, 2, 3, 4, 5], lat: nil, lon: nil)
         ])
         let graph = RoadGraphBuilder.buildGraph(from: response)
@@ -589,7 +589,7 @@ struct RoadGraphSnapTests {
                 && (-90...90).contains($0.latitude) && (-180...180).contains($0.longitude)
         })
         // A snap on the surviving edge still works (the snap index built cleanly).
-        let near = CLLocationCoordinate2D(latitude: 33.00005, longitude: -116.9985)
+        let near = CLLocationCoordinate2D(latitude: 33.00005, longitude: -106.9985)
         #expect(graph.snap(near, maxDistanceMeters: 200) != nil)
     }
 
@@ -598,7 +598,7 @@ struct RoadGraphSnapTests {
     @Test("Way of entirely out-of-range nodes is dropped; build does not trap")
     func wayOfEntirelyBadNodesDropped() {
         let response = OverpassGraphResponse(elements: [
-            .init(type: "node", id: 1, tags: nil, nodes: nil, lat: .infinity, lon: -117.0),
+            .init(type: "node", id: 1, tags: nil, nodes: nil, lat: .infinity, lon: -107.0),
             .init(type: "node", id: 2, tags: nil, nodes: nil, lat: 33.0, lon: .infinity),
             .init(type: "way", id: 100, tags: ["highway": "residential"], nodes: [1, 2], lat: nil, lon: nil)
         ])
