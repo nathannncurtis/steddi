@@ -45,6 +45,32 @@ actor OverpassQueue {
     }
 }
 
+/// Servers that turned a request away, and when each may be asked again.
+@MainActor
+final class OverpassRefusals {
+    static let shared = OverpassRefusals()
+
+    private var until: [String: Date] = [:]
+
+    func isResting(_ endpoint: String, at time: Date) -> Bool {
+        until[endpoint].map { time < $0 } ?? false
+    }
+
+    func note(_ response: HTTPURLResponse, from endpoint: String, at time: Date) {
+        switch response.statusCode {
+        case 429:
+            // The usage rules ask for at least 30 s.
+            let asked = response.value(forHTTPHeaderField: "Retry-After").flatMap(Double.init) ?? 0
+            until[endpoint] = time.addingTimeInterval(min(3_600, max(60, asked)))
+        case 403, 406:
+            // Blocked, which asking again only prolongs.
+            until[endpoint] = time.addingTimeInterval(3_600)
+        default:
+            break
+        }
+    }
+}
+
 /// Counts how often the phone has regained a connection.
 @MainActor
 final class NetworkReturns {

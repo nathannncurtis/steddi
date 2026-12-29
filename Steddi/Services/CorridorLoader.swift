@@ -145,6 +145,7 @@ final class CorridorLoader<Element: Codable & Sendable> {
     private let cacheDirectory: URL
     private let now: () -> Date
     private let queue: OverpassQueue?
+    private let refusals: OverpassRefusals
     private let networkReturns: @MainActor () -> Int
 
     private var change: Change?
@@ -161,6 +162,7 @@ final class CorridorLoader<Element: Codable & Sendable> {
         cacheDirectory: URL,
         now: @escaping () -> Date,
         queue: OverpassQueue?,
+        refusals: OverpassRefusals?,
         networkReturns: @escaping @MainActor () -> Int
     ) {
         self.source = source
@@ -168,6 +170,7 @@ final class CorridorLoader<Element: Codable & Sendable> {
         self.cacheDirectory = cacheDirectory
         self.now = now
         self.queue = queue
+        self.refusals = refusals ?? OverpassRefusals()
         self.networkReturns = networkReturns
     }
 
@@ -270,7 +273,8 @@ final class CorridorLoader<Element: Codable & Sendable> {
         guard let body else { return .rejected }
 
         for endpoint in OverpassEndpoints.all {
-            guard let url = URL(string: endpoint) else { continue }
+            guard let url = URL(string: endpoint),
+                  !refusals.isResting(endpoint, at: now()) else { continue }
             if Task.isCancelled { return .cancelled }
             var request = URLRequest(url: url)
             request.httpMethod = "POST"
@@ -284,6 +288,7 @@ final class CorridorLoader<Element: Codable & Sendable> {
                 if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
                     // Only 400 means the query itself is bad and would fail on every server.
                     if http.statusCode == 400 { return .rejected }
+                    refusals.note(http, from: endpoint, at: now())
                     continue
                 }
                 let elements = try await Task.detached(priority: .userInitiated) { try source.parse(data) }.value

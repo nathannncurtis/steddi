@@ -43,6 +43,7 @@ struct RouteRoads {
 final class OSMSpeedLimitService {
     static let shared = OSMSpeedLimitService(
         queue: .shared,
+        refusals: .shared,
         networkReturns: { NetworkReturns.shared.count },
         onRoads: { TunnelDetectionService.shared.install($0) }
     )
@@ -80,6 +81,7 @@ final class OSMSpeedLimitService {
         cacheDirectory: URL? = nil,
         now: @escaping () -> Date = { Date() },
         queue: OverpassQueue? = nil,
+        refusals: OverpassRefusals? = nil,
         networkReturns: @escaping @MainActor () -> Int = { 0 },
         onRoads: @escaping @MainActor (RouteRoads) -> Void = { _ in }
     ) {
@@ -97,6 +99,7 @@ final class OSMSpeedLimitService {
                 ?? caches.appendingPathComponent("SpeedLimits", isDirectory: true),
             now: now,
             queue: queue,
+            refusals: refusals,
             networkReturns: networkReturns
         )
         self.onRoads = onRoads

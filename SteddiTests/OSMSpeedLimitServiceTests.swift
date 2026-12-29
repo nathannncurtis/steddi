@@ -1391,6 +1391,51 @@ struct OSMSpeedLimitRouteTests {
         #expect(saved.isEmpty)
     }
 
+    @Test("A server that answers 406 is passed over for the rest of the route")
+    func refusalMovesOn() async {
+        let line = northLine(from: 0, to: 30_000)
+        let data = overpassData(wayJSON(id: 1, tags: ["highway": "primary", "maxspeed": "55 mph"], line: line))
+        let stub = TransportStub { request in
+            request.url?.host == "overpass-api.de"
+                ? httpResponse(status: 406, url: request.url) : httpOK(data, url: request.url)
+        }
+        let service = makeService(stub.transport)
+        await service.prefetch(for: line, routeKey: "a")
+
+        let hosts = stub.requests.compactMap { $0.url?.host }
+        #expect(hosts.filter { $0 == "overpass-api.de" }.count == 1)
+        #expect(hosts.count == RouteCorridor.split(line).count + 1)
+        #expect(service.speedLimit(at: coord(meters(25_000), 0), heading: 0)?.mph == 55)
+    }
+
+    @Test("A refusal is never saved, and the server rests before it is asked again",
+          arguments: [(429, 60.0), (406, 3_600), (403, 3_600)])
+    func refusalRests(status: Int, rest: TimeInterval) async {
+        let directory = tempCacheDirectory()
+        let clock = TestClock()
+        let line = northLine(from: 0, to: 1_000)
+        let stub = TransportStub { httpResponse(status: status, url: $0.url) }
+        let service = OSMSpeedLimitService(
+            transport: stub.transport, cacheDirectory: directory, now: { clock.now }
+        )
+        await service.prefetch(for: line, routeKey: "a")
+        #expect(stub.requests.count == 2)
+        #expect(service.loadedRouteKey == nil)
+        let saved = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+        #expect(saved.isEmpty)
+
+        let position = coord(meters(100), 0)
+        clock.advance(rest - 5)
+        _ = service.speedLimit(at: position, heading: 0)
+        await service.retryTask?.value
+        #expect(stub.requests.count == 2)
+
+        clock.advance(125)
+        _ = service.speedLimit(at: position, heading: 0)
+        await service.retryTask?.value
+        #expect(stub.requests.count == 4)
+    }
+
     @Test("An empty answer for a real road is not saved")
     func emptyAnswerNotSaved() async {
         let directory = tempCacheDirectory()

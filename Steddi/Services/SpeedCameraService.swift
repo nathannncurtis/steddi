@@ -57,6 +57,7 @@ struct SpeedCameraAlert: Equatable {
 final class SpeedCameraService {
     static let shared = SpeedCameraService(
         queue: .shared,
+        refusals: .shared,
         networkReturns: { NetworkReturns.shared.count }
     )
 
@@ -85,6 +86,7 @@ final class SpeedCameraService {
         cacheDirectory: URL? = nil,
         now: @escaping () -> Date = { Date() },
         queue: OverpassQueue? = nil,
+        refusals: OverpassRefusals? = nil,
         networkReturns: @escaping @MainActor () -> Int = { 0 }
     ) {
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
@@ -101,6 +103,7 @@ final class SpeedCameraService {
                 ?? caches.appendingPathComponent("SpeedCameras", isDirectory: true),
             now: now,
             queue: queue,
+            refusals: refusals,
             networkReturns: networkReturns
         )
         self.now = now

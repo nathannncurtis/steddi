@@ -474,6 +474,24 @@ struct ReportedCameraDriveTests {
         #expect(service.fetchActiveReports().count == 2)
     }
 
+    @Test("Servers that refuse are not saved as a road without cameras")
+    func refusalIsNotSaved() async {
+        let directory = cameraCacheDirectory()
+        let service = SpeedCameraService(
+            transport: { request in
+                let refusal = request.url.flatMap {
+                    HTTPURLResponse(url: $0, statusCode: 406, httpVersion: nil, headerFields: nil)
+                }
+                return (Data("<html></html>".utf8), refusal ?? URLResponse())
+            },
+            cacheDirectory: directory
+        )
+        await service.prefetchOSMCameras(for: northbound, routeKey: "a")
+        #expect(service.loadedRouteKey == nil)
+        let saved = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+        #expect(saved.isEmpty)
+    }
+
     @Test("No signal at the start: mapped cameras appear during the drive")
     func failedFetchRetries() async {
         var clock = Date(timeIntervalSince1970: 1_750_000_000)
