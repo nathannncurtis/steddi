@@ -68,7 +68,8 @@ struct DriveLine: Sendable {
     }
 }
 
-private struct NearbyPoints {
+/// Answers whether a point is within about 80 m of a line, however long the line is.
+struct NearbyPoints: Sendable {
     private struct Cell: Hashable {
         let row: Int
         let column: Int
