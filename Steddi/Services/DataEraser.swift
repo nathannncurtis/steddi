@@ -48,7 +48,7 @@ struct DataEraser {
     let emergencyContact: EmergencyContactStore
     let clearLiveState: @MainActor () async -> Void
     /// Runs first, so that nothing writes behind the erase.
-    var stopWork: @MainActor () -> Void = {}
+    var stopWork: @MainActor () async -> Void = {}
 
     static func live(context: ModelContext) -> DataEraser {
         let caches = URL.cachesDirectory
@@ -77,13 +77,13 @@ struct DataEraser {
                 RoadAheadCache.shared.forget()
                 WidgetCenter.shared.reloadAllTimelines()
             },
-            stopWork: { (UIApplication.shared.delegate as? AppDelegate)?.tripRoads.stop() }
+            stopWork: { await (UIApplication.shared.delegate as? AppDelegate)?.tripRoads.stopAndWait() }
         )
     }
 
     /// Runs every step even when one fails, and returns what could not be deleted.
     func eraseAll() async -> [Failure] {
-        stopWork()
+        await stopWork()
         var failures: [Failure] = []
         if !eraseSavedData() { failures.append(.savedData) }
         if !eraseFiles() { failures.append(.files) }

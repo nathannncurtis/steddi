@@ -42,7 +42,7 @@ struct TripRoadNeeds: Sendable {
                   link.meters <= PhoneRouteFinder.farthestTrip, known.insert(link.key).inserted else { return }
             self.links.append(link)
         }
-        links.forEach(add)
+        for link in links { add(link) }
         let between = self.places.indices.flatMap { index -> [Link] in
             let here = self.places[index]
             let near = self.places[..<index].map { Link(from: $0, to: here) }
@@ -66,7 +66,7 @@ struct TripRoadNeeds: Sendable {
             places += [origin, destination]
             for direction in [CommuteDirection.originToDestination, .destinationToOrigin] {
                 let saved = commute.drivableRoutes(for: direction)
-                saved.forEach(add)
+                for route in saved { add(route) }
                 if saved.isEmpty {
                     links.append(direction == .originToDestination
                         ? Link(from: origin, to: destination) : Link(from: destination, to: origin))
@@ -76,7 +76,7 @@ struct TripRoadNeeds: Sendable {
         for trip in (try? context.fetch(FetchDescriptor<Trip>())) ?? [] where !trip.isArchived {
             let stops = trip.orderedStops
             places += stops.map(\.coordinate)
-            stops.compactMap(\.savedRoute).forEach(add)
+            for route in stops.compactMap(\.savedRoute) { add(route) }
             for (stop, next) in zip(stops, stops.dropFirst()) where next.savedRoute == nil {
                 links.append(Link(from: stop.coordinate, to: next.coordinate))
             }

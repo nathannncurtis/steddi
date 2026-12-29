@@ -146,6 +146,7 @@ enum DriveStartFailure: Equatable {
     case notFound
 
     /// The same words on the phone, in the car and spoken.
+    @MainActor
     var message: String {
         switch self {
         case .noLocation: return "Steddi can’t find your location yet. Check that location access is on, then try again."

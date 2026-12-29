@@ -26,6 +26,10 @@ enum RoadShelf {
             (try? Data(contentsOf: url(in: directory))).flatMap { try? JSONDecoder().decode(Kept.self, from: $0) } ?? Kept()
         }
 
+        static func forget(in directory: URL) {
+            try? FileManager.default.removeItem(at: url(in: directory))
+        }
+
         func write(in directory: URL) {
             try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             if let data = try? JSONEncoder().encode(self) { try? data.write(to: Self.url(in: directory), options: .atomic) }

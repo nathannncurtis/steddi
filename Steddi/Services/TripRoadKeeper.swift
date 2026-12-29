@@ -19,8 +19,8 @@ final class TripRoadKeeper {
         var keep: @MainActor (Set<RoadTile>) async -> Bool
         /// Gives up roads no one planned for until there is this much room. False when that is not enough.
         var makeRoom: @MainActor (Int) async -> Bool
-        /// The public map servers are shared by many apps, so they are asked slowly and seldom.
-        var usesMapServers: Bool
+        /// Requests to the public map servers so far. Many apps share them, so they are asked slowly and seldom.
+        var serverRequests: @MainActor () -> Int
         var directory: URL
         var now: @MainActor () -> Date
         var rest: @MainActor (TimeInterval) async -> Void
@@ -45,6 +45,8 @@ final class TripRoadKeeper {
     private let dependencies: Dependencies
     private(set) var work: Task<Void, Never>?
     private var nextAttempt = Date.distantPast
+    /// Pairs Apple gave no route for, not asked about again until the next launch.
+    private var unanswered: Set<String> = []
     private var settling: Task<Void, Never>?
     private var watchers: [any NSObjectProtocol] = []
     private var monitor: NWPathMonitor?
@@ -68,6 +70,16 @@ final class TripRoadKeeper {
         work?.cancel()
     }
 
+    /// Ends the work, and returns once nothing more will be written.
+    func stopAndWait() async {
+        stop()
+        let work = self.work
+        _ = await TimeLimit.value(within: 5) { () -> Bool? in
+            await work?.value
+            return true
+        }
+    }
+
     private func wakeSoon() {
         settling?.cancel()
         settling = Task { [weak self] in
@@ -80,13 +92,27 @@ final class TripRoadKeeper {
 
     private func run() async {
         let needs = dependencies.needs()
-        guard !needs.isEmpty else { return }
         var memory = readMemory()
         let keys = Set(needs.links.map(\.key))
-        memory.lines = memory.lines.filter { keys.contains($0.key) }
-        for link in needs.links where memory.lines[link.key] == nil {
+        if memory.lines.keys.contains(where: { !keys.contains($0) }) {
+            memory.lines = memory.lines.filter { keys.contains($0.key) }
+            write(memory)
+        }
+        guard !needs.isEmpty else {
+            return RoadShelf.Kept.forget(in: dependencies.directory)
+        }
+        var silent = 0
+        for link in needs.links where memory.lines[link.key] == nil && !unanswered.contains(link.key) {
             guard goesOn else { return }
-            guard let line = await dependencies.findLine(link), line.count >= 2 else { break }
+            guard let line = await dependencies.findLine(link), line.count >= 2 else {
+                guard goesOn else { return }
+                unanswered.insert(link.key)
+                silent += 1
+                // One may have no way there by road; two in a row is Apple not answering.
+                if silent == 2 { break }
+                continue
+            }
+            silent = 0
             // Checked again after every wait, so nothing is written behind an erase.
             guard goesOn else { return }
             memory.lines[link.key] = PolylineEncoder.encode(line, precision: 6)
@@ -110,20 +136,23 @@ final class TripRoadKeeper {
             let missing = piece.subtracting(held)
             guard !missing.isEmpty else { continue }
             guard goesOn, await dependencies.makeRoom(Self.maxBytes), goesOn else { return }
-            if dependencies.usesMapServers {
-                if !Calendar.current.isDate(memory.day, inSameDayAs: dependencies.now()) {
-                    memory.day = dependencies.now()
-                    memory.requests = 0
-                }
-                guard memory.requests < Self.requestsPerDay else { return }
-                memory.requests += 1
+            if !Calendar.current.isDate(memory.day, inSameDayAs: dependencies.now()) {
+                memory.day = dependencies.now()
+                memory.requests = 0
+            }
+            guard memory.requests < Self.requestsPerDay else { return }
+            let before = dependencies.serverRequests()
+            let arrived = await dependencies.keep(missing)
+            let asked = dependencies.serverRequests() - before
+            if asked > 0, !Task.isCancelled {
+                memory.requests += asked
                 write(memory)
             }
-            guard await dependencies.keep(missing) else {
+            guard arrived else {
                 if !Task.isCancelled { nextAttempt = dependencies.now().addingTimeInterval(Self.waitAfterFailure) }
                 return
             }
-            if dependencies.usesMapServers { await dependencies.rest(Self.restBetweenRequests) }
+            if asked > 0 { await dependencies.rest(Self.restBetweenRequests) }
         }
     }
 
@@ -161,7 +190,7 @@ extension TripRoadKeeper {
             },
             keep: { await RoadAheadCache.shared.keep($0) },
             makeRoom: { await RoadAheadCache.shared.makeRoom(under: $0) },
-            usesMapServers: RoadFiles.shared == nil,
+            serverRequests: { RoadAheadCache.shared.serverRequests },
             directory: RoadAheadCache.folder,
             now: { Date() },
             rest: { try? await Task.sleep(for: .seconds($0)) }

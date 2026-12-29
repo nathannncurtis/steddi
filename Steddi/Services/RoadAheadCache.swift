@@ -99,6 +99,8 @@ final class RoadAheadCache: RoadLookup {
 
     private(set) var graph: RoadGraph?
     private(set) var loadedTiles: Set<RoadTile> = []
+    /// Requests to the public map servers, which are asked only for what the hosted road files lack.
+    private(set) var serverRequests = 0
 
     private let sources: [any RoadTileSource]
     private let store: RoadDataCache
@@ -335,6 +337,7 @@ final class RoadAheadCache: RoadLookup {
     private func fetch(_ tiles: Set<RoadTile>) async -> Bool {
         var remaining = tiles
         for source in sources where !remaining.isEmpty {
+            if source is OverpassRoadSource { serverRequests += 1 }
             guard let data = await source.roads(for: remaining), !data.tiles.isDisjoint(with: remaining) else { continue }
             let time = now()
             let store = self.store
