@@ -53,7 +53,13 @@ struct LocationServiceTests {
 
         service.ingest([fix(42, accuracy: 500, at: now.addingTimeInterval(1))], now: now.addingTimeInterval(1))
         #expect(service.currentLocation?.coordinate.latitude == 42)
-        #expect(service.recordedPoints.isEmpty)
+    }
+
+    @Test("A drive through weak signal is recorded whole, with each point's accuracy")
+    func weakFixesAreRecorded() {
+        service.startRecording()
+        service.ingest([fix(at: now.addingTimeInterval(-1)), fix(accuracy: 90, at: now)], now: now)
+        #expect(service.recordedPoints.map(\.horizontalAccuracy) == [5, 90])
     }
 
     @Test("Fixes held back during a drive are kept, a cached one from before it is not")

@@ -207,22 +207,20 @@ struct CommuteETASnapshot: Sendable {
         self.toOriginTypicalSeconds = commute.preferredRoute(for: .destinationToOrigin)?.typicalDurationSeconds
     }
 
-    /// Resolve direction by proximity to an endpoint, returning nil when the
-    /// fix isn't clearly at exactly one endpoint. Mirrors
-    /// `CommuteDirectionResolver.resolve`'s proximity branch over value copies.
+    /// Same rule as `CommuteDirectionResolver`: at one end, or within 600 m of it with the other
+    /// end more than four times as far.
     func proximityDirection(currentLocation: CLLocation) -> CommuteDirection? {
-        let proximityRadius: Double = 152
-        let originLoc = CLLocation(latitude: originCoordinate.latitude, longitude: originCoordinate.longitude)
-        let destLoc = CLLocation(latitude: destinationCoordinate.latitude, longitude: destinationCoordinate.longitude)
-        let distToOrigin = currentLocation.distance(from: originLoc)
-        let distToDest = currentLocation.distance(from: destLoc)
-        if distToOrigin < proximityRadius && distToDest >= proximityRadius {
-            return .originToDestination
-        }
-        if distToDest < proximityRadius && distToOrigin >= proximityRadius {
-            return .destinationToOrigin
-        }
-        return nil
+        let atEnd: Double = 152
+        let nearEnd: Double = 600
+        let toOrigin = currentLocation.distance(
+            from: CLLocation(latitude: originCoordinate.latitude, longitude: originCoordinate.longitude)
+        )
+        let toDestination = currentLocation.distance(
+            from: CLLocation(latitude: destinationCoordinate.latitude, longitude: destinationCoordinate.longitude)
+        )
+        let near = min(toOrigin, toDestination), far = max(toOrigin, toDestination)
+        guard far >= atEnd, near < atEnd || (near < nearEnd && far > near * 4) else { return nil }
+        return toOrigin < toDestination ? .originToDestination : .destinationToOrigin
     }
 
     /// Endpoints (start, destination, name, typical duration) for a direction.

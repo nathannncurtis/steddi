@@ -6,23 +6,35 @@ extension Notification.Name {
     static let steddiSaveRouteFromNotification = Notification.Name("steddiSaveRouteFromNotification")
 }
 
-/// The "Save Route" tap, held until the home screen takes it. The tap can launch the app, and a
-/// posted notification would be gone before anything listens.
+/// The "Save Route" tap, kept on disk until the home screen takes it. The tap can launch the app,
+/// and the app can be killed again before the sheet opens.
 @Observable
 @MainActor
 final class PendingRouteSaveStore {
     static let shared = PendingRouteSaveStore()
 
+    private static let key = "steddi.pendingRouteSaveDriveID"
+
     private(set) var driveRecordID: UUID?
     private(set) var version = 0
+    @ObservationIgnored private let defaults: UserDefaults
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        driveRecordID = defaults.string(forKey: Self.key).flatMap(UUID.init(uuidString:))
+    }
 
     func request(driveRecordID: UUID) {
         self.driveRecordID = driveRecordID
+        defaults.set(driveRecordID.uuidString, forKey: Self.key)
         version &+= 1
     }
 
     func consume() -> UUID? {
-        defer { driveRecordID = nil }
+        defer {
+            driveRecordID = nil
+            defaults.removeObject(forKey: Self.key)
+        }
         return driveRecordID
     }
 }
