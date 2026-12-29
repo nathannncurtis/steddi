@@ -616,7 +616,7 @@ struct StepSynthesizerTests {
     func grammarMatchesSymbols() {
         #expect(NavigationEngine.sfSymbolFromInstruction(StepSynthesizer.instruction(for: .left)!) == "arrow.turn.up.left")
         #expect(NavigationEngine.sfSymbolFromInstruction(StepSynthesizer.instruction(for: .right)!) == "arrow.turn.up.right")
-        #expect(NavigationEngine.sfSymbolFromInstruction(StepSynthesizer.instruction(for: .slightLeft)!) == "arrow.turn.up.left")
+        #expect(NavigationEngine.sfSymbolFromInstruction(StepSynthesizer.instruction(for: .slightLeft)!) == "arrow.up.left")
         #expect(NavigationEngine.sfSymbolFromInstruction(StepSynthesizer.instruction(for: .uTurn)!) == "arrow.uturn.down")
         #expect(StepSynthesizer.instruction(for: .straight) == nil)
     }

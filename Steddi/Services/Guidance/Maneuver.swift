@@ -128,7 +128,13 @@ enum ManeuverText {
         case .roundabout: return "arrow.triangle.2.circlepath"
         case .merge: return "arrow.merge"
         case .rampOn, .exit: return side == .left ? "arrow.up.left" : "arrow.up.right"
-        case .turn, .bear, .sharp, .fork:
+        case .bear, .fork:
+            switch side {
+            case .left: return "arrow.up.left"
+            case .right: return "arrow.up.right"
+            case .none: return "arrow.up"
+            }
+        case .turn, .sharp:
             switch side {
             case .left: return "arrow.turn.up.left"
             case .right: return "arrow.turn.up.right"
@@ -301,7 +307,8 @@ struct GuidanceRoute {
 
             let draft = Draft(along: along, kind: kind, side: ManeuverText.side(of: text), text: text, duration: carriedDuration)
             carriedDuration = 0
-            if let last = drafts.last, along - last.along < minimumSeparation {
+            // The arrival never takes the place of a turn just before it, however short the last leg.
+            if kind != .arrive, let last = drafts.last, along - last.along < minimumSeparation {
                 // Two maneuvers at one point: keep the one that names a road.
                 if last.kind != .depart,
                    ManeuverText.roadAfter(text) != nil || ManeuverText.roadAfter(last.text) == nil {

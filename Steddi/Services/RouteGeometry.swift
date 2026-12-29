@@ -387,6 +387,9 @@ struct RouteProjector {
     private let courseToleranceDegrees = 60.0
     private let courseMinimumSpeedMPS = 2.5
     private let firstFixTieMeters = 15.0
+    private let samePassMeters = 40.0
+    /// How far past the usual reach a retraced road is searched for the pass ahead.
+    private let retraceReachMeters = 600.0
 
     private var isAnchored = false
     private var lastDistanceAlong: Double?
@@ -437,7 +440,17 @@ struct RouteProjector {
             let moved = lastPoint.map { RouteGeometry.haversineDistance(from: $0, to: point) } ?? 0
             let reach = max(2 * max(speed, lastSpeed) * dt, 1.5 * moved) + reachSlackMeters
             let behind = max(minimumBehindMeters, 1.5 * moved)
-            let local = best(of: point, from: lastAlong - behind, to: lastAlong + reach, course: usableCourse)
+            var local = best(of: point, from: lastAlong - behind, to: lastAlong + reach, course: usableCourse)
+            // On a road the route drives both ways, a car that turned back short of the route's own
+            // turn-around is on the pass ahead, not reversing along the pass behind.
+            if let backward = local, backward.distanceAlongRoute < lastAlong - minimumBehindMeters,
+               let ahead = best(
+                   of: point, from: lastAlong, to: lastAlong + reach + retraceReachMeters,
+                   course: usableCourse, requiringCourse: true
+               ),
+               ahead.perpendicularDistance <= backward.perpendicularDistance + tieEpsilonMeters {
+                local = ahead
+            }
             if let local, local.perpendicularDistance <= fullRescanThreshold {
                 missCount = 0
                 result = local
@@ -546,7 +559,13 @@ struct RouteProjector {
     }
 
     /// Best match among segments overlapping [from, to]. The course test is dropped when it would leave nothing.
-    private func best(of point: CLLocationCoordinate2D, from: Double, to: Double, course: Double?) -> RouteProjection? {
+    private func best(
+        of point: CLLocationCoordinate2D,
+        from: Double,
+        to: Double,
+        course: Double?,
+        requiringCourse: Bool = false
+    ) -> RouteProjection? {
         let lower = max(0, from)
         let upper = min(totalDistance, to)
         guard upper >= lower else { return nil }
@@ -562,7 +581,7 @@ struct RouteProjector {
             }
             i += 1
         }
-        return best ?? bestIgnoringCourse
+        return requiringCourse ? best : best ?? bestIgnoringCourse
     }
 
     private func better(_ candidate: RouteProjection, than current: RouteProjection?) -> RouteProjection {
@@ -589,7 +608,12 @@ struct RouteProjector {
         }
         let pool = agreeing.isEmpty ? all : agreeing
         guard let nearest = pool.map(\.perpendicularDistance).min() else { return nil }
-        return pool.first { $0.perpendicularDistance <= nearest + firstFixTieMeters }
+        guard let earliest = pool.first(where: { $0.perpendicularDistance <= nearest + firstFixTieMeters }) else { return nil }
+        // "Earliest" chooses between passes of the route; within the chosen pass the nearest point wins.
+        return pool
+            .filter { abs($0.distanceAlongRoute - earliest.distanceAlongRoute) < samePassMeters
+                && $0.perpendicularDistance <= nearest + firstFixTieMeters }
+            .min { $0.perpendicularDistance < $1.perpendicularDistance }
     }
 
     /// Penalty for breaking distance-along continuity. Going backward costs more, so an
