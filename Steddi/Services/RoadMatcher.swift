@@ -125,6 +125,9 @@ enum RoadMatcher {
 
     private struct Solution {
         let total: Double
+        /// The total without what loose fixes added: they share one error for a minute or more,
+        /// so they help pick the line but do not make it sure.
+        let sure: Double
         let used: [Int]
         let chosen: [Int]
         let taken: [Taken]
@@ -357,7 +360,13 @@ enum RoadMatcher {
                     total -= Tuning.avoidCost
                 }
             }
-            return Solution(total: total, used: used, chosen: chosen, taken: taken, margins: margins)
+            var loose = 0.0
+            for (n, k) in used.enumerated() {
+                guard let fix = rough[k] else { continue }
+                let off = places[k][chosen[n]].point.distance(to: fix.point) / max(fix.accuracy, 1)
+                loose += min(Tuning.coarseCap, 0.5 * off * off)
+            }
+            return Solution(total: total, sure: total - loose, used: used, chosen: chosen, taken: taken, margins: margins)
         }
 
         func build(_ solution: Solution) -> Built? {
@@ -447,7 +456,7 @@ enum RoadMatcher {
             for run in runs where run.meters >= Tuning.askRunMeters {
                 guard let other = solve(avoiding: Set(run.edges)), let line = build(other)?.builder.line, line.count >= 2,
                       RoadMatcher.furthest(line, from: built.builder.line) > Tuning.askMeters else { continue }
-                least = min(least ?? .infinity, other.total - best.total)
+                least = min(least ?? .infinity, other.sure - best.sure)
             }
             return least
         }
