@@ -737,6 +737,22 @@ struct DriveSessionTests {
         #expect(h.store.pausedTrips == 0)
     }
 
+    @Test("After a commute on the preferred route the road question comes without a save-route sheet", arguments: [false, true])
+    func roadQuestionAfterCommute(offersSave: Bool) async {
+        let h = await startedHarness(lengthMeters: 1_000)
+        h.store.wantsRoute = offersSave
+        let driveID = h.session.drive?.id
+        h.drive(from: 0, to: 950)
+        h.arrive(lengthMeters: 1_000)
+        h.session.end(.userEnded)
+
+        #expect(h.records.map(\.id) == [driveID].compactMap { $0 })
+        #expect(HomeView.asksAboutRoad(
+            phase: h.session.phase, saveSheetIsUp: h.session.routeSaveOffer != nil
+        ) == !offersSave)
+        #expect(!HomeView.asksAboutRoad(phase: .betweenLegs, saveSheetIsUp: false))
+    }
+
     // MARK: - Resume
 
     @Test("App killed mid-drive and reopened: the same drive resumes with its trace")

@@ -47,6 +47,8 @@ struct HomeView: View {
     @State private var activeRoadConditions: [RoadCondition] = []
     /// The saved route just driven, kept past the end for the reconfirm prompt.
     @State private var drivenSavedRouteID: UUID?
+    /// The recorded drive has the drive's id. Kept after the drive ends, to ask about the road it took.
+    @State private var lastDriveID: UUID?
     @State private var syncedDriveID: UUID?
     @State private var reconfirmConditions: [RoadCondition] = []
     @State private var showRoadConditionReconfirm = false
@@ -517,11 +519,17 @@ struct HomeView: View {
             syncedDriveID = nil
             activeRoadConditions = []
             is3DNav = true
-            presentRouteSave()
+            if Self.asksAboutRoad(phase: session.phase, saveSheetIsUp: presentRouteSave()) {
+                presentRoadConditionReconfirmIfNeeded()
+            }
             return
         }
         postArrivalDrive = nil
         showRoadConditionReconfirm = false
+        if lastDriveID != drive.id {
+            lastDriveID = drive.id
+            drivenSavedRouteID = nil
+        }
         guard let routeID = drive.plan.savedRouteID,
               let route = NavigationStateManager.fetchLiveRoute(id: routeID, in: modelContext) else {
             activeRoadConditions = []
@@ -536,25 +544,38 @@ struct HomeView: View {
     }
 
     /// The offer from the drive that just ended, or the one a tapped notification names.
-    private func presentRouteSave() {
-        guard session.phase == .idle || session.phase == .arrived, postArrivalDrive == nil else { return }
+    /// True while the save-route sheet is up or coming.
+    @discardableResult
+    private func presentRouteSave() -> Bool {
+        guard postArrivalDrive == nil else { return true }
+        guard session.phase == .idle || session.phase == .arrived else { return false }
         let tapped = PendingRouteSaveStore.shared.consume()
-        guard let id = tapped ?? session.routeSaveOffer?.recordID else { return }
-        postArrivalDrive = try? modelContext.fetch(
-            FetchDescriptor<DriveRecord>(predicate: #Predicate { $0.id == id })
-        ).first
+        guard let id = tapped ?? session.routeSaveOffer?.recordID, let drive = record(of: id) else { return false }
+        postArrivalDrive = drive
+        return true
     }
 
-    /// After the save-route sheet closes, offer to reconfirm any condition on
-    /// the route just driven that is past its 14-day window.
+    private func record(of id: UUID) -> DriveRecord? {
+        try? modelContext.fetch(FetchDescriptor<DriveRecord>(predicate: #Predicate { $0.id == id })).first
+    }
+
+    /// A drive on the preferred route has no save-route sheet whose closing could bring the question up.
+    static func asksAboutRoad(phase: DrivePhase, saveSheetIsUp: Bool) -> Bool {
+        (phase == .idle || phase == .arrived) && !saveSheetIsUp
+    }
+
+    /// Runs when a drive ends, after the save-route sheet if there is one.
     private func presentRoadConditionReconfirmIfNeeded() {
-        guard session.phase == .idle || session.phase == .arrived, let routeID = drivenSavedRouteID,
-              let route = NavigationStateManager.fetchLiveRoute(id: routeID, in: modelContext) else { return }
+        guard Self.asksAboutRoad(phase: session.phase, saveSheetIsUp: false),
+              let routeID = drivenSavedRouteID, let driveID = lastDriveID else { return }
         drivenSavedRouteID = nil
-        let stale = RoadConditionService.shared.staleConditionsOnRoute(route)
+        guard let route = NavigationStateManager.fetchLiveRoute(id: routeID, in: modelContext),
+              let drive = record(of: driveID) else { return }
+        let stale = RoadConditionService.shared.staleConditions(on: route, passedBy: drive)
         guard !stale.isEmpty else { return }
         reconfirmConditions = stale
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+            guard session.drive == nil else { return }
             showRoadConditionReconfirm = true
         }
     }
