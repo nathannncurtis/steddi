@@ -1,67 +1,53 @@
 # Steddi
 
-iOS navigation app for daily commuters who already know their routes.
+An iOS navigation app for commuters who already know their routes. You pick the route. Steddi suggests another one only when it saves enough time to matter.
 
-Your route, your rules — only rerouted when it actually matters.
+## What it does
 
-## Features
-- Pinned places, commutes, and trips — three ways to save where you go
-- Drive-it route recording: drive your way once, it's saved (OSRM-snapped)
-- Custom turn-by-turn nav engine (no nav SDK) — polyline-first, off-route recovery that keeps forward momentum
-- Reroute only when it's worth it — sigmoid-scaled threshold against remaining ETA
-- Route preview before nav: alternates, ETA, distance, toll/highway badges
-- Route preferences: toll + highway avoidance (global and per-commute)
-- No-go zones v2: freehand draw, dot-to-dot, polygon, named road, time-windowed
-- Dynamic theming: solar × weather × temperature × tunnel, blended in real time
-- Real OSM speed limits with over-limit color bands
-- Speed traps + red-light cameras: OSM data plus crowdsourced reports, quiet alerts
-- Road-condition memory: report potholes/construction, with decay + reconfirm
-- Smart commute notifications: learned departure windows, ETA-vs-typical, weather (on-device)
-- Commute analytics: averages by day, time in traffic, trends, drive history (Swift Charts)
-- Trips: multi-stop waypoints, continuous or manual leg flow, per-stop planning
-- Music + podcast controls with media ducking (voice and alert ducking independently configurable)
-- Emergency mode: share location, nearby services, emergency contact, roadside
-- Passenger + accessibility modes (text/icon scaling, high contrast, simplified instructions)
-- Five-level haptics with per-event intensity
-- Voice guidance (AVSpeechSynthesizer) with premium voice picker
-- Fuzzy natural-language route parser (highway/street names, connectors)
-- CarPlay (CPMapTemplate map, dashboard widget, steering-wheel media)
-- Home screen widget + Live Activity (Dynamic Island + Lock Screen)
-- Siri Shortcuts (start commute, check ETA)
-- Onboarding that conveys the feel, not a tutorial
+**Routes and commutes**
+- Saves places, commutes in both directions, and trips with several stops.
+- Records a drive so you can save it as a commute's route, or lets you draw a route on the map.
+- Suggests one of your other saved routes when it beats your threshold. The threshold depends on how much of the drive is left.
+- Avoids tolls and highways, for every drive or per commute and trip.
+- Goes around no-go zones when it finds a way. If it can't, voice guidance says so when the drive starts. A zone can be a circle, a road or a shape you draw, with set days and hours.
 
-## Routing
-Two engines behind one seam. MapKit (MKDirections) is the user-facing default. A
-from-scratch custom router — OSM road graph from Overpass, A* with a pluggable
-cost model (generalized turn weighting: protected/unprotected lefts scaled by
-oncoming lanes, U-turns, stop signs, signals), per-driver learned weights, and a
-corridor-validation harness — is behind a default-off flag. When enabled it's
-tried first and auto-falls back to MapKit on any miss, so a drive is never
-stranded.
+**Driving**
+- Turn-by-turn directions from Steddi's own navigation engine, with voice and haptics.
+- Finds a new way when you leave the route.
+- Speed limits, cameras and tunnels from OpenStreetMap.
+- Your own reports of cameras, potholes and construction. They stay on your iPhone.
+- Lowers music for directions and shows what Apple Music is playing.
+- Larger text and icons, and an accessibility mode with high contrast and shorter directions.
+- An emergency screen that calls for help, texts your location and finds services nearby.
 
-## Stack
-- Swift / SwiftUI / UIKit (CarPlay)
-- MapKit (MKDirections, MKLocalSearch)
-- Custom NavigationEngine for turn-by-turn (no nav SDK)
-- Custom road-graph router (OSM/Overpass + A*) behind a default-off flag, MapKit fallback
-- OSRM map matching
-- WeatherKit (theming + commute weather)
-- SwiftData
-- WidgetKit + ActivityKit
-- App Intents (Siri)
-- Swift Charts (analytics)
-- MVVM-style: @Observable services as view state
-- iOS 26+
+**Around the drive**
+- Alerts to leave early when traffic or weather is bad on your commute.
+- Drive history, averages and trends.
+- CarPlay, a home screen widget, a Live Activity and Siri shortcuts for starting a commute and checking its time.
+- Themes that follow the sun, the weather and tunnels.
 
-## Building
-No tokens or API keys. The Xcode project is generated from `project.yml`:
+## Privacy
+
+Steddi has no accounts, ads or analytics, and no server of its own. It sends locations to Apple and to public map servers to find routes, traffic, speed limits and weather. The [privacy policy](docs/PRIVACY_POLICY.md) names each one and what it gets.
+
+## How it is built
+
+Swift, SwiftUI and SwiftData for iOS 26. Maps, search, traffic and most routes come from MapKit, and weather comes from WeatherKit. OSRM routes the points you draw. Overpass serves the OpenStreetMap data.
+
+Steddi also has its own router, which searches OpenStreetMap roads. The Developer switch in Settings uses it to plan commute routes, and Apple Maps takes over when it finds none.
+
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the parts and [docs/SETUP.md](docs/SETUP.md) to build it.
+
+## Build
+
+You need no API keys. The Xcode project is generated from `project.yml`:
 
 ```
 xcodegen generate
 ```
 
-Then build the `Steddi` scheme in Xcode, or `xcodebuild -project Steddi.xcodeproj -scheme Steddi`. See `docs/SETUP.md`.
+Then run the `Steddi` scheme in Xcode.
 
-## Tests
-952 Swift tests across 150 suites, plus 76 Python tests for the reroute/CarPlay
-state models and a simulated-drive harness (waypoint files on real road geometry).
+## License
+
+All rights reserved. See [LICENSE](LICENSE).

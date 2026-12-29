@@ -30,12 +30,12 @@ struct NavigationEngineSFSymbolTests {
 
     @Test("Slight left returns arrow.up.left")
     func slightLeft() {
-        #expect(NavigationEngine.sfSymbolFromInstruction("Slight left onto I-10") == "arrow.up.left")
+        #expect(NavigationEngine.sfSymbolFromInstruction("Slight left onto I-90") == "arrow.up.left")
     }
 
     @Test("Bear right returns arrow.up.right")
     func bearRight() {
-        #expect(NavigationEngine.sfSymbolFromInstruction("Bear right onto US-60") == "arrow.up.right")
+        #expect(NavigationEngine.sfSymbolFromInstruction("Bear right onto US-20") == "arrow.up.right")
     }
 
     @Test("U-turn returns arrow.uturn.down")
@@ -45,7 +45,7 @@ struct NavigationEngineSFSymbolTests {
 
     @Test("Merge returns arrow.merge")
     func merge() {
-        #expect(NavigationEngine.sfSymbolFromInstruction("Merge onto I-15") == "arrow.merge")
+        #expect(NavigationEngine.sfSymbolFromInstruction("Merge onto I-80") == "arrow.merge")
     }
 
     @Test("Ramp with left returns arrow.up.left")
@@ -227,8 +227,8 @@ struct NavigationEngineRoadNameTests {
 
     @Test("Extracts road name after 'onto' with highway")
     func ontoHighway() {
-        let result = NavigationEngine.extractRoadName(from: "Merge onto I-10 East")
-        #expect(result == "I-10 East")
+        let result = NavigationEngine.extractRoadName(from: "Merge onto I-90 East")
+        #expect(result == "I-90 East")
     }
 
     @Test("Extracts road name after 'on' when no 'onto'")
@@ -263,7 +263,7 @@ struct NavigationEngineSpeedLimitTests {
 
     @Test("Merge onto interstate classifies by road, not maneuver")
     func mergeOntoInterstate() {
-        #expect(NavigationEngine.estimateSpeedLimit(from: "Merge onto I-215") == 65)
+        #expect(NavigationEngine.estimateSpeedLimit(from: "Merge onto I-70") == 65)
     }
 
     @Test("Ramp onto US route classifies by road, not maneuver")
@@ -273,12 +273,12 @@ struct NavigationEngineSpeedLimitTests {
 
     @Test("CA state route is 65")
     func caStateRoute() {
-        #expect(NavigationEngine.estimateSpeedLimit(from: "Continue on CA-60 East") == 65)
+        #expect(NavigationEngine.estimateSpeedLimit(from: "Continue on CA-1 East") == 65)
     }
 
     @Test("SR state route is 65")
     func srStateRoute() {
-        #expect(NavigationEngine.estimateSpeedLimit(from: "Merge onto SR-91") == 65)
+        #expect(NavigationEngine.estimateSpeedLimit(from: "Merge onto SR-520") == 65)
     }
 
     @Test("Freeway keyword is 65")
@@ -382,9 +382,9 @@ struct NavigationEngineSpeedLimitTests {
         #expect(NavigationEngine.estimateSpeedLimit(from: "Turn right onto Main St") == 35)
     }
 
-    @Test("Merge onto CA-60 W is 65")
+    @Test("Merge onto CA-1 W is 65")
     func mergeOntoCA60W() {
-        #expect(NavigationEngine.estimateSpeedLimit(from: "Merge onto CA-60 W") == 65)
+        #expect(NavigationEngine.estimateSpeedLimit(from: "Merge onto CA-1 W") == 65)
     }
 }
 
@@ -1187,7 +1187,7 @@ struct NavigationEngineSpeedLimitLookupTests {
     private func route() -> (polyline: [CLLocationCoordinate2D], steps: [NavStep]) {
         let polyline = straightRoute(segments: 20)
         let steps = [
-            NavStep(instruction: "Head north on I-215", distance: 0, coordinate: polyline[0], maneuverSymbol: "location.fill"),
+            NavStep(instruction: "Head north on I-35", distance: 0, coordinate: polyline[0], maneuverSymbol: "location.fill"),
             NavStep(instruction: "Turn right onto Maple Ln", distance: 1100, coordinate: polyline[10], maneuverSymbol: "arrow.turn.up.right"),
         ]
         return (polyline, steps)

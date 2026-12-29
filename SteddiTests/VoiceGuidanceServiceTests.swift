@@ -91,7 +91,7 @@ struct SpokenDistanceTests {
     @Test("Road text is expanded so the synthesizer reads words")
     func normalizedRoadText() {
         #expect(SpokenText.normalize("Turn right onto N Hill St") == "Turn right onto North Hill Street")
-        #expect(SpokenText.normalize("Merge onto I-215 N") == "Merge onto I 215 North")
+        #expect(SpokenText.normalize("Merge onto I-70 E") == "Merge onto I 70 East")
         #expect(SpokenText.normalize("Take exit 1A onto 4th St") == "Take exit 1A onto 4th Street")
         #expect(SpokenText.normalize("Turn left onto St Charles Ave") == "Turn left onto Saint Charles Avenue")
         #expect(SpokenText.normalize("Keep left onto US-101 toward Pine Blvd") == "Keep left onto U S 101 toward Pine Boulevard")

@@ -256,12 +256,12 @@ struct SFSymbolFromInstructionTests {
 
     @Test("Slight left returns arrow.up.left")
     func slightLeft() {
-        #expect(NavigationEngine.sfSymbolFromInstruction("Slight left onto I-10") == "arrow.up.left")
+        #expect(NavigationEngine.sfSymbolFromInstruction("Slight left onto I-90") == "arrow.up.left")
     }
 
     @Test("Bear right returns arrow.up.right")
     func bearRight() {
-        #expect(NavigationEngine.sfSymbolFromInstruction("Bear right onto US-60") == "arrow.up.right")
+        #expect(NavigationEngine.sfSymbolFromInstruction("Bear right onto US-20") == "arrow.up.right")
     }
 
     @Test("U-turn returns arrow.uturn.down")
@@ -271,7 +271,7 @@ struct SFSymbolFromInstructionTests {
 
     @Test("Merge returns arrow.merge")
     func merge() {
-        #expect(NavigationEngine.sfSymbolFromInstruction("Merge onto I-15") == "arrow.merge")
+        #expect(NavigationEngine.sfSymbolFromInstruction("Merge onto I-80") == "arrow.merge")
     }
 
     @Test("Ramp left returns arrow.up.left")

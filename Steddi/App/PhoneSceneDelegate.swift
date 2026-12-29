@@ -240,17 +240,9 @@ class PhoneSceneDelegate: UIResponder, UIWindowSceneDelegate {
 #if DEBUG
         case .resetOnboarding:
             UserDefaults.standard.set(false, forKey: "hasCompletedOnboarding")
-            // Force restart by posting notification
-            NotificationCenter.default.post(name: .steddiResetOnboarding, object: nil)
 #endif
         }
     }
-}
-
-// MARK: - URL Scheme Notifications
-
-extension Notification.Name {
-    static let steddiResetOnboarding = Notification.Name("steddiResetOnboarding")
 }
 
 /// Reactive root view that switches between onboarding and home

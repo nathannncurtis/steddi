@@ -9,7 +9,7 @@ import UserNotifications
 final class PendingRouteSaveStore {
     static let shared = PendingRouteSaveStore()
 
-    private static let key = "steddi.pendingRouteSaveDriveID"
+    static let key = "steddi.pendingRouteSaveDriveID"
 
     private(set) var driveRecordID: UUID?
     private(set) var version = 0

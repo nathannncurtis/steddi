@@ -1,5 +1,6 @@
 import SwiftUI
 import CoreLocation
+import UIKit
 
 /// Opens the emergency screen in one tap. Drop it into any toolbar, menu or overlay.
 struct EmergencyButton: View {
@@ -18,7 +19,55 @@ struct EmergencyButton: View {
     }
 }
 
+/// Whether Emergency is open during a drive. Kept outside the views, because CarPlay connecting or
+/// disconnecting swaps the driving screen, and turning the car off must not close Emergency.
+@MainActor
+@Observable
+final class DriveEmergencyScreen {
+    static let shared = DriveEmergencyScreen()
+    static let buttonHint = "Opens calls for help and your location. The drive keeps going."
+
+    struct Visit: Identifiable, Equatable {
+        let id = UUID()
+    }
+
+    private(set) var visit: Visit?
+
+    func open() { visit = Visit() }
+    func close() { visit = nil }
+
+    /// What one of the two driving screens shows. Only the one in use may show or close it.
+    func shown(isHost: Bool) -> Visit? { isHost ? visit : nil }
+
+    func dismissed(isHost: Bool) {
+        if isHost { close() }
+    }
+}
+
+struct DriveEmergencySheet: ViewModifier {
+    let isHost: Bool
+
+    @Environment(DriveSession.self) private var session: DriveSession?
+    @State private var screen = DriveEmergencyScreen.shared
+
+    func body(content: Content) -> some View {
+        content
+            .sheet(item: Binding(
+                get: { screen.shown(isHost: isHost) },
+                set: { if $0 == nil { screen.dismissed(isHost: isHost) } }
+            )) { _ in
+                EmergencyView()
+            }
+            .onDisappear {
+                if session?.drive == nil { screen.close() }
+            }
+    }
+}
+
 struct EmergencyView: View {
+    /// The second tap of a double tap on SOS would land on this screen, so it ignores touches while it slides in.
+    private static let settleTime: Duration = .milliseconds(700)
+
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     @Environment(LocationService.self) private var locationService: LocationService?
@@ -26,6 +75,7 @@ struct EmergencyView: View {
 
     @State private var showContactSetup = false
     @State private var failedAction: FailedAction?
+    @State private var acceptsTouches = false
 
     private struct FailedAction {
         let message: String
@@ -35,8 +85,17 @@ struct EmergencyView: View {
     private var emergencyContact: String { contactStore.phone }
     private var location: CLLocation? { locationService?.currentLocation }
     private var coordinate: CLLocationCoordinate2D? { location?.coordinate ?? LastKnownLocation.current }
-    private var helpMessage: String {
-        EmergencyActions.helpMessage(coordinate: coordinate, measuredAt: location?.timestamp)
+    private var notice: EmergencyLocationNotice? {
+        EmergencyLocationNotice.current(
+            status: locationService?.authorizationStatus,
+            isReducedAccuracy: locationService?.isReducedAccuracy ?? false,
+            hasPosition: coordinate != nil
+        )
+    }
+    private func helpMessage(now: Date) -> String {
+        EmergencyActions.helpMessage(
+            coordinate: coordinate, measuredAt: location?.timestamp, accuracy: location?.horizontalAccuracy, now: now
+        )
     }
     private var servicesNumber: String {
         EmergencyActions.servicesNumber(region: Locale.current.region?.identifier)
@@ -47,12 +106,16 @@ struct EmergencyView: View {
             ScrollView {
                 VStack(spacing: 16) {
                     servicesButton
-                    locationCard
+                    // A position goes stale when fixes stop, and nothing else redraws the card then.
+                    TimelineView(.periodic(from: .now, by: 15)) { context in
+                        locationCard(now: context.date)
+                    }
                     contactSection
                     nearbyServicesCard
                     roadsideButton
                 }
                 .padding()
+                .allowsHitTesting(acceptsTouches)
             }
             .background(SteddiTheme.surfacePrimary)
             .navigationTitle("Emergency")
@@ -77,6 +140,13 @@ struct EmergencyView: View {
             }
         }
         .onAppear { contactStore.reload() }
+        .task {
+            try? await Task.sleep(for: Self.settleTime)
+            acceptsTouches = true
+        }
+        .onChange(of: isLocationAllowed, initial: true) { _, isAllowed in
+            if isAllowed { locationService?.startUpdating() }
+        }
         .preferredColorScheme((ThemeModeEx(rawValue: themeModeEx) ?? .dynamic).colorScheme)
     }
 
@@ -95,11 +165,13 @@ struct EmergencyView: View {
 
     // MARK: - Location
 
-    private var locationCard: some View {
+    private func locationCard(now: Date) -> some View {
         VStack(spacing: 14) {
             if let coordinate {
                 VStack(spacing: 6) {
-                    Text("Your location")
+                    Text(EmergencyActions.positionTitle(
+                        measuredAt: location?.timestamp, accuracy: location?.horizontalAccuracy, now: now
+                    ))
                         .font(SteddiTheme.heading(16))
                         .foregroundStyle(SteddiTheme.textPrimary)
                     Text(EmergencyActions.coordinateText(coordinate))
@@ -112,7 +184,7 @@ struct EmergencyView: View {
                             .foregroundStyle(SteddiTheme.textSecondary)
                     }
                 }
-            } else {
+            } else if isLocationAllowed {
                 VStack(spacing: 6) {
                     Text("Looking for your location")
                         .font(SteddiTheme.heading(16))
@@ -124,18 +196,21 @@ struct EmergencyView: View {
                 }
             }
 
+            if let notice { noticeView(notice) }
+
             Button {
                 text(emergencyContact)
             } label: {
-                actionLabel(
-                    emergencyContact.isEmpty ? "Text My Location" : "Text My Location to Contact",
-                    icon: "message.fill"
-                )
+                actionLabel(textTitle, icon: "message.fill")
             }
             .buttonStyle(.steddiPrimary)
-            .accessibilityHint("Opens a text with your coordinates. A text can go out where data doesn't work.")
+            .accessibilityHint(
+                coordinate == nil
+                    ? "Opens a text that asks for help, without your coordinates."
+                    : "Opens a text with your coordinates. A text can go out where data doesn't work."
+            )
 
-            ShareLink(item: helpMessage) {
+            ShareLink(item: helpMessage(now: now)) {
                 Label("Share Another Way", systemImage: "square.and.arrow.up")
                     .font(.body.weight(.medium))
                     .foregroundStyle(SteddiTheme.accent)
@@ -146,6 +221,42 @@ struct EmergencyView: View {
         .padding(20)
         .frame(maxWidth: .infinity)
         .background(SteddiTheme.surfaceSecondary, in: RoundedRectangle(cornerRadius: SteddiTheme.radiusCard))
+    }
+
+    private var isLocationAllowed: Bool {
+        let status = locationService?.authorizationStatus
+        return status == .authorizedWhenInUse || status == .authorizedAlways
+    }
+
+    private var textTitle: String {
+        switch (coordinate == nil, emergencyContact.isEmpty) {
+        case (true, true): return "Text for Help"
+        case (true, false): return "Text Contact for Help"
+        case (false, true): return "Text My Location"
+        case (false, false): return "Text My Location to Contact"
+        }
+    }
+
+    private func noticeView(_ notice: EmergencyLocationNotice) -> some View {
+        VStack(spacing: 8) {
+            Label(notice.title, systemImage: "location.slash.fill")
+                .font(SteddiTheme.heading(16))
+                .foregroundStyle(SteddiTheme.warmRedText)
+            Text(notice.detail)
+                .font(SteddiTheme.body(14))
+                .foregroundStyle(SteddiTheme.textSecondary)
+            Button {
+                fix(notice)
+            } label: {
+                Text(notice.buttonTitle)
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(SteddiTheme.accent)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+        .multilineTextAlignment(.center)
     }
 
     // MARK: - Contact
@@ -268,13 +379,25 @@ struct EmergencyView: View {
 
     // MARK: - Actions
 
+    private func fix(_ notice: EmergencyLocationNotice) {
+        switch notice.fix {
+        case .askPermission:
+            locationService?.requestPermission()
+        case .openSettings:
+            open(URL(string: UIApplication.openSettingsURLString), orSay: "Open the Settings app and find Steddi.")
+        }
+    }
+
     private func call(_ phone: String) {
-        open(EmergencyActions.callURL(phone), orSay: "This device can't make calls. The number is \(phone).")
+        let url = EmergencyActions.callURL(phone)
+        open(url, orSay: url == nil
+            ? "\(phone) isn't a phone number. Change your emergency contact."
+            : "This device can't make calls. The number is \(phone).")
     }
 
     private func text(_ phone: String) {
         open(
-            EmergencyActions.textURL(to: phone, message: helpMessage),
+            EmergencyActions.textURL(to: phone, message: helpMessage(now: Date())),
             orSay: "This device can't send texts. Use Share Another Way."
         )
     }
@@ -315,7 +438,7 @@ struct EmergencyContactView: View {
                 } else if !emergencyContact.isEmpty, EmergencyActions.dialable(emergencyContact) == nil {
                     Text("Enter a phone number that can be dialed.")
                 } else {
-                    Text("Steddi calls or texts this number only when you tap it. It stays on this iPhone.")
+                    Text("Steddi calls or texts this number only when you tap it, and sends it to no one.")
                 }
             }
 

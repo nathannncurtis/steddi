@@ -75,4 +75,80 @@ struct EmergencyActionsTests {
         #expect(EmergencyActions.servicesNumber(region: "DE") == "112")
         #expect(EmergencyActions.servicesNumber(region: nil) == "911")
     }
+
+    @Test("A rough position is sent as approximate, with how far off it can be")
+    func roughPosition() {
+        let message = EmergencyActions.helpMessage(coordinate: place, measuredAt: nil, accuracy: 4000, unit: .kilometers)
+        #expect(message.hasPrefix("I need help. My approximate location, within about 4.0 km: 40.12345"))
+        let exact = EmergencyActions.helpMessage(coordinate: place, measuredAt: nil, accuracy: 10, unit: .kilometers)
+        #expect(exact.hasPrefix("I need help. My location: "))
+    }
+
+    @Test("The heading over the position says when it is old or rough")
+    func positionTitles() {
+        let now = Date(timeIntervalSince1970: 1_780_000_000)
+        #expect(EmergencyActions.positionTitle(measuredAt: now, accuracy: 10, now: now) == "Your location")
+        #expect(EmergencyActions.positionTitle(measuredAt: now, accuracy: 4000, now: now) == "Your approximate location")
+        let old = now.addingTimeInterval(-600)
+        #expect(EmergencyActions.positionTitle(measuredAt: old, accuracy: 10, now: now) == "Last known location")
+    }
+
+    @Test("Every state without working location names itself and offers a way on", arguments: [
+        (CLAuthorizationStatus.denied, false, "Location is off for Steddi", EmergencyLocationNotice.Fix.openSettings),
+        (.restricted, false, "Location is blocked on this iPhone", .openSettings),
+        (.notDetermined, false, "Steddi doesn't have your location yet", .askPermission),
+        (.notDetermined, true, "Steddi doesn't have your location yet", .askPermission),
+        (.authorizedWhenInUse, true, "Precise Location is off for Steddi", .openSettings)
+    ])
+    func locationNotice(
+        status: CLAuthorizationStatus, isReduced: Bool, title: String, fix: EmergencyLocationNotice.Fix
+    ) {
+        for hasPosition in [false, true] {
+            let notice = EmergencyLocationNotice.current(
+                status: status, isReducedAccuracy: isReduced, hasPosition: hasPosition
+            )
+            #expect(notice?.title == title)
+            #expect(notice?.fix == fix)
+        }
+    }
+
+    @Test("Turned off mid-drive, the old position is not passed off as current")
+    func turnedOffAfterAFix() throws {
+        let notice = try #require(EmergencyLocationNotice.current(
+            status: .denied, isReducedAccuracy: false, hasPosition: true
+        ))
+        #expect(notice.detail.contains("will not update"))
+    }
+
+    @Test("Once location is allowed the notice goes away")
+    func noNoticeWhenAllowed() {
+        #expect(EmergencyLocationNotice.current(
+            status: .authorizedWhenInUse, isReducedAccuracy: false, hasPosition: false
+        ) == nil)
+    }
+
+    @Test("Emergency stays open when the car turns off and CarPlay drops")
+    @MainActor
+    func survivesCarPlay() {
+        let screen = DriveEmergencyScreen()
+        screen.open()
+        let visit = screen.visit
+        #expect(screen.shown(isHost: true) == visit)
+        #expect(screen.shown(isHost: false) == nil)
+        screen.dismissed(isHost: false)
+        #expect(screen.shown(isHost: true) == visit)
+        screen.dismissed(isHost: true)
+        #expect(screen.visit == nil)
+    }
+
+    @Test("Tapping SOS always opens a new visit, even if the last one never closed")
+    @MainActor
+    func opensAgain() {
+        let screen = DriveEmergencyScreen()
+        screen.open()
+        let first = screen.visit
+        screen.open()
+        #expect(screen.visit != nil)
+        #expect(screen.visit != first)
+    }
 }

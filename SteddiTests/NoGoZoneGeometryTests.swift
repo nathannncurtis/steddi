@@ -220,6 +220,20 @@ struct TimeWindowTests {
         #expect(TimeWindow(daysOfWeek: [1, 7], startHour: 0, endHour: 0).summary == "Weekends, 24 hours from 12 AM")
     }
 
+    @Test("Zone hours follow the phone's clock setting", arguments: [
+        (0, "12 AM", "00:00"),
+        (7, "7 AM", "07:00"),
+        (12, "12 PM", "12:00"),
+        (18, "6 PM", "18:00"),
+        (24, "12 AM", "24:00"),
+    ])
+    func hourLabels(hour: Int, twelveHour: String, twentyFourHour: String) {
+        var clock = Locale.Components(identifier: "en_US")
+        #expect(TimeWindow.hourLabel(hour, locale: Locale(components: clock)) == twelveHour)
+        clock.hourCycle = .zeroToTwentyThree
+        #expect(TimeWindow.hourLabel(hour, locale: Locale(components: clock)) == twentyFourHour)
+    }
+
     @Test("Same-day window ending at hour 24 covers the late evening hours")
     func endsAtMidnight() {
         // start < end (18 < 24) is the same-day branch; hour 23 must be inside.

@@ -270,8 +270,8 @@ struct TimeWindow: Codable, Equatable, Sendable {
     /// "Weekdays, 7 AM to 6 PM"
     var summary: String {
         let hours = startHour == endHour
-            ? "24 hours from \(Self.label(startHour))"
-            : "\(Self.label(startHour)) to \(Self.label(endHour))"
+            ? "24 hours from \(Self.hourLabel(startHour))"
+            : "\(Self.hourLabel(startHour)) to \(Self.hourLabel(endHour))"
         return "\(daysLabel), \(hours)"
     }
 
@@ -284,8 +284,14 @@ struct TimeWindow: Codable, Equatable, Sendable {
         return daysOfWeek.sorted().map { names[$0 - 1] }.joined(separator: " ")
     }
 
-    private static func label(_ hour: Int) -> String {
+    /// Follows the phone's 24-Hour Time setting. On a 24-hour clock an end at midnight reads 24:00.
+    static func hourLabel(_ hour: Int, locale: Locale = .autoupdatingCurrent) -> String {
         let clock = hour % 24
-        return "\(clock % 12 == 0 ? 12 : clock % 12) \(clock < 12 ? "AM" : "PM")"
+        switch locale.hourCycle {
+        case .zeroToTwentyThree, .oneToTwentyFour:
+            return String(format: "%02d:00", hour == 24 ? 24 : clock)
+        default:
+            return "\(clock % 12 == 0 ? 12 : clock % 12) \(clock < 12 ? "AM" : "PM")"
+        }
     }
 }

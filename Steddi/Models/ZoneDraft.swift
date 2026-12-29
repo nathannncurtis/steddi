@@ -39,6 +39,9 @@ struct ZoneDraft {
         return .polygon(encodedPolyline: PolylineEncoder.encode(taps, precision: 6))
     }
 
+    /// A downward stroke on the map would otherwise pull the sheet away and lose the drawing.
+    var keepsEditorOpen: Bool { mode == .freehandDraw || !taps.isEmpty || geometry != nil }
+
     var canClosePolygon: Bool { mode == .polygonDraw && taps.count >= 3 && geometry == nil }
 
     mutating func select(_ newMode: ZoneEditorMode) {
