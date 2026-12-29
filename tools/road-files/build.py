@@ -299,6 +299,7 @@ def main():
     parser.add_argument("roads", type=Path)
     parser.add_argument("polygon", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--region", required=True, help="the name the manifest lists it under")
     parser.add_argument("--data-date", required=True, help="date of the OpenStreetMap data, YYYY-MM-DD")
     parser.add_argument("--source-bytes", type=int, default=0)
     options = parser.parse_args()
@@ -323,6 +324,7 @@ def main():
     columns = [e.column for e in entries]
     scale = CELLS_PER_DEGREE // CELLS_PER_SQUARE
     region = {
+        "region": options.region,
         "south": min(rows) / scale, "west": min(columns) / scale,
         "north": (max(rows) + 1) / scale, "east": (max(columns) + 1) / scale,
         "dataDate": options.data_date,
