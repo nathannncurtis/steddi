@@ -18,14 +18,14 @@ struct DriveSessionTests {
 
     private func offRouteEvent(east: Double) -> OffRouteEvent {
         OffRouteEvent(
-            coordinate: TestRoad.point(east: east, north: 150),
+            coordinate: DriveTestRoad.point(east: east, north: 150),
             courseDegrees: 90, speedMPS: 13, distanceAlongRoute: east, currentStepIndex: 0
         )
     }
 
     private func leaveRoute(_ h: DriveHarness, east: Double) {
         h.clock.advance(1)
-        h.session.ingest(TestRoad.fix(east: east, north: 150, at: h.clock.now))
+        h.session.ingest(DriveTestRoad.fix(east: east, north: 150, at: h.clock.now))
     }
 
     // MARK: - Feed
@@ -44,7 +44,7 @@ struct DriveSessionTests {
     @Test("A fix from where the app was last open is not fed into a new drive")
     func staleFixIsIgnored() async {
         let h = await startedHarness(lengthMeters: 1_000)
-        h.session.ingest(TestRoad.fix(east: 995, speed: 0, at: h.clock.now.addingTimeInterval(-8 * 3600)))
+        h.session.ingest(DriveTestRoad.fix(east: 995, speed: 0, at: h.clock.now.addingTimeInterval(-8 * 3600)))
         #expect(!h.engine.hasArrived)
         #expect(h.engine.currentCoordinate == nil)
         #expect(h.session.phase == .active)
@@ -54,7 +54,7 @@ struct DriveSessionTests {
     func invalidFixIsIgnored() async {
         let h = await startedHarness()
         h.clock.advance(1)
-        h.session.ingest(TestRoad.fix(east: 50, accuracy: -1, at: h.clock.now))
+        h.session.ingest(DriveTestRoad.fix(east: 50, accuracy: -1, at: h.clock.now))
         #expect(h.engine.currentCoordinate == nil)
     }
 
@@ -65,7 +65,7 @@ struct DriveSessionTests {
         let h = DriveHarness()
         h.placeFreshFix()
         let outcome = await h.session.start(
-            .place(name: "Depot", coordinate: TestRoad.point(east: 5_000), address: nil)
+            .place(name: "Depot", coordinate: DriveTestRoad.point(east: 5_000), address: nil)
         )
         #expect(outcome.didStart)
         #expect(h.session.drive?.plan.kind == .adhoc)
@@ -77,7 +77,7 @@ struct DriveSessionTests {
     func startsAreSingleFlight() async {
         let h = DriveHarness()
         h.placeFreshFix()
-        let request = DriveStartRequest.place(name: "Depot", coordinate: TestRoad.point(east: 5_000), address: nil)
+        let request = DriveStartRequest.place(name: "Depot", coordinate: DriveTestRoad.point(east: 5_000), address: nil)
         async let first = h.session.start(request)
         async let second = h.session.start(request)
         let outcomes = await [first, second]
@@ -89,9 +89,9 @@ struct DriveSessionTests {
     @Test("No fresh position: the start fails and says why instead of routing from an old place")
     func startWithoutAFixFails() async {
         let h = DriveHarness()
-        h.location.currentLocation = TestRoad.fix(east: 0, at: h.clock.now.addingTimeInterval(-8 * 3600))
+        h.location.currentLocation = DriveTestRoad.fix(east: 0, at: h.clock.now.addingTimeInterval(-8 * 3600))
         let outcome = await h.session.start(
-            .place(name: "Depot", coordinate: TestRoad.point(east: 5_000), address: nil)
+            .place(name: "Depot", coordinate: DriveTestRoad.point(east: 5_000), address: nil)
         )
         #expect(!outcome.didStart)
         #expect(h.session.lastStartFailure == .noLocation)
@@ -139,7 +139,7 @@ struct DriveSessionTests {
         h.useSavedCommute()
         h.commuteStarts.request(.firstActive, at: h.clock.now.addingTimeInterval(-300))
         h.uiRoutes.request(
-            .navigate(name: "Depot", coordinate: TestRoad.point(east: 5_000)),
+            .navigate(name: "Depot", coordinate: DriveTestRoad.point(east: 5_000)),
             at: h.clock.now.addingTimeInterval(-300)
         )
         h.session.drainPendingStarts()
@@ -178,7 +178,7 @@ struct DriveSessionTests {
         #expect(!h.location.navigationMode)
 
         h.clock.advance(65 * 60)
-        h.session.ingest(TestRoad.fix(east: 996, speed: 0, at: h.clock.now))
+        h.session.ingest(DriveTestRoad.fix(east: 996, speed: 0, at: h.clock.now))
         let ended = h.session.end(.userEnded)
         #expect(h.store.savedDrives.count == 1)
         #expect(ended?.id == h.store.savedDrives[0].id)
@@ -217,7 +217,7 @@ struct DriveSessionTests {
         h.drive(from: 0, to: 950)
         h.arrive(lengthMeters: 1_000)
         h.clock.advance(30)
-        h.session.ingest(TestRoad.fix(east: 1_300, at: h.clock.now))
+        h.session.ingest(DriveTestRoad.fix(east: 1_300, at: h.clock.now))
         #expect(h.session.phase == .idle)
     }
 
@@ -248,12 +248,12 @@ struct DriveSessionTests {
         #expect(h.session.routeSaveOffer == nil)
         #expect(h.routeSavePrompts == 0)
 
-        let points = [0.0, 5_000].map { GPSPoint(from: TestRoad.fix(east: $0, at: h.clock.now)) }
-        let target = TestRoad.point(east: 10_000)
+        let points = [0.0, 5_000].map { GPSPoint(from: DriveTestRoad.fix(east: $0, at: h.clock.now)) }
+        let target = DriveTestRoad.point(east: 10_000)
         #expect(!DriveSession.shouldOfferRouteSave(points: points, target: target, origin: nil, hasArrived: false))
         #expect(DriveSession.shouldOfferRouteSave(points: points, target: target, origin: nil, hasArrived: true))
         #expect(!DriveSession.shouldOfferRouteSave(
-            points: points, target: target, origin: TestRoad.point(east: 2_000), hasArrived: true
+            points: points, target: target, origin: DriveTestRoad.point(east: 2_000), hasArrived: true
         ))
     }
 
@@ -264,7 +264,7 @@ struct DriveSessionTests {
         let h = await startedHarness()
         h.drive(from: 0, to: 507)
         let faster = UUID()
-        h.store.savedPlans[faster] = TestRoad.savedPlan(routeID: faster)
+        h.store.savedPlans[faster] = DriveTestRoad.savedPlan(routeID: faster)
         let driveID = h.session.drive?.id
 
         #expect(h.session.switchRoute(to: faster))
@@ -311,10 +311,10 @@ struct DriveSessionTests {
     @Test("Closed road on a saved commute: the drive becomes a live route to the destination")
     func abandonBecomesALiveRoute() async {
         let h = await startedHarness()
-        let destination = TestRoad.point(east: 10_000)
+        let destination = DriveTestRoad.point(east: 10_000)
         h.fetcher.respond = { origin, target in
             let direct = NavigationEngine.haversineDistance(from: target, to: destination) < 1
-            return [TestRoad.fetched(from: origin, to: target, seconds: direct ? 400 : 4_000)]
+            return [DriveTestRoad.fetched(from: origin, to: target, seconds: direct ? 400 : 4_000)]
         }
         h.drive(from: 0, to: 260)
         leaveRoute(h, east: 273)
@@ -372,7 +372,7 @@ struct DriveSessionTests {
 
         for east in [400.0, 413, 426] {
             h.clock.advance(1)
-            h.session.ingest(TestRoad.fix(east: east, north: 900, at: h.clock.now))
+            h.session.ingest(DriveTestRoad.fix(east: east, north: 900, at: h.clock.now))
         }
         await h.session.recoveryTask?.value
         #expect(h.fetcher.calls.count > rounds)
@@ -386,11 +386,11 @@ struct DriveSessionTests {
             context: DriveContext(
                 commuteID: nil, direction: nil, tripID: trip,
                 leg: TripLegInfo(tripName: "Errands", legIndex: index, totalLegs: 2),
-                destinationName: name, destination: TestRoad.point(east: 1_000),
+                destinationName: name, destination: DriveTestRoad.point(east: 1_000),
                 origin: nil, preferences: nil
             ),
             address: nil,
-            savedPlan: saved ? TestRoad.savedPlan(lengthMeters: 1_000) : nil,
+            savedPlan: saved ? DriveTestRoad.savedPlan(lengthMeters: 1_000) : nil,
             preferences: RoutePreferences(avoidsTolls: false, avoidsHighways: false),
             isContinuous: continuous
         )

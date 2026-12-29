@@ -19,10 +19,10 @@ struct FileDriveArchiveTests {
         DriveSnapshot(
             driveID: UUID(), startedAt: now, lastFixAt: now,
             isSavedRoute: true, savedRouteID: UUID(),
-            encodedPolyline: PolylineEncoder.encode(TestRoad.line(lengthMeters: 1_000), precision: 6),
+            encodedPolyline: PolylineEncoder.encode(DriveTestRoad.line(lengthMeters: 1_000), precision: 6),
             steps: [SavedStep(
                 instruction: "Turn left onto Street 1", distance: 500,
-                coordinate: TestRoad.point(east: 0), maneuverSymbol: "arrow.turn.up.left"
+                coordinate: DriveTestRoad.point(east: 0), maneuverSymbol: "arrow.turn.up.left"
             )],
             expectedTravelTime: 90, commuteID: UUID(), directionRaw: "originToDestination",
             tripID: nil, destinationName: "Work",
@@ -31,7 +31,7 @@ struct FileDriveArchiveTests {
     }
 
     private func points(_ range: Range<Int>) -> [GPSPoint] {
-        range.map { GPSPoint(from: TestRoad.fix(east: Double($0) * 13, at: now.addingTimeInterval(Double($0)))) }
+        range.map { GPSPoint(from: DriveTestRoad.fix(east: Double($0) * 13, at: now.addingTimeInterval(Double($0)))) }
     }
 
     @Test("A drive and its trace come back as written, in order")
@@ -105,7 +105,7 @@ struct PendingStartStalenessTests {
         #expect(store.consumeNavigation(now: now) == nil)
         #expect(store.consumePresentation() == .search(query: "coffee"))
 
-        store.request(.navigate(name: "Depot", coordinate: TestRoad.point(east: 500)), at: now)
+        store.request(.navigate(name: "Depot", coordinate: DriveTestRoad.point(east: 500)), at: now)
         #expect(store.consumePresentation() == nil)
         #expect(store.consumeNavigation(now: now)?.name == "Depot")
         #expect(store.pending == nil)

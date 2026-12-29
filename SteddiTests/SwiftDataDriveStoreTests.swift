@@ -18,7 +18,7 @@ struct SwiftDataDriveStoreTests {
     }
 
     private func pin(_ name: String, east: Double) -> PinnedLocation {
-        let point = TestRoad.point(east: east)
+        let point = DriveTestRoad.point(east: east)
         return PinnedLocation(name: name, latitude: point.latitude, longitude: point.longitude)
     }
 
@@ -33,7 +33,7 @@ struct SwiftDataDriveStoreTests {
         if savedOutbound {
             let route = Route(
                 rank: 0,
-                encodedPolyline: PolylineEncoder.encode(TestRoad.line(lengthMeters: 10_000), precision: 6),
+                encodedPolyline: PolylineEncoder.encode(DriveTestRoad.line(lengthMeters: 10_000), precision: 6),
                 typicalDurationSeconds: 900,
                 direction: .originToDestination
             )
@@ -46,7 +46,7 @@ struct SwiftDataDriveStoreTests {
 
     private func points(_ count: Int) -> [GPSPoint] {
         (0..<count).map {
-            GPSPoint(from: TestRoad.fix(east: Double($0) * 13, at: now.addingTimeInterval(Double($0))))
+            GPSPoint(from: DriveTestRoad.fix(east: Double($0) * 13, at: now.addingTimeInterval(Double($0))))
         }
     }
 
@@ -93,9 +93,9 @@ struct SwiftDataDriveStoreTests {
     func directionFromPosition() throws {
         let container = try makeContainer()
         let commute = try makeCommute(in: container, savedOutbound: false)
-        let atWork = TestRoad.fix(east: 10_000, speed: 0, at: now)
+        let atWork = DriveTestRoad.fix(east: 10_000, speed: 0, at: now)
         #expect(SwiftDataDriveStore.startDirection(commute: commute, location: atWork, now: now) == .destinationToOrigin)
-        let atHome = TestRoad.fix(east: 0, speed: 0, at: now)
+        let atHome = DriveTestRoad.fix(east: 0, speed: 0, at: now)
         #expect(SwiftDataDriveStore.startDirection(commute: commute, location: atHome, now: now) == .originToDestination)
     }
 
@@ -133,7 +133,7 @@ struct SwiftDataDriveStoreTests {
         let trip = Trip(name: "Errands", flowMode: .manual)
         context.insert(trip)
         for (index, name) in ["Bakery", "Depot"].enumerated() {
-            let point = TestRoad.point(east: Double(index + 1) * 2_000)
+            let point = DriveTestRoad.point(east: Double(index + 1) * 2_000)
             let stop = TripStop(order: index, name: name, latitude: point.latitude, longitude: point.longitude)
             context.insert(stop)
             stop.trip = trip
