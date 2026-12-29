@@ -132,6 +132,19 @@ final class HapticService {
         }
     }
 
+    /// Fire an event as a short run of taps, such as one for "turn soon" and two for "turn now".
+    func fire(_ event: HapticEvent, taps: Int) {
+        guard taps > 0 else { return }
+        fire(event)
+        guard taps > 1 else { return }
+        Task { @MainActor [weak self] in
+            for _ in 1..<taps {
+                try? await Task.sleep(for: .milliseconds(180))
+                self?.fire(event)
+            }
+        }
+    }
+
     /// Fire an event at its stored intensity, for auditioning in settings.
     /// Bypasses the level-based intensity mapping (the fine-tune UI is only
     /// reachable in Advanced) but still respects Off so a future caller can

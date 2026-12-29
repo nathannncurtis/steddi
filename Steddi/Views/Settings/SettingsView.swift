@@ -4,64 +4,51 @@ import SwiftData
 struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
-    @Query(filter: #Predicate<NoGoZone> { $0.isGlobal }) private var globalNoGoZones: [NoGoZone]
 
-    // Use the same keys and decimal format as AppSettings
-    @AppStorage("steddi.defaultThresholdPercentage") private var thresholdPercentage: Double = 0.20
-    @AppStorage("steddi.defaultHardMinuteFloor") private var hardMinuteFloor: Int = 10
     @AppStorage("steddi.voiceGuidanceEnabled") private var voiceGuidanceEnabled: Bool = true
     @AppStorage("steddi.units") private var units: String = MeasurementUnit.miles.rawValue
-    @AppStorage("steddi.defaultAvoidsTolls") private var avoidsTolls: Bool = false
-    @AppStorage("steddi.defaultAvoidsHighways") private var avoidsHighways: Bool = false
     @AppStorage("steddi.hapticLevel") private var hapticLevel: String = HapticLevel.dynamic.rawValue
     @AppStorage("accentColor") private var accentColor: String = SteddiTheme.AccentOption.lavender.rawValue
 
-    // Theme state is split across two storage mechanisms on purpose; the
-    // asymmetry below is intentional, not an oversight:
-    //
-    // • `themeModeEx` is @AppStorage on a single String defaults key. The picker
-    //   binds to it directly, so selecting a mode persists immediately. The
-    //   `.onChange` then routes the new value through `ThemeEngine.baseMode`,
-    //   whose `didSet` re-persists it, syncs the legacy "themeMode" shadow, and
-    //   posts `.steddiThemeModeChanged`. (The @AppStorage write and the engine
-    //   write target the same key with the same value, so they never diverge.)
-    //
-    // • `dynamicComponents` is a *struct of five booleans* (solar/weather/temp/
-    //   tunnel/grey). @AppStorage only wraps single values, so it can't bind one
-    //   key per toggle here without five more properties. Instead it is @State
-    //   seeded from `DynamicThemeComponents.load()` (which reads its own keys),
-    //   the toggles bind to its fields, and the section `.onChange` hands the
-    //   whole struct to `ThemeEngine.dynamicComponents` — whose `didSet` calls
-    //   `.save()`. So persistence for the components lives in the engine, not in
-    //   this view, which is why they are @State rather than @AppStorage.
-    //
-    // Consequence to keep in mind: because `dynamicComponents` is plain @State
-    // seeded once at init, it does NOT live-update if the components change from
-    // outside this view while it is open (e.g. another surface mutating the
-    // engine). The engine remains the source of truth; this view is a one-shot
-    // editor that reads at open and writes on change. That is acceptable today —
-    // Settings is the only editor of these toggles — but if a second writer
-    // appears, switch this to observe `ThemeEngine.shared.dynamicComponents`
-    // (the engine is already @Observable) instead of a snapshotted @State copy.
     @AppStorage(ThemeModeEx.defaultsKey) private var themeModeEx: String = ThemeModeEx.dynamic.rawValue
+    // Five booleans under their own keys: read once here, saved by ThemeEngine on change.
     @State private var dynamicComponents = DynamicThemeComponents.load()
     @AppStorage("steddi.passengerMode") private var passengerMode: Bool = false
     @AppStorage("steddi.accessibilityMode") private var accessibilityMode: Bool = false
 
-    // Music & Audio — see music-ducking spec. Defaults all on.
     @AppStorage("steddi.showNowPlayingBar") private var showNowPlayingBar: Bool = true
     @AppStorage("steddi.voiceNavDuckingEnabled") private var voiceNavDuckingEnabled: Bool = true
     @AppStorage("steddi.alertDuckingEnabled") private var alertDuckingEnabled: Bool = true
 
-    // Developer: custom road-graph router (default OFF — MapKit stays the
-    // user-facing path until this is flipped). Falls back to MapKit automatically
-    // whenever the custom router can't serve a request.
     @AppStorage(CustomRoutingDefaultsKey.enabled) private var useCustomRouter: Bool = false
 
-    @State private var showNoGoEditor = false
-    @State private var showThresholdExplainer = false
     @State private var showDonation = false
     @State private var showDeleteAllConfirmation = false
+    @State private var isErasing = false
+    @State private var eraseResult: EraseResult?
+    private var emergencyContact: String { EmergencyContactStore.shared.phone }
+
+    private enum EraseResult {
+        case done
+        case failed([DataEraser.Failure])
+
+        var title: String {
+            switch self {
+            case .done: return "Your data is deleted"
+            case .failed: return "Some data is still here"
+            }
+        }
+
+        var message: String {
+            switch self {
+            case .done:
+                return "Commutes, places, drives and downloads are gone from this iPhone. Your settings stayed."
+            case .failed(let failures):
+                let left = failures.map(\.description).formatted(.list(type: .and))
+                return "Steddi couldn't delete \(left). Try again."
+            }
+        }
+    }
 
     private static var appVersion: String {
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
@@ -101,23 +88,11 @@ struct SettingsView: View {
                                     }
                                     .overlay {
                                         if isSelected {
-                                            // Ring the selected swatch in textPrimary,
-                                            // not the raw accent: a light accent (e.g.
-                                            // gold ~2.3:1) on the near-white grouped
-                                            // List row gives a barely-visible ring.
-                                            // textPrimary is contrast-bearing against
-                                            // the row in either theme so the selected
-                                            // swatch reads on every accent.
                                             Circle()
                                                 .stroke(SteddiTheme.textPrimary, lineWidth: 3)
                                                 .frame(width: 44, height: 44)
                                         }
                                     }
-                                    // Keep the 36pt visual swatch, but pad the
-                                    // label out to a >=44x44 hit region and make
-                                    // the whole region tappable (Apple's minimum
-                                    // tap target). contentShape ensures the empty
-                                    // padding still receives the tap.
                                     .frame(width: 44, height: 44)
                                     .contentShape(Rectangle())
                             }
@@ -140,12 +115,6 @@ struct SettingsView: View {
                         .pickerStyle(.segmented)
                     }
                     .onChange(of: themeModeEx) {
-                        // @AppStorage already persisted the picker's new value.
-                        // Pushing it through the engine is what makes it *take
-                        // effect*: baseMode.didSet re-persists (idempotent),
-                        // keeps the legacy "themeMode" shadow in sync for map
-                        // surfaces, recomputes the ThemeState, and posts
-                        // .steddiThemeModeChanged.
                         ThemeEngine.shared.baseMode = ThemeModeEx(rawValue: themeModeEx) ?? .dynamic
                     }
 
@@ -164,34 +133,15 @@ struct SettingsView: View {
                     }
                 }
                 .onChange(of: dynamicComponents) {
-                    // Hand the whole struct to the engine; its didSet calls
-                    // .save() (this view never persists the components itself)
-                    // and recomputes the ThemeState. See the storage note on the
-                    // `dynamicComponents` property for why this is @State.
                     ThemeEngine.shared.dynamicComponents = dynamicComponents
                 }
 
-                // MARK: - Navigation Defaults
+                // MARK: - Navigation
                 Section {
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Text("Reroute threshold")
-                            Spacer()
-                            Text("\(Int(thresholdPercentage * 100))%")
-                                .foregroundStyle(.secondary)
-                                .monospacedDigit()
-                        }
-                        Slider(value: $thresholdPercentage, in: 0.05...0.50, step: 0.05)
-                            .tint(SteddiTheme.accent)
-                    }
-
-                    Stepper("Hard floor: \(hardMinuteFloor) min", value: $hardMinuteFloor, in: 2...30)
-
-                    Button {
-                        showThresholdExplainer = true
+                    NavigationLink {
+                        RoutingDefaultsView()
                     } label: {
-                        Label("How thresholds work", systemImage: "questionmark.circle")
-                            .font(.subheadline)
+                        Label("Routing Defaults", systemImage: "arrow.triangle.branch")
                     }
 
                     Toggle("Voice guidance", isOn: $voiceGuidanceEnabled)
@@ -199,9 +149,6 @@ struct SettingsView: View {
                     if voiceGuidanceEnabled {
                         VoicePicker()
                     }
-
-                    Toggle("Avoid tolls", isOn: $avoidsTolls)
-                    Toggle("Avoid highways", isOn: $avoidsHighways)
 
                     Picker("Haptic feedback", selection: $hapticLevel) {
                         ForEach(HapticLevel.allCases) { level in
@@ -217,18 +164,20 @@ struct SettingsView: View {
                         }
                     }
                 } header: {
-                    Text("Navigation Defaults")
+                    Text("Navigation")
+                } footer: {
+                    Text("Routing Defaults has tolls, highways, no-go zones and when to suggest a new route.")
                 }
 
                 // MARK: - Music & Audio
                 Section {
-                    Toggle("Show now playing mini-bar", isOn: $showNowPlayingBar)
-                    Toggle("Duck media for voice guidance", isOn: $voiceNavDuckingEnabled)
-                    Toggle("Duck media for alerts", isOn: $alertDuckingEnabled)
+                    Toggle("Show what's playing", isOn: $showNowPlayingBar)
+                    Toggle("Lower music for directions", isOn: $voiceNavDuckingEnabled)
+                    Toggle("Lower music for alerts", isOn: $alertDuckingEnabled)
                 } header: {
                     Text("Music & Audio")
                 } footer: {
-                    Text("Steddi lowers music and podcast volume instead of pausing it. Voice guidance and alerts duck independently. Title and artwork show only for Apple Music; other apps show a generic Now Playing bar.")
+                    Text("Music and podcasts get quieter instead of pausing. Titles and artwork show for Apple Music. Other apps show a plain Now Playing bar.")
                 }
 
                 // MARK: - Display Modes
@@ -260,31 +209,18 @@ struct SettingsView: View {
                 // MARK: - Commute Notifications
                 CommuteNotificationsSettingsView()
 
-                // MARK: - No-Go Zones
+                // MARK: - Emergency
                 Section {
-                    ForEach(globalNoGoZones) { zone in
-                        HStack {
-                            VStack(alignment: .leading) {
-                                Text(zone.name ?? "Unnamed zone")
-                                    .font(.body)
-                                Text(zone.displayLabel)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                        }
-                    }
-                    .onDelete(perform: deleteNoGoZones)
-
-                    Button {
-                        showNoGoEditor = true
+                    NavigationLink {
+                        EmergencyContactView()
                     } label: {
-                        Label("Add no-go zone", systemImage: "plus.circle")
+                        LabeledContent("Emergency contact", value: emergencyContact.isEmpty ? "Not set" : emergencyContact)
                     }
+                    EmergencyButton()
                 } header: {
-                    Text("Global No-Go Zones")
+                    Text("Emergency")
                 } footer: {
-                    Text("Routes will avoid these areas unless a specific route overrides them.")
+                    Text("Call for help, text your location, or find a hospital or repair shop nearby.")
                 }
 
                 // MARK: - Units
@@ -331,21 +267,24 @@ struct SettingsView: View {
                     Button(role: .destructive) {
                         showDeleteAllConfirmation = true
                     } label: {
-                        Label("Delete All Data", systemImage: "trash.fill")
-                            // Surface-adaptive legible red — raw warmRed as text
-                            // fails AA in light (≈3.56:1) and is near-invisible in
-                            // grey (1.77:1). warmRedText keeps the destructive
-                            // identity while clearing the body floor, matching the
-                            // "End Trip Here" treatment.
-                            .foregroundStyle(SteddiTheme.warmRedText)
+                        HStack {
+                            Label(isErasing ? "Deleting" : "Delete All Data", systemImage: "trash.fill")
+                            if isErasing {
+                                Spacer()
+                                ProgressView()
+                            }
+                        }
+                        .foregroundStyle(SteddiTheme.warmRedText)
                     }
+                    .disabled(isErasing || NavigationStateManager.shared.isNavigating)
                 } header: {
                     Text("Danger Zone")
                 } footer: {
-                    Text("Permanently removes all commutes, routes, pinned locations, drive records, no-go zones, and commute trips.")
+                    Text(NavigationStateManager.shared.isNavigating
+                        ? "End your drive before deleting your data."
+                        : "Removes your commutes, places, routes, trips, drives, no-go zones, reports, downloads and emergency contact. Settings such as units and theme stay.")
                 }
             }
-            // Soft Liquid Glass fade where content scrolls under the nav title.
             .scrollEdgeEffectStyle(.soft, for: .top)
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
@@ -353,16 +292,6 @@ struct SettingsView: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Done") { dismiss() }
                 }
-            }
-            .sheet(isPresented: $showNoGoEditor) {
-                NoGoZoneEditorView()
-            }
-            .sheet(isPresented: $showThresholdExplainer) {
-                ThresholdExplainerView(
-                    thresholdPercentage: thresholdPercentage,
-                    hardMinuteFloor: hardMinuteFloor
-                )
-                .presentationDetents([.medium])
             }
             .sheet(isPresented: $showDonation) {
                 DonationView()
@@ -373,12 +302,22 @@ struct SettingsView: View {
                 titleVisibility: .visible
             ) {
                 Button("Delete Everything", role: .destructive) {
-                    deleteAllData()
+                    Task { await eraseAllData() }
                 }
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text("This will permanently delete all commutes, routes, trips, pinned locations, drive records, no-go zones, reports, road conditions, speed cameras, and analytics. This action cannot be undone.")
+                Text("Everything Steddi saved about your driving is deleted from this iPhone. You can't undo this.")
             }
+            .alert(
+                eraseResult?.title ?? "",
+                isPresented: Binding(get: { eraseResult != nil }, set: { if !$0 { eraseResult = nil } }),
+                presenting: eraseResult
+            ) { _ in
+                Button("OK", role: .cancel) {}
+            } message: { result in
+                Text(result.message)
+            }
+            .interactiveDismissDisabled(isErasing)
             .preferredColorScheme(resolvedColorScheme)
         }
     }
@@ -387,31 +326,11 @@ struct SettingsView: View {
         (ThemeModeEx(rawValue: themeModeEx) ?? .dynamic).colorScheme
     }
 
-    private func deleteNoGoZones(at offsets: IndexSet) {
-        for index in offsets {
-            modelContext.delete(globalNoGoZones[index])
-        }
-    }
-
-    private func deleteAllData() {
-        // Every persisted @Model must be cleared — an omission silently leaves
-        // user data on disk after "Erase all data". Keep this list exhaustive.
-        do {
-            try modelContext.delete(model: PinnedLocation.self)
-            try modelContext.delete(model: Commute.self)
-            try modelContext.delete(model: Route.self)
-            try modelContext.delete(model: DriveRecord.self)
-            try modelContext.delete(model: NoGoZone.self)
-            try modelContext.delete(model: CommuteTrip.self)
-            try modelContext.delete(model: Trip.self)
-            try modelContext.delete(model: TripStop.self)
-            try modelContext.delete(model: Report.self)
-            try modelContext.delete(model: RoadCondition.self)
-            try modelContext.delete(model: CameraReport.self)
-            try modelContext.delete(model: CommuteAnalyticsAggregate.self)
-        } catch {
-            print("Failed to delete all data: \(error)")
-        }
+    private func eraseAllData() async {
+        isErasing = true
+        let failures = await DataEraser.live(context: modelContext).eraseAll()
+        isErasing = false
+        eraseResult = failures.isEmpty ? .done : .failed(failures)
     }
 }
 

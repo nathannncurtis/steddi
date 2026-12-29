@@ -53,9 +53,9 @@ struct PrefLearnerDefaultsTests {
 
     private func lineGraph() -> RoadGraph {
         buildGraph(
-            node(1, 34.0000, -117.0000),
-            node(2, 34.0000, -116.9990),
-            node(3, 34.0000, -116.9980),
+            node(1, 34.0000, -107.0000),
+            node(2, 34.0000, -106.9990),
+            node(3, 34.0000, -106.9980),
             way(10, [1, 2, 3], tags: ["highway": "tertiary", "maxspeed": "35 mph"])
         )
     }
@@ -95,10 +95,10 @@ struct PrefLearnerMatchingTests {
     /// A 3-segment path 1-2-3-4 all tertiary, straight east.
     private func pathGraph() -> RoadGraph {
         buildGraph(
-            node(1, 34.0000, -117.0000),
-            node(2, 34.0000, -116.9990),
-            node(3, 34.0000, -116.9980),
-            node(4, 34.0000, -116.9970),
+            node(1, 34.0000, -107.0000),
+            node(2, 34.0000, -106.9990),
+            node(3, 34.0000, -106.9980),
+            node(4, 34.0000, -106.9970),
             way(10, [1, 2], tags: ["highway": "tertiary"]),
             way(11, [2, 3], tags: ["highway": "tertiary"]),
             way(12, [3, 4], tags: ["highway": "tertiary"])
@@ -124,7 +124,7 @@ struct PrefLearnerMatchingTests {
     func offGraphSkipped() {
         let g = pathGraph()
         // A trace 1 km north of the line — way outside the 35 m snap radius.
-        let far = CLLocationCoordinate2D(latitude: 34.01, longitude: -116.999)
+        let far = CLLocationCoordinate2D(latitude: 34.01, longitude: -106.999)
         let matched = PrefLearner.matchedEdgeSequence(densify(far, far, count: 4), graph: g, config: .default)
         #expect(matched.isEmpty)
     }
@@ -138,7 +138,7 @@ struct PrefLearnerMatchingTests {
         let onEdge = densify(n1, n2, count: 4)
         // A point ~1 km off-graph (beyond the 35 m snap radius) — the GPS dropped
         // or wandered off the mapped network.
-        let far = CLLocationCoordinate2D(latitude: 34.01, longitude: -116.9995)
+        let far = CLLocationCoordinate2D(latitude: 34.01, longitude: -106.9995)
         // Return to a point ~90% along edge 1->2 (unambiguously on that edge, not
         // at the node where two edges meet).
         let back = CLLocationCoordinate2D(
@@ -286,10 +286,10 @@ struct PrefLearnerScenicTests {
     /// shift the tertiary multiplier DOWN (more preferred) within the clamp.
     private func parallelGraph() -> RoadGraph {
         buildGraph(
-            node(1, 34.0000, -117.0000),       // shared origin
-            node(2, 34.0000, -116.9900),       // shared destination
-            node(3, 34.0020, -116.9950),       // tertiary mid (north detour)
-            node(4, 33.9980, -116.9950),       // primary mid (south, straighter/faster)
+            node(1, 34.0000, -107.0000),       // shared origin
+            node(2, 34.0000, -106.9900),       // shared destination
+            node(3, 34.0020, -106.9950),       // tertiary mid (north detour)
+            node(4, 33.9980, -106.9950),       // primary mid (south, straighter/faster)
             way(10, [1, 3, 2], tags: ["highway": "tertiary", "maxspeed": "30 mph"]),
             way(11, [1, 4, 2], tags: ["highway": "primary", "maxspeed": "55 mph"])
         )
@@ -298,9 +298,9 @@ struct PrefLearnerScenicTests {
     // Node 3 (tertiary mid) and node 4 (primary mid) are degree-2 through-points
     // interior to a single way, so they become edge GEOMETRY, not graph nodes —
     // they aren't in osmToIndex. Reference their literal coordinates instead.
-    private let n1 = CLLocationCoordinate2D(latitude: 34.0000, longitude: -117.0000)
-    private let n2 = CLLocationCoordinate2D(latitude: 34.0000, longitude: -116.9900)
-    private let n3 = CLLocationCoordinate2D(latitude: 34.0020, longitude: -116.9950)
+    private let n1 = CLLocationCoordinate2D(latitude: 34.0000, longitude: -107.0000)
+    private let n2 = CLLocationCoordinate2D(latitude: 34.0000, longitude: -106.9900)
+    private let n3 = CLLocationCoordinate2D(latitude: 34.0020, longitude: -106.9950)
 
     @Test("Always driving the tertiary lowers its multiplier within the clamp")
     func scenicShiftsDown() {
@@ -449,8 +449,8 @@ struct CustomRouterLearnedWeightsTests {
 
     private func request() -> RouteRequest {
         RouteRequest(
-            origin: CLLocationCoordinate2D(latitude: 34, longitude: -117),
-            destination: CLLocationCoordinate2D(latitude: 34, longitude: -116.99),
+            origin: CLLocationCoordinate2D(latitude: 34, longitude: -107),
+            destination: CLLocationCoordinate2D(latitude: 34, longitude: -106.99),
             preferences: RoutePreferences(avoidsTolls: false, avoidsHighways: false)
         )
     }

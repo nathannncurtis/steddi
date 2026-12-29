@@ -8,7 +8,7 @@ private let navReentryURL = URL(string: "steddi://navigate")
 struct SteddiNavigationActivity: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: NavigationAttributes.self) { context in
-            LockScreenView(display: context.state.display(isStale: context.isStale))
+            NavigationActivityView(display: context.state.display(isStale: context.isStale))
                 .widgetURL(navReentryURL)
                 .activityBackgroundTint(SharedAccent.background)
                 .activitySystemActionForegroundColor(.white)
@@ -71,6 +71,47 @@ struct SteddiNavigationActivity: Widget {
             .widgetURL(navReentryURL)
             .keylineTint(SharedAccent.color)
         }
+        .supplementalActivityFamilies([.small])
+    }
+}
+
+private struct NavigationActivityView: View {
+    @Environment(\.activityFamily) private var family
+    let display: NavigationAttributes.ContentState.Display
+
+    var body: some View {
+        if family == .small {
+            SmallView(display: display)
+        } else {
+            LockScreenView(display: display)
+        }
+    }
+}
+
+/// CarPlay Dashboard and the Watch Smart Stack.
+private struct SmallView: View {
+    let display: NavigationAttributes.ContentState.Display
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: display.symbol)
+                .font(.system(size: 22, weight: .bold))
+                .foregroundStyle(SharedAccent.color)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(display.headline)
+                    .font(.system(size: 17, weight: .bold))
+                    .monospacedDigit()
+                    .foregroundStyle(.white)
+                Text(display.arrival ?? display.detail)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.85))
+            }
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+            Spacer(minLength: 0)
+        }
+        .padding(8)
     }
 }
 
@@ -133,6 +174,11 @@ private struct TripSummary: View {
                 Text(distance)
                     .font(.system(size: 13))
                     .foregroundStyle(.white.opacity(0.7))
+            }
+            if let delta = display.delta {
+                Text(delta)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.85))
             }
         }
         .monospacedDigit()

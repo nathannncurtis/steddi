@@ -30,7 +30,7 @@ private func coord(_ lat: Double, _ lon: Double) -> CLLocationCoordinate2D {
 // MARK: - Fixture 1: a multi-road mini-network with turns (a 3x3 grid)
 
 /// A 3x3 lattice of secondary streets. Node ids are row*10 + col over a small
-/// patch near (34.00, -117.00). All bidirectional. The optimal SW->NE route
+/// patch near (34.00, -107.00). All bidirectional. The optimal SW->NE route
 /// involves real turns, exercising the turn-cost path.
 ///
 ///   13 - 23 - 33      (north row, lat 34.0020)
@@ -38,10 +38,10 @@ private func coord(_ lat: Double, _ lon: Double) -> CLLocationCoordinate2D {
 ///   12 - 22 - 32      (mid row,   lat 34.0010)
 ///    |    |    |
 ///   11 - 21 - 31      (south row, lat 34.0000)
-///  lon -117.0000  -116.9990  -116.9980
+///  lon -107.0000  -106.9990  -106.9980
 private func gridGraph() -> RoadGraph {
     func n(_ id: Int64, _ row: Int, _ col: Int) -> String {
-        node(id, 34.0000 + Double(row) * 0.0010, -117.0000 + Double(col) * 0.0010)
+        node(id, 34.0000 + Double(row) * 0.0010, -107.0000 + Double(col) * 0.0010)
     }
     let secondary = ["highway": "secondary", "maxspeed": "35 mph"]
     return buildGraph(
@@ -61,8 +61,8 @@ private func gridGraph() -> RoadGraph {
 
 @Suite("CorridorValidator: grid network with turns")
 struct GridValidatorTests {
-    private let sw = coord(34.0000, -117.0000)  // node 11
-    private let ne = coord(34.0020, -116.9980)  // node 33
+    private let sw = coord(34.0000, -107.0000)  // node 11
+    private let ne = coord(34.0020, -106.9980)  // node 33
 
     @Test("Router produces a connected, monotone, in-corridor, sane route")
     func validRoute() {
@@ -106,11 +106,11 @@ struct GridValidatorTests {
         let g = gridGraph()
         let cost = TravelTimeCost()
         // Two points mid-way along the bottom edge 11→21 (lat 34.0000, between
-        // lon -117.0000 and -116.9990). Both snap onto the SAME directed edge with
+        // lon -107.0000 and -106.9990). Both snap onto the SAME directed edge with
         // origin behind destination, so the router takes its same-edge branch and
         // the reference must agree (not route around the grid).
-        let originSE = coord(34.0000, -116.99970)   // ~30% along 11→21
-        let destSE = coord(34.0000, -116.99930)     // ~70% along 11→21
+        let originSE = coord(34.0000, -106.99970)   // ~30% along 11→21
+        let destSE = coord(34.0000, -106.99930)     // ~70% along 11→21
 
         let v = CorridorValidator.validate(from: originSE, to: destSE, in: g, cost: cost)
         let ref = CorridorValidator.referenceShortestCost(from: originSE, to: destSE, in: g, cost: cost)
@@ -131,8 +131,8 @@ struct GridValidatorTests {
         // destination ~70% along the LAST. With endpoints well inside the grid the
         // route spans multiple edges (so it's NOT the single-edge degenerate case),
         // exercising the leading+trailing trim across distinct terminal edges.
-        let origin = coord(34.00000, -116.99970)   // ~30% along bottom edge 11→21
-        let dest = coord(34.00130, -116.99800)      // ~30% up the NE corner column
+        let origin = coord(34.00000, -106.99970)   // ~30% along bottom edge 11→21
+        let dest = coord(34.00130, -106.99800)      // ~30% up the NE corner column
 
         guard let v = CorridorValidator.validate(from: origin, to: dest, in: g, cost: cost) else {
             Issue.record("router returned no route"); return
@@ -193,8 +193,8 @@ struct GridValidatorTests {
         // (a short reverse sub-segment on the co-located reverse edge, NOT a
         // block-around + U-turn). With referenceShortestCost now mirroring Case 2,
         // the reference must agree rather than returning the full overshoot cost.
-        let originAhead = coord(34.0000, -116.99930)   // ~70% from node 11 toward 21
-        let destBehind = coord(34.0000, -116.99970)    // ~30% from node 11 toward 21
+        let originAhead = coord(34.0000, -106.99930)   // ~70% from node 11 toward 21
+        let destBehind = coord(34.0000, -106.99970)    // ~30% from node 11 toward 21
 
         let v = CorridorValidator.validate(from: originAhead, to: destBehind, in: g, cost: cost)
         let ref = CorridorValidator.referenceShortestCost(from: originAhead, to: destBehind, in: g, cost: cost)
@@ -223,10 +223,10 @@ struct GridValidatorTests {
 ///   cross-west (a1<->b4)   cross-east (a2<->b3)  two-way
 private func coupletGraph() -> RoadGraph {
     buildGraph(
-        node(1, 34.0000, -117.0000),   // a1  SW
-        node(2, 34.0000, -116.9980),   // a2  SE
-        node(3, 34.0010, -116.9980),   // b3  NE
-        node(4, 34.0010, -117.0000),   // b4  NW
+        node(1, 34.0000, -107.0000),   // a1  SW
+        node(2, 34.0000, -106.9980),   // a2  SE
+        node(3, 34.0010, -106.9980),   // b3  NE
+        node(4, 34.0010, -107.0000),   // b4  NW
         // A-street: EAST one-way (node order a1 -> a2)
         way(10, [1, 2], tags: ["highway": "primary", "oneway": "yes", "maxspeed": "30 mph"]),
         // B-street: WEST one-way (node order b3 -> b4)
@@ -322,10 +322,10 @@ struct CoupletValidatorTests {
 ///   joined at both ends by short two-way cross links.
 private func dividedRoadGraph() -> RoadGraph {
     buildGraph(
-        node(1, 34.0000, -117.00000),  // nbS  (NB south end)
-        node(2, 34.0030, -117.00000),  // nbN  (NB north end)
-        node(3, 34.0030, -116.99990),  // sbN  (SB north end)
-        node(4, 34.0000, -116.99990),  // sbS  (SB south end)
+        node(1, 34.0000, -107.00000),  // nbS  (NB south end)
+        node(2, 34.0030, -107.00000),  // nbN  (NB north end)
+        node(3, 34.0030, -106.99990),  // sbN  (SB north end)
+        node(4, 34.0000, -106.99990),  // sbS  (SB south end)
         // NB carriageway: north one-way (1 -> 2)
         way(10, [1, 2], tags: ["highway": "primary", "oneway": "yes", "lanes": "2", "maxspeed": "45 mph"]),
         // SB carriageway: south one-way (3 -> 4)
@@ -383,14 +383,14 @@ struct DividedRoadValidatorTests {
 
 @Suite("CorridorValidator: detects bad routes (the regression net)")
 struct DetourRejectionTests {
-    private let origin = coord(34.0000, -117.0000)
-    private let destination = coord(34.0000, -116.9000)   // ~9.2 km due east
+    private let origin = coord(34.0000, -107.0000)
+    private let destination = coord(34.0000, -106.9000)   // ~9.2 km due east
 
     @Test("A straight route on-corridor passes every check")
     func straightPasses() {
         // Synthesize a clean straight polyline along the corridor.
         let coords = stride(from: 0.0, through: 1.0, by: 0.1).map { t in
-            coord(34.0000, -117.0000 + t * 0.1)
+            coord(34.0000, -107.0000 + t * 0.1)
         }
         let v = CorridorValidator.validate(
             coordinates: coords, origin: origin, destination: destination,
@@ -404,7 +404,7 @@ struct DetourRejectionTests {
         // Detours far north (well beyond the 8 km half-width) then back.
         let coords = [
             origin,
-            coord(34.2000, -116.9500),   // ~22 km north of the centerline
+            coord(34.2000, -106.9500),   // ~22 km north of the centerline
             destination
         ]
         let v = CorridorValidator.validate(
@@ -424,7 +424,7 @@ struct DetourRejectionTests {
             let t = Double(i) / 40.0
             // Saw-tooth in latitude (+/- ~5.5 km) along the east progression.
             let wobble = (i % 2 == 0) ? 0.05 : -0.05
-            coords.append(coord(34.0000 + wobble, -117.0000 + t * 0.1))
+            coords.append(coord(34.0000 + wobble, -107.0000 + t * 0.1))
         }
         coords.append(destination)
         let v = CorridorValidator.validate(
@@ -439,8 +439,8 @@ struct DetourRejectionTests {
     func backwardWanderFails() {
         let coords = [
             origin,
-            coord(34.0000, -116.9500),       // halfway east (good progress)
-            coord(34.0000, -117.0300),       // back WEST past the origin (wander)
+            coord(34.0000, -106.9500),       // halfway east (good progress)
+            coord(34.0000, -107.0300),       // back WEST past the origin (wander)
             destination
         ]
         let v = CorridorValidator.validate(
@@ -457,8 +457,8 @@ struct DetourRejectionTests {
     func teleportFails() {
         let coords = [
             origin,
-            coord(34.0000, -116.9950),       // small step
-            coord(34.0000, -116.9000)        // a ~7.7 km jump (teleport)
+            coord(34.0000, -106.9950),       // small step
+            coord(34.0000, -106.9000)        // a ~7.7 km jump (teleport)
         ]
         let v = CorridorValidator.validate(
             coordinates: coords, origin: origin, destination: destination,

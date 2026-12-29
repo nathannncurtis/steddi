@@ -167,9 +167,9 @@ struct PhoneSceneDelegateDeepLinkTests {
     }
 
 #if DEBUG
-    @Test("DEBUG-only arrive and reset-onboarding routes resolve")
+    @Test("The DEBUG-only reset-onboarding route resolves, and a link cannot fake an arrival")
     func debugRoutes() {
-        #expect(PhoneSceneDelegate.resolveRoute(from: url("steddi://arrive")) == .testArrival)
+        #expect(PhoneSceneDelegate.resolveRoute(from: url("steddi://arrive")) == nil)
         #expect(
             PhoneSceneDelegate.resolveRoute(from: url("steddi://reset-onboarding")) == .resetOnboarding
         )

@@ -19,6 +19,10 @@ struct NavPose {
     let speedMPS: Double
     /// Timestamp of the GPS fix that produced this pose.
     let fixTimestamp: Date
+    /// GPS course of the fix, nil when it had none.
+    var courseDegrees: Double? = nil
+    /// Horizontal accuracy of the fix in meters.
+    var horizontalAccuracy: Double? = nil
 }
 
 /// Pure coordinate geometry shared by the navigation engine, the map chase-cam,
@@ -53,6 +57,12 @@ enum RouteGeometry {
     static func normalizeBearing(_ degrees: Double) -> Double {
         let r = degrees.truncatingRemainder(dividingBy: 360)
         return r < 0 ? r + 360 : r
+    }
+
+    /// Smallest angle between two bearings, 0...180.
+    static func angularDifference(_ a: Double, _ b: Double) -> Double {
+        let d = abs(a - b).truncatingRemainder(dividingBy: 360)
+        return d > 180 ? 360 - d : d
     }
 
     /// Circular low-pass: move `current` toward `target` by `factor`, handling
@@ -209,6 +219,41 @@ enum RouteGeometry {
         return bestAlong
     }
 
+    /// Arc-length position of a point, searching only at or after `notBefore`, so a route that
+    /// retraces itself resolves to the pass being driven. Among near-equal matches the one closest
+    /// to `expected` wins, else the earliest.
+    static func alongDistance(
+        of point: CLLocationCoordinate2D,
+        polyline: [CLLocationCoordinate2D],
+        cumulative: [Double],
+        notBefore: Double,
+        expected: Double?
+    ) -> (along: Double, perpendicular: Double)? {
+        guard polyline.count >= 2, cumulative.count == polyline.count else { return nil }
+        let tieMeters = 15.0
+        var candidates: [(along: Double, perpendicular: Double)] = []
+        var bestPerp = Double.greatestFiniteMagnitude
+        for i in 0..<(polyline.count - 1) where cumulative[i + 1] >= notBefore {
+            let projection = projectOntoSegment(point: point, segStart: polyline[i], segEnd: polyline[i + 1])
+            var along = cumulative[i] + projection.t * (cumulative[i + 1] - cumulative[i])
+            var perpendicular = projection.distance
+            if along < notBefore {
+                along = notBefore
+                if let clamped = coordinate(atDistance: notBefore, polyline: polyline, cumulative: cumulative) {
+                    perpendicular = haversineDistance(from: point, to: clamped)
+                }
+            }
+            candidates.append((along, perpendicular))
+            bestPerp = min(bestPerp, perpendicular)
+        }
+        let close = candidates.filter { $0.perpendicular <= bestPerp + tieMeters }
+        guard !close.isEmpty else { return nil }
+        if let expected {
+            return close.min { abs($0.along - expected) < abs($1.along - expected) }
+        }
+        return close.min { $0.along < $1.along }
+    }
+
     /// Project a point onto one segment. Returns the snapped coordinate, the
     /// fractional position t along the segment, and the perpendicular distance.
     static func projectOntoSegment(
@@ -320,27 +365,39 @@ struct RouteProjection {
     let t: Double
     let distanceAlongRoute: Double
     let perpendicularDistance: Double
+    /// True when this match came from a whole-route rescan that moved the position
+    /// further than the car could have driven since the last fix.
+    var isJump: Bool = false
 }
 
-/// Projects GPS fixes onto a route polyline with a sliding segment window so
-/// self-proximate routes (out-and-back, parallel legs) snap to the correct leg.
-/// One projection per fix replaces the old trio of full-polyline scans.
+/// Projects GPS fixes onto a route polyline. The search is bounded by how far the car can
+/// have moved since the last fix, so a route that crosses or runs beside itself snaps to the
+/// pass being driven.
 struct RouteProjector {
 
     let polyline: [CLLocationCoordinate2D]
     let cumulativeDistances: [Double]
 
-    /// Windowed snap farther than this triggers a full-polyline rescan.
+    /// A bounded match farther than this is not trusted.
     private let fullRescanThreshold: Double
-    /// Segments searched behind / ahead of the last matched segment.
-    private let windowBehind = 1
-    private let windowAhead = 50
-    /// Perpendicular distances within this many meters are treated as a tie
-    /// and broken by continuity of distance-along-route.
-    private let tieEpsilonMeters = 1.0
+    private var tieEpsilonMeters = 1.0
+    private let elsewhereMarginMeters = 15.0
+    private let reachSlackMeters = 50.0
+    private let minimumBehindMeters = 15.0
+    private let courseToleranceDegrees = 60.0
+    private let courseMinimumSpeedMPS = 2.5
+    private let firstFixTieMeters = 15.0
+    private let samePassMeters = 40.0
+    /// How far past the usual reach a retraced road is searched for the pass ahead.
+    private let retraceReachMeters = 600.0
 
-    private var lastSegmentIndex: Int?
+    private var isAnchored = false
     private var lastDistanceAlong: Double?
+    private var lastPoint: CLLocationCoordinate2D?
+    private var lastTimestamp: Date?
+    private var lastSpeed: Double = 0
+    private var missCount = 0
+    private var betterElsewhereCount = 0
 
     var totalDistance: Double { cumulativeDistances.last ?? 0 }
 
@@ -350,43 +407,91 @@ struct RouteProjector {
         self.fullRescanThreshold = fullRescanThreshold
     }
 
-    /// Forget the window anchor. Call on confirmed off-route so the next fix
-    /// performs a full rescan instead of trusting a stale segment.
-    ///
-    /// The along-route position is deliberately KEPT: on identical-geometry
-    /// out-and-back routes, a post-reset rescan with no continuity hint ties
-    /// every shared segment and anchors to the lowest index — the outbound
-    /// leg — then walks the pose backward. The retained hint breaks those
-    /// ties toward where the driver actually was. (Reroutes build a fresh
-    /// projector, so a stale hint never crosses route changes.)
+    /// Drop the local anchor so the next fix searches the whole route. The last arc-length
+    /// position is kept as a hint, so shared out-and-back geometry resolves to the leg the car was on.
     mutating func resetWindow() {
-        lastSegmentIndex = nil
+        isAnchored = false
+        missCount = 0
+        betterElsewhereCount = 0
     }
 
-    /// Project a raw GPS fix onto the route. Searches a window around the last
-    /// matched segment, falling back to a full rescan when the windowed snap is
-    /// farther than the off-route threshold.
-    mutating func project(_ point: CLLocationCoordinate2D) -> RouteProjection? {
+    /// Project a raw GPS fix onto the route.
+    /// - Parameters:
+    ///   - course: GPS course in degrees, nil when invalid.
+    ///   - speed: ground speed in m/s.
+    ///   - timestamp: fix time; nil assumes one second since the last fix.
+    ///   - accuracy: horizontal accuracy in meters; candidates within it count as equally near.
+    mutating func project(
+        _ point: CLLocationCoordinate2D,
+        course: Double? = nil,
+        speed: Double = 0,
+        timestamp: Date? = nil,
+        accuracy: Double? = nil
+    ) -> RouteProjection? {
         guard polyline.count >= 2 else { return nil }
         let segmentCount = polyline.count - 1
+        let usableCourse = speed > courseMinimumSpeedMPS ? course : nil
+        tieEpsilonMeters = max(1, min(accuracy ?? 1, 25))
 
-        var projection: RouteProjection?
-        if let last = lastSegmentIndex {
-            let lower = max(0, last - windowBehind)
-            let upper = min(segmentCount, last + windowAhead + 1)
-            projection = bestProjection(of: point, in: lower..<upper)
-            if let windowed = projection, windowed.perpendicularDistance > fullRescanThreshold {
-                projection = bestProjection(of: point, in: 0..<segmentCount)
+        var result: RouteProjection?
+        if isAnchored, let lastAlong = lastDistanceAlong {
+            var dt = 1.0
+            if let timestamp, let lastTimestamp { dt = max(0, timestamp.timeIntervalSince(lastTimestamp)) }
+            let moved = lastPoint.map { RouteGeometry.haversineDistance(from: $0, to: point) } ?? 0
+            let reach = max(2 * max(speed, lastSpeed) * dt, 1.5 * moved) + reachSlackMeters
+            let behind = max(minimumBehindMeters, 1.5 * moved)
+            var local = best(of: point, from: lastAlong - behind, to: lastAlong + reach, course: usableCourse)
+            // On a road the route drives both ways, a car that turned back short of the route's own
+            // turn-around is on the pass ahead, not reversing along the pass behind.
+            if let backward = local, backward.distanceAlongRoute < lastAlong - minimumBehindMeters,
+               let ahead = best(
+                   of: point, from: lastAlong, to: lastAlong + reach + retraceReachMeters,
+                   course: usableCourse, requiringCourse: true
+               ),
+               ahead.perpendicularDistance <= backward.perpendicularDistance + tieEpsilonMeters {
+                local = ahead
             }
+            if let local, local.perpendicularDistance <= fullRescanThreshold {
+                missCount = 0
+                result = local
+                // A match that is only fair while a clearly nearer one exists elsewhere, twice running, was wrong.
+                if local.perpendicularDistance > max(25, 2 * (accuracy ?? 0)),
+                   var global = best(of: point, from: 0, to: totalDistance, course: usableCourse),
+                   global.perpendicularDistance + elsewhereMarginMeters < local.perpendicularDistance {
+                    betterElsewhereCount += 1
+                    if betterElsewhereCount >= 2 {
+                        betterElsewhereCount = 0
+                        global.isJump = true
+                        result = global
+                    }
+                } else {
+                    betterElsewhereCount = 0
+                }
+            } else {
+                missCount += 1
+                if missCount >= 2, var global = best(of: point, from: 0, to: totalDistance, course: usableCourse) {
+                    missCount = 0
+                    global.isJump = global.distanceAlongRoute > lastAlong + reach
+                        || global.distanceAlongRoute < lastAlong - behind
+                    result = global
+                } else {
+                    result = local
+                }
+            }
+        } else if lastDistanceAlong != nil {
+            result = best(of: point, from: 0, to: totalDistance, course: usableCourse)
         } else {
-            projection = bestProjection(of: point, in: 0..<segmentCount)
+            result = earliestNearBest(of: point, segmentCount: segmentCount, course: usableCourse)
         }
 
-        if let projection {
-            lastSegmentIndex = projection.segmentIndex
-            lastDistanceAlong = projection.distanceAlongRoute
+        if let result {
+            isAnchored = true
+            lastDistanceAlong = result.distanceAlongRoute
+            lastPoint = point
+            lastSpeed = max(0, speed)
+            if let timestamp { lastTimestamp = timestamp }
         }
-        return projection
+        return result
     }
 
     /// Route bearing at an arc-length position (distance-based look-ahead).
@@ -399,37 +504,120 @@ struct RouteProjector {
         )
     }
 
-    private func bestProjection(of point: CLLocationCoordinate2D, in range: Range<Int>) -> RouteProjection? {
-        var best: RouteProjection?
-        for i in range {
-            let result = RouteGeometry.projectOntoSegment(point: point, segStart: polyline[i], segEnd: polyline[i + 1])
-            let segLength = cumulativeDistances[i + 1] - cumulativeDistances[i]
-            let candidate = RouteProjection(
-                snappedCoordinate: result.snapped,
-                segmentIndex: i,
-                t: result.t,
-                distanceAlongRoute: cumulativeDistances[i] + segLength * result.t,
-                perpendicularDistance: result.distance
-            )
-
-            guard let current = best else {
-                best = candidate
-                continue
-            }
-            if candidate.perpendicularDistance < current.perpendicularDistance - tieEpsilonMeters {
-                best = candidate
-            } else if candidate.perpendicularDistance < current.perpendicularDistance + tieEpsilonMeters,
-                      continuityPenalty(candidate) < continuityPenalty(current) {
-                // Same line within noise — prefer the leg consistent with travel
-                best = candidate
-            }
-        }
-        return best
+    /// Projection at a known arc-length position, for coasting through a GPS gap.
+    func projection(atDistance distance: Double) -> RouteProjection? {
+        guard polyline.count >= 2 else { return nil }
+        let clamped = min(max(0, distance), totalDistance)
+        var index = firstSegment(endingAtOrAfter: clamped)
+        index = min(index, polyline.count - 2)
+        let length = cumulativeDistances[index + 1] - cumulativeDistances[index]
+        let t = length > 0 ? (clamped - cumulativeDistances[index]) / length : 0
+        return RouteProjection(
+            snappedCoordinate: RouteGeometry.interpolate(from: polyline[index], to: polyline[index + 1], t: t),
+            segmentIndex: index,
+            t: t,
+            distanceAlongRoute: clamped,
+            perpendicularDistance: 0
+        )
     }
 
-    /// Penalty for breaking distance-along continuity. Forward progress is
-    /// cheap; jumping backward along the route is heavily penalized so an
-    /// out-and-back return leg doesn't re-snap to the outbound leg.
+    private func firstSegment(endingAtOrAfter distance: Double) -> Int {
+        var lo = 0
+        var hi = polyline.count - 2
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if cumulativeDistances[mid + 1] >= distance { hi = mid } else { lo = mid + 1 }
+        }
+        return lo
+    }
+
+    private func candidate(of point: CLLocationCoordinate2D, segment i: Int, from: Double, to: Double) -> RouteProjection {
+        let projected = RouteGeometry.projectOntoSegment(point: point, segStart: polyline[i], segEnd: polyline[i + 1])
+        let length = cumulativeDistances[i + 1] - cumulativeDistances[i]
+        let rawAlong = cumulativeDistances[i] + length * projected.t
+        let along = min(max(rawAlong, from), to)
+        guard along != rawAlong, length > 0 else {
+            return RouteProjection(
+                snappedCoordinate: projected.snapped, segmentIndex: i, t: projected.t,
+                distanceAlongRoute: rawAlong, perpendicularDistance: projected.distance
+            )
+        }
+        let t = min(max((along - cumulativeDistances[i]) / length, 0), 1)
+        let snapped = RouteGeometry.interpolate(from: polyline[i], to: polyline[i + 1], t: t)
+        return RouteProjection(
+            snappedCoordinate: snapped, segmentIndex: i, t: t,
+            distanceAlongRoute: cumulativeDistances[i] + length * t,
+            perpendicularDistance: RouteGeometry.haversineDistance(from: point, to: snapped)
+        )
+    }
+
+    private func agrees(segment i: Int, with course: Double?) -> Bool {
+        guard let course else { return true }
+        guard RouteGeometry.haversineDistance(from: polyline[i], to: polyline[i + 1]) > 0.5 else { return true }
+        let bearing = RouteGeometry.bearing(from: polyline[i], to: polyline[i + 1])
+        return RouteGeometry.angularDifference(bearing, course) <= courseToleranceDegrees
+    }
+
+    /// Best match among segments overlapping [from, to]. The course test is dropped when it would leave nothing.
+    private func best(
+        of point: CLLocationCoordinate2D,
+        from: Double,
+        to: Double,
+        course: Double?,
+        requiringCourse: Bool = false
+    ) -> RouteProjection? {
+        let lower = max(0, from)
+        let upper = min(totalDistance, to)
+        guard upper >= lower else { return nil }
+        let start = firstSegment(endingAtOrAfter: lower)
+        var best: RouteProjection?
+        var bestIgnoringCourse: RouteProjection?
+        var i = start
+        while i < polyline.count - 1, cumulativeDistances[i] <= upper {
+            let found = candidate(of: point, segment: i, from: lower, to: upper)
+            bestIgnoringCourse = better(found, than: bestIgnoringCourse)
+            if agrees(segment: i, with: course) {
+                best = better(found, than: best)
+            }
+            i += 1
+        }
+        return requiringCourse ? best : best ?? bestIgnoringCourse
+    }
+
+    private func better(_ candidate: RouteProjection, than current: RouteProjection?) -> RouteProjection {
+        guard let current else { return candidate }
+        if candidate.perpendicularDistance < current.perpendicularDistance - tieEpsilonMeters {
+            return candidate
+        }
+        if candidate.perpendicularDistance < current.perpendicularDistance + tieEpsilonMeters,
+           continuityPenalty(candidate) < continuityPenalty(current) {
+            return candidate
+        }
+        return current
+    }
+
+    /// First fix of a route: the earliest position within a few meters of the nearest one, so a
+    /// loop that ends where it starts begins at its start.
+    private func earliestNearBest(of point: CLLocationCoordinate2D, segmentCount: Int, course: Double?) -> RouteProjection? {
+        var all: [RouteProjection] = []
+        var agreeing: [RouteProjection] = []
+        for i in 0..<segmentCount {
+            let found = candidate(of: point, segment: i, from: 0, to: totalDistance)
+            all.append(found)
+            if agrees(segment: i, with: course) { agreeing.append(found) }
+        }
+        let pool = agreeing.isEmpty ? all : agreeing
+        guard let nearest = pool.map(\.perpendicularDistance).min() else { return nil }
+        guard let earliest = pool.first(where: { $0.perpendicularDistance <= nearest + firstFixTieMeters }) else { return nil }
+        // "Earliest" chooses between passes of the route; within the chosen pass the nearest point wins.
+        return pool
+            .filter { abs($0.distanceAlongRoute - earliest.distanceAlongRoute) < samePassMeters
+                && $0.perpendicularDistance <= nearest + firstFixTieMeters }
+            .min { $0.perpendicularDistance < $1.perpendicularDistance }
+    }
+
+    /// Penalty for breaking distance-along continuity. Going backward costs more, so an
+    /// out-and-back return leg does not re-snap to the outbound leg.
     private func continuityPenalty(_ candidate: RouteProjection) -> Double {
         guard let lastAlong = lastDistanceAlong else { return 0 }
         let delta = candidate.distanceAlongRoute - lastAlong

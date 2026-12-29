@@ -910,7 +910,7 @@ struct AStarSearchTests {
             node(2, 0.0, 0.004),          // B  (~445m east of A)
             node(3, 0.00004, 0.003),      // O  (origin, near B)
             node(4, 0.00002, 0.0035),     // W  (just west of B, ~2m off the line)
-            node(5, 0.0, -0.001),         // G  (west of A, forward feeder)
+            node(5, -0.0006, -0.003),     // G  (southwest of A, clear of the pin, forward feeder)
             way(100, [1, 2], tags: ["highway": "primary", "maxspeed": "45 mph"]),       // A<->B dest street
             way(101, [3, 4, 2], tags: ["highway": "primary", "maxspeed": "45 mph"]),    // O->W->B (arrives east → reverse is a U-turn)
             way(102, [3, 5, 1], tags: ["highway": "primary", "maxspeed": "45 mph"])     // O->G->A (forward feeder, no U-turn)

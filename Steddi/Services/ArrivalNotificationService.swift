@@ -2,10 +2,6 @@ import Foundation
 import Observation
 import UserNotifications
 
-extension Notification.Name {
-    static let steddiSaveRouteFromNotification = Notification.Name("steddiSaveRouteFromNotification")
-}
-
 /// The "Save Route" tap, kept on disk until the home screen takes it. The tap can launch the app,
 /// and the app can be killed again before the sheet opens.
 @Observable
@@ -86,7 +82,7 @@ final class ArrivalNotificationService {
 
     /// Offer to save the route two minutes after arrival. This is when notification permission is
     /// first asked for, with a drive worth saving just finished.
-    func scheduleRoutePrompt(commuteName: String, destinationName: String, driveRecordID: UUID? = nil) {
+    func scheduleRoutePrompt(commuteName: String, destinationName: String, driveRecordID: UUID) {
         let content = Self.promptContent(
             commuteName: commuteName, destinationName: destinationName, driveRecordID: driveRecordID
         )
@@ -153,11 +149,8 @@ class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
         // SAVE_ROUTE — post-arrival "save this route?" prompt.
         if request.identifier == ArrivalNotificationService.notificationIdentifier {
             if response.actionIdentifier == "SAVE" || response.actionIdentifier == UNNotificationDefaultActionIdentifier {
-                let recordID = ArrivalNotificationService.driveRecordID(from: request.content.userInfo)
-                await MainActor.run {
-                    if let recordID { PendingRouteSaveStore.shared.request(driveRecordID: recordID) }
-                    NotificationCenter.default.post(name: .steddiSaveRouteFromNotification, object: nil)
-                }
+                guard let recordID = ArrivalNotificationService.driveRecordID(from: request.content.userInfo) else { return }
+                await MainActor.run { PendingRouteSaveStore.shared.request(driveRecordID: recordID) }
             }
             return
         }

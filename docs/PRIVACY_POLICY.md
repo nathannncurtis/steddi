@@ -13,7 +13,8 @@ Navigation does need outside services. To find routes, speed limits, cameras and
 - Saved places, commutes, trips, routes and no-go zones
 - Drive history, including the GPS trace of each drive
 - Road and camera reports you add. They are not sent to anyone.
-- Your settings, and an emergency contact number if you add one
+- Your settings
+- An emergency contact number if you add one, encrypted in the iPhone's Keychain
 - Road, speed limit and camera data downloaded for your routes
 
 If you back up your device, this data may be part of that backup.
@@ -31,17 +32,18 @@ If you back up your device, this data may be part of that backup.
 - Points along a saved route, if its stored travel time looks wrong
 - Your current location and points along the rest of your route, about every five minutes while you drive a saved commute, to compare travel times
 
-**OpenStreetMap data servers, known as Overpass** (`overpass-api.de`, `overpass.kumi.systems` and `maps.mail.ru`)
+**OpenStreetMap data servers, known as Overpass** (`overpass-api.de`, `overpass.private.coffee` and `overpass.kumi.systems`)
 - Points along your route, to download speed limits, cameras, tunnels and road data
-- Steddi asks these servers in the order listed and moves to the next one only if the one before it fails. The last is run by a company in Russia.
+- Steddi asks these servers in the order listed and moves to the next one only if the one before it fails.
 
 These requests identify the app as Steddi. They do not identify you. We do not control how long these services keep their logs.
 
 ## When you choose to open or share something
 
-- Review and map links open Yelp (`www.yelp.com`), Google Maps (`www.google.com`) or Apple Maps (`maps.apple.com`) with the place's name and location.
+- Review and map links open Yelp (`www.yelp.com`) or Google Maps (`www.google.com`) with the place's name and address. If you saved the place without an address, Steddi first asks Apple for the address at its location.
+- "View in Apple Maps" opens Apple Maps with the place's name and location.
 - Emergency services search opens Apple Maps with your location.
-- "Share My Location" gives your location, as an Apple Maps link, to the person or app you pick.
+- "Text My Location" and "Share Another Way" give your location, as coordinates and an Apple Maps link (`maps.apple.com`), to the person or app you pick.
 - Data credit links open `www.openstreetmap.org` and `developer.apple.com`.
 - Tips are paid through Apple. Steddi never sees your payment details.
 
@@ -61,7 +63,9 @@ These requests identify the app as Steddi. They do not identify you. We do not c
 
 ## Deleting your data
 
-**Settings > Delete All Data** deletes your places, commutes, trips, routes, drives, no-go zones, reports and statistics. Your settings, your emergency contact number and downloaded route and map data stay until you delete the app, which removes everything Steddi stored on the device.
+**Settings > Delete All Data** deletes your places, commutes, trips, routes, drives, no-go zones, reports, statistics, downloaded route and map data, and your emergency contact number. Your settings stay until you delete the app.
+
+Deleting the app removes everything Steddi stored on the device except the emergency contact number, because iOS can keep Keychain items after an app is deleted. To remove the number, use **Delete All Data** or **Settings > Emergency contact > Remove Contact** before you delete the app.
 
 ## Contact
 

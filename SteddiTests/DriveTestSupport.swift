@@ -1,0 +1,358 @@
+import Foundation
+import CoreLocation
+import SwiftData
+@testable import Steddi
+
+/// Invented straight road along latitude 40, heading east from longitude -100.
+enum DriveTestRoad {
+    static let metersPerDegreeLongitude = 85_180.0
+    static let metersPerDegreeLatitude = 111_195.0
+
+    static func point(east meters: Double, north: Double = 0) -> CLLocationCoordinate2D {
+        CLLocationCoordinate2D(
+            latitude: 40 + north / metersPerDegreeLatitude,
+            longitude: -100 + meters / metersPerDegreeLongitude
+        )
+    }
+
+    static func line(lengthMeters: Double, spacing: Double = 100, north: Double = 0) -> [CLLocationCoordinate2D] {
+        stride(from: 0.0, through: lengthMeters, by: spacing).map { point(east: $0, north: north) }
+    }
+
+    static func steps(every interval: Double, lengthMeters: Double) -> [NavStep] {
+        stride(from: 0.0, to: lengthMeters, by: interval).enumerated().map { index, east in
+            NavStep(
+                instruction: "Turn left onto Street \(index + 1)",
+                distance: interval,
+                coordinate: point(east: east),
+                maneuverSymbol: "arrow.turn.up.left"
+            )
+        }
+    }
+
+    static func savedPlan(lengthMeters: Double = 10_000, routeID: UUID? = UUID()) -> RoutePlan {
+        RoutePlan(
+            kind: .saved(routeID: routeID),
+            polyline: line(lengthMeters: lengthMeters),
+            steps: steps(every: 2_000, lengthMeters: lengthMeters),
+            expectedTravelTime: lengthMeters / 11,
+            mkRoute: nil
+        )
+    }
+
+    static func fetched(
+        from origin: CLLocationCoordinate2D,
+        to destination: CLLocationCoordinate2D,
+        seconds: TimeInterval? = nil,
+        instruction: String = "Turn right onto Detour Road"
+    ) -> FetchedRoute {
+        let distance = NavigationEngine.haversineDistance(from: origin, to: destination)
+        let turn = CLLocationCoordinate2D(
+            latitude: (origin.latitude + destination.latitude) / 2,
+            longitude: (origin.longitude + destination.longitude) / 2
+        )
+        return FetchedRoute(
+            polyline: [origin, destination],
+            steps: [
+                NavStep(instruction: "", distance: 0, coordinate: origin, maneuverSymbol: "arrow.up"),
+                NavStep(instruction: instruction, distance: distance / 2, coordinate: turn, maneuverSymbol: "arrow.turn.up.right"),
+                NavStep(instruction: "Arrive at your destination", distance: distance / 2, coordinate: destination, maneuverSymbol: "flag.fill"),
+            ],
+            expectedTravelTime: seconds ?? distance / 13,
+            distance: distance,
+            name: "Detour Road",
+            mkRoute: nil
+        )
+    }
+
+    static func fix(
+        east meters: Double,
+        north: Double = 0,
+        speed: Double = 13,
+        course: Double = 90,
+        accuracy: Double = 5,
+        at time: Date
+    ) -> CLLocation {
+        CLLocation(
+            coordinate: point(east: meters, north: north),
+            altitude: 0,
+            horizontalAccuracy: accuracy,
+            verticalAccuracy: 5,
+            course: course,
+            courseAccuracy: 5,
+            speed: speed,
+            speedAccuracy: 1,
+            timestamp: time
+        )
+    }
+}
+
+@MainActor
+final class TestClock {
+    var now = Date(timeIntervalSince1970: 1_800_000_000)
+    func advance(_ seconds: TimeInterval) { now = now.addingTimeInterval(seconds) }
+}
+
+struct TestFetchError: Error {}
+
+@MainActor
+final class FakeFetcher: RouteFetching {
+    struct Call {
+        let origin: CLLocationCoordinate2D
+        let destination: CLLocationCoordinate2D
+        let alternates: Bool
+        let preferences: RoutePreferences
+    }
+
+    private(set) var calls: [Call] = []
+    var fails = false
+    var onCall: (() -> Void)?
+    var respond: (CLLocationCoordinate2D, CLLocationCoordinate2D) -> [FetchedRoute] = { origin, destination in
+        [DriveTestRoad.fetched(from: origin, to: destination)]
+    }
+
+    func routes(
+        from origin: CLLocationCoordinate2D,
+        to destination: CLLocationCoordinate2D,
+        preferences: RoutePreferences,
+        alternates: Bool
+    ) async throws -> [FetchedRoute] {
+        calls.append(Call(origin: origin, destination: destination, alternates: alternates, preferences: preferences))
+        onCall?()
+        if fails { throw TestFetchError() }
+        return respond(origin, destination)
+    }
+
+    private(set) var detours: [[CLLocationCoordinate2D]] = []
+
+    func route(through points: [CLLocationCoordinate2D], preferences: RoutePreferences) async throws -> DirectionsRoute {
+        detours.append(points)
+        if fails { throw TestFetchError() }
+        let distance = RouteGeometry.cumulativeDistances(points).last ?? 0
+        return DirectionsRoute(
+            encodedPolyline: PolylineEncoder.encode(points, precision: 6),
+            distance: distance, duration: distance / 13, legs: []
+        )
+    }
+}
+
+@MainActor
+final class FakeLocation: DriveLocationSource {
+    var currentLocation: CLLocation?
+    var onFix: ((CLLocation) -> Void)?
+    var state = LocationHealth.ok
+    var now: () -> Date = Date.init
+    private(set) var navigationMode = false
+    private(set) var permissionRequests = 0
+
+    func freshLocation(
+        maxAge: TimeInterval, maxAccuracy: CLLocationAccuracy, timeout: TimeInterval
+    ) async -> CLLocation? {
+        guard let fix = currentLocation, fix.horizontalAccuracy <= maxAccuracy,
+              now().timeIntervalSince(fix.timestamp) <= maxAge else { return nil }
+        return fix
+    }
+    func health(now: Date) -> LocationHealth { state }
+    func requestPermission() { permissionRequests += 1 }
+    func startUpdating() {}
+    func enableNavigationMode() { navigationMode = true }
+    func disableNavigationMode() { navigationMode = false }
+}
+
+@MainActor
+final class FakeWiring: DriveEngineWiring {
+    private(set) var wired = 0
+    private(set) var rewarmed = 0
+    private(set) var cancelled = 0
+    func wire(_ engine: NavigationEngine, savedRouteID: UUID?) { wired += 1 }
+    func rewarm(_ engine: NavigationEngine) { rewarmed += 1 }
+    func cancel() { cancelled += 1 }
+}
+
+@MainActor
+final class FakeArchive: DriveArchiving {
+    private(set) var snapshot: DriveSnapshot?
+
+    func save(_ snapshot: DriveSnapshot) { self.snapshot = snapshot }
+    func touch(lastFixAt: Date) { snapshot?.lastFixAt = lastFixAt }
+    func load() -> DriveSnapshot? { snapshot }
+    func clear() { snapshot = nil }
+}
+
+@MainActor
+final class FakeStore: DriveDataStore {
+    var commute: CommuteStart?
+    var commuteRequests: [(id: UUID?, direction: CommuteDirection?, location: CLLocation?)] = []
+    var loggedStarts = 0
+    var wantsRoute = false
+    var zoneList: [ZoneSnapshot] = []
+    var savedPlans: [UUID: RoutePlan] = [:]
+    var legs: [TripLeg] = []
+    var legIndex = 0
+    var pausedTrips = 0
+    var usual: TimeInterval?
+    private(set) var usualStarts: [CLLocationCoordinate2D] = []
+
+    func commuteStart(id: UUID?, direction: CommuteDirection?, location: CLLocation?, now: Date) -> CommuteStart? {
+        commuteRequests.append((id, direction, location))
+        return commute
+    }
+    func logCommuteStart(commuteID: UUID, direction: CommuteDirection) { loggedStarts += 1 }
+    func offersRouteSave(points: [GPSPoint], commuteID: UUID, direction: CommuteDirection) -> Bool { wantsRoute }
+    func zones(for context: DriveContext, routeID: UUID?) -> ZoneAvoidanceService {
+        ZoneAvoidanceService(zones: zoneList)
+    }
+    func commuteName(id: UUID) -> String? { "Work" }
+    func usualSeconds(
+        commuteID: UUID, direction: CommuteDirection, startingAt start: CLLocationCoordinate2D, now: Date
+    ) -> TimeInterval? {
+        usualStarts.append(start)
+        return usual
+    }
+    func savedPlan(routeID: UUID) -> RoutePlan? { savedPlans[routeID] }
+    func preferences(commuteID: UUID?) -> RoutePreferences {
+        RoutePreferences(avoidsTolls: false, avoidsHighways: false)
+    }
+    func beginTrip(id: UUID, now: Date) -> TripLeg? {
+        legIndex = 0
+        return legs.first
+    }
+    func currentTripLeg(id: UUID) -> TripLeg? {
+        legIndex < legs.count ? legs[legIndex] : nil
+    }
+    func arriveAtTripStop(tripID: UUID, now: Date) -> TripArrivalResult {
+        guard legIndex < legs.count else { return .tripMissing }
+        let name = legs[legIndex].context.destinationName
+        legIndex += 1
+        guard legIndex < legs.count else { return .completed(arrivedStopName: name) }
+        return .nextLeg(arrivedStopName: name, next: legs[legIndex])
+    }
+    func pauseTrip(id: UUID, now: Date) { pausedTrips += 1 }
+    func models(for context: DriveContext) -> (commute: Commute?, trip: Trip?) { (nil, nil) }
+}
+
+@MainActor
+final class DriveHarness {
+    let clock = TestClock()
+    let location = FakeLocation()
+    let fetcher = FakeFetcher()
+    let store = FakeStore()
+    let wiring = FakeWiring()
+    let archive: FakeArchive
+    let container: ModelContainer
+    let traceDirectory: URL
+    /// What guidance itself says; `spoken` is what the session says.
+    let guidanceSpeech = RecordingSpeech()
+    let mirror = NavigationStateManager()
+    let commuteStarts = PendingCommuteStartStore()
+    let uiRoutes = PendingUIRouteStore()
+
+    private(set) var spoken: [String] = []
+    private(set) var haptics: [HapticEvent] = []
+    private(set) var screenAwake: [Bool] = []
+    private(set) var activity: [String] = []
+    private(set) var activityUpdates = 0
+    private(set) var usualDelta: Int?
+    private(set) var routeSavePrompts: [UUID] = []
+    private(set) var cancelledPrompts = 0
+    private(set) var reportedCameras: [(kind: CameraReportKind, heading: Double?)] = []
+
+    private(set) var session: DriveSession!
+
+    /// `relaunching` is the app after a kill: the same files and store, everything else new.
+    init(relaunching killed: DriveHarness? = nil) {
+        archive = killed?.archive ?? FakeArchive()
+        traceDirectory = killed?.traceDirectory ?? temporaryDirectory()
+        container = killed?.container ?? (try! ModelContainer(
+            for: ModelStoreLocator.schema,
+            configurations: ModelConfiguration(isStoredInMemoryOnly: true)
+        ))
+        let clock = self.clock
+        let guidanceSpeech = self.guidanceSpeech
+        location.now = { clock.now }
+        session = DriveSession(DriveSession.Dependencies(
+            location: location,
+            fetcher: fetcher,
+            store: store,
+            wiring: wiring,
+            archive: archive,
+            recorder: DriveRecorder(trace: DriveTraceStore(directory: traceDirectory), container: container),
+            activity: DriveActivity(
+                start: { [unowned self] name, _, _ in self.activity.append("start:\(name)") },
+                update: { [unowned self] _, delta in
+                    self.activityUpdates += 1
+                    self.usualDelta = delta
+                },
+                hold: { [unowned self] in self.activity.append("hold") },
+                end: { [unowned self] reason in self.activity.append("end:\(reason)") }
+            ),
+            effects: DriveEffects(
+                speak: { [unowned self] in self.spoken.append($0) },
+                haptic: { [unowned self] in self.haptics.append($0) },
+                keepScreenAwake: { [unowned self] in self.screenAwake.append($0) },
+                scheduleRouteSavePrompt: { [unowned self] _, _, id in self.routeSavePrompts.append(id) },
+                cancelRouteSavePrompt: { [unowned self] in self.cancelledPrompts += 1 },
+                reportCamera: { [unowned self] kind, _, heading in
+                    self.reportedCameras.append((kind, heading))
+                    return "report-\(self.reportedCameras.count)"
+                },
+                now: { clock.now },
+                sleep: { duration in
+                    clock.advance(Double(duration.components.seconds) + Double(duration.components.attoseconds) / 1e18)
+                }
+            ),
+            mirror: mirror,
+            commuteStarts: commuteStarts,
+            uiRoutes: uiRoutes,
+            makeEngine: { NavigationEngine(speech: guidanceSpeech, clock: { clock.now }) }
+        ))
+    }
+
+    /// Drives in the store, oldest first.
+    var records: [DriveRecord] {
+        (try? container.mainContext.fetch(FetchDescriptor<DriveRecord>(sortBy: [SortDescriptor(\.startedAt)]))) ?? []
+    }
+
+    var traceFiles: [String] {
+        (try? FileManager.default.contentsOfDirectory(atPath: traceDirectory.path)) ?? []
+    }
+
+    var engine: NavigationEngine { session.drive!.engine }
+
+    func commuteContext(lengthMeters: Double = 10_000) -> DriveContext {
+        DriveContext(
+            commuteID: UUID(), direction: .originToDestination, tripID: nil, leg: nil,
+            destinationName: "Work", destination: DriveTestRoad.point(east: lengthMeters),
+            origin: DriveTestRoad.point(east: 0), preferences: nil
+        )
+    }
+
+    func useSavedCommute(lengthMeters: Double = 10_000) {
+        store.commute = CommuteStart(
+            context: commuteContext(lengthMeters: lengthMeters),
+            address: nil,
+            savedPlan: DriveTestRoad.savedPlan(lengthMeters: lengthMeters),
+            skipsPreview: true,
+            preferences: RoutePreferences(avoidsTolls: false, avoidsHighways: false)
+        )
+    }
+
+    func placeFreshFix(east meters: Double = 0) {
+        location.currentLocation = DriveTestRoad.fix(east: meters, speed: 0, at: clock.now)
+    }
+
+    /// Drives east one fix a second, 13 m apart, feeding the session directly.
+    func drive(from start: Double, to end: Double, north: Double = 0, speed: Double = 13) {
+        var east = start
+        while east <= end {
+            clock.advance(1)
+            session.ingest(DriveTestRoad.fix(east: east, north: north, speed: speed, at: clock.now))
+            east += speed
+        }
+    }
+
+    func arrive(lengthMeters: Double = 10_000) {
+        clock.advance(1)
+        session.ingest(DriveTestRoad.fix(east: lengthMeters - 5, speed: 3, at: clock.now))
+    }
+}

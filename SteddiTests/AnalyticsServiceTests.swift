@@ -362,7 +362,7 @@ struct DriveRecordSummaryTests {
         )
         let stats = AnalyticsService.computeAggregateStats(samples: [sample])
         #expect(stats.driveCount == 1)
-        #expect(abs(stats.averageDurationMinutes - 25) < 0.1)
+        #expect(abs(stats.averageDurationSeconds - 1500) < 6)
         #expect(abs(stats.totalDrivingSeconds - 1500) < 1.0)
     }
 
@@ -836,5 +836,126 @@ struct AnalyticsBackfillTests {
 
         let count = AnalyticsService.backfillMissingSummaries(container: container)
         #expect(count == 0)
+    }
+}
+
+// MARK: - Trends per commute and direction
+
+@Suite("Analytics trends per commute")
+@MainActor
+struct CommuteTrendTests {
+
+    private static let start = Date(timeIntervalSince1970: 1_767_600_000)
+
+    private static func calendar() throws -> Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(identifier: "UTC"))
+        return calendar
+    }
+
+    private static func drive(
+        _ commute: UUID, _ direction: CommuteDirection, day: Double, minutes: Double
+    ) -> CommuteDrive {
+        CommuteDrive(
+            commuteId: commute,
+            direction: direction,
+            label: direction == .originToDestination ? "Drive to Office" : "Drive to Home",
+            sample: DriveSample(
+                startedAt: start.addingTimeInterval(day * 86_400), durationSeconds: minutes * 60, trafficSeconds: 0
+            )
+        )
+    }
+
+    @Test("Logging more slow drives home lately doesn't make the commute look slower")
+    func directionsDontMix() throws {
+        let id = UUID()
+        let mornings = (0..<12).map { Self.drive(id, .originToDestination, day: Double($0) * 2, minutes: 20) }
+        let evenings = (0..<10).map { Self.drive(id, .destinationToOrigin, day: 12.5 + Double($0), minutes: 45) }
+        let drives = (mornings + evenings).sorted { $0.sample.startedAt < $1.sample.startedAt }
+        let now = Self.start.addingTimeInterval(24 * 86_400)
+
+        let mixed = AnalyticsService.computeTrends(samples: drives.map(\.sample), now: now, calendar: try Self.calendar())
+        #expect(mixed.insights.contains { $0.sentiment == .worse })
+
+        let split = AnalyticsService.commuteTrends(drives, now: now, calendar: try Self.calendar())
+        #expect(!split.insights.contains { $0.sentiment == .worse })
+    }
+
+    @Test("Each direction gets its own named trend with a unique id")
+    func namesAndIDs() throws {
+        let id = UUID()
+        let drives = (0..<12).flatMap { day in
+            [
+                Self.drive(id, .originToDestination, day: Double(day) * 2, minutes: 20),
+                Self.drive(id, .destinationToOrigin, day: Double(day) * 2 + 0.4, minutes: 30)
+            ]
+        }
+        let result = AnalyticsService.commuteTrends(
+            drives, now: Self.start.addingTimeInterval(24 * 86_400), calendar: try Self.calendar()
+        )
+        #expect(result.insights.contains { $0.message.hasPrefix("Drive to Office") })
+        #expect(result.insights.contains { $0.message.hasPrefix("Drive to Home") })
+        #expect(Set(result.insights.map(\.id)).count == result.insights.count)
+    }
+
+    @Test("Drives given up after a few minutes don't read as a faster commute")
+    func unfinishedDrives() {
+        let full = (0..<8).map { Self.drive(UUID(), .originToDestination, day: Double($0), minutes: 30).sample }
+        let givenUp = Self.drive(UUID(), .originToDestination, day: 9, minutes: 3).sample
+        #expect(AnalyticsService.withoutUnfinishedDrives(full + [givenUp]) == full)
+    }
+
+    @Test("A drive takes its direction from the trip logged when it began")
+    func directionFromTrip() throws {
+        let container = try ModelContainer(
+            for: ModelStoreLocator.schema, configurations: [ModelConfiguration(isStoredInMemoryOnly: true)]
+        )
+        let context = container.mainContext
+        let commute = Commute(
+            name: "Work",
+            origin: PinnedLocation(name: "Home", latitude: 40.0, longitude: -100.0),
+            destination: PinnedLocation(name: "Office", latitude: 40.2, longitude: -100.0)
+        )
+        context.insert(commute)
+        for (direction, hour) in [(CommuteDirection.originToDestination, 0.0), (.destinationToOrigin, 9.0)] {
+            let trip = CommuteTrip(commute: commute, direction: direction)
+            trip.timestamp = Self.start.addingTimeInterval(hour * 3600)
+            context.insert(trip)
+            let drive = DriveRecord(startedAt: Self.start.addingTimeInterval(hour * 3600 + 1800))
+            drive.totalDurationSeconds = 1800
+            context.insert(drive)
+            drive.associatedCommute = commute
+        }
+        let errand = DriveRecord(startedAt: Self.start.addingTimeInterval(12 * 3600))
+        errand.totalDurationSeconds = 600
+        context.insert(errand)
+        try context.save()
+
+        let drives = AnalyticsService.fetchCommuteDrives(context: context, from: nil)
+        #expect(drives.map(\.direction) == [.originToDestination, .destinationToOrigin])
+        #expect(drives.map(\.label) == ["Drive to Office", "Drive to Home"])
+    }
+
+    @Test("Deleting a drive takes it out of the averages")
+    func deleteDrive() throws {
+        let container = try ModelContainer(
+            for: ModelStoreLocator.schema, configurations: [ModelConfiguration(isStoredInMemoryOnly: true)]
+        )
+        let context = container.mainContext
+        let now = Date()
+        for minutes in [20.0, 100.0] {
+            let drive = DriveRecord(startedAt: now.addingTimeInterval(-minutes * 600))
+            drive.totalDurationSeconds = minutes * 60
+            context.insert(drive)
+        }
+        try context.save()
+        let service = AnalyticsService()
+        service.loadAnalytics(window: .fourWeeks, context: context, now: now)
+        #expect(service.aggregateStats.driveCount == 2)
+
+        let wrong = try #require(service.recentDrives.first { $0.totalDurationSeconds == 6000 })
+        try service.delete(wrong, context: context)
+        #expect(service.aggregateStats.driveCount == 1)
+        #expect(service.recentDrives.count == 1)
     }
 }

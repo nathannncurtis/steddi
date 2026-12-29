@@ -1,158 +1,125 @@
 import Foundation
+import CoreLocation
 import Observation
 
-/// Manages on-disk caching of route data for offline navigation.
-/// Active-navigation cache goes to Caches/ (auto-cleaned by OS and by us).
-/// User-initiated downloads go to Documents/ (persistent until explicitly deleted).
+/// Everything needed to start guidance on a saved route without a network.
+struct RouteGuidance {
+    let coordinates: [CLLocationCoordinate2D]
+    let steps: [NavStep]
+    let expectedTravelTime: TimeInterval?
+}
+
+enum OfflineRouteError: Error {
+    case unusableLine
+}
+
+/// Keeps downloaded routes on disk and hands saved routes to navigation.
 @Observable
 final class OfflineCacheService {
-    private let fileManager = FileManager.default
-    private let cacheDirectory: URL
-    private let downloadsDirectory: URL
-    private var cleanupTask: Task<Void, Never>?
+    typealias TurnFinder = ([CLLocationCoordinate2D]) async -> DirectionsRoute?
 
-    /// Route IDs the user has explicitly downloaded.
     private(set) var downloadedRouteIDs: Set<UUID> = []
 
-    init() {
-        let caches = fileManager.urls(for: .cachesDirectory, in: .userDomainMask).first
-            ?? fileManager.temporaryDirectory
-        cacheDirectory = caches.appendingPathComponent("SteadyRouteCache", isDirectory: true)
+    @ObservationIgnored private let directory: URL
+    @ObservationIgnored private let turnFinder: TurnFinder
+    @ObservationIgnored private(set) var turnTasks: [UUID: Task<Void, Never>] = [:]
 
-        let documents = fileManager.urls(for: .documentDirectory, in: .userDomainMask).first
-            ?? fileManager.temporaryDirectory
-        downloadsDirectory = documents.appendingPathComponent("DownloadedRoutes", isDirectory: true)
-
-        ensureDirectoryExists(cacheDirectory)
-        ensureDirectoryExists(downloadsDirectory)
-        loadDownloadedRouteIDs()
+    init(
+        directory: URL? = nil,
+        turnFinder: @escaping TurnFinder = { await MapMatchingService().namedTurns(along: $0) }
+    ) {
+        self.directory = directory
+            ?? URL.documentsDirectory.appending(path: "DownloadedRoutes", directoryHint: .isDirectory)
+        self.turnFinder = turnFinder
+        try? FileManager.default.createDirectory(at: self.directory, withIntermediateDirectories: true)
+        let files = (try? FileManager.default.contentsOfDirectory(at: self.directory, includingPropertiesForKeys: nil)) ?? []
+        downloadedRouteIDs = Set(files.compactMap { UUID(uuidString: $0.deletingPathExtension().lastPathComponent) })
     }
 
-    // MARK: - Active Navigation Cache
-
-    /// Cache route geometry and turn instructions for offline use during navigation.
-    func cacheActiveRoute(_ route: Route) throws {
-        let data = try encodeCachePayload(for: route)
-        let fileURL = cacheDirectory.appendingPathComponent("\(route.id.uuidString).json")
-        try data.write(to: fileURL)
-    }
-
-    /// Schedule cache cleanup 5 minutes after navigation ends.
-    func scheduleCleanup() {
-        cleanupTask?.cancel()
-        cleanupTask = Task {
-            try? await Task.sleep(for: .seconds(300))
-            guard !Task.isCancelled else { return }
-            clearCache()
-        }
-    }
-
-    /// Cancel any pending cleanup (e.g., if the user starts a new navigation).
-    func cancelScheduledCleanup() {
-        cleanupTask?.cancel()
-        cleanupTask = nil
-    }
-
-    /// Delete this service's cached navigation data.
-    ///
-    /// Removes only the route-cache files this service writes into its own
-    /// `cacheDirectory`, rather than `removeItem(at: cacheDirectory)` on the
-    /// whole directory. The previous wipe assumed exclusive ownership of the
-    /// directory; scoping to our own files means clearing the offline-route
-    /// cache can never delete a sibling component's cache that happens to share
-    /// the directory, and leaves the directory itself intact.
-    func clearCache() {
-        let contents = (try? fileManager.contentsOfDirectory(
-            at: cacheDirectory,
-            includingPropertiesForKeys: nil
-        )) ?? []
-        for fileURL in contents where fileURL.pathExtension == "json" {
-            try? fileManager.removeItem(at: fileURL)
-        }
-        ensureDirectoryExists(cacheDirectory)
-    }
-
-    // MARK: - User Downloads
-
-    /// Persistently download a route for offline use (user-initiated).
+    /// Stores the route at once. Recorded routes without road names or a time get both while there is a network.
     func downloadRoute(_ route: Route) throws {
-        let data = try encodeCachePayload(for: route)
-        let fileURL = downloadsDirectory.appendingPathComponent("\(route.id.uuidString).json")
-        try data.write(to: fileURL)
-        downloadedRouteIDs.insert(route.id)
-        saveDownloadedRouteIDs()
-    }
-
-    /// Remove a user-downloaded route.
-    func deleteDownloadedRoute(_ route: Route) {
-        let fileURL = downloadsDirectory.appendingPathComponent("\(route.id.uuidString).json")
-        try? fileManager.removeItem(at: fileURL)
-        downloadedRouteIDs.remove(route.id)
-        saveDownloadedRouteIDs()
-    }
-
-    /// Check if a route is available offline (either cached or downloaded).
-    func isAvailableOffline(_ route: Route) -> Bool {
-        let cached = cacheDirectory.appendingPathComponent("\(route.id.uuidString).json")
-        let downloaded = downloadsDirectory.appendingPathComponent("\(route.id.uuidString).json")
-        return fileManager.fileExists(atPath: cached.path) || fileManager.fileExists(atPath: downloaded.path)
-    }
-
-    /// Load cached/downloaded route data for offline navigation.
-    func loadCachedRoute(_ route: Route) throws -> CachedRouteData? {
-        let downloaded = downloadsDirectory.appendingPathComponent("\(route.id.uuidString).json")
-        let cached = cacheDirectory.appendingPathComponent("\(route.id.uuidString).json")
-
-        // Prefer user download over auto-cache
-        let fileURL = fileManager.fileExists(atPath: downloaded.path) ? downloaded : cached
-
-        guard fileManager.fileExists(atPath: fileURL.path) else { return nil }
-
-        let data = try Data(contentsOf: fileURL)
-        return try JSONDecoder().decode(CachedRouteData.self, from: data)
-    }
-
-    // MARK: - Private
-
-    private func encodeCachePayload(for route: Route) throws -> Data {
-        let payload = CachedRouteData(
+        let line = PolylineEncoder.decode(route.encodedPolyline, precision: 6)
+        guard line.count >= 2 else { throw OfflineRouteError.unusableLine }
+        let copy = CachedRouteData(
             routeID: route.id,
             encodedPolyline: route.encodedPolyline,
             distanceMeters: route.distanceMeters,
             typicalDurationSeconds: route.typicalDurationSeconds,
             cachedAt: Date()
         )
-        return try JSONEncoder().encode(payload)
-    }
+        try write(copy)
+        downloadedRouteIDs.insert(route.id)
 
-    private func ensureDirectoryExists(_ url: URL) {
-        if !fileManager.fileExists(atPath: url.path) {
-            try? fileManager.createDirectory(at: url, withIntermediateDirectories: true)
+        guard route.savedNavSteps == nil || route.typicalDurationSeconds == nil else { return }
+        turnTasks[route.id]?.cancel()
+        turnTasks[route.id] = Task { @MainActor [weak self] in
+            await self?.addTurns(to: copy, line: line)
         }
     }
 
-    /// Persist the set of downloaded route IDs so it survives app restarts.
-    private func saveDownloadedRouteIDs() {
-        let ids = downloadedRouteIDs.map(\.uuidString)
-        let fileURL = downloadsDirectory.appendingPathComponent(".manifest.json")
-        if let data = try? JSONEncoder().encode(ids) {
-            try? data.write(to: fileURL)
-        }
+    func deleteDownloadedRoute(_ route: Route) {
+        delete(route.id)
     }
 
-    private func loadDownloadedRouteIDs() {
-        let fileURL = downloadsDirectory.appendingPathComponent(".manifest.json")
-        guard let data = try? Data(contentsOf: fileURL),
-              let ids = try? JSONDecoder().decode([String].self, from: data) else { return }
-        downloadedRouteIDs = Set(ids.compactMap(UUID.init))
+    /// Removes downloads whose route no longer exists.
+    func removeDownloads(except routeIDs: Set<UUID>) {
+        for id in downloadedRouteIDs.subtracting(routeIDs) { delete(id) }
+    }
+
+    func downloadedCopy(of route: Route) -> CachedRouteData? {
+        guard let data = try? Data(contentsOf: fileURL(route.id)),
+              let copy = try? JSONDecoder().decode(CachedRouteData.self, from: data),
+              copy.encodedPolyline == route.encodedPolyline else { return nil }
+        return copy
+    }
+
+    /// The one call that starts a saved route. Uses no network; nil means the line is unusable and live routing is needed.
+    func guidance(for route: Route) -> RouteGuidance? {
+        let line = PolylineEncoder.decode(route.encodedPolyline, precision: 6)
+        guard line.count >= 2 else { return nil }
+        let copy = downloadedCopy(of: route)
+        let downloaded = copy?.steps?.filter { !$0.instruction.isEmpty }.map(\.toNavStep) ?? []
+        let steps = route.savedNavSteps ?? (downloaded.isEmpty ? CustomRouteBuilder.buildSteps(from: line) : downloaded)
+        return RouteGuidance(
+            coordinates: line,
+            steps: steps,
+            expectedTravelTime: route.typicalDurationSeconds ?? copy?.typicalDurationSeconds
+        )
+    }
+
+    // MARK: - Private
+
+    @MainActor
+    private func addTurns(to copy: CachedRouteData, line: [CLLocationCoordinate2D]) async {
+        guard let found = await turnFinder(line), !Task.isCancelled,
+              downloadedRouteIDs.contains(copy.routeID) else { return }
+        var complete = copy
+        complete.steps = found.legs.flatMap(\.steps).map { SavedStep(from: $0) }
+        complete.typicalDurationSeconds = copy.typicalDurationSeconds ?? found.duration
+        try? write(complete)
+    }
+
+    private func delete(_ id: UUID) {
+        turnTasks.removeValue(forKey: id)?.cancel()
+        try? FileManager.default.removeItem(at: fileURL(id))
+        downloadedRouteIDs.remove(id)
+    }
+
+    private func write(_ copy: CachedRouteData) throws {
+        try JSONEncoder().encode(copy).write(to: fileURL(copy.routeID), options: .atomic)
+    }
+
+    private func fileURL(_ id: UUID) -> URL {
+        directory.appending(path: "\(id.uuidString).json")
     }
 }
 
-/// Serializable representation of cached route data.
 struct CachedRouteData: Codable {
     let routeID: UUID
     let encodedPolyline: String
     let distanceMeters: Double?
-    let typicalDurationSeconds: Double?
+    var typicalDurationSeconds: Double?
+    /// Road-name turns fetched for routes saved without any. Absent in older downloads.
+    var steps: [SavedStep]?
     let cachedAt: Date
 }

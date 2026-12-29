@@ -40,10 +40,10 @@ struct CorridorValidatorHardeningTests {
     ///   origin               destination, ~9 km due east
     private func detourOnlyGraph() -> RoadGraph {
         buildGraph(
-            node(1, 34.0000, -117.0000),   // origin
-            node(2, 34.2000, -117.0000),   // far NW
-            node(3, 34.2000, -116.9000),   // far NE
-            node(4, 34.0000, -116.9000),   // destination
+            node(1, 34.0000, -107.0000),   // origin
+            node(2, 34.2000, -107.0000),   // far NW
+            node(3, 34.2000, -106.9000),   // far NE
+            node(4, 34.0000, -106.9000),   // destination
             // The only connectivity is the U: 1->2->3->4 (and reverses). No direct
             // 1->4 edge exists, so the shortest path IS the wild northern detour.
             way(10, [1, 2], tags: ["highway": "primary", "maxspeed": "55 mph"]),
@@ -55,8 +55,8 @@ struct CorridorValidatorHardeningTests {
     @Test("The real A* route over a detour-only graph is REJECTED by the validator")
     func realDetourRejected() {
         let g = detourOnlyGraph()
-        let origin = coord(34.0000, -117.0000)
-        let dest = coord(34.0000, -116.9000)
+        let origin = coord(34.0000, -107.0000)
+        let dest = coord(34.0000, -106.9000)
         // Sanity: a path exists (the detour), so this isn't a no-path nil.
         let pair = CorridorValidator.validate(from: origin, to: dest, in: g, cost: TravelTimeCost())
         #expect(pair != nil)
@@ -73,8 +73,8 @@ struct CorridorValidatorHardeningTests {
     @Test("The SAME detour passes only when thresholds are widened to admit it")
     func detourPassesWhenThresholdsWidened() {
         let g = detourOnlyGraph()
-        let origin = coord(34.0000, -117.0000)
-        let dest = coord(34.0000, -116.9000)
+        let origin = coord(34.0000, -107.0000)
+        let dest = coord(34.0000, -106.9000)
         let loose = CorridorValidator.Config(
             maxStepMeters: 100_000, corridorHalfWidthMeters: 60_000,
             maxTimeRatio: 100, maxDistanceRatio: 100, maxBackwardProgressMeters: 100_000)
@@ -87,15 +87,15 @@ struct CorridorValidatorHardeningTests {
     func unroutableReturnsNil() {
         // Two disjoint edges far apart: no path between them.
         let g = buildGraph(
-            node(1, 34.0000, -117.0000),
-            node(2, 34.0000, -116.9990),
+            node(1, 34.0000, -107.0000),
+            node(2, 34.0000, -106.9990),
             node(3, 40.0000, -100.0000),
             node(4, 40.0000, -99.9990),
             way(10, [1, 2], tags: ["highway": "primary"]),
             way(11, [3, 4], tags: ["highway": "primary"])
         )
         let pair = CorridorValidator.validate(
-            from: coord(34.0000, -117.0000), to: coord(40.0000, -99.9990),
+            from: coord(34.0000, -107.0000), to: coord(40.0000, -99.9990),
             in: g, cost: TravelTimeCost())
         #expect(pair == nil)
     }
@@ -103,9 +103,9 @@ struct CorridorValidatorHardeningTests {
     @Test("Time-ratio check fails in isolation (geometry otherwise clean)")
     func timeRatioIsolated() {
         // A clean straight corridor polyline, but pass an inflated explicit time.
-        let origin = coord(34.0, -117.0)
-        let dest = coord(34.0, -116.9)
-        let coords = stride(from: 0.0, through: 1.0, by: 0.1).map { coord(34.0, -117.0 + $0 * 0.1) }
+        let origin = coord(34.0, -107.0)
+        let dest = coord(34.0, -106.9)
+        let coords = stride(from: 0.0, through: 1.0, by: 0.1).map { coord(34.0, -107.0 + $0 * 0.1) }
         let v = CorridorValidator.validate(
             coordinates: coords, origin: origin, destination: dest,
             timeSeconds: 100_000,   // absurdly slow for ~9 km
@@ -124,8 +124,8 @@ struct CorridorValidatorHardeningTests {
     @Test("A single-coordinate (degenerate) route is rejected as disconnected")
     func degenerateRouteRejected() {
         let v = CorridorValidator.validate(
-            coordinates: [coord(34.0, -117.0)],
-            origin: coord(34.0, -117.0), destination: coord(34.0, -116.9),
+            coordinates: [coord(34.0, -107.0)],
+            origin: coord(34.0, -107.0), destination: coord(34.0, -106.9),
             timeSeconds: 0, graphMaxSpeedMPS: 25)
         #expect(!v.isValid)
         #expect(!v.isConnected)

@@ -46,7 +46,6 @@ final class LocationService {
     var currentLocation: CLLocation?
     var deviceHeading: Double = 0 // magnetometer heading (direction phone is facing)
     var authorizationStatus: CLAuthorizationStatus = .notDetermined
-    var isRecording: Bool = false
 
     private(set) var isReducedAccuracy = false
     private(set) var updatingSince: Date?
@@ -55,8 +54,6 @@ final class LocationService {
 
     /// Called once per accepted fix, oldest first, before the call that delivered the batch returns.
     @ObservationIgnored var onFix: ((CLLocation) -> Void)?
-
-    @ObservationIgnored private(set) var recordedPoints: [GPSPoint] = []
 
     private let delegate: LocationDelegate
     private let refreshWeather: @MainActor (CLLocation) -> Void
@@ -238,7 +235,6 @@ final class LocationService {
         for fix in fixes {
             currentLocation = fix
             TunnelDetectionService.shared.updateLocation(fix)
-            if isRecording { recordedPoints.append(GPSPoint(from: fix)) }
             onFix?(fix)
         }
 
@@ -260,23 +256,6 @@ final class LocationService {
     nonisolated static func recentCoordinate(of fix: CLLocation?, now: Date) -> CLLocationCoordinate2D? {
         guard let fix, now.timeIntervalSince(fix.timestamp) <= commuteFixMaxAge else { return nil }
         return fix.coordinate
-    }
-
-    // MARK: - GPS Trace Recording
-
-    /// Starts a trace, optionally from points saved earlier in the same drive. A trace that is
-    /// already running continues, so switching routes mid-drive keeps the first half.
-    func startRecording(continuing points: [GPSPoint] = []) {
-        guard !isRecording else { return }
-        recordedPoints = points
-        isRecording = true
-    }
-
-    func stopRecording() -> [GPSPoint] {
-        isRecording = false
-        let points = recordedPoints
-        recordedPoints = []
-        return points
     }
 }
 

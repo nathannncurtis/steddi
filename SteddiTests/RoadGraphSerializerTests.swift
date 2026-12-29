@@ -19,11 +19,11 @@ private func wayElementJSON(_ id: Int64, nodes: [Int64], tags: [String: String])
 
 private func buildSampleGraph() -> RoadGraph {
     let elements = [
-        nodeJSON(1, 33.123456, -117.111111, tags: ["highway": "traffic_signals"]),
-        nodeJSON(2, 33.124000, -117.110000),
-        nodeJSON(3, 33.125000, -117.109000, tags: ["highway": "stop"]),
-        nodeJSON(4, 33.126000, -117.108000),
-        nodeJSON(5, 33.124500, -117.108500),
+        nodeJSON(1, 33.123456, -107.111111, tags: ["highway": "traffic_signals"]),
+        nodeJSON(2, 33.124000, -107.110000),
+        nodeJSON(3, 33.125000, -107.109000, tags: ["highway": "stop"]),
+        nodeJSON(4, 33.126000, -107.108000),
+        nodeJSON(5, 33.124500, -107.108500),
         wayElementJSON(100, nodes: [1, 2, 3], tags: ["highway": "primary", "maxspeed": "45 mph"]),
         wayElementJSON(101, nodes: [3, 4], tags: ["highway": "secondary", "oneway": "yes", "tunnel": "yes"]),
         wayElementJSON(102, nodes: [3, 5], tags: ["highway": "residential", "junction": "roundabout", "toll": "yes"])

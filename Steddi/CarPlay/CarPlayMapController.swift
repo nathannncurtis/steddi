@@ -1,34 +1,33 @@
 import UIKit
 import MapKit
+import CarPlay
 import CoreLocation
 
-/// Hosts an MKMapView for the CarPlay display.
-/// Same route styling and chase-cam as the phone, optimized for CarPlay.
+/// Hosts the map in the CarPlay window. The drive itself runs on the same follower as the phone.
 class CarPlayMapController: UIViewController, MKMapViewDelegate {
 
-    // Optional, not implicitly-unwrapped: CarPlay can connect into an
-    // ALREADY-ACTIVE drive, which sets this controller as the CPWindow root and
-    // can drive startNavigation/recenter/zoom before UIKit lazily runs
-    // viewDidLoad on the first layout pass. Every access guards `mapView` so a
-    // pre-viewDidLoad call no-ops instead of trapping on a force-unwrap.
+    /// CarPlay can connect mid-drive and start navigation before UIKit loads this view.
     private var mapView: MKMapView?
+    private(set) var follower: NavMapFollower?
     private var isInNavigation = false
-    private var isFreeLook = false
-    private var navRouteCoords: [CLLocationCoordinate2D] = []
-    private var routeCumulative: [Double] = []
-    private var smoothedBearing: Double = 0
-    private var currentZoom: Double = 17.5
-    private var routeOverlay: MKPolyline?
+    private var pendingRoute: [CLLocationCoordinate2D] = []
     private var hasReceivedLocation = false
+    private let panTouch = NSObject()
+    private var previewLines: [MKPolyline] = []
+    private var selectedPreview = 0
 
-    // Display-link interpolation — same single-clock pattern as the phone map,
-    // so the camera glides between 1Hz poses instead of teleporting per second.
-    private var interpolator = NavPoseInterpolator()
-    private var displayLink: CADisplayLink?
-    private var lastPoseTimestamp: Date?
+    var engine: @MainActor () -> NavigationEngine? = { NavigationStateManager.shared.activeEngine }
+    /// The car's own day or night setting.
+    lazy var carStyle: @MainActor () -> UIUserInterfaceStyle = { [weak self] in
+        (self?.view.window as? CPWindow)?.templateApplicationScene?.contentStyle ?? .unspecified
+    }
+
+    /// False while another app fills the car's screen.
+    var isOnScreen: @MainActor () -> Bool = { true }
+    /// Called with true when the driver looks away from the car, false when the map follows it again.
+    var onFreeLookChanged: (@MainActor (Bool) -> Void)?
 
     deinit {
-        displayLink?.invalidate()
         NotificationCenter.default.removeObserver(self)
     }
 
@@ -39,11 +38,8 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
 
         let map = MKMapView(frame: view.bounds)
         map.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        map.overrideUserInterfaceStyle = SteddiTheme.currentThemeMode.mapInterfaceStyle
         map.delegate = self
-
         map.preferredConfiguration = SteddiTheme.mapConfiguration(traffic: true, poiFilter: .excludingAll)
-
         map.showsUserLocation = true
         map.showsCompass = false
         map.showsScale = false
@@ -52,31 +48,33 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
         view.addSubview(map)
         mapView = map
 
-        // If a drive was already active when CarPlay connected, the controller
-        // may have been asked to start navigation before this view loaded —
-        // those calls no-op'd on the nil mapView. Re-apply the live nav state now
-        // that the map exists so the active route renders instead of staying on
-        // the idle follow camera.
+        let follower = NavMapFollower(map: map, tracesRoute: false, publishesState: false)
+        follower.engine = { [weak self] in self?.engine() }
+        follower.isVisible = { [weak self] in self?.isOnScreen() ?? false }
+        follower.onNewFix = { [weak self] in self?.applyMapStyle() }
+        follower.onFollowingChanged = { [weak self] in
+            guard let self else { return }
+            self.onFreeLookChanged?(self.follower?.isFreeLook ?? false)
+        }
+        self.follower = follower
+        applyMapStyle()
+
         if isInNavigation {
-            applyActiveNavigationState()
+            follower.start(route: pendingRoute)
         } else {
-            // Follow user location immediately — don't default to a fixed region
             map.setUserTrackingMode(.follow, animated: false)
         }
 
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (controller: CarPlayMapController, _: UITraitCollection) in
+            controller.applyMapStyle()
+        }
         NotificationCenter.default.addObserver(self, selector: #selector(accentColorChanged), name: .steddiAccentColorChanged, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(themeModeChanged), name: .steddiThemeModeChanged, object: nil)
     }
 
-    @objc private func themeModeChanged() {
-        mapView?.overrideUserInterfaceStyle = SteddiTheme.currentThemeMode.mapInterfaceStyle
-    }
-
-    @objc private func accentColorChanged() {
-        if isInNavigation {
-            removeRouteLine()
-            showRouteLine(navRouteCoords)
-        }
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        applyMapStyle()
     }
 
     override func viewDidLayoutSubviews() {
@@ -84,268 +82,192 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
         mapView?.frame = view.bounds
     }
 
+    @objc private func themeModeChanged() {
+        applyMapStyle()
+    }
+
+    @objc private func accentColorChanged() {
+        follower?.refreshColors()
+    }
+
+    // MARK: - Day and night
+
+    /// A fixed theme wins; the Dynamic theme follows the car, and the sun only when the car does not say.
+    static func mapStyle(mode: ThemeMode, carStyle: UIUserInterfaceStyle) -> UIUserInterfaceStyle {
+        guard mode == .dynamic, carStyle != .unspecified else { return mode.mapInterfaceStyle }
+        return carStyle
+    }
+
+    func applyMapStyle() {
+        guard let mapView else { return }
+        let style = Self.mapStyle(mode: SteddiTheme.currentThemeMode, carStyle: carStyle())
+        guard mapView.overrideUserInterfaceStyle != style else { return }
+        mapView.overrideUserInterfaceStyle = style
+        follower?.refreshColors()
+    }
+
     // MARK: - Navigation
 
     func startNavigation(routeCoords: [CLLocationCoordinate2D]) {
         guard !isInNavigation else { return }
+        clearPreview()
         isInNavigation = true
-        navRouteCoords = routeCoords
-        routeCumulative = RouteGeometry.cumulativeDistances(routeCoords)
-        smoothedBearing = 0
-        currentZoom = 17.5
-        interpolator = NavPoseInterpolator()
-        lastPoseTimestamp = nil
-        startDisplayLink()
-
-        // The map may not exist yet — CarPlay can connect into an already-active
-        // drive and call this before viewDidLoad runs. The nav STATE above is set
-        // unconditionally so viewDidLoad can render it once the view loads (it
-        // calls applyActiveNavigationState when isInNavigation is already true).
-        applyActiveNavigationState()
-    }
-
-    /// Render the active-navigation map state (route overlay + initial nav
-    /// camera). Safe to call before the view loads — no-ops on a nil mapView and
-    /// is re-invoked from viewDidLoad once the map exists, so an active drive
-    /// adopted at CarPlay connect-time still renders without a force-unwrap trap.
-    private func applyActiveNavigationState() {
-        guard let mapView else { return }
-
-        showRouteLine(navRouteCoords)
-
-        // Stop auto-follow — we manage the camera manually during nav
-        mapView.setUserTrackingMode(.none, animated: false)
-
-        // Set initial nav camera
-        if let userCoord = mapView.userLocation.location?.coordinate,
-           CLLocationCoordinate2DIsValid(userCoord) {
-            let camera = MKMapCamera(
-                lookingAtCenter: userCoord,
-                fromDistance: zoomToDistance(currentZoom),
-                pitch: 55,
-                heading: 0
-            )
-            mapView.setCamera(camera, animated: true)
-        }
+        pendingRoute = routeCoords
+        follower?.start(route: routeCoords)
     }
 
     func stopNavigation() {
         guard isInNavigation else { return }
         isInNavigation = false
-        navRouteCoords = []
-        routeCumulative = []
-        stopDisplayLink()
-
-        removeRouteLine()
-
-        // Return to follow mode
-        mapView?.setUserTrackingMode(.follow, animated: true)
+        pendingRoute = []
+        follower?.stop()
     }
 
-    // MARK: - Free Look & Pan (for CPMapTemplateDelegate)
-
-    func setFreeLook(_ enabled: Bool) {
-        isFreeLook = enabled
+    /// Nil until the first fix.
+    var currentUserLocation: CLLocation? {
+        guard let location = mapView?.userLocation.location,
+              CLLocationCoordinate2DIsValid(location.coordinate) else { return nil }
+        return location
     }
 
-    func panMap(latDelta: CLLocationDegrees, lngDelta: CLLocationDegrees) {
+    // MARK: - Route preview
+
+    func showPreview(routes: [[CLLocationCoordinate2D]], selected: Int) {
+        guard let mapView, !isInNavigation else { return }
+        mapView.removeOverlays(previewLines)
+        previewLines = routes.map { MKPolyline(coordinates: $0, count: $0.count) }
+        selectedPreview = selected
+        // The chosen line goes on last so it sits on top.
+        for (index, line) in previewLines.enumerated() where index != selected {
+            mapView.addOverlay(line, level: .aboveRoads)
+        }
+        guard previewLines.indices.contains(selected) else { return }
+        mapView.addOverlay(previewLines[selected], level: .aboveRoads)
+
+        let area = previewLines.reduce(MKMapRect.null) { $0.union($1.boundingMapRect) }
+        guard !area.isNull else { return }
+        let inset = view.safeAreaInsets
+        mapView.setUserTrackingMode(.none, animated: false)
+        mapView.setVisibleMapRect(
+            area,
+            edgePadding: UIEdgeInsets(
+                top: inset.top + 24, left: inset.left + 24, bottom: inset.bottom + 24, right: inset.right + 24
+            ),
+            animated: true
+        )
+    }
+
+    func clearPreview() {
+        guard !previewLines.isEmpty else { return }
+        mapView?.removeOverlays(previewLines)
+        previewLines = []
+        if !isInNavigation { mapView?.setUserTrackingMode(.follow, animated: true) }
+    }
+
+    private func previewRenderer(for overlay: MKOverlay) -> MKOverlayRenderer? {
+        guard let line = overlay as? MKPolyline,
+              let index = previewLines.firstIndex(where: { $0 === line }) else { return nil }
+        let renderer = MKPolylineRenderer(polyline: line)
+        renderer.strokeColor = index == selectedPreview ? SteddiTheme.accentUIColor : .systemGray
+        renderer.lineWidth = index == selectedPreview ? 8 : 5
+        return renderer
+    }
+
+    // MARK: - Free look
+
+    func setFreeLook(_ enabled: Bool, zooms: Bool = false) {
+        if enabled {
+            follower?.touchBegan(ObjectIdentifier(panTouch), zooms: zooms)
+        } else {
+            follower?.touchEnded(ObjectIdentifier(panTouch))
+        }
+    }
+
+    /// Drag the map by a distance on screen, whichever way it is turned.
+    func panMap(translation: CGPoint, animated: Bool = false) {
         guard let mapView else { return }
-        let center = mapView.centerCoordinate
-        let newCenter = CLLocationCoordinate2D(
-            latitude: center.latitude + latDelta,
-            longitude: center.longitude + lngDelta
-        )
-        let camera = MKMapCamera(
-            lookingAtCenter: newCenter,
-            fromDistance: mapView.camera.centerCoordinateDistance,
-            pitch: mapView.camera.pitch,
-            heading: mapView.camera.heading
-        )
-        mapView.setCamera(camera, animated: true)
+        if !isInNavigation { mapView.setUserTrackingMode(.none, animated: false) }
+        let middle = mapView.convert(mapView.centerCoordinate, toPointTo: mapView)
+        moveCenter(to: mapView.convert(
+            CGPoint(x: middle.x - translation.x, y: middle.y - translation.y),
+            toCoordinateFrom: mapView
+        ), animated: animated)
     }
 
-    /// Feed a fresh engine pose into the interpolator. The display link — not
-    /// this call — drives the camera, so motion glides between the ~1Hz poses
-    /// instead of teleporting once per second.
-    func updateNavigationPose(_ pose: NavPose, headingDegrees: Double?) {
-        guard isInNavigation else { return }
-        if let heading = headingDegrees ?? pose.segmentBearingDegrees {
-            smoothedBearing = heading
-        }
-        guard pose.fixTimestamp != lastPoseTimestamp else { return }
-        lastPoseTimestamp = pose.fixTimestamp
-        interpolator.push(pose, at: CACurrentMediaTime())
-    }
-
-    /// Adopt the engine's polyline when an auto-reroute swapped it — redraw the
-    /// overlay and rebase arc lengths so the camera doesn't chase a stale route.
-    func syncRoute(_ coords: [CLLocationCoordinate2D]) {
-        guard isInNavigation, coords.count >= 2 else { return }
-        if coords.count == navRouteCoords.count,
-           let newFirst = coords.first, let oldFirst = navRouteCoords.first,
-           let newLast = coords.last, let oldLast = navRouteCoords.last,
-           newFirst.latitude == oldFirst.latitude, newFirst.longitude == oldFirst.longitude,
-           newLast.latitude == oldLast.latitude, newLast.longitude == oldLast.longitude {
-            return // same route
-        }
-        navRouteCoords = coords
-        routeCumulative = RouteGeometry.cumulativeDistances(coords)
-        interpolator = NavPoseInterpolator()
-        lastPoseTimestamp = nil
-        removeRouteLine()
-        showRouteLine(coords)
-    }
-
-    /// The user's current coordinate from the CarPlay map's authorized location
-    /// tracking (nil until the first fix or if invalid). Used by route preview
-    /// instead of a fresh CLLocationManager, which is always nil.
-    var currentUserCoordinate: CLLocationCoordinate2D? {
-        guard let c = mapView?.userLocation.location?.coordinate, CLLocationCoordinate2DIsValid(c) else { return nil }
-        return c
-    }
-
-    // MARK: - Display Link
-
-    private func startDisplayLink() {
-        displayLink?.invalidate()
-        let link = CADisplayLink(target: CarPlayDisplayLinkProxy(self), selector: #selector(CarPlayDisplayLinkProxy.tick(_:)))
-        link.preferredFrameRateRange = CAFrameRateRange(minimum: 20, maximum: 30, preferred: 30)
-        link.add(to: .main, forMode: .common)
-        displayLink = link
-    }
-
-    private func stopDisplayLink() {
-        displayLink?.invalidate()
-        displayLink = nil
-    }
-
-    fileprivate func displayLinkFired(_ link: CADisplayLink) {
-        guard isInNavigation, !isFreeLook, let mapView else { return }
-        let now = link.timestamp
-
-        var maxDistance = Double.greatestFiniteMagnitude
-        if let total = routeCumulative.last { maxDistance = total }
-        guard let distance = interpolator.distanceAlongRoute(at: now, maxDistance: maxDistance),
-              let center = RouteGeometry.coordinate(
-                  atDistance: distance, polyline: navRouteCoords, cumulative: routeCumulative
-              )
-        else { return }
-
-        let lookAhead = RouteGeometry.offsetCoordinate(
-            center, distanceMeters: 80, bearingDegrees: smoothedBearing
-        )
-        let camera = MKMapCamera(
-            lookingAtCenter: lookAhead,
-            fromDistance: zoomToDistance(currentZoom),
-            pitch: 60,
-            heading: smoothedBearing
-        )
-        mapView.setCamera(camera, animated: false)
-    }
-
-    // MARK: - Zoom Controls
-
-    func zoomIn() {
-        currentZoom = min(currentZoom + 1, 20)
-        applyCameraZoom()
-    }
-
-    func zoomOut() {
-        currentZoom = max(currentZoom - 1, 12)
-        applyCameraZoom()
+    /// Pinch the map; above 1 moves closer.
+    func zoomMap(scale: CGFloat) {
+        guard scale > 0 else { return }
+        scaleCamera(by: 1 / Double(scale), animated: false)
     }
 
     func recenter() {
-        // Validate the coordinate before centering, matching every other consumer
-        // in this file (lines 121, 203, 320). Before the first GPS fix
-        // MKUserLocation can transiently report a non-nil (0,0)/garbage coordinate;
-        // without this guard tapping recenter in that window jumps the CarPlay
-        // camera to Null Island instead of no-opping.
-        guard let mapView, let coord = mapView.userLocation.location?.coordinate,
-              CLLocationCoordinate2DIsValid(coord) else { return }
-        isFreeLook = false
-        currentZoom = 17.5
+        guard let mapView else { return }
         if isInNavigation {
-            let camera = MKMapCamera(
-                lookingAtCenter: coord,
-                fromDistance: zoomToDistance(currentZoom),
-                pitch: 60,
-                heading: smoothedBearing
-            )
-            mapView.setCamera(camera, animated: true)
-        } else {
+            follower?.recenter()
+        } else if currentUserLocation != nil {
             mapView.setUserTrackingMode(.follow, animated: true)
         }
     }
 
-    private func applyCameraZoom() {
-        guard let mapView else { return }
-        let camera = MKMapCamera(
-            lookingAtCenter: mapView.centerCoordinate,
-            fromDistance: zoomToDistance(currentZoom),
-            pitch: mapView.camera.pitch,
-            heading: mapView.camera.heading
-        )
-        mapView.setCamera(camera, animated: true)
-    }
+    // MARK: - Zoom buttons
 
-    // MARK: - Route Line
+    func zoomIn() { zoom(by: 0.5) }
+    func zoomOut() { zoom(by: 2) }
 
-    private func showRouteLine(_ coordinates: [CLLocationCoordinate2D]) {
-        guard !coordinates.isEmpty, let mapView else { return }
-        let polyline = MKPolyline(coordinates: coordinates, count: coordinates.count)
-        routeOverlay = polyline
-        mapView.addOverlay(polyline, level: .aboveRoads)
-    }
-
-    private func removeRouteLine() {
-        if let overlay = routeOverlay {
-            mapView?.removeOverlay(overlay)
-            routeOverlay = nil
+    private func zoom(by factor: Double) {
+        if let follower, follower.isActive, !follower.isFreeLook {
+            follower.scaleZoom(by: factor)
+        } else {
+            scaleCamera(by: factor, animated: true)
         }
+    }
+
+    private func scaleCamera(by factor: Double, animated: Bool) {
+        guard let mapView else { return }
+        let distance = min(max(mapView.camera.centerCoordinateDistance * factor, 100), 200_000)
+        setCamera(center: mapView.centerCoordinate, distance: distance, animated: animated)
+    }
+
+    private func moveCenter(to center: CLLocationCoordinate2D, animated: Bool) {
+        guard let mapView, CLLocationCoordinate2DIsValid(center) else { return }
+        setCamera(center: center, distance: mapView.camera.centerCoordinateDistance, animated: animated)
+    }
+
+    private func setCamera(center: CLLocationCoordinate2D, distance: Double, animated: Bool) {
+        guard let mapView else { return }
+        mapView.setCamera(
+            MKMapCamera(
+                lookingAtCenter: center,
+                fromDistance: distance,
+                pitch: mapView.camera.pitch,
+                heading: mapView.camera.heading
+            ),
+            animated: animated
+        )
     }
 
     // MARK: - MKMapViewDelegate
 
-    func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
-        if let polyline = overlay as? MKPolyline {
-            let renderer = MKPolylineRenderer(polyline: polyline)
-            renderer.strokeColor = SteddiTheme.accentUIColor
-            renderer.lineWidth = 8
-            renderer.lineCap = .round
-            renderer.lineJoin = .round
-            return renderer
+    func mapView(_ mapView: MKMapView, viewFor annotation: MKAnnotation) -> MKAnnotationView? {
+        follower?.puckView(for: annotation)
+    }
+
+    func mapView(_ mapView: MKMapView, didAdd views: [MKAnnotationView]) {
+        for view in views where view.annotation is MKUserLocation {
+            view.isHidden = follower?.isActive ?? false
         }
-        return MKOverlayRenderer(overlay: overlay)
+    }
+
+    func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
+        follower?.lineRenderer(for: overlay) ?? previewRenderer(for: overlay) ?? MKOverlayRenderer(overlay: overlay)
     }
 
     func mapView(_ mapView: MKMapView, didUpdate userLocation: MKUserLocation) {
-        // On first location update, center the map if we haven't navigated yet
-        if !hasReceivedLocation && !isInNavigation {
-            hasReceivedLocation = true
-            if let coord = userLocation.location?.coordinate, CLLocationCoordinate2DIsValid(coord) {
-                let region = MKCoordinateRegion(center: coord, latitudinalMeters: 2000, longitudinalMeters: 2000)
-                mapView.setRegion(region, animated: true)
-            }
+        guard !hasReceivedLocation, !isInNavigation, previewLines.isEmpty else { return }
+        hasReceivedLocation = true
+        if let coordinate = userLocation.location?.coordinate, CLLocationCoordinate2DIsValid(coordinate) {
+            let region = MKCoordinateRegion(center: coordinate, latitudinalMeters: 2000, longitudinalMeters: 2000)
+            mapView.setRegion(region, animated: true)
         }
-    }
-
-    // MARK: - Helpers
-
-    private func zoomToDistance(_ zoom: Double) -> CLLocationDistance {
-        // Latitude only scales the meters-per-pixel term; 0 (equator) is a safe
-        // fallback if the map isn't loaded yet (callers all guard mapView first).
-        let lat = mapView?.centerCoordinate.latitude ?? 0
-        return 156543.03 * cos(lat * .pi / 180) / pow(2, zoom) * 256
-    }
-}
-
-/// Breaks the CADisplayLink -> target retain cycle for the CarPlay map.
-private final class CarPlayDisplayLinkProxy {
-    private weak var controller: CarPlayMapController?
-    init(_ controller: CarPlayMapController) { self.controller = controller }
-    @objc func tick(_ link: CADisplayLink) {
-        guard let controller else { link.invalidate(); return }
-        controller.displayLinkFired(link)
     }
 }

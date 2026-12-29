@@ -138,10 +138,11 @@ final class LiveActivityService {
     }
 
     /// Call on every accepted fix; redundant pushes are dropped here.
-    func updateActivity(engine: NavigationEngine, isOffRoute: Bool = false) {
+    func updateActivity(engine: NavigationEngine, isOffRoute: Bool = false, usualDeltaMinutes: Int? = nil) {
         guard isSessionActive, handoffTask == nil, engine.isNavigating else { return }
 
-        let state = makeState(engine: engine, isOffRoute: isOffRoute)
+        var state = makeState(engine: engine, isOffRoute: isOffRoute)
+        state.usualDeltaMinutes = usualDeltaMinutes
         let staleDate = engine.navPose?.fixTimestamp.addingTimeInterval(Self.staleAfter)
             ?? latest?.staleDate
             ?? now().addingTimeInterval(Self.staleAfter)
@@ -190,15 +191,6 @@ final class LiveActivityService {
             enqueue { await ending.end(state, lingerSeconds: Self.arrivalLinger) }
         case .cancelled:
             enqueue { await ending.end(nil, lingerSeconds: 0) }
-        }
-    }
-
-    /// For callers that do not state a reason: an arrival counts only if one was shown.
-    func endActivity(immediate: Bool = false) {
-        if immediate {
-            holdForNextLeg()
-        } else {
-            endActivity(reason: latest?.state.phase == .arrived ? .arrived : .cancelled)
         }
     }
 

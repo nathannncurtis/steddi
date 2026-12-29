@@ -36,6 +36,7 @@ class PhoneSceneDelegate: UIResponder, UIWindowSceneDelegate {
             .environment(appDelegate.offlineCacheService)
             .environment(appDelegate.commuteNotificationService)
             .environment(NavigationStateManager.shared)
+            .environment(appDelegate.driveSession)
             .environment(PendingCommuteStartStore.shared)
             .environment(PendingUIRouteStore.shared)
 
@@ -54,6 +55,7 @@ class PhoneSceneDelegate: UIResponder, UIWindowSceneDelegate {
         applyThemeRevision()
         window.makeKeyAndVisible()
         self.window = window
+        EmergencyContactStore.shared.reload()
 
         // Single injection point for dynamic theme propagation: every engine
         // step posts `.steddiDynamicThemeUpdated`; bumping the hosting
@@ -72,6 +74,7 @@ class PhoneSceneDelegate: UIResponder, UIWindowSceneDelegate {
         if let url = connectionOptions.urlContexts.first?.url {
             handleURL(url)
         }
+        appDelegate.driveSession.resumeInterruptedDrive()
     }
 
     deinit {
@@ -122,7 +125,6 @@ class PhoneSceneDelegate: UIResponder, UIWindowSceneDelegate {
         case showPlaces
         case search(query: String)
 #if DEBUG
-        case testArrival
         case resetOnboarding
 #endif
     }
@@ -157,7 +159,6 @@ class PhoneSceneDelegate: UIResponder, UIWindowSceneDelegate {
     static func resolveRoute(from url: URL) -> DeepLinkRoute? {
         // steddi://navigate?lat=X&lng=Y&name=Z
         // steddi://search?q=X
-        // steddi://arrive
         let host = url.host ?? ""
         let params = queryParams(from: url)
 
@@ -189,11 +190,7 @@ class PhoneSceneDelegate: UIResponder, UIWindowSceneDelegate {
 #if DEBUG
         // Developer/QA-only affordances. The "steddi" URL scheme ships in the
         // release Info.plist, so any web page, QR code, or other app could
-        // otherwise invoke these to reset a shipping user's onboarding or fake
-        // an arrival. Compile them out of release builds — release resolves to
-        // nil. Keep the user-facing routes above unguarded.
-        case "arrive":
-            return .testArrival
+        // otherwise reset a shipping user's onboarding.
         case "reset-onboarding":
             return .resetOnboarding
 #endif
@@ -241,8 +238,6 @@ class PhoneSceneDelegate: UIResponder, UIWindowSceneDelegate {
                 PendingUIRouteStore.shared.request(.search(query: query))
             }
 #if DEBUG
-        case .testArrival:
-            NotificationCenter.default.post(name: .steddiTestArrival, object: nil)
         case .resetOnboarding:
             UserDefaults.standard.set(false, forKey: "hasCompletedOnboarding")
             // Force restart by posting notification
@@ -255,7 +250,6 @@ class PhoneSceneDelegate: UIResponder, UIWindowSceneDelegate {
 // MARK: - URL Scheme Notifications
 
 extension Notification.Name {
-    static let steddiTestArrival = Notification.Name("steddiTestArrival")
     static let steddiResetOnboarding = Notification.Name("steddiResetOnboarding")
 }
 

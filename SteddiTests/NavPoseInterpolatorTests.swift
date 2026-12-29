@@ -10,7 +10,7 @@ struct NavPoseInterpolatorTests {
 
     private func pose(distance: Double, speed: Double = 10, t: TimeInterval = 0) -> NavPose {
         NavPose(
-            snappedCoordinate: CLLocationCoordinate2D(latitude: 33, longitude: -117),
+            snappedCoordinate: CLLocationCoordinate2D(latitude: 40, longitude: -100),
             segmentIndex: 0,
             t: 0,
             distanceAlongRoute: distance,
@@ -22,110 +22,197 @@ struct NavPoseInterpolatorTests {
 
     @Test("Distance is nil before any pose is pushed")
     func nilBeforeFirstPush() {
-        let interpolator = NavPoseInterpolator()
-        #expect(interpolator.distanceAlongRoute(at: 100) == nil)
-    }
-
-    @Test("First pose holds at the fix distance")
-    func firstPoseHolds() throws {
         var interpolator = NavPoseInterpolator()
-        interpolator.push(pose(distance: 100), at: 50.0)
-        let d = try #require(interpolator.distanceAlongRoute(at: 50.2))
-        #expect(d == 100)
+        let distance = interpolator.distanceAlongRoute(at: 100)
+        #expect(distance == nil)
     }
 
-    @Test("Midpoint of the fix interval is halfway between fixes")
-    func midpointBetweenFixes() throws {
+    @Test("The first pose shows where the car is now, not where the fix was taken")
+    func firstPoseAccountsForAge() throws {
         var interpolator = NavPoseInterpolator()
-        interpolator.push(pose(distance: 0, t: 0), at: 100.0)
-        interpolator.push(pose(distance: 10, t: 1), at: 101.0)
-        let d = try #require(interpolator.distanceAlongRoute(at: 101.5))
-        #expect(abs(d - 5) < 1e-9)
+        interpolator.push(pose(distance: 100), at: 50, fixAge: 0.5)
+        let predicted = interpolator.distanceAlongRoute(at: 50)
+        let d = try #require(predicted)
+        #expect(abs(d - 105) < 1e-9)
     }
 
-    @Test("Full interval lands exactly on the current fix")
-    func fullIntervalReachesCurrentFix() throws {
+    @Test("Uneven fixes at 70 mph: no backward frame, no lurch, no lag")
+    func unevenFixesStaySmooth() throws {
         var interpolator = NavPoseInterpolator()
-        interpolator.push(pose(distance: 0, t: 0), at: 100.0)
-        interpolator.push(pose(distance: 10, t: 1), at: 101.0)
-        let d = try #require(interpolator.distanceAlongRoute(at: 102.0))
-        #expect(abs(d - 10) < 1e-9)
+        let speed = 31.0
+        let intervals = [1.0, 1.5, 0.5, 1.0, 1.0, 1.5, 0.5, 1.0]
+        let delays = [0.1, 0.5, 0.0, 0.4, 0.2, 0.5, 0.1, 0.3]
+        var taken = 0.0
+        var arrivals: [(time: TimeInterval, delay: TimeInterval, distance: Double)] = []
+        for (interval, delay) in zip(intervals, delays) {
+            arrivals.append((taken + delay, delay, speed * taken))
+            taken += interval
+        }
+
+        var previous: Double?
+        for frame in 0..<Int(taken * 30) {
+            let now = Double(frame) / 30
+            while let next = arrivals.first, next.time <= now {
+                interpolator.push(
+                    pose(distance: next.distance, speed: speed),
+                    at: now,
+                    fixAge: next.delay + (now - next.time)
+                )
+                arrivals.removeFirst()
+            }
+            guard let shown = interpolator.distanceAlongRoute(at: now) else { continue }
+            if let previous {
+                #expect(shown >= previous)
+                #expect(shown - previous < 2)
+            }
+            #expect(abs(shown - speed * now) < 10)
+            previous = shown
+        }
+        #expect(previous != nil)
     }
 
-    @Test("Late fix extrapolates at speed, clamped to 1.5x the interval")
-    func extrapolationClamp() {
-        // 0.2s past the 1s interval: extrapolate 0.2s at 10 m/s
-        let slightlyLate = NavPoseInterpolator.interpolatedDistance(
-            previousDistance: 0, currentDistance: 10,
-            elapsedSinceFix: 1.2, fixInterval: 1.0, speedMPS: 10
-        )
-        #expect(abs(slightlyLate - 12) < 1e-9)
-
-        // Way late: the extrapolation budget caps at 0.5x the interval
-        let veryLate = NavPoseInterpolator.interpolatedDistance(
-            previousDistance: 0, currentDistance: 10,
-            elapsedSinceFix: 8.0, fixInterval: 1.0, speedMPS: 10
-        )
-        #expect(abs(veryLate - 15) < 1e-9)
+    @Test("A late fix is predicted at speed, then stops at the horizon")
+    func predictionHorizon() throws {
+        var interpolator = NavPoseInterpolator()
+        interpolator.push(pose(distance: 0), at: 100)
+        let shownDistance = interpolator.distanceAlongRoute(at: 102)
+        let shown = try #require(shownDistance)
+        #expect(abs(shown - 20) < 1e-9)
+        let laterDistance = interpolator.distanceAlongRoute(at: 110)
+        let later = try #require(laterDistance)
+        #expect(abs(later - 30) < 1e-9)
     }
 
-    @Test("Backward projection jump holds at the current fix")
-    func backwardJumpHolds() {
-        // A reroute can move distance-along backward — never interpolate across it
-        let d = NavPoseInterpolator.interpolatedDistance(
-            previousDistance: 50, currentDistance: 10,
-            elapsedSinceFix: 0.5, fixInterval: 1.0, speedMPS: 10
-        )
-        #expect(d == 10)
+    @Test("A small backward correction never moves the puck backward")
+    func smallBackwardCorrectionHolds() throws {
+        var interpolator = NavPoseInterpolator()
+        interpolator.push(pose(distance: 0), at: 100)
+        let opening = interpolator.distanceAlongRoute(at: 101)
+        var previous = try #require(opening)
+        interpolator.push(pose(distance: 0, speed: 5, t: 1), at: 101)
+        for frame in 1...60 {
+            let predicted = interpolator.distanceAlongRoute(at: 101 + Double(frame) / 30)
+            let shown = try #require(predicted)
+            #expect(shown >= previous)
+            previous = shown
+        }
     }
 
-    @Test("Extrapolation never passes the max distance")
+    @Test("A real step back along the route is eased, not refused")
+    func largeBackwardCorrectionEases() throws {
+        var interpolator = NavPoseInterpolator()
+        interpolator.push(pose(distance: 100, speed: 0), at: 100)
+        _ = interpolator.distanceAlongRoute(at: 100)
+        interpolator.push(pose(distance: 80, speed: 0, t: 1), at: 101)
+        let shownDistance = interpolator.distanceAlongRoute(at: 101)
+        let shown = try #require(shownDistance)
+        #expect(abs(shown - 100) < 0.01)
+        let laterDistance = interpolator.distanceAlongRoute(at: 104)
+        let later = try #require(laterDistance)
+        #expect(abs(later - 80) < 0.1)
+    }
+
+    @Test("Unlocking after two minutes shows the car at once")
+    func longGapSnaps() throws {
+        var interpolator = NavPoseInterpolator()
+        interpolator.push(pose(distance: 0, speed: 30, t: 0), at: 0)
+        interpolator.push(pose(distance: 30, speed: 30, t: 1), at: 1)
+        _ = interpolator.distanceAlongRoute(at: 1.5)
+        interpolator.push(pose(distance: 3630, speed: 30, t: 121), at: 121)
+        let shownDistance = interpolator.distanceAlongRoute(at: 121)
+        let shown = try #require(shownDistance)
+        #expect(abs(shown - 3630) < 1e-9)
+    }
+
+    @Test("A nine second gap leaves nothing behind in the fixes after it")
+    func shortGapRecovers() throws {
+        var interpolator = NavPoseInterpolator()
+        let speed = 30.0
+        var fixes = [0.0, 1, 2, 11, 12, 13, 14, 15]
+        var previous: Double?
+        for frame in 0..<480 {
+            let now = Double(frame) / 30
+            if let next = fixes.first, next <= now {
+                interpolator.push(pose(distance: speed * next, speed: speed, t: next), at: now, fixAge: now - next)
+                fixes.removeFirst()
+            }
+            let predicted = interpolator.distanceAlongRoute(at: now)
+            let shown = try #require(predicted)
+            if now > 11.1, let previous { #expect(abs(shown - previous) < 2) }
+            previous = shown
+        }
+    }
+
+    @Test("Prediction never passes the limit")
     func maxDistanceClamp() throws {
         var interpolator = NavPoseInterpolator()
-        interpolator.push(pose(distance: 0, speed: 20, t: 0), at: 100.0)
-        interpolator.push(pose(distance: 20, speed: 20, t: 1), at: 101.0)
-        // Late frame would extrapolate past 22 — the next-maneuver clamp stops it
-        let d = try #require(interpolator.distanceAlongRoute(at: 102.4, maxDistance: 22))
-        #expect(d == 22)
+        interpolator.push(pose(distance: 20, speed: 20), at: 101, maxDistance: 22)
+        let shownDistance = interpolator.distanceAlongRoute(at: 102.4)
+        let shown = try #require(shownDistance)
+        #expect(shown == 22)
     }
 
-    @Test("Max distance clamp never pulls the pose behind the current fix")
+    @Test("The limit never pulls the puck behind the fix")
     func maxDistanceClampNeverGoesBackward() throws {
         var interpolator = NavPoseInterpolator()
-        interpolator.push(pose(distance: 0, speed: 20, t: 0), at: 100.0)
-        interpolator.push(pose(distance: 20, speed: 20, t: 1), at: 101.0)
-        // A max distance behind the fix must not drag the pose backward
-        let d = try #require(interpolator.distanceAlongRoute(at: 102.4, maxDistance: 5))
-        #expect(d == 20)
+        interpolator.push(pose(distance: 20, speed: 20), at: 101, maxDistance: 5)
+        let shownDistance = interpolator.distanceAlongRoute(at: 102.4)
+        let shown = try #require(shownDistance)
+        #expect(shown == 20)
     }
 
-    @Test("Zero speed never extrapolates — late frames hold at the fix")
-    func zeroSpeedHoldsAtFix() throws {
-        // Stopped at a light: stale fixes must not creep the puck forward
+    @Test("Released from a corner, the puck catches up without a jump", arguments: [15.0, 29, 45, 70])
+    func releaseFromLimit(distancePastLimit: Double) throws {
         var interpolator = NavPoseInterpolator()
-        interpolator.push(pose(distance: 100, speed: 0, t: 0), at: 100.0)
-        interpolator.push(pose(distance: 100, speed: 0, t: 1), at: 101.0)
-        let d = try #require(interpolator.distanceAlongRoute(at: 103.5))
-        #expect(d == 100)
+        interpolator.push(pose(distance: 90, speed: 10), at: 100, maxDistance: 100)
+        let opening = interpolator.distanceAlongRoute(at: 102)
+        var previous = try #require(opening)
+        #expect(previous == 100)
+        interpolator.push(pose(distance: 100 + distancePastLimit, speed: 10, t: 2), at: 102)
+        for frame in 1...180 {
+            let predicted = interpolator.distanceAlongRoute(at: 102 + Double(frame) / 30)
+            let shown = try #require(predicted)
+            #expect(shown >= previous)
+            #expect(shown - previous < 1.5)
+            previous = shown
+        }
+        #expect(abs(previous - (130 + distancePastLimit)) < 0.1)
+    }
+
+    @Test("A limit that appears behind the puck eases it back instead of pulling it")
+    func limitBehindPuck() throws {
+        var interpolator = NavPoseInterpolator()
+        interpolator.push(pose(distance: 100, speed: 10), at: 100)
+        let opening = interpolator.distanceAlongRoute(at: 102)
+        var previous = try #require(opening)
+        interpolator.push(pose(distance: 95, speed: 10, t: 2), at: 102, maxDistance: 100)
+        for frame in 0...90 {
+            let predicted = interpolator.distanceAlongRoute(at: 102 + Double(frame) / 30)
+            let shown = try #require(predicted)
+            #expect(abs(shown - previous) < 1.5)
+            previous = shown
+        }
+        #expect(abs(previous - 100) < 0.1)
+    }
+
+    @Test("Stopped at a light, GPS jitter does not move the puck")
+    func stoppedIgnoresJitter() throws {
+        var interpolator = NavPoseInterpolator()
+        for (second, jitter) in [0.0, 4, -5, 3, -2, 6].enumerated() {
+            interpolator.push(pose(distance: 100 + jitter, speed: 0, t: Double(second)), at: 100 + Double(second))
+            let shownDistance = interpolator.distanceAlongRoute(at: 100.5 + Double(second))
+            let shown = try #require(shownDistance)
+            #expect(shown == 100)
+        }
     }
 
     @Test("Reset clears all pose state")
     func resetClearsState() {
         var interpolator = NavPoseInterpolator()
-        interpolator.push(pose(distance: 10), at: 100.0)
+        interpolator.push(pose(distance: 10), at: 100)
         interpolator.reset()
         #expect(interpolator.currentPose == nil)
-        #expect(interpolator.previousPose == nil)
-        #expect(interpolator.distanceAlongRoute(at: 101) == nil)
-    }
-
-    @Test("Fix interval adapts toward the observed cadence")
-    func fixIntervalAdapts() {
-        var interpolator = NavPoseInterpolator()
-        interpolator.push(pose(distance: 0, t: 0), at: 100.0)
-        for i in 1...20 {
-            interpolator.push(pose(distance: Double(i) * 20, t: Double(i) * 2), at: 100.0 + Double(i) * 2)
-        }
-        #expect(abs(interpolator.fixInterval - 2.0) < 0.1)
+        let distance = interpolator.distanceAlongRoute(at: 101)
+        #expect(distance == nil)
     }
 }

@@ -1,71 +1,59 @@
-import Foundation
 import CoreLocation
+import Foundation
+import MapKit
 
-/// Builds link-out URLs to third-party review surfaces (Yelp, Google Maps,
-/// Apple Maps) for a pinned place. No API, no embed — these open in the
-/// browser / Maps app via `UIApplication.shared.open`. Place names are
-/// percent-encoded so special characters (`& % ? # /` spaces) survive.
+/// Opens a saved place in Yelp, Google Maps or Apple Maps.
+/// The two web links carry the place's name and address, never its coordinates.
 enum ReviewURLs {
 
-    /// Characters allowed in a query-component value. We start from
-    /// `urlQueryAllowed` and remove the sub-delims that would otherwise be
-    /// read as structure inside a query string, so `&`, `?`, `#`, `=`, `+`
-    /// in a place name get escaped rather than splitting the URL.
+    /// `urlQueryAllowed` without the characters that split a query string.
     private static let queryValueAllowed: CharacterSet = {
         var set = CharacterSet.urlQueryAllowed
         set.remove(charactersIn: "&?#=+/")
         return set
     }()
 
-    /// Percent-encode a free-text value for safe placement in a query string.
-    private static func encode(_ value: String) -> String {
+    private static func escaped(_ value: String) -> String {
         value.addingPercentEncoding(withAllowedCharacters: queryValueAllowed) ?? ""
     }
 
-    /// Format a coordinate component with fixed precision so URLs are stable
-    /// and don't carry float noise.
-    private static func coord(_ value: Double) -> String {
-        String(format: "%.6f", value)
+    static func yelpSearchURL(name: String, address: String) -> URL? {
+        URL(string: "https://www.yelp.com/search?find_desc=\(escaped(name))&find_loc=\(escaped(address))")
     }
 
-    /// Yelp search scoped to the place name near a coordinate.
-    /// `yelp.com/search?find_desc={name}&find_loc={lat},{lon}`
-    static func yelpSearchURL(name: String, latitude: Double, longitude: Double) -> URL? {
-        let desc = encode(name)
-        let loc = "\(coord(latitude))%2C\(coord(longitude))" // %2C == encoded comma
-        let string = "https://www.yelp.com/search?find_desc=\(desc)&find_loc=\(loc)"
-        return URL(string: string)
+    static func googleMapsURL(name: String, address: String) -> URL? {
+        let query = name.isEmpty ? address : "\(name), \(address)"
+        return URL(string: "https://www.google.com/maps/search/?api=1&query=\(escaped(query))")
     }
 
-    /// Google Maps search for the place name at a coordinate.
-    /// `maps.google.com/maps/search/?api=1&query={name}` with the coordinate
-    /// appended so the result is anchored to the right location.
-    static func googleMapsURL(name: String, latitude: Double, longitude: Double) -> URL? {
-        let query = encode("\(name) \(coord(latitude)),\(coord(longitude))")
-        let string = "https://www.google.com/maps/search/?api=1&query=\(query)"
-        return URL(string: string)
+    /// A pin with the place's name, at its exact position.
+    static func appleMapsItem(name: String, coordinate: CLLocationCoordinate2D) -> MKMapItem {
+        let item = MKMapItem(
+            location: CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude), address: nil
+        )
+        item.name = name
+        return item
     }
 
-    /// Apple Maps query for the place name at a coordinate.
-    /// `maps.apple.com/?q={name}&ll={lat},{lon}`
-    static func appleMapsURL(name: String, latitude: Double, longitude: Double) -> URL? {
-        let q = encode(name)
-        let ll = "\(coord(latitude))%2C\(coord(longitude))"
-        let string = "https://maps.apple.com/?q=\(q)&ll=\(ll)"
-        return URL(string: string)
+    /// The saved address, or the one Apple has for the place's position. Nil when neither exists.
+    @MainActor
+    static func address(
+        saved: String?,
+        name: String,
+        coordinate: CLLocationCoordinate2D,
+        lookUp: @MainActor (CLLocationCoordinate2D) async -> String? = ReviewURLs.appleAddress
+    ) async -> String? {
+        // Search results without an address are saved with their name in its place.
+        if let saved, !saved.isEmpty, saved != name { return saved }
+        guard let found = await lookUp(coordinate), !found.isEmpty else { return nil }
+        return found
     }
 
-    // Coordinate-typed convenience overloads.
-
-    static func yelpSearchURL(name: String, coordinate: CLLocationCoordinate2D) -> URL? {
-        yelpSearchURL(name: name, latitude: coordinate.latitude, longitude: coordinate.longitude)
-    }
-
-    static func googleMapsURL(name: String, coordinate: CLLocationCoordinate2D) -> URL? {
-        googleMapsURL(name: name, latitude: coordinate.latitude, longitude: coordinate.longitude)
-    }
-
-    static func appleMapsURL(name: String, coordinate: CLLocationCoordinate2D) -> URL? {
-        appleMapsURL(name: name, latitude: coordinate.latitude, longitude: coordinate.longitude)
+    @MainActor
+    private static func appleAddress(at coordinate: CLLocationCoordinate2D) async -> String? {
+        let location = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
+        guard let request = MKReverseGeocodingRequest(location: location),
+              let item = try? await request.mapItems.first else { return nil }
+        return item.addressRepresentations?.fullAddress(includingRegion: true, singleLine: true)
     }
 }

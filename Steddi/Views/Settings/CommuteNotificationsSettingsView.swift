@@ -9,11 +9,6 @@ struct CommuteNotificationsSettingsView: View {
     @AppStorage(CommuteNotificationService.weatherSensitivityKey) private var sensitivityRaw = WeatherSensitivity.harsh.rawValue
     @AppStorage(ThemeModeEx.defaultsKey) private var themeModeEx: String = ThemeModeEx.dynamic.rawValue
 
-    /// A presented sheet gets its own presentation context and does not reliably
-    /// inherit the presenter's `.preferredColorScheme`, so pin the app theme on
-    /// the explainer sheet too — otherwise it renders in the device appearance
-    /// and mismatches the rest of Steddi when the chosen theme differs from the
-    /// device (same fix as ThresholdExplainerView).
     private var resolvedColorScheme: ColorScheme? {
         (ThemeModeEx(rawValue: themeModeEx) ?? .dynamic).colorScheme
     }
@@ -23,9 +18,6 @@ struct CommuteNotificationsSettingsView: View {
     @State private var authStatus: UNAuthorizationStatus = .notDetermined
     @State private var showPermissionExplainer = false
 
-    /// Optional orchestrator from the environment — when present we drive the
-    /// real permission request and reschedule. When absent (e.g. previews) we
-    /// degrade to status display + a bare permission request.
     @Environment(CommuteNotificationService.self) private var service: CommuteNotificationService?
 
     private var sensitivity: Binding<WeatherSensitivity> {
@@ -45,7 +37,7 @@ struct CommuteNotificationsSettingsView: View {
             default:
                 Toggle("Commute alerts", isOn: $globalEnabled)
                     .onChange(of: globalEnabled) { _, _ in
-                        service?.scheduleBackgroundRefresh()
+                        Task { await service?.globalSettingChanged() }
                     }
 
                 if globalEnabled {
@@ -61,10 +53,13 @@ struct CommuteNotificationsSettingsView: View {
         } header: {
             Text("Commute Notifications")
         } footer: {
-            Text("Alerts you to leave early when traffic builds or harsh weather is on the way. All processing happens on your device.")
+            Text("Alerts you to leave early when traffic builds or harsh weather is on the way. Steddi asks Apple for the traffic and weather on your commute, and nothing goes to a Steddi server.")
         }
         .task {
             await refreshStatus()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            Task { await refreshStatus() }
         }
         .sheet(isPresented: $showPermissionExplainer) {
             permissionExplainerSheet
@@ -106,10 +101,10 @@ struct CommuteNotificationsSettingsView: View {
         let used = weatherService.budgetUsedFraction
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text("Weather data budget")
+                Text("Weather checks this month")
                     .font(.subheadline)
                 Spacer()
-                Text("\(Int((1 - used) * 100))% left")
+                Text("\(Int(((1 - used) * 100).rounded()))% left")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
@@ -117,7 +112,7 @@ struct CommuteNotificationsSettingsView: View {
             ProgressView(value: min(max(used, 0), 1))
                 .tint(used > 0.9 ? SteddiTheme.warmRed : SteddiTheme.accent)
             if !weatherService.hasBudget {
-                Text("Monthly weather limit reached — alerts use traffic only until next month.")
+                Text("No weather checks left. Alerts use traffic only until next month.")
                     .font(.caption)
                     .foregroundStyle(SteddiTheme.warmRedText)
             }
@@ -138,7 +133,7 @@ struct CommuteNotificationsSettingsView: View {
                 .font(.title2.weight(.bold))
                 .multilineTextAlignment(.center)
 
-            Text("Steddi can alert you to leave a few minutes early when traffic builds up or rough weather is on the way. Everything runs on your device — nothing leaves your phone.")
+            Text("Steddi can alert you to leave a few minutes early when traffic builds up or rough weather is on the way. Steddi asks Apple for traffic and weather along your commute. Nothing goes to a Steddi server.")
                 .font(.body)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -174,9 +169,6 @@ struct CommuteNotificationsSettingsView: View {
             .padding(.bottom, 32)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        // Back the sheet with the Steddi surface and pin the resolved app color
-        // scheme so the body, `.secondary` copy, and the luminance-shifted accent
-        // bell all render in the Steddi theme rather than the device appearance.
         .background(SteddiTheme.surfacePrimary)
         .presentationDetents([.medium, .large])
         .preferredColorScheme(resolvedColorScheme)

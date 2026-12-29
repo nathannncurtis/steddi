@@ -1,65 +1,65 @@
 import Foundation
 import CoreLocation
 
-/// The decoded Overpass payload the graph builder consumes. Kept distinct from
-/// `OSMSpeedLimitService`'s private response type because routing needs node
-/// IDs (topology), which the speed service deliberately omits.
-///
-/// Built from `out body; >; out skel qt;` — ways carry their node-id sequence
-/// and tags; nodes carry id + lat/lon (+ any node tags like traffic_signals).
 struct OverpassGraphResponse: Decodable, Sendable {
     let elements: [Element]
+    var remark: String? = nil
 
     struct Element: Decodable, Sendable {
         let type: String                  // "way" | "node" | "relation"
         let id: Int64
         let tags: [String: String]?
-        // Way fields:
         let nodes: [Int64]?               // ordered node-id sequence
-        // Node fields:
         let lat: Double?
         let lon: Double?
+        var members: [Member]? = nil
+    }
+
+    struct Member: Decodable, Sendable {
+        let type: String
+        let ref: Int64
+        let role: String?
     }
 }
 
-/// Builds a `RoadGraph` from an Overpass response. Pure, off-main-safe, fully
-/// unit-testable: feed it canned JSON and assert the topology.
-///
-/// The one subtle algorithm here is split-at-intersections (§3.5): one OSM way
-/// becomes one-or-more directed edges, split at every node shared by ≥2 ways
-/// (and at the way's own endpoints). Interior degree-2 nodes become edge
-/// geometry, not graph nodes. Two ways that visually cross but share no node are
-/// NOT connected — that is how OSM models grade separation.
 enum RoadGraphBuilder {
 
-    /// Mutable accumulator for a node while ingesting ways. `wayRefCount` counts
-    /// how many distinct ways reference the node; ≥2 ⇒ it is an intersection.
     private struct NodeAccumulator {
         let coordinate: CLLocationCoordinate2D
         var wayRefCount: Int = 0
         var hasTrafficSignal: Bool = false
         var hasStopSign: Bool = false
-        /// Set once the node is promoted to a graph node, holding its dense index.
         var nodeIndex: NodeIndex?
+        var controlDirection: ControlDirection = .unspecified
+        var barrier: NodeBarrier = .open
+        var exitNumber: String?
     }
 
+    /// Which way of travel a mapped signal or stop sign faces, relative to its road's drawing order.
+    private enum ControlDirection {
+        case forward, backward, both, unspecified
+
+        init(tags: [String: String]) {
+            switch (tags["traffic_signals:direction"] ?? tags["direction"])?.lowercased() {
+            case "forward": self = .forward
+            case "backward": self = .backward
+            case "both": self = .both
+            default: self = .unspecified
+            }
+        }
+    }
+
+    private static let junctionReachMeters: Double = 40
+
     static func buildGraph(from response: OverpassGraphResponse) -> RoadGraph {
-        // 1. Index nodes by id, capturing signal/stop tags (they live on nodes).
         var nodeAcc: [OSMNodeID: NodeAccumulator] = [:]
         var ways: [(id: OSMNodeID, nodeIDs: [OSMNodeID], tags: [String: String])] = []
+        var turnRules: [TurnRule] = []
 
         for element in response.elements {
             switch element.type {
             case "node":
                 guard let lat = element.lat, let lon = element.lon else { continue }
-                // A malformed Overpass node with a non-finite or out-of-WGS-84-
-                // range lat/lon (e.g. NaN, ±∞, or a huge finite value) would flow
-                // through to `buildSnapIndex`, where `cellRange`/`cellIndex`'s
-                // `Int(floor(...))` conversion traps — an uncatchable crash on a
-                // path the architecture intends to degrade gracefully to MapKit.
-                // Drop the bad node (mirroring the serializer's range rejection
-                // and the `continue` already used for missing coords) so the
-                // build can never trap on third-party data.
                 guard GraphSpatialIndex.isIndexable(
                     CLLocationCoordinate2D(latitude: lat, longitude: lon)
                 ) else { continue }
@@ -68,61 +68,45 @@ enum RoadGraphBuilder {
                 nodeAcc[element.id] = NodeAccumulator(
                     coordinate: CLLocationCoordinate2D(latitude: lat, longitude: lon),
                     hasTrafficSignal: highway == "traffic_signals" || tags["traffic_signals"] != nil,
-                    hasStopSign: highway == "stop" || highway == "give_way"
+                    hasStopSign: highway == "stop" || highway == "give_way",
+                    controlDirection: ControlDirection(tags: tags),
+                    barrier: OSMTagParsing.parseBarrier(tags: tags),
+                    exitNumber: highway == "motorway_junction" ? tags["ref"] : nil
                 )
             case "way":
                 guard let nodeIDs = element.nodes, nodeIDs.count >= 2 else { continue }
                 let tags = element.tags ?? [:]
-                guard OSMTagParsing.parseRoadClass(tags["highway"]) != .unknown else { continue }
-                // Access restrictions (private/no/destination) are carried as edge
-                // flags so the Phase-4 cost model decides (§5.2), not dropped here.
+                guard OSMTagParsing.parseRoadClass(tags["highway"]) != .unknown,
+                      OSMTagParsing.isOpenToAllDrivers(tags: tags) else { continue }
                 ways.append((id: element.id, nodeIDs: nodeIDs, tags: tags))
+            case "relation":
+                if let rule = TurnRule(element) { turnRules.append(rule) }
             default:
                 continue
             }
         }
 
-        // 2. Count node references across ALL kept ways. A node referenced by ≥2
-        //    ways is an intersection. Endpoints are always graph nodes too.
-        //    Drop way nodes that have no coordinate (response missing the node).
         var validWays: [(id: OSMNodeID, nodeIDs: [OSMNodeID], tags: [String: String])] = []
         validWays.reserveCapacity(ways.count)
         for way in ways {
             let present = way.nodeIDs.filter { nodeAcc[$0] != nil }
             guard present.count >= 2 else { continue }
             validWays.append((id: way.id, nodeIDs: present, tags: way.tags))
-            // Count DISTINCT ways through each node, not raw references. A way
-            // that touches the same node twice (loop / figure-eight) must add 1,
-            // not 2 — otherwise a single self-touching way would push its own
-            // node to refCount ≥ 2 and wrongly flag it `isIntersection` even
-            // though only ONE way passes through it. A node is an intersection
-            // only when a SECOND distinct way also references it.
             for nodeID in Set(present) {
                 nodeAcc[nodeID]?.wayRefCount += 1
             }
         }
 
-        // 3. Promote graph nodes: intersections (refCount ≥ 2) plus every way's
-        //    first & last node. Assign dense NodeIndex in a stable order.
         var nodes: [GraphNode] = []
         var osmToIndex: [OSMNodeID: NodeIndex] = [:]
 
-        func graphNodeID(_ osmID: OSMNodeID, isEndpoint: Bool) -> Bool {
-            guard let acc = nodeAcc[osmID] else { return false }
-            return isEndpoint || acc.wayRefCount >= 2
-        }
-
-        // Determine the set of promoted ids first (endpoints + intersections),
-        // then materialize in encounter order for deterministic indices.
         var promoted = Set<OSMNodeID>()
         for way in validWays {
-            // validWays only holds ways with >= 2 present nodes (guarded above),
-            // so first/last exist; bind safely so this doesn't trap if that
-            // invariant is ever weakened by a refactor.
             guard let firstNode = way.nodeIDs.first, let lastNode = way.nodeIDs.last else { continue }
             promoted.insert(firstNode)
             promoted.insert(lastNode)
-            for nodeID in way.nodeIDs where (nodeAcc[nodeID]?.wayRefCount ?? 0) >= 2 {
+            for nodeID in way.nodeIDs {
+                guard let acc = nodeAcc[nodeID], acc.wayRefCount >= 2 || acc.barrier != .open else { continue }
                 promoted.insert(nodeID)
             }
         }
@@ -141,13 +125,12 @@ enum RoadGraphBuilder {
                     edgeCount: 0,
                     isIntersection: acc.wayRefCount >= 2,
                     hasTrafficSignal: acc.hasTrafficSignal,
-                    hasStopSign: acc.hasStopSign
+                    hasStopSign: acc.hasStopSign,
+                    barrier: acc.barrier
                 ))
             }
         }
 
-        // 4-7. Walk each way, emitting an edge between consecutive graph nodes.
-        //      Interior (non-promoted) nodes contribute geometry only.
         struct PendingEdge {
             let from: NodeIndex
             let to: NodeIndex
@@ -158,6 +141,9 @@ enum RoadGraphBuilder {
             let roadClass: RoadClass
             let attrs: EdgeAttributes
             let oncomingLanes: UInt8
+            let label: EdgeLabel
+            let lanes: UInt8
+            let controls: EdgeControls
         }
         var pending: [PendingEdge] = []
 
@@ -173,13 +159,6 @@ enum RoadGraphBuilder {
                 maxspeed: tags["maxspeed"],
                 highway: (tags["highway"] ?? "").lowercased()
             ) ?? 0)
-            // Turn-lane-derived flags (`.dedicatedLeftLane`) are resolved PER
-            // DIRECTION, like the oncoming-lane count below: the forward edge
-            // reads `turn:lanes:forward`, the reverse edge reads
-            // `turn:lanes:backward`, each falling back to the bare `turn:lanes`.
-            // Sharing one `attrs` value would let an asymmetric split (e.g.
-            // `turn:lanes:forward=left|through` + `turn:lanes:backward=through`)
-            // wrongly flag the reverse edge as having a protected-left pocket.
             let forwardAttrs = edgeAttributes(
                 tags: tags, direction: direction, roadClass: roadClass,
                 turnLanes: tags["turn:lanes:forward"] ?? tags["turn:lanes"]
@@ -188,12 +167,6 @@ enum RoadGraphBuilder {
                 tags: tags, direction: direction, roadClass: roadClass,
                 turnLanes: tags["turn:lanes:backward"] ?? tags["turn:lanes"]
             )
-            // Oncoming-lane count a driver crossing this way faces on an
-            // unprotected left (§5.1). Resolved PER DIRECTION: the forward edge
-            // faces the backward lanes and the reverse edge faces the forward
-            // lanes, so an asymmetric `lanes:forward`/`lanes:backward` split gets
-            // the right count on each edge rather than one shared value. Capped to
-            // a byte.
             func oncomingFor(_ traveling: OSMTagParsing.TravelDirection) -> UInt8 {
                 UInt8(min(255, OSMTagParsing.oncomingLaneCount(
                     lanes: tags["lanes"],
@@ -205,32 +178,50 @@ enum RoadGraphBuilder {
             }
             let oncomingForward = oncomingFor(.forward)
             let oncomingReverse = oncomingFor(.reverse)
+            func lanesFor(_ traveling: OSMTagParsing.TravelDirection) -> UInt8 {
+                UInt8(min(255, OSMTagParsing.laneCount(
+                    lanes: tags["lanes"],
+                    lanesForward: tags["lanes:forward"],
+                    lanesBackward: tags["lanes:backward"],
+                    oneway: direction,
+                    traveling: traveling
+                )))
+            }
+            let lanesForward = lanesFor(.forward)
+            let lanesReverse = lanesFor(.reverse)
+            let labelForward = edgeLabel(tags: tags, direction: direction, traveling: .forward)
+            let labelReverse = edgeLabel(tags: tags, direction: direction, traveling: .reverse)
 
-            // Walk the node list, accumulating geometry between graph nodes.
             var segmentCoords: [CLLocationCoordinate2D] = []
             var startNodeID: OSMNodeID?
+            var midControls: [(node: NodeAccumulator, vertex: Int)] = []
 
             for nodeID in way.nodeIDs {
                 guard let acc = nodeAcc[nodeID] else { continue }
                 segmentCoords.append(acc.coordinate)
+                if startNodeID != nil, !promoted.contains(nodeID), acc.hasTrafficSignal || acc.hasStopSign {
+                    midControls.append((node: acc, vertex: segmentCoords.count - 1))
+                }
                 if startNodeID == nil {
                     startNodeID = nodeID
                     continue
                 }
                 if promoted.contains(nodeID) {
-                    // Close out an edge from startNodeID to this graph node.
                     if let start = startNodeID,
                        let fromIdx = nodeAcc[start]?.nodeIndex,
                        let toIdx = acc.nodeIndex,
                        segmentCoords.count >= 2,
                        fromIdx != toIdx {
-                        let length = polylineLength(segmentCoords)
+                        let distances = RouteGeometry.cumulativeDistances(segmentCoords)
+                        let length = distances.last ?? 0
+                        let controls = edgeControls(midControls, distances: distances)
                         if direction.allowsForward {
                             pending.append(PendingEdge(
                                 from: fromIdx, to: toIdx, coords: segmentCoords,
                                 lengthMeters: length, freeFlowSpeedMPS: speedMPS,
                                 osmWayID: way.id, roadClass: roadClass, attrs: forwardAttrs,
-                                oncomingLanes: oncomingForward
+                                oncomingLanes: oncomingForward,
+                                label: labelForward, lanes: lanesForward, controls: controls.forward
                             ))
                         }
                         if direction.allowsReverse {
@@ -238,19 +229,31 @@ enum RoadGraphBuilder {
                                 from: toIdx, to: fromIdx, coords: Array(segmentCoords.reversed()),
                                 lengthMeters: length, freeFlowSpeedMPS: speedMPS,
                                 osmWayID: way.id, roadClass: roadClass, attrs: reverseAttrs,
-                                oncomingLanes: oncomingReverse
+                                oncomingLanes: oncomingReverse,
+                                label: labelReverse, lanes: lanesReverse, controls: controls.reverse
                             ))
                         }
                     }
-                    // Next edge starts at this node; keep its coord as the seed.
                     startNodeID = nodeID
                     segmentCoords = [acc.coordinate]
+                    midControls = []
                 }
             }
         }
 
-        // 8a. CSR: sort edges by `from` so each node's out-edges are contiguous.
         pending.sort { $0.from < $1.from }
+
+        let isolated = nodesOutsideLargestNetwork(count: nodes.count, links: pending.map { ($0.from, $0.to) })
+        var labels: [EdgeLabel] = []
+        var labelIndex: [EdgeLabel: Int32] = [:]
+        func intern(_ label: EdgeLabel) -> Int32 {
+            guard !label.isEmpty else { return -1 }
+            if let known = labelIndex[label] { return known }
+            let index = Int32(labels.count)
+            labels.append(label)
+            labelIndex[label] = index
+            return index
+        }
 
         var geometryPool: [CLLocationCoordinate2D] = []
         var edges: [GraphEdge] = []
@@ -269,6 +272,10 @@ enum RoadGraphBuilder {
                 let lower = Int32(geometryPool.count)
                 geometryPool.append(contentsOf: p.coords)
                 let upper = Int32(geometryPool.count)
+                var label = p.label
+                if label.exitNumber == nil, p.roadClass == .link {
+                    label.exitNumber = nodeAcc[nodes[Int(from)].osmID]?.exitNumber
+                }
                 edges.append(GraphEdge(
                     from: p.from,
                     to: p.to,
@@ -277,8 +284,11 @@ enum RoadGraphBuilder {
                     freeFlowSpeedMPS: p.freeFlowSpeedMPS,
                     osmWayID: p.osmWayID,
                     roadClass: p.roadClass,
-                    attrs: p.attrs,
-                    oncomingLanes: p.oncomingLanes
+                    attrs: isolated[Int(from)] ? p.attrs.union(.isolated) : p.attrs,
+                    oncomingLanes: p.oncomingLanes,
+                    label: intern(label),
+                    lanes: p.lanes,
+                    controls: p.controls
                 ))
                 maxSpeed = max(maxSpeed, p.freeFlowSpeedMPS)
                 count += 1
@@ -287,7 +297,6 @@ enum RoadGraphBuilder {
             edgeCount[Int(from)] = count
         }
 
-        // 8b. Rewrite node CSR offsets.
         for index in nodes.indices {
             nodes[index] = GraphNode(
                 osmID: nodes[index].osmID,
@@ -296,33 +305,101 @@ enum RoadGraphBuilder {
                 edgeCount: edgeCount[index],
                 isIntersection: nodes[index].isIntersection,
                 hasTrafficSignal: nodes[index].hasTrafficSignal,
-                hasStopSign: nodes[index].hasStopSign
+                hasStopSign: nodes[index].hasStopSign,
+                barrier: nodes[index].barrier
             )
         }
 
-        // 8c. Build the snap spatial index over edge geometry.
         let snapIndex = buildSnapIndex(edges: edges, geometry: geometryPool)
 
-        return RoadGraph(
+        var graph = RoadGraph(
             nodes: nodes,
             edges: edges,
             geometry: geometryPool,
             osmToIndex: osmToIndex,
             snapIndex: snapIndex,
-            graphMaxSpeedMPS: maxSpeed
+            graphMaxSpeedMPS: maxSpeed,
+            labels: labels
+        )
+        graph.restrictions = TurnRestrictions(sequences: TurnRule.bannedSequences(turnRules, in: graph))
+        return graph
+    }
+
+    private static func edgeControls(
+        _ controls: [(node: NodeAccumulator, vertex: Int)],
+        distances: [Double]
+    ) -> (forward: EdgeControls, reverse: EdgeControls) {
+        var forward: EdgeControls = []
+        var reverse: EdgeControls = []
+        let length = distances.last ?? 0
+        for control in controls {
+            let fromStart = distances[control.vertex]
+            let toEnd = length - fromStart
+            if control.node.controlDirection != .backward {
+                forward.formUnion(facing(control.node, ahead: toEnd, behind: fromStart))
+            }
+            if control.node.controlDirection != .forward {
+                reverse.formUnion(facing(control.node, ahead: fromStart, behind: toEnd))
+            }
+        }
+        return (forward, reverse)
+    }
+
+    /// An untagged control near a junction belongs to the traffic approaching that junction.
+    private static func facing(_ node: NodeAccumulator, ahead: Double, behind: Double) -> EdgeControls {
+        let nearerEnd = ahead <= behind
+        if node.hasTrafficSignal {
+            guard node.controlDirection != .unspecified || nearerEnd || behind > junctionReachMeters else { return [] }
+            return ahead <= junctionReachMeters ? .signalAtEnd : .signalAlong
+        }
+        return node.controlDirection != .unspecified || nearerEnd ? .stopAtEnd : []
+    }
+
+    private static func edgeLabel(
+        tags: [String: String],
+        direction: OSMTagParsing.OnewayDirection,
+        traveling: OSMTagParsing.TravelDirection
+    ) -> EdgeLabel {
+        func text(_ key: String) -> String? {
+            guard let value = tags[key]?.trimmingCharacters(in: .whitespaces), !value.isEmpty else { return nil }
+            return value
+        }
+        func directional(_ key: String) -> String? {
+            text(key + (traveling == .forward ? ":forward" : ":backward")) ?? (direction == .both ? nil : text(key))
+        }
+        return EdgeLabel(
+            name: text("name"),
+            ref: text("ref"),
+            destination: directional("destination") ?? directional("destination:street")
+                ?? (direction == .both ? nil : text("exit_to")),
+            destinationRef: directional("destination:ref"),
+            exitNumber: directional("junction:ref")
         )
     }
 
-    // MARK: - Helpers
+    private static func nodesOutsideLargestNetwork(count: Int, links: [(NodeIndex, NodeIndex)]) -> [Bool] {
+        var parent = Array(0..<count)
+        var size = [Int](repeating: 1, count: count)
+        func root(_ start: Int) -> Int {
+            var node = start
+            while parent[node] != node {
+                parent[node] = parent[parent[node]]
+                node = parent[node]
+            }
+            return node
+        }
+        for (from, to) in links {
+            let a = root(Int(from)), b = root(Int(to))
+            guard a != b else { continue }
+            let (large, small) = size[a] >= size[b] ? (a, b) : (b, a)
+            parent[small] = large
+            size[large] += size[small]
+        }
+        let roots = (0..<count).map(root)
+        let largest = roots.map { size[$0] }.max() ?? 0
+        return roots.map { size[$0] < largest }
+    }
 
-    /// Resolve `EdgeAttributes` from a way's tags.
-    ///
-    /// `turnLanes` is the directional turn-lane value for THIS edge —
-    /// `turn:lanes:forward` for the forward edge, `turn:lanes:backward` for the
-    /// reverse edge (each falling back to the bare `turn:lanes`). Passed in by
-    /// the caller because the same way produces two edges that must derive their
-    /// `.dedicatedLeftLane` flag from opposite directional tags. Defaults to the
-    /// bare `turn:lanes` for callers that don't split by direction.
     static func edgeAttributes(
         tags: [String: String],
         direction: OSMTagParsing.OnewayDirection,
@@ -341,23 +418,12 @@ enum RoadGraphBuilder {
         if roadClass == .residential { attrs.insert(.isResidential) }
         if roadClass == .service { attrs.insert(.isService) }
 
-        switch OSMTagParsing.parseAccess(
-            access: tags["access"],
-            motorVehicle: tags["motor_vehicle"],
-            vehicle: tags["vehicle"]
-        ) {
+        switch OSMTagParsing.accessLevel(tags: tags) {
         case .restricted: attrs.insert(.privateAccess)
         case .destinationOnly: attrs.insert(.destinationOnly)
         case .allowed: break
         }
 
-        // A dedicated left-turn pocket (a left-only `turn:lanes` cell) implies a
-        // protected left phase in most US signals (§5.1). Resolved from the
-        // direction-specific tag the caller supplies (forward edge ←
-        // `turn:lanes:forward`, reverse edge ← `turn:lanes:backward`), so an
-        // asymmetric two-way road only flags the direction that actually has the
-        // pocket. Falls back to the bare `turn:lanes` when no directional value
-        // is passed.
         let turnLanes = OSMTagParsing.parseTurnLanes(turnLanesTag ?? tags["turn:lanes"])
         if turnLanes.contains(where: { $0.isDedicatedLeft }) {
             attrs.insert(.dedicatedLeftLane)
@@ -365,14 +431,6 @@ enum RoadGraphBuilder {
         return attrs
     }
 
-    /// Geodesic polyline length in meters via `RouteGeometry`.
-    static func polylineLength(_ coords: [CLLocationCoordinate2D]) -> Double {
-        guard coords.count >= 2 else { return 0 }
-        return RouteGeometry.cumulativeDistances(coords).last ?? 0
-    }
-
-    /// Build the snap grid: register each edge in every cell its geometry's
-    /// segment bounding boxes cover. Mirrors `OSMSpeedLimitService.buildIndex`.
     static func buildSnapIndex(
         edges: [GraphEdge],
         geometry: [CLLocationCoordinate2D]
