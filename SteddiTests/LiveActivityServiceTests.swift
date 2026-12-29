@@ -138,7 +138,7 @@ struct LiveActivityServiceTests {
             tripContext: TripActivityContext(tripName: "Errands", legIndex: 1, totalLegs: 2)
         )
         client.refusesRequests = true
-        service.endActivity(immediate: true)
+        service.holdForNextLeg()
         service.startActivity(
             destinationName: "Library", engine: engine,
             tripContext: TripActivityContext(tripName: "Errands", legIndex: 2, totalLegs: 2)

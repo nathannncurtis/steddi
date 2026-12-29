@@ -193,15 +193,6 @@ final class LiveActivityService {
         }
     }
 
-    /// For callers that do not state a reason: an arrival counts only if one was shown.
-    func endActivity(immediate: Bool = false) {
-        if immediate {
-            holdForNextLeg()
-        } else {
-            endActivity(reason: latest?.state.phase == .arrived ? .arrived : .cancelled)
-        }
-    }
-
     /// Call when the phone app becomes active. Shows the drive if it began while the phone was
     /// locked or outlived the system limit. One the user swiped away stays away.
     func restoreIfNeeded() {

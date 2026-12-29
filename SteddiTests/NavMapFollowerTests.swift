@@ -209,7 +209,7 @@ struct NavMapFollowerTests {
         SteddiMapView(
             isNavigating: .constant(true), is3DView: .constant(true),
             navigationRoute: nil, savedRoutePolyline: nil, engine: engine,
-            onLongPress: { _ in }, onArrival: {}, onCancelled: {}
+            onLongPress: { _ in }
         ).apply(to: container)
         defer { container.stopNavigation() }
         #expect(container.isInNavigation)

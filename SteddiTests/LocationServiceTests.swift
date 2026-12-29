@@ -19,16 +19,14 @@ struct LocationServiceTests {
     private let service = LocationService(refreshWeather: { _ in })
     private let now = Date()
 
-    @Test("Every fix of a batch arrives in order and is recorded")
+    @Test("Every fix of a batch arrives in order")
     func batchIsDelivered() {
         let batch = [3.0, 2, 1].map { fix(40 + (3 - $0) * 0.001, at: now.addingTimeInterval(-$0)) }
         var delivered: [Date] = []
         service.onFix = { delivered.append($0.timestamp) }
-        service.startRecording()
         service.ingest(batch, now: now)
 
         #expect(delivered == batch.map(\.timestamp))
-        #expect(service.stopRecording().map(\.timestamp) == batch.map(\.timestamp))
         #expect(service.currentLocation?.timestamp == batch.last?.timestamp)
     }
 
@@ -55,11 +53,12 @@ struct LocationServiceTests {
         #expect(service.currentLocation?.coordinate.latitude == 42)
     }
 
-    @Test("A drive through weak signal is recorded whole, with each point's accuracy")
-    func weakFixesAreRecorded() {
-        service.startRecording()
+    @Test("Fixes through weak signal are all delivered, with their accuracy")
+    func weakFixesAreDelivered() {
+        var accuracies: [Double] = []
+        service.onFix = { accuracies.append($0.horizontalAccuracy) }
         service.ingest([fix(at: now.addingTimeInterval(-1)), fix(accuracy: 90, at: now)], now: now)
-        #expect(service.recordedPoints.map(\.horizontalAccuracy) == [5, 90])
+        #expect(accuracies == [5, 90])
     }
 
     @Test("Fixes held back during a drive are kept, a cached one from before it is not")
@@ -77,25 +76,6 @@ struct LocationServiceTests {
             in: [fix(at: now)], after: now.addingTimeInterval(3600), updatingSince: nil, now: now
         )
         #expect(usable.count == 1)
-    }
-
-    @Test("Switching routes keeps the first half of the drive")
-    func recordingContinues() {
-        service.startRecording()
-        service.ingest([fix(at: now.addingTimeInterval(-1))], now: now)
-        service.startRecording()
-        service.ingest([fix(at: now)], now: now)
-        #expect(service.stopRecording().count == 2)
-
-        service.startRecording()
-        #expect(service.recordedPoints.isEmpty)
-    }
-
-    @Test("A resumed drive keeps its saved points")
-    func recordingResumes() {
-        service.startRecording(continuing: [GPSPoint(from: fix(at: now.addingTimeInterval(-60)))])
-        service.ingest([fix(at: now)], now: now)
-        #expect(service.recordedPoints.count == 2)
     }
 
     @Test("A commute check ignores a position from this morning")

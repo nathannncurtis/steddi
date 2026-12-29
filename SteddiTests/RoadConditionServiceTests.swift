@@ -44,70 +44,6 @@ private func makeSnapshot(
 
 private let day: TimeInterval = 86_400
 
-// MARK: - Drive-past proximity detection
-
-@Suite("RoadConditionService.checkProximityToConditions")
-struct RoadConditionProximityTests {
-
-    @Test("Returns the condition when inside the threshold")
-    func firesWithinThreshold() {
-        let condition = makeSnapshot(at: north(of: downtown, meters: 50))
-        let hit = RoadConditionService.checkProximityToConditions(
-            currentCoord: downtown,
-            routeConditions: [condition],
-            proximityThresholdMeters: 100
-        )
-        #expect(hit?.id == condition.id)
-    }
-
-    @Test("Returns nil when outside the threshold")
-    func silentBeyondThreshold() {
-        let condition = makeSnapshot(at: north(of: downtown, meters: 250))
-        let hit = RoadConditionService.checkProximityToConditions(
-            currentCoord: downtown,
-            routeConditions: [condition],
-            proximityThresholdMeters: 100
-        )
-        #expect(hit == nil)
-    }
-
-    @Test("Higher-priority kind wins when two are in range")
-    func priorityWinsOverDistance() {
-        // Construction is closer, but a pothole in range must announce first.
-        let construction = makeSnapshot(kind: .construction, at: north(of: downtown, meters: 20))
-        let pothole = makeSnapshot(kind: .pothole, at: north(of: downtown, meters: 80))
-        let hit = RoadConditionService.checkProximityToConditions(
-            currentCoord: downtown,
-            routeConditions: [construction, pothole],
-            proximityThresholdMeters: 100
-        )
-        #expect(hit?.kind == .pothole)
-    }
-
-    @Test("Among same-priority kinds, the closer one wins")
-    func closerWinsAtEqualPriority() {
-        let nearPothole = makeSnapshot(kind: .pothole, at: north(of: downtown, meters: 30))
-        let farPothole = makeSnapshot(kind: .pothole, at: north(of: downtown, meters: 90))
-        let hit = RoadConditionService.checkProximityToConditions(
-            currentCoord: downtown,
-            routeConditions: [farPothole, nearPothole],
-            proximityThresholdMeters: 100
-        )
-        #expect(hit?.id == nearPothole.id)
-    }
-
-    @Test("Empty condition list returns nil")
-    func emptyListReturnsNil() {
-        let empty: [RoadConditionSnapshot] = []
-        let hit = RoadConditionService.checkProximityToConditions(
-            currentCoord: downtown,
-            routeConditions: empty,
-            proximityThresholdMeters: 100
-        )
-        #expect(hit == nil)
-    }
-}
-
 // MARK: - Decay state machine (model-level)
 
 @Suite("RoadCondition decay state machine")
@@ -309,49 +245,6 @@ struct RoadConditionAdversarialTests {
         #expect(condition.kind == .construction)
     }
 
-    // MARK: Proximity threshold is exclusive
-
-    @Test("A condition exactly at the threshold distance does NOT fire (exclusive <)")
-    func exactThresholdIsExclusive() {
-        // Place the condition exactly 100m north and query with a 100m threshold.
-        // The check uses strict `<`, so the boundary point must not fire.
-        let condition = makeSnapshot(at: north(of: downtown, meters: 100))
-        let hit = RoadConditionService.checkProximityToConditions(
-            currentCoord: downtown,
-            routeConditions: [condition],
-            proximityThresholdMeters: RouteGeometry.haversineDistance(from: downtown, to: condition.coordinate)
-        )
-        #expect(hit == nil)
-    }
-
-    @Test("A condition fractionally inside the threshold fires")
-    func justInsideThresholdFires() {
-        let condition = makeSnapshot(at: north(of: downtown, meters: 99))
-        let exact = RouteGeometry.haversineDistance(from: downtown, to: condition.coordinate)
-        let hit = RoadConditionService.checkProximityToConditions(
-            currentCoord: downtown,
-            routeConditions: [condition],
-            proximityThresholdMeters: exact + 0.5
-        )
-        #expect(hit?.id == condition.id)
-    }
-
-    @Test("Equal priority and equal distance resolves deterministically without trapping")
-    func equalPriorityEqualDistanceIsStable() {
-        // Two potholes at the identical coordinate: the comparator must form a
-        // valid ordering (no precondition trap) and return one of them.
-        let coord = north(of: downtown, meters: 40)
-        let a = makeSnapshot(kind: .pothole, at: coord)
-        let b = makeSnapshot(kind: .pothole, at: coord)
-        let hit = RoadConditionService.checkProximityToConditions(
-            currentCoord: downtown,
-            routeConditions: [a, b],
-            proximityThresholdMeters: 100
-        )
-        #expect(hit != nil)
-        #expect(hit?.id == a.id || hit?.id == b.id)
-    }
-
     // MARK: Decay window boundaries
 
     @Test("Exactly 14 days does not yet prompt (window is strictly greater-than)")
@@ -429,24 +322,6 @@ struct RoadConditionMidDriveDeletionTests {
         #expect(snapshots.first?.routeName == "Main St")
     }
 
-    @Test("Snapshot-based proximity finds the condition within range")
-    func snapshotProximityFires() throws {
-        let (service, context) = try makeService()
-        let route = Route(rank: 0, encodedPolyline: "abc")
-        context.insert(route)
-        let condition = try #require(service.createCondition(
-            kind: .pothole, coordinate: north(of: downtown, meters: 40), route: route
-        ))
-
-        let snapshots = RoadConditionService.conditionSnapshots(on: route)
-        let hit = RoadConditionService.checkProximityToConditions(
-            currentCoord: downtown,
-            routeConditions: snapshots,
-            proximityThresholdMeters: 100
-        )
-        #expect(hit?.id == condition.id)
-    }
-
     @Test("Snapshots taken before deletion stay readable AFTER the models are deleted — no crash")
     func snapshotSurvivesConditionDeletion() throws {
         let (service, context) = try makeService()
@@ -468,11 +343,9 @@ struct RoadConditionMidDriveDeletionTests {
         // it holds plain UUID/kind/coordinate/routeName, not the invalidated
         // @Model. The provider runs exactly this every fix, so a mid-drive delete
         // can't trap it.
-        let hit = RoadConditionService.checkProximityToConditions(
-            currentCoord: downtown,
-            routeConditions: snapshots,
-            proximityThresholdMeters: 100
-        )
+        let line = [downtown, north(of: downtown, meters: 1_000)]
+        let hit = RoadConditionLookahead(snapshots: snapshots, along: line)
+            .conditions(ahead: downtown, speedMPS: 13).first
         #expect(hit?.id == conditionID)
         #expect(hit?.routeName == "Main St")
     }
@@ -488,19 +361,11 @@ struct RoadConditionMidDriveDeletionTests {
             kind: .pothole, coordinate: north(of: downtown, meters: 120), route: route
         ))
 
-        // Wire the engine exactly as HomeView.wireRoadConditions does: snapshot
-        // the conditions up front, capture only the snapshots in the long-lived
-        // provider closure.
         let snapshots = RoadConditionService.conditionSnapshots(on: route)
         let engine = NavigationEngine()
         var announced: [UUID] = []
-        engine.roadConditionProvider = { coordinate in
-            RoadConditionService.checkProximityToConditions(
-                currentCoord: coordinate,
-                routeConditions: snapshots,
-                proximityThresholdMeters: 100
-            )
-        }
+        let lookahead = RoadConditionLookahead(snapshots: snapshots, along: polyline)
+        engine.roadConditionProvider = { lookahead.conditions(ahead: $0, speedMPS: $1) }
         engine.onRoadConditionApproaching = { snapshot in announced.append(snapshot.id) }
 
         let steps = polyline.map {
@@ -574,6 +439,25 @@ struct RoadConditionLookaheadTests {
         ]
         let lookahead = RoadConditionLookahead(snapshots: conditions, along: route)
         #expect(lookahead.conditions(ahead: north(of: downtown, meters: 500), speedMPS: 13).isEmpty)
+    }
+
+    @Test("At walking pace the warning starts 100 m out, and an empty list stays silent")
+    func shortestLead() {
+        let pothole = makeSnapshot(at: north(of: downtown, meters: 600))
+        let lookahead = RoadConditionLookahead(snapshots: [pothole], along: route)
+        #expect(lookahead.conditions(ahead: north(of: downtown, meters: 490), speedMPS: 1).isEmpty)
+        #expect(lookahead.conditions(ahead: north(of: downtown, meters: 510), speedMPS: 1).map(\.id) == [pothole.id])
+        #expect(RoadConditionLookahead(snapshots: [], along: route)
+            .conditions(ahead: north(of: downtown, meters: 510), speedMPS: 13).isEmpty)
+    }
+
+    @Test("Two conditions on the same spot are both announced")
+    func sameSpotBothAnnounced() {
+        let spot = north(of: downtown, meters: 550)
+        let pair = [makeSnapshot(kind: .pothole, at: spot), makeSnapshot(kind: .debris, at: spot)]
+        let alerts = RoadConditionLookahead(snapshots: pair, along: route)
+            .conditions(ahead: north(of: downtown, meters: 500), speedMPS: 13)
+        #expect(Set(alerts.map(\.id)) == Set(pair.map(\.id)))
     }
 
     @Test("An approaching condition is decided as a spoken alert")

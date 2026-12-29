@@ -14,8 +14,6 @@ struct SteddiMapView: UIViewControllerRepresentable {
     /// Active conditions for the displayed route, rendered as map badges.
     var roadConditions: [RoadCondition] = []
     let onLongPress: (CLLocationCoordinate2D) -> Void
-    let onArrival: () -> Void
-    let onCancelled: () -> Void
 
     func makeUIViewController(context: Context) -> SteddiMapContainer {
         let vc = SteddiMapContainer()

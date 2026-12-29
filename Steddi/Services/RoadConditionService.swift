@@ -105,25 +105,6 @@ final class RoadConditionService {
 
     // MARK: - Alerts
 
-    /// Nearest-circle check, for callers with no route geometry. `RoadConditionLookahead` knows the road.
-    nonisolated static func checkProximityToConditions(
-        currentCoord: CLLocationCoordinate2D,
-        routeConditions: [RoadConditionSnapshot],
-        proximityThresholdMeters: CLLocationDistance
-    ) -> RoadConditionSnapshot? {
-        routeConditions
-            .filter {
-                RouteGeometry.haversineDistance(from: currentCoord, to: $0.coordinate) < proximityThresholdMeters
-            }
-            .min { lhs, rhs in
-                if lhs.kind.priority != rhs.kind.priority {
-                    return lhs.kind.priority > rhs.kind.priority
-                }
-                return RouteGeometry.haversineDistance(from: currentCoord, to: lhs.coordinate)
-                    < RouteGeometry.haversineDistance(from: currentCoord, to: rhs.coordinate)
-            }
-    }
-
     /// Copies the drive can hold on to: a condition deleted mid-drive traps if it is read.
     @MainActor
     static func conditionSnapshots(on route: Route) -> [RoadConditionSnapshot] {
