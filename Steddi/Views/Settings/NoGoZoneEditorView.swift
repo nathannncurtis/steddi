@@ -3,35 +3,22 @@ import SwiftData
 import MapKit
 import CoreLocation
 
-/// Multi-mode no-go zone editor. Pick a drawing mode (pin / route / draw /
-/// shape / road), build a geometry on the map (or by name), optionally attach a
-/// time window, and save. Legacy circle zones remain fully supported via the
-/// pin mode.
+/// Makes a no-go zone from a pin, tapped points, a drawn line, a shape or a road name.
 struct NoGoZoneEditorView: View {
-    /// Re-exported so the spec's `NoGoZoneEditorView.EditorMode` spelling and
-    /// the shared `ZoneEditorMode` refer to the same type.
-    typealias EditorMode = ZoneEditorMode
-
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
     @Environment(LocationService.self) private var locationService
     @AppStorage("accentColor") private var accentColor = "lavender"
     @AppStorage(ThemeModeEx.defaultsKey) private var themeModeEx: String = ThemeModeEx.dynamic.rawValue
 
-    @State private var selectedMode: ZoneEditorMode = .circlePin
-    @State private var name = ""
-    @State private var radiusMeters: Double = 200
+    @Query private var savedZones: [NoGoZone]
 
-    // Resolved + preview geometry
-    @State private var selectedGeometry: ZoneGeometry?
-    @State private var previewGeometry: ZoneGeometry?
+    @State private var draft = ZoneDraft()
+    @State private var name = ""
+    @State private var snapTask: Task<Void, Never>?
     @State private var isSnapping = false
     @State private var drawError: String?
 
-    // Per-mode input state
-    @State private var circleCenter: CLLocationCoordinate2D?
-    @State private var dotWaypoints: [CLLocationCoordinate2D] = []
-    @State private var polygonTaps: [CLLocationCoordinate2D] = []
     @State private var roadName = ""
     @State private var roadStart = ""
     @State private var roadEnd = ""
@@ -44,6 +31,8 @@ struct NoGoZoneEditorView: View {
 
     // Map + search
     @State private var mapViewRef: MKMapView?
+    @State private var startCoordinate: CLLocationCoordinate2D?
+    @State private var hasChosenPlace = false
     @State private var showSearch = false
     @State private var searchQuery = ""
     @State private var searchResults: [GeocodingResult] = []
@@ -56,9 +45,12 @@ struct NoGoZoneEditorView: View {
         let _ = accentColor // force re-render on accent change
         ZStack {
             NoGoZoneMapV2(
-                previewGeometry: previewGeometry ?? selectedGeometry,
-                mode: selectedMode,
-                inProgressPoints: inProgressGuide,
+                previewGeometry: draft.preview,
+                savedZones: savedZones.map(\.geometry),
+                mode: draft.mode,
+                inProgressPoints: guidePoints,
+                startCoordinate: startCoordinate,
+                followsFirstFix: !hasChosenPlace,
                 onTapMap: handleMapTap,
                 onDrawStroke: handleDrawStroke,
                 mapViewRef: $mapViewRef
@@ -76,6 +68,8 @@ struct NoGoZoneEditorView: View {
             }
         }
         .preferredColorScheme(resolvedColorScheme)
+        .onAppear { startCoordinate = locationService.currentLocation?.coordinate }
+        .onDisappear { snapTask?.cancel() }
     }
 
     private var resolvedColorScheme: ColorScheme? {
@@ -86,26 +80,10 @@ struct NoGoZoneEditorView: View {
 
     private var topBar: some View {
         HStack {
-            // Keep the compact capsule/circle visuals but expand each hit region
-            // to Apple's 44x44 minimum (contentShape so the padded area still
-            // takes the tap) — these controls float over the tap-to-draw map, so
-            // a sub-44pt near-miss would otherwise fall through and drop a point
-            // or pan. Matches the 44pt convention used by the zoom buttons here
-            // and the HomeView gear / Settings swatches.
-            // These controls float over the live tap-to-draw map, so they route
-            // through the shared `steddiGlass` treatment (like the nav HUD / home
-            // search pill): translucent Liquid Glass normally, but a SOLID
-            // surface fallback under Reduce Transparency / Increase Contrast
-            // (`!SteddiGlass.isAvailable`) so the map cartography can't bleed
-            // through behind the labels for a user who asked for opaque chrome.
             Button("Cancel") { dismiss() }
                 .font(.body.weight(.medium))
                 .foregroundStyle(SteddiTheme.textPrimary)
                 .padding(10)
-                // Theme-aware over-map scrim behind the glass (same shape), like the
-                // nav HUD — in DARK theme the light frost would otherwise wash the
-                // label out over the map. Drawn before `.steddiGlass` so the glass
-                // sits on top; suppressed when glass is off (the fallback is opaque).
                 .mapGlassScrim(in: Capsule())
                 .steddiGlass(interactive: true, in: Capsule())
                 .frame(minWidth: 44, minHeight: 44)
@@ -151,11 +129,6 @@ struct NoGoZoneEditorView: View {
             modeButton(.namedRoad, "Road", "signpost.right.fill")
         }
         .padding(10)
-        // Floats over the live map — shared glass treatment so it falls back to a
-        // SOLID surface under Reduce Transparency / Increase Contrast instead of a
-        // translucent fill the cartography bleeds through. The theme-aware over-map
-        // scrim (same shape, behind the glass) keeps the picker from washing out in
-        // DARK theme, matching the nav HUD.
         .mapGlassScrim(in: RoundedRectangle(cornerRadius: 14))
         .steddiGlass(in: RoundedRectangle(cornerRadius: 14))
         .padding(.horizontal, 16)
@@ -164,14 +137,16 @@ struct NoGoZoneEditorView: View {
 
     private func modeButton(_ mode: ZoneEditorMode, _ title: String, _ symbol: String) -> some View {
         Button {
-            selectMode(mode)
+            cancelSnap()
+            if draft.mode == .namedRoad, mode != .namedRoad { name = "" }
+            draft.select(mode)
         } label: {
             VStack(spacing: 3) {
                 Image(systemName: symbol).font(.system(size: 16))
                 Text(title)
             }
         }
-        .buttonStyle(ModeButtonStyle(isSelected: selectedMode == mode))
+        .buttonStyle(ModeButtonStyle(isSelected: draft.mode == mode))
     }
 
     // MARK: - Bottom card
@@ -188,11 +163,11 @@ struct NoGoZoneEditorView: View {
                 .foregroundStyle(SteddiTheme.textSecondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-            if selectedMode == .circlePin && circleCenter != nil {
+            if draft.mode == .circlePin && !draft.taps.isEmpty {
                 radiusSlider
             }
 
-            if selectedMode == .namedRoad {
+            if draft.mode == .namedRoad {
                 namedRoadInputs
             } else {
                 TextField("Zone name (optional)", text: $name)
@@ -203,22 +178,15 @@ struct NoGoZoneEditorView: View {
 
             timeWindowControls
 
-            if selectedMode == .dotToDot || selectedMode == .polygonDraw {
+            if draft.mode == .dotToDot || draft.mode == .polygonDraw {
                 actionButtons
             }
         }
         .padding(16)
         .frame(maxWidth: .infinity)
-        // Floats over the live map — shared glass treatment so the card falls back
-        // to a SOLID surface under Reduce Transparency / Increase Contrast instead
-        // of a translucent fill the cartography bleeds through. The theme-aware
-        // over-map scrim (same shape, behind the glass) stops the card content from
-        // washing out in DARK theme, exactly like the nav HUD / route-preview.
         .mapGlassScrim(in: bottomCardShape)
         .steddiGlass(in: bottomCardShape)
         .clipShape(bottomCardShape)
-        // Lift the card off the map (kept from the prior look). Applied outside the
-        // glass so the shadow sits behind the surface, not on top of its content.
         .shadow(color: .black.opacity(0.3), radius: 16, y: -4)
     }
 
@@ -227,11 +195,12 @@ struct NoGoZoneEditorView: View {
             HStack {
                 Text("Radius").font(SteddiTheme.body(15)).foregroundStyle(SteddiTheme.textPrimary)
                 Spacer()
-                Text("\(Int(radiusMeters))m").font(SteddiTheme.mono(15)).foregroundStyle(SteddiTheme.textSecondary)
+                Text(MeasurementUnit.current.formatNavDistance(meters: draft.radiusMeters))
+                    .font(SteddiTheme.mono(15))
+                    .foregroundStyle(SteddiTheme.textSecondary)
             }
-            Slider(value: $radiusMeters, in: 100...2000, step: 50)
+            Slider(value: $draft.radiusMeters, in: 100...2000, step: 50)
                 .tint(SteddiTheme.warmRed)
-                .onChange(of: radiusMeters) { _, _ in updateCirclePreview() }
         }
     }
 
@@ -278,6 +247,12 @@ struct NoGoZoneEditorView: View {
             if hasTimeWindow {
                 DaysOfWeekPicker(selected: $selectedDays)
                 HourRangePicker(start: $startHour, end: $endHour)
+                if selectedDays.isEmpty {
+                    Text("Pick at least one day.")
+                        .font(SteddiTheme.body(12))
+                        .foregroundStyle(SteddiTheme.warmRedText)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
         }
     }
@@ -285,7 +260,8 @@ struct NoGoZoneEditorView: View {
     private var actionButtons: some View {
         HStack(spacing: 12) {
             Button {
-                clearDrawing()
+                cancelSnap()
+                draft.clear()
             } label: {
                 Text("Clear")
                     .font(SteddiTheme.body(15).weight(.medium))
@@ -294,9 +270,9 @@ struct NoGoZoneEditorView: View {
                     .padding(.vertical, 10)
                     .background(SteddiTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 10))
             }
-            if selectedMode == .polygonDraw {
+            if draft.mode == .polygonDraw {
                 Button {
-                    closePolygon()
+                    draft.closePolygon()
                 } label: {
                     Text("Close shape")
                         .font(SteddiTheme.body(15).weight(.semibold))
@@ -304,7 +280,7 @@ struct NoGoZoneEditorView: View {
                         .padding(.vertical, 10)
                 }
                 .buttonStyle(.steddiPrimary)
-                .disabled(polygonTaps.count < 3)
+                .disabled(!draft.canClosePolygon)
             }
         }
     }
@@ -317,11 +293,6 @@ struct NoGoZoneEditorView: View {
                 .foregroundStyle(SteddiTheme.textPrimary)
         }
         .padding(.horizontal, 16).padding(.vertical, 10)
-        // Floats over the live map — shared glass treatment so it falls back to a
-        // SOLID surface under Reduce Transparency / Increase Contrast instead of the
-        // translucent fill the cartography bled through (matching topBar /
-        // modePickerBar / bottomControlCard). The theme-aware over-map scrim (same
-        // shape, behind the glass) keeps it from washing out in DARK theme.
         .mapGlassScrim(in: Capsule())
         .steddiGlass(in: Capsule())
         .padding(.bottom, 8)
@@ -332,10 +303,6 @@ struct NoGoZoneEditorView: View {
             .font(SteddiTheme.body(13))
             .foregroundStyle(SteddiTheme.warmRedText)
             .padding(.horizontal, 16).padding(.vertical, 10)
-            // Shared glass treatment so the banner goes opaque under Reduce
-            // Transparency / Increase Contrast (was a raw translucent surface),
-            // plus the theme-aware over-map scrim (same shape, behind the glass) so
-            // it doesn't wash out in DARK theme.
             .mapGlassScrim(in: Capsule())
             .steddiGlass(in: Capsule())
             .padding(.bottom, 8)
@@ -356,8 +323,6 @@ struct NoGoZoneEditorView: View {
                     Button {
                         searchQuery = ""; searchResults = []
                     } label: {
-                        // Compact glyph, 44pt hit region (contentShape so the
-                        // padding takes the tap) — Apple's minimum tap target.
                         Image(systemName: "xmark.circle.fill")
                             .foregroundStyle(SteddiTheme.textMuted)
                             .frame(minWidth: 44, minHeight: 44)
@@ -366,11 +331,6 @@ struct NoGoZoneEditorView: View {
                 }
             }
             .padding(12)
-            // Shared glass treatment so the search field goes opaque under Reduce
-            // Transparency / Increase Contrast (was a raw translucent surface the
-            // map bled through), matching the other floating editor chrome. The
-            // theme-aware over-map scrim (same shape, behind the glass) keeps the
-            // field legible in DARK theme over the map.
             .mapGlassScrim(in: RoundedRectangle(cornerRadius: 12))
             .steddiGlass(in: RoundedRectangle(cornerRadius: 12))
             .padding(.horizontal, 16)
@@ -382,13 +342,6 @@ struct NoGoZoneEditorView: View {
                         ForEach(searchResults) { result in
                             Button { selectSearchResult(result) } label: {
                                 HStack {
-                                    // Surface-adaptive red: the results list is a
-                                    // `.steddiGlass` light frost over the bright map (and a
-                                    // near-white solid under Reduce Transparency), where raw
-                                    // `warmRed` falls to ~1.77:1 in grey / ~3.56:1 in light —
-                                    // below the 3:1 glyph floor. `warmRedText` darkens the hue
-                                    // the direction the live surface has headroom in, clearing
-                                    // the floor while the pin still reads red.
                                     Image(systemName: "mappin").foregroundStyle(SteddiTheme.warmRedText).frame(width: 24)
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(result.name).font(.body).foregroundStyle(SteddiTheme.textPrimary)
@@ -399,10 +352,6 @@ struct NoGoZoneEditorView: View {
                                     Spacer()
                                 }
                                 .padding(.horizontal, 16).padding(.vertical, 10)
-                                // A single-line result is ~40pt tall with the
-                                // vertical padding alone; floor the tappable row
-                                // at the 44pt minimum (contentShape so the whole
-                                // row, including the trailing Spacer, takes the tap).
                                 .frame(minHeight: 44)
                                 .contentShape(Rectangle())
                             }
@@ -410,10 +359,6 @@ struct NoGoZoneEditorView: View {
                     }
                 }
                 .frame(maxHeight: 200)
-                // Same shared glass treatment for the results list, so it goes
-                // opaque under Reduce Transparency / Increase Contrast too, plus the
-                // theme-aware over-map scrim (same shape, behind the glass) so the
-                // results don't wash out in DARK theme over the map.
                 .mapGlassScrim(in: RoundedRectangle(cornerRadius: 12))
                 .steddiGlass(in: RoundedRectangle(cornerRadius: 12))
                 .padding(.horizontal, 16)
@@ -425,177 +370,112 @@ struct NoGoZoneEditorView: View {
     // MARK: - Derived
 
     private var modeHint: String {
-        switch selectedMode {
-        case .circlePin: return "Tap the map to place a circular zone."
-        case .dotToDot: return "Tap waypoints; we'll route a corridor between them."
-        case .freehandDraw: return "Drag on the map to trace a road; we'll snap it."
-        case .polygonDraw: return "Tap to add points, then close the shape."
-        case .namedRoad: return "Name a road and its bounds to avoid that stretch."
+        switch draft.mode {
+        case .circlePin: return "Tap the map to avoid everything around that spot."
+        case .dotToDot: return "Tap along a road to avoid driving that stretch."
+        case .freehandDraw: return "Drag along a road to avoid driving that stretch."
+        case .polygonDraw: return "Tap the corners of an area, then close the shape."
+        case .namedRoad: return "Name a road and two cross streets to avoid that stretch."
         }
     }
 
-    private var inProgressGuide: [CLLocationCoordinate2D] {
-        switch selectedMode {
-        case .dotToDot: return dotWaypoints
-        case .polygonDraw: return polygonTaps
-        default: return []
-        }
+    private var guidePoints: [CLLocationCoordinate2D] {
+        draft.mode == .dotToDot || draft.mode == .polygonDraw ? draft.taps : []
     }
 
-    private var canSave: Bool {
-        selectedGeometry != nil
+    private var timeWindow: TimeWindow? {
+        hasTimeWindow ? TimeWindow(daysOfWeek: selectedDays, startHour: startHour, endHour: endHour) : nil
     }
 
-    // MARK: - Mode switching
+    private var canSave: Bool { draft.canSave(timeWindow: timeWindow) }
 
-    private func selectMode(_ mode: ZoneEditorMode) {
-        guard mode != selectedMode else { return }
-        selectedMode = mode
-        clearDrawing()
-    }
+    // MARK: - Drawing
 
-    private func clearDrawing() {
-        selectedGeometry = nil
-        previewGeometry = nil
-        circleCenter = nil
-        dotWaypoints = []
-        polygonTaps = []
-        drawError = nil
-    }
-
-    // MARK: - Map handlers
-
-    private func handleMapTap(_ coord: CLLocationCoordinate2D) {
-        drawError = nil
-        switch selectedMode {
-        case .circlePin:
-            circleCenter = coord
-            updateCirclePreview()
-        case .dotToDot:
-            dotWaypoints.append(coord)
-            updateDotToDotPreview()
-        case .polygonDraw:
-            // Auto-close when tapping near the first point.
-            if polygonTaps.count >= 3, let first = polygonTaps.first,
-               RouteGeometry.haversineDistance(from: first, to: coord) < 50 {
-                closePolygon()
-            } else {
-                polygonTaps.append(coord)
-                updatePolygonPreview()
-            }
-        case .freehandDraw, .namedRoad:
-            break
+    private func handleMapTap(_ coordinate: CLLocationCoordinate2D) {
+        hasChosenPlace = true
+        cancelSnap()
+        if case .needsRoute(let points) = draft.tap(coordinate) {
+            snap { try await drawingService.dotToDotCorridor(waypoints: points) }
         }
     }
 
     private func handleDrawStroke(_ path: [CLLocationCoordinate2D]) {
-        guard selectedMode == .freehandDraw, path.count >= 2 else { return }
-        drawError = nil
-        isSnapping = true
-        Task {
-            defer { isSnapping = false }
-            do {
-                let snapped = try await drawingService.snapFreehandStroke(path)
-                selectedGeometry = snapped.geometry
-                previewGeometry = nil
-            } catch {
-                drawError = (error as? LocalizedError)?.errorDescription ?? "Couldn't snap the drawing."
-            }
-        }
-    }
-
-    // MARK: - Previews
-
-    private func updateCirclePreview() {
-        guard let center = circleCenter else { return }
-        selectedGeometry = .circle(center: center, radiusMeters: radiusMeters)
-        previewGeometry = nil
-    }
-
-    private func updateDotToDotPreview() {
-        guard dotWaypoints.count >= 2 else { return }
-        isSnapping = true
-        Task {
-            defer { isSnapping = false }
-            do {
-                let snapped = try await drawingService.dotToDotCorridor(waypoints: dotWaypoints)
-                selectedGeometry = snapped.geometry
-                previewGeometry = nil
-            } catch {
-                drawError = (error as? LocalizedError)?.errorDescription ?? "Couldn't route a corridor."
-            }
-        }
-    }
-
-    private func updatePolygonPreview() {
-        guard polygonTaps.count >= 2 else { previewGeometry = nil; return }
-        previewGeometry = .polygon(encodedPolyline: PolylineEncoder.encode(polygonTaps, precision: 6))
-    }
-
-    private func closePolygon() {
-        do {
-            selectedGeometry = try drawingService.polygonFromTaps(polygonTaps)
-            previewGeometry = nil
-        } catch {
-            drawError = (error as? LocalizedError)?.errorDescription ?? "Add at least three points."
-        }
+        guard draft.mode == .freehandDraw else { return }
+        hasChosenPlace = true
+        cancelSnap()
+        draft.invalidate()
+        snap { try await drawingService.snapFreehandStroke(path) }
     }
 
     private func resolveNamedRoad() {
-        drawError = nil
-        isSnapping = true
-        Task {
-            defer { isSnapping = false }
-            do {
-                let geometry = try await drawingService.namedRoadCorridor(
-                    roadName: roadName,
-                    startLocation: roadStart,
-                    endLocation: roadEnd,
-                    proximity: locationService.currentLocation?.coordinate
-                )
-                selectedGeometry = geometry
-                previewGeometry = nil
-                if name.isEmpty { name = roadName }
-                // Frame the resolved corridor.
-                if case .corridor(let polyline, _) = geometry {
-                    frameCoordinates(PolylineEncoder.decode(polyline, precision: 6))
-                }
-            } catch {
-                drawError = (error as? LocalizedError)?.errorDescription ?? "Couldn't find that road."
+        cancelSnap()
+        draft.invalidate()
+        let road = roadName, from = roadStart, to = roadEnd
+        let proximity = locationService.currentLocation?.coordinate
+        snap {
+            try await drawingService.namedRoadCorridor(
+                roadName: road, startLocation: from, endLocation: to, proximity: proximity
+            )
+        } then: { geometry in
+            name = "\(road), \(from) to \(to)"
+            if case .corridor(let polyline, _) = geometry {
+                frameCoordinates(PolylineEncoder.decode(polyline, precision: 6))
             }
         }
+    }
+
+    private func snap(
+        _ lookUp: @escaping () async throws -> ZoneGeometry,
+        then finish: @escaping (ZoneGeometry) -> Void = { _ in }
+    ) {
+        isSnapping = true
+        let revision = draft.revision
+        snapTask = Task {
+            do {
+                let geometry = try await lookUp()
+                guard draft.accept(geometry, for: revision) else { return }
+                isSnapping = false
+                finish(geometry)
+            } catch {
+                guard draft.revision == revision, !Task.isCancelled else { return }
+                isSnapping = false
+                drawError = (error as? ZoneDrawingError)?.errorDescription
+                    ?? "Couldn't reach the road service. Check your connection and try again."
+            }
+        }
+    }
+
+    private func cancelSnap() {
+        snapTask?.cancel()
+        snapTask = nil
+        isSnapping = false
+        drawError = nil
     }
 
     // MARK: - Save
 
     private func saveZone() {
-        guard let geometry = selectedGeometry else { return }
-
-        let window: TimeWindow? = hasTimeWindow
-            ? TimeWindow(daysOfWeek: selectedDays, startHour: startHour, endHour: endHour)
-            : nil
-
-        let zone = NoGoZone(
-            geometry: geometry,
-            name: name.isEmpty ? nil : name,
-            isGlobal: true,
-            route: nil,
-            timeWindow: window
-        )
+        guard let geometry = draft.geometry, canSave else { return }
+        let zone = NoGoZone(geometry: geometry, name: name.isEmpty ? nil : name, timeWindow: timeWindow)
         modelContext.insert(zone)
-        try? modelContext.save()
-        dismiss()
+        do {
+            try modelContext.save()
+            dismiss()
+        } catch {
+            modelContext.delete(zone)
+            drawError = "Couldn't save this zone. Try again."
+        }
     }
 
     // MARK: - Search helpers
 
     private func selectSearchResult(_ result: GeocodingResult) {
+        hasChosenPlace = true
         showSearch = false
         searchQuery = ""
         searchResults = []
-        if selectedMode == .circlePin {
-            circleCenter = result.coordinate
-            updateCirclePreview()
+        if draft.mode == .circlePin {
+            _ = draft.tap(result.coordinate)
         }
         if let mv = mapViewRef {
             mv.setRegion(MKCoordinateRegion(center: result.coordinate, latitudinalMeters: 2000, longitudinalMeters: 2000), animated: true)
@@ -620,6 +500,7 @@ struct NoGoZoneEditorView: View {
 
     private func frameCoordinates(_ coords: [CLLocationCoordinate2D]) {
         guard let mv = mapViewRef, !coords.isEmpty else { return }
+        hasChosenPlace = true
         let rect = coords.reduce(MKMapRect.null) { acc, coord in
             let point = MKMapPoint(coord)
             return acc.union(MKMapRect(x: point.x, y: point.y, width: 0, height: 0))
