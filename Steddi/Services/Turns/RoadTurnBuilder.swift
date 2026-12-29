@@ -7,15 +7,15 @@ struct RoadTurnBuilder {
 
     /// - Parameter line: The geometry guidance will follow, when it is not the roads' own.
     /// - Returns: A depart, the maneuvers and the arrival, or nil when there is nothing to drive.
-    static func turns(
+    static func maneuvers(
         along path: RoadPath,
         in graph: RoadGraph,
         line: [CLLocationCoordinate2D]? = nil
-    ) -> [RoadTurn]? {
+    ) -> [Maneuver]? {
         guard !path.pieces.isEmpty else { return nil }
         let builder = RoadTurnBuilder(path, graph)
         guard builder.length > 1 else { return nil }
-        return builder.placed(combined(builder.maneuvers(), builder), on: line ?? builder.line)
+        return builder.placed(combined(builder.drafts(), builder), on: line ?? builder.line)
     }
 
     private static let headingWindow = 25.0
@@ -30,8 +30,8 @@ struct RoadTurnBuilder {
     private enum Join { case node, reversal, gap }
 
     private struct Draft {
-        var kind: RoadTurn.Kind
-        var side: RoadTurn.Side = .none
+        var kind: ManeuverKind
+        var side: ManeuverSide = .none
         var degrees: Double = 0
         /// The piece driven up to the maneuver and the one it leads onto.
         var from: Int
@@ -102,7 +102,7 @@ struct RoadTurnBuilder {
 
     // MARK: - Junctions
 
-    private func maneuvers() -> [Draft] {
+    private func drafts() -> [Draft] {
         var drafts: [Draft] = []
         var i = 1
         while i < pieces.count {
@@ -140,7 +140,7 @@ struct RoadTurnBuilder {
         if isLink(piece(i - 1)), !isLink(piece(i)), others.isEmpty, abs(degrees) < Self.turnDegrees,
            let beside = mainline(into: i) {
             let onto = RoadSigns.title(of: piece(i), in: graph)
-            let side: RoadTurn.Side = Self.signed(approach(piece(i - 1)) - approach(beside)) < 0 ? .left : .right
+            let side: ManeuverSide = Self.signed(approach(piece(i - 1)) - approach(beside)) < 0 ? .left : .right
             return (draft(.merge, i, side: side, degrees: degrees, onto: onto, text: "Merge" + Self.onto(onto)), i + 1)
         }
         if isFreeway(piece(i - 1)) || isLink(piece(i - 1)), isFreeway(piece(i)) || isLink(piece(i)) {
@@ -200,8 +200,8 @@ struct RoadTurnBuilder {
         let stays = RoadSigns.isSameRoad(piece(from), piece(to), in: graph)
         let bend = abs(degrees)
         if bend >= Self.uTurnDegrees, stays { return uTurn(from: from, to: to, at: along) }
-        let side: RoadTurn.Side = degrees < 0 ? .left : .right
-        let kind: RoadTurn.Kind = bend >= Self.sharpDegrees ? .sharp : (bend >= Self.turnDegrees ? .turn : .bear)
+        let side: ManeuverSide = degrees < 0 ? .left : .right
+        let kind: ManeuverKind = bend >= Self.sharpDegrees ? .sharp : (bend >= Self.turnDegrees ? .turn : .bear)
         let verb = kind == .sharp ? "Turn sharp" : (kind == .turn ? "Turn" : "Bear")
         let (road, toward) = signs(to)
         let text = "\(verb) \(side.rawValue)" + Self.onto(road, staying: stays) + Self.toward(toward)
@@ -210,7 +210,7 @@ struct RoadTurnBuilder {
 
     private func fork(_ i: Int, degrees: Double, rivals: [EdgeIndex]) -> Draft {
         let gaps = rivals.map { degrees - turn(piece(i - 1), $0) }
-        let side: RoadTurn.Side
+        let side: ManeuverSide
         if gaps.allSatisfy({ $0 > 0 }) {
             side = .right
         } else if gaps.allSatisfy({ $0 < 0 }) {
@@ -297,7 +297,7 @@ struct RoadTurnBuilder {
     }
 
     /// Which side a ramp leaves on is relative to the road it leaves, however shallow its angle.
-    private func rampSide(_ degrees: Double, against others: [EdgeIndex], from a: EdgeIndex) -> RoadTurn.Side {
+    private func rampSide(_ degrees: Double, against others: [EdgeIndex], from a: EdgeIndex) -> ManeuverSide {
         let nearest = others.map { turn(a, $0) }.min { abs($0 - degrees) < abs($1 - degrees) }
         if abs(degrees) < Self.turnDegrees, let nearest, abs(nearest - degrees) <= Self.forkGapDegrees {
             return degrees < nearest ? .left : .right
@@ -384,7 +384,7 @@ struct RoadTurnBuilder {
     // MARK: - Wording
 
     private func draft(
-        _ kind: RoadTurn.Kind, _ i: Int, side: RoadTurn.Side = .none, degrees: Double = 0,
+        _ kind: ManeuverKind, _ i: Int, side: ManeuverSide = .none, degrees: Double = 0,
         onto: String? = nil, text: String
     ) -> Draft {
         Draft(kind: kind, side: side, degrees: degrees, from: i - 1, to: i, along: starts[i], onto: onto, text: text)
@@ -433,7 +433,7 @@ struct RoadTurnBuilder {
     }
 
     private func joined(_ first: Draft, _ second: Draft) -> Draft? {
-        let turns: Set<RoadTurn.Kind> = [.turn, .bear, .sharp]
+        let turns: Set<ManeuverKind> = [.turn, .bear, .sharp]
         guard turns.contains(first.kind), turns.contains(second.kind),
               first.side == second.side, first.to == second.from || first.to + 1 == second.from else { return nil }
         let gap = second.along - first.along
@@ -451,7 +451,7 @@ struct RoadTurnBuilder {
 
     // MARK: - Placing on the line
 
-    private func placed(_ drafts: [Draft], on line: [CLLocationCoordinate2D]) -> [RoadTurn]? {
+    private func placed(_ drafts: [Draft], on line: [CLLocationCoordinate2D]) -> [Maneuver]? {
         let cumulative = RouteGeometry.cumulativeDistances(line)
         guard line.count >= 2, let total = cumulative.last, total > 1 else { return nil }
         let scale = total / length
@@ -460,17 +460,23 @@ struct RoadTurnBuilder {
             RouteGeometry.coordinate(atDistance: along, polyline: line, cumulative: cumulative) ?? line[0]
         }
 
-        var turns: [RoadTurn] = []
+        var maneuvers: [Maneuver] = []
         var previous = (line: 0.0, path: 0.0)
-        func add(_ kind: RoadTurn.Kind, _ side: RoadTurn.Side, at along: Double, path: Double, road: String?, _ text: String) {
-            turns.append(RoadTurn(
+        func add(_ kind: ManeuverKind, _ side: ManeuverSide, at along: Double, path: Double, road: String?, _ text: String) {
+            maneuvers.append(Maneuver(
+                id: maneuvers.count,
                 along: along,
-                leadDistance: along - previous.line,
-                leadSeconds: seconds(from: previous.path, to: path),
                 coordinate: point(along),
+                kind: kind,
+                side: side,
                 bearingIn: along > 0 ? RouteGeometry.bearing(from: point(along - Self.headingWindow), to: point(along)) : nil,
                 bearingOut: along < total ? RouteGeometry.bearing(from: point(along), to: point(along + Self.headingWindow)) : nil,
-                kind: kind, side: side, roadAfter: road, display: text
+                roadAfter: road,
+                display: text,
+                spoken: SpokenText.normalize(text),
+                symbol: ManeuverText.symbol(kind: kind, side: side),
+                leadDistance: along - previous.line,
+                plannedLeadSeconds: seconds(from: previous.path, to: path)
             ))
             previous = (along, path)
         }
@@ -483,14 +489,14 @@ struct RoadTurnBuilder {
         for draft in drafts {
             let spot = shapes[draft.from + 1].first ?? line[0]
             let along = Self.position(
-                of: spot, near: draft.along * scale, after: previous.line + (turns.count > 1 ? 1 : 0),
+                of: spot, near: draft.along * scale, after: previous.line + (maneuvers.count > 1 ? 1 : 0),
                 line: line, cumulative: cumulative
             )
             guard along >= 1, along <= total - 1 else { continue }
             add(draft.kind, draft.side, at: along, path: draft.along, road: draft.onto, draft.text)
         }
         add(.arrive, .none, at: total, path: length, road: nil, "Arrive at your destination")
-        return turns
+        return maneuvers
     }
 
     /// Where on `line` a junction sits, looking only around where the drive reaches it, so a

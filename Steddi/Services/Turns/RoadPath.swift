@@ -43,46 +43,11 @@ struct RoadPath: Sendable, Equatable {
     }
 }
 
-/// One maneuver read off the road network. It happens at `coordinate`; the lead values cover the way there.
-struct RoadTurn: Sendable {
-    enum Kind: String, Sendable {
-        case depart, turn, bear, sharp, uturn, merge, rampOn, exit, fork, roundabout, arrive
-    }
-
-    enum Side: String, Sendable {
-        case left, right, none
-    }
-
-    let along: Double
-    let leadDistance: Double
-    /// Free-flow driving time, nil when a road on the way has no speed.
-    let leadSeconds: TimeInterval?
-    let coordinate: CLLocationCoordinate2D
-    let bearingIn: Double?
-    let bearingOut: Double?
-    let kind: Kind
-    let side: Side
-    let roadAfter: String?
-    let display: String
-
-    var symbol: String {
-        switch kind {
-        case .depart: return "location.fill"
-        case .arrive: return "flag.fill"
-        case .uturn: return "arrow.uturn.down"
-        case .roundabout: return "arrow.triangle.2.circlepath"
-        case .merge: return "arrow.merge"
-        case .rampOn, .exit: return side == .left ? "arrow.up.left" : "arrow.up.right"
-        case .turn, .bear, .sharp, .fork:
-            switch side {
-            case .left: return "arrow.turn.up.left"
-            case .right: return "arrow.turn.up.right"
-            case .none: return "arrow.up"
-            }
-        }
-    }
-
+extension Maneuver {
     var navStep: NavStep {
-        NavStep(instruction: display, distance: leadDistance, coordinate: coordinate, maneuverSymbol: symbol)
+        NavStep(
+            instruction: display, distance: leadDistance, coordinate: coordinate,
+            maneuverSymbol: symbol, duration: plannedLeadSeconds
+        )
     }
 }

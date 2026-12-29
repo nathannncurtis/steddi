@@ -36,8 +36,8 @@ private func graph(_ elements: [Element]) -> RoadGraph {
 }
 
 /// The turns for driving from node to node.
-private func turns(_ g: RoadGraph, _ stops: [Int64], line: [CLLocationCoordinate2D]? = nil) throws -> [RoadTurn] {
-    try #require(RoadTurnBuilder.turns(along: try path(g, stops), in: g, line: line))
+private func turns(_ g: RoadGraph, _ stops: [Int64], line: [CLLocationCoordinate2D]? = nil) throws -> [Maneuver] {
+    try #require(RoadTurnBuilder.maneuvers(along: try path(g, stops), in: g, line: line))
 }
 
 private func path(_ g: RoadGraph, _ stops: [Int64]) throws -> RoadPath {
@@ -50,7 +50,7 @@ private func path(_ g: RoadGraph, _ stops: [Int64]) throws -> RoadPath {
 }
 
 /// What the driver is told between setting off and arriving.
-private func said(_ turns: [RoadTurn]) -> [String] {
+private func said(_ turns: [Maneuver]) -> [String] {
     turns.dropFirst().dropLast().map(\.display)
 }
 
@@ -76,7 +76,7 @@ struct RoadTurnStreetTests {
         #expect(RouteGeometry.haversineDistance(from: turn.coordinate, to: at(300, 0)) < 0.5)
         let bearingIn = try #require(turn.bearingIn)
         #expect(abs(bearingIn - 90) < 1)
-        let leadSeconds = try #require(turn.leadSeconds)
+        let leadSeconds = try #require(turn.plannedLeadSeconds)
         #expect(abs(leadSeconds - 300 / (25 * OSMTagParsing.mpsPerMph)) < 0.1)
         #expect(abs(list.reduce(0) { $0 + $1.leadDistance } - 600) < 1)
     }
@@ -264,9 +264,9 @@ struct RoadTurnFreewayTests {
 @Suite("Turns from roads: plot points and saved lines")
 struct RoadTurnRouteTests {
 
-    private func legs(_ stops: [CLLocationCoordinate2D], in g: RoadGraph) throws -> [RoadTurn] {
+    private func legs(_ stops: [CLLocationCoordinate2D], in g: RoadGraph) throws -> [Maneuver] {
         let legs = try #require(LegSearch.solve(stops: stops, in: g, search: AStarSearch(), cost: DefaultCostModel()))
-        return try #require(RoadTurnBuilder.turns(along: RoadPath(legs: legs, in: g), in: g))
+        return try #require(RoadTurnBuilder.maneuvers(along: RoadPath(legs: legs, in: g), in: g))
     }
 
     @Test("Doubling back at a plot point is a U-turn where it happens")
@@ -312,6 +312,24 @@ struct RoadTurnRouteTests {
         #expect(abs(steps[2].distance - 300) < 0.5)
     }
 
+    @Test("The engine reads the same maneuvers back out of the steps")
+    func survivesTransport() throws {
+        let g = graph([
+            node(1, 0, 0), node(2, 1000, 0, ["highway": "motorway_junction", "ref": "42B"]), node(3, 2000, 0),
+            node(4, 1500, -70), node(5, 1500, -400), node(6, 1500, 300),
+            freeway(10, [1, 2, 3], "I 80"), link(11, [2, 4], ["destination": "Eastport"]), road(12, [5, 4, 6], "Oak Ave")
+        ])
+        let list = try turns(g, [1, 2, 4, 5])
+        #expect(said(list) == ["Take exit 42B toward Eastport", "Turn right onto Oak Ave"])
+        let line = [at(0, 0), at(1000, 0), at(1500, -70), at(1500, -400)]
+        let route = GuidanceRoute(polyline: line, steps: list.map(\.navStep), expectedTravelTime: nil)
+        #expect(route.invariantViolations().isEmpty)
+        #expect(route.maneuvers.map(\.display) == list.map(\.display))
+        #expect(route.maneuvers.map(\.kind) == list.map(\.kind))
+        #expect(route.maneuvers.map(\.roadAfter) == list.map(\.roadAfter))
+        for (read, built) in zip(route.maneuvers, list) { #expect(abs(read.along - built.along) < 1) }
+    }
+
     @MainActor
     @Test("A saved route gets its turns once its roads are cached, without downloading")
     func savedRoute() async throws {
@@ -320,16 +338,16 @@ struct RoadTurnRouteTests {
         let pieces = try path(g, [1, 2, 5]).pieces
         let cache = CachedRoads()
         let finder = SavedRouteTurns(roads: cache, matcher: FixedMatch(pieces: pieces, offRoadMeters: 0))
-        let early = await finder.turns(along: line)
+        let early = await finder.maneuvers(along: line)
         #expect(early?.count == nil)
         cache.graph = g
-        let later = await finder.turns(along: line)
+        let later = await finder.maneuvers(along: line)
         let found = try #require(later)
         #expect(said(found) == ["Turn left onto Oak Ave"])
         #expect(!cache.wasAskedToDownload)
 
         let astray = SavedRouteTurns(roads: cache, matcher: FixedMatch(pieces: pieces, offRoadMeters: 400))
-        let refused = await astray.turns(along: line)
+        let refused = await astray.maneuvers(along: line)
         #expect(refused?.count == nil)
     }
 }
