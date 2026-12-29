@@ -44,7 +44,9 @@ struct RoadDeviationDetector: Sendable {
 
     enum Tuning {
         static let evidenceToReport = 6.5
-        static let evidenceLimit = 9.5
+        /// GPS error can hold a car on the road beside its own for ten seconds, so that road takes longer to believe.
+        static let evidenceToReportParallel = 16.0
+        static let evidenceBeyondReport = 3.0
         static let minimumFixes = 2
         /// A matcher this sure or surer counts the same: its errors last for many fixes.
         static let confidenceLimit = 0.9
@@ -204,9 +206,12 @@ struct RoadDeviationDetector: Sendable {
                 * Self.unit(1.5 - position.distanceMeters / (Tuning.roadWidthMeters + fix.accuracy))
             if kind == .otherRoad { gain *= distinctness(of: position, fix: fix, along: along) }
         }
-        evidence = min(Tuning.evidenceLimit, evidence + gain)
+        let needed = kind == .otherRoad && isBesideRoute(position, accuracy: fix.accuracy, along: along)
+            ? Tuning.evidenceToReportParallel : Tuning.evidenceToReport
+        let limit = (deviation == nil ? needed : Tuning.evidenceToReport) + Tuning.evidenceBeyondReport
+        evidence = min(limit, evidence + gain)
         if gain > 0 { evidenceFixes += 1 }
-        if mayReport, evidence >= Tuning.evidenceToReport, evidenceFixes >= Tuning.minimumFixes {
+        if mayReport, evidence >= needed, evidenceFixes >= Tuning.minimumFixes {
             deviation = kind
         }
         return current(otherwise: .undecided)
@@ -214,6 +219,13 @@ struct RoadDeviationDetector: Sendable {
 
     private func current(otherwise verdict: RoadVerdict) -> RoadVerdict {
         deviation.map { .offRoute($0) } ?? verdict
+    }
+
+    /// Whether the road runs along the route, within reach of this fix's error.
+    private func isBesideRoute(_ position: RoadPosition, accuracy: Double, along: Double) -> Bool {
+        guard let routeBearing = track.bearing(at: along),
+              RouteRoadTrack.angle(position.bearing, routeBearing) <= Tuning.parallelDegrees else { return false }
+        return track.distance(from: position.coordinate, near: along) < Tuning.matchedReachPerAccuracy * accuracy
     }
 
     /// How clearly a fix on another road is not on the route's road, 0...1. GPS error drifts

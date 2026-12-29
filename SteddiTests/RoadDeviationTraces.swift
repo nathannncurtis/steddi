@@ -20,7 +20,7 @@ enum RoadDeviationTraces {
     }
 
     static let leaving: [Leaving] = [
-        Leaving(name: "wrong exit", kind: .otherRoad, leavesAt: 12, detectedAt: 21, drive: """
+        Leaving(name: "wrong exit", kind: .otherRoad, leavesAt: 12, detectedAt: 26, drive: """
             W 1 or 0,0 0,250 0,500 0,750 0,1000 0,1250 0,1500
             W 2 or 0,1500 0,1750 0,2000 0,2250 0,2500 0,2750 0,3000 0,3250 0,3500
             W 3 or 0,3500 0,3750 0,4000 0,4250 0,4500 0,4750 0,5000
@@ -69,7 +69,7 @@ enum RoadDeviationTraces {
             F 34 36.1,1948.2 8.7 17.1 0.5 1948.2 31.2 6f 30.02,1948.18 0 6.1 1
             F 35 34.2,1973 7.5 16.9 359 1973 29.3 6f 30.02,1972.97 0 4.2 0.99
             """),
-        Leaving(name: "missed exit", kind: .otherRoad, leavesAt: 12, detectedAt: 24, drive: """
+        Leaving(name: "missed exit", kind: .otherRoad, leavesAt: 12, detectedAt: 25, drive: """
             W 1 or 0,0 0,250 0,500 0,750 0,1000 0,1250 0,1500
             W 2 or 0,1500 0,1750 0,2000 0,2250 0,2500 0,2750 0,3000 0,3250 0,3500
             W 3 or 0,3500 0,3750 0,4000 0,4250 0,4500 0,4750 0,5000
