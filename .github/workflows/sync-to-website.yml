@@ -4,59 +4,52 @@ on:
   push:
     branches: [main]
 
+permissions:
+  contents: read
+
+concurrency:
+  group: website-sync
+
 jobs:
   sync:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      WEBSITE_DEPLOY_TOKEN: ${{ secrets.WEBSITE_DEPLOY_TOKEN }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 50
 
       - name: Generate activity JSON
         run: |
           mkdir -p output
-
-          # Recent commits (last 50, message + date only — no code, no files)
-          # Filter out any mentions of internal tools
-          git log --pretty=format:'{"date":"%ad","message":"%s"}' --date=short -50 | \
-            python3 -c "
-          import sys, json
-          lines = [json.loads(l) for l in sys.stdin if l.strip()]
-          filtered = [c for c in lines if 'claude' not in c['message'].lower() and '.claude' not in c['message'].lower()]
-          print(json.dumps(filtered, indent=2))
+          git log --pretty=format:'%ad%x09%s' --date=short -50 | python3 -c "
+          import json, sys
+          rows = [line.rstrip('\n').split('\t', 1) for line in sys.stdin if line.strip()]
+          print(json.dumps([{'date': d, 'message': m} for d, m in rows], indent=2))
           " > output/commits.json
-
-          # Copy TODO.md, filter internal tool mentions
-          grep -vi 'claude' TODO.md > output/TODO.md 2>/dev/null || echo "# No TODO" > output/TODO.md
-
-          # Copy constitution
-          cp docs/IMPLEMENTATION_PLAN.md output/CONSTITUTION.md 2>/dev/null || echo "# No constitution" > output/CONSTITUTION.md
+          cp TODO.md output/TODO.md
+          cp docs/IMPLEMENTATION_PLAN.md output/CONSTITUTION.md
 
       - name: Checkout website repo
-        uses: actions/checkout@v4
+        if: env.WEBSITE_DEPLOY_TOKEN != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: nathannncurtis/steddi-website
           token: ${{ secrets.WEBSITE_DEPLOY_TOKEN }}
           path: website
           ref: master
 
-      - name: Copy activity into website public/data
+      - name: Commit and push to website repo
+        if: env.WEBSITE_DEPLOY_TOKEN != ''
         run: |
           mkdir -p website/public/data
-          # Copy generated files flat into public/data (not into a nested dir)
-          cp output/commits.json   website/public/data/commits.json
-          cp output/TODO.md        website/public/data/TODO.md
-          cp output/CONSTITUTION.md website/public/data/CONSTITUTION.md
-          # Remove the stale nested output/ dir from a previous broken sync, if present
-          rm -rf website/public/data/output
-
-      - name: Commit and push to website repo
-        run: |
+          cp output/commits.json output/TODO.md output/CONSTITUTION.md website/public/data/
           cd website
-          git config user.name  'Nathan Curtis'
+          git config user.name 'Nathan Curtis'
           git config user.email 'nathan@nathancurtis.me'
           git add public/data/commits.json public/data/TODO.md public/data/CONSTITUTION.md
-          git rm -r --cached --ignore-unmatch public/data/output >/dev/null 2>&1 || true
           if git diff --cached --quiet; then
             echo "No activity changes to sync."
             exit 0
