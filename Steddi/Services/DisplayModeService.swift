@@ -7,13 +7,11 @@ final class DisplayModeService {
 
     private init() {}
 
-    /// Passenger mode: bigger text, simplified UI, passenger handles reroute/reports
     var isPassengerMode: Bool {
         get { UserDefaults.standard.bool(forKey: "steddi.passengerMode") }
         set { UserDefaults.standard.set(newValue, forKey: "steddi.passengerMode") }
     }
 
-    /// Accessibility mode: larger icons, higher contrast, simplified instructions
     var isAccessibilityMode: Bool {
         get { UserDefaults.standard.bool(forKey: "steddi.accessibilityMode") }
         set { UserDefaults.standard.set(newValue, forKey: "steddi.accessibilityMode") }
