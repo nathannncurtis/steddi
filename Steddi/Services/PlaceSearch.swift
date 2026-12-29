@@ -1,0 +1,95 @@
+import CoreLocation
+import Foundation
+import MapKit
+import Observation
+import SwiftData
+
+/// Place search as the driver types. New places come from Apple and need a connection; without one,
+/// the places already kept on the phone are searched and the reason is given.
+@Observable
+@MainActor
+final class PlaceSearch {
+    enum Status: Equatable {
+        case idle, searching, found, empty, unreachable
+    }
+
+    typealias Ask = @MainActor (String, CLLocationCoordinate2D?) async throws -> [GeocodingResult]
+
+    private enum Answer: Sendable {
+        case places([GeocodingResult])
+        case unreachable
+    }
+
+    static let timeLimit: TimeInterval = 6
+
+    private(set) var status = Status.idle
+    private(set) var results: [GeocodingResult] = []
+
+    @ObservationIgnored private(set) var task: Task<Void, Never>?
+    @ObservationIgnored private let ask: Ask
+
+    init(ask: @escaping Ask = { try await GeocodingService().search(query: $0, proximity: $1) }) {
+        self.ask = ask
+    }
+
+    var message: String? {
+        switch status {
+        case .idle, .searching, .found: return nil
+        case .empty: return "No results"
+        case .unreachable:
+            return "Searching for new places needs a connection. "
+                + (results.isEmpty ? "No saved place matches." : "These are places you saved.")
+        }
+    }
+
+    func clear() {
+        task?.cancel()
+        results = []
+        status = .idle
+    }
+
+    /// `kept` is read only when Apple cannot be reached.
+    func search(_ text: String, near: CLLocationCoordinate2D?, kept: @escaping @MainActor () -> [GeocodingResult] = { [] }) {
+        task?.cancel()
+        let query = text.trimmingCharacters(in: .whitespaces)
+        guard !query.isEmpty else { return clear() }
+        status = .searching
+        task = Task { [weak self, ask] in
+            try? await Task.sleep(for: .milliseconds(200))
+            guard !Task.isCancelled else { return }
+            let answer = await TimeLimit.value(within: Self.timeLimit) { () -> Answer? in
+                do {
+                    return .places(try await ask(query, near))
+                } catch {
+                    return (error as? MKError)?.code == .placemarkNotFound ? .places([]) : .unreachable
+                }
+            }
+            guard let self, !Task.isCancelled else { return }
+            if case .places(let found)? = answer {
+                self.results = found
+                self.status = found.isEmpty ? .empty : .found
+            } else {
+                self.results = kept().filter {
+                    $0.name.localizedStandardContains(query) || $0.address.localizedStandardContains(query)
+                }
+                self.status = .unreachable
+            }
+        }
+    }
+
+    /// Saved places, then trip stops that are not among them.
+    static func kept(in context: ModelContext) -> [GeocodingResult] {
+        let pins = (try? context.fetch(FetchDescriptor<PinnedLocation>(sortBy: [SortDescriptor(\.sortOrder)]))) ?? []
+        let trips = (try? context.fetch(FetchDescriptor<Trip>())) ?? []
+        let all = pins.map { GeocodingResult(name: $0.name, address: $0.address ?? "", coordinate: $0.coordinate) }
+            + trips.flatMap(\.orderedStops).map {
+                GeocodingResult(name: $0.name, address: $0.address ?? "", coordinate: $0.coordinate)
+            }
+        return all.reduce(into: []) { kept, place in
+            guard !kept.contains(where: {
+                $0.name == place.name && RouteGeometry.haversineDistance(from: $0.coordinate, to: place.coordinate) < 100
+            }) else { return }
+            kept.append(place)
+        }
+    }
+}

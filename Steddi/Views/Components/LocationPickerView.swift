@@ -15,10 +15,9 @@ struct LocationPickerView: View {
     @AppStorage(ThemeModeEx.defaultsKey) private var themeModeEx: String = ThemeModeEx.dynamic.rawValue
 
     @State private var query = ""
-    @State private var searchResults: [GeocodingResult] = []
-    @State private var searchTask: Task<Void, Never>?
+    @State private var search = PlaceSearch()
 
-    private let geocodingService = GeocodingService()
+    private var searchResults: [GeocodingResult] { search.results }
 
     /// A presented sheet gets its own presentation context and does not reliably
     /// inherit the presenter's `.preferredColorScheme`, so pin the app theme here
@@ -41,18 +40,26 @@ struct LocationPickerView: View {
                         TextField("Search an address", text: $query)
                             .autocorrectionDisabled()
                             .onChange(of: query) { _, newValue in
-                                debounceSearch(newValue)
+                                search.search(newValue, near: nil)
                             }
                         if !query.isEmpty {
                             Button {
                                 query = ""
-                                searchResults = []
+                                search.clear()
                             } label: {
                                 Image(systemName: "xmark.circle.fill")
                                     .foregroundStyle(.secondary)
                             }
                         }
                     }
+                }
+
+                if search.status == .searching, searchResults.isEmpty {
+                    ProgressView()
+                } else if search.status == .unreachable {
+                    Text("Searching for new places needs a connection.").foregroundStyle(.secondary)
+                } else if let message = search.message {
+                    Text(message).foregroundStyle(.secondary)
                 }
 
                 // Search results
@@ -135,18 +142,5 @@ struct LocationPickerView: View {
         try? modelContext.save()
         onSelect(location)
         dismiss()
-    }
-
-    private func debounceSearch(_ query: String) {
-        searchTask?.cancel()
-        guard !query.isEmpty else { searchResults = []; return }
-        searchTask = Task {
-            try? await Task.sleep(for: .milliseconds(150))
-            guard !Task.isCancelled else { return }
-            do {
-                let results = try await geocodingService.search(query: query)
-                if !Task.isCancelled { searchResults = results }
-            } catch {}
-        }
     }
 }

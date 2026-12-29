@@ -223,15 +223,13 @@ struct TripStopEditorView: View {
 struct TripStopPlacePicker: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(LocationService.self) private var locationService
+    @Environment(\.modelContext) private var modelContext
     @Query(sort: \PinnedLocation.sortOrder) private var places: [PinnedLocation]
 
     let onSelect: (_ name: String, _ address: String?, _ coordinate: CLLocationCoordinate2D) -> Void
 
     @State private var query = ""
-    @State private var results: [GeocodingResult] = []
-    @State private var status: Status = .idle
-
-    private enum Status { case idle, searching, empty, failed }
+    @State private var search = PlaceSearch()
 
     var body: some View {
         NavigationStack {
@@ -243,13 +241,12 @@ struct TripStopPlacePicker: View {
                         }
                     }
                 } else {
-                    switch status {
-                    case .searching where results.isEmpty: ProgressView()
-                    case .empty: Text("No places found").foregroundStyle(.secondary)
-                    case .failed: Text("Search failed. Check your connection.").foregroundStyle(.secondary)
-                    default: EmptyView()
+                    if search.status == .searching, search.results.isEmpty {
+                        ProgressView()
+                    } else if let message = search.message {
+                        Text(message).foregroundStyle(.secondary)
                     }
-                    ForEach(results) { row($0.name, $0.address, $0.coordinate) }
+                    ForEach(search.results) { row($0.name, $0.address, $0.coordinate) }
                 }
             }
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search an address")
@@ -261,7 +258,11 @@ struct TripStopPlacePicker: View {
                     Button("Cancel") { dismiss() }
                 }
             }
-            .task(id: query) { await search() }
+            .onChange(of: query) { _, text in
+                search.search(text, near: locationService.currentLocation?.coordinate) {
+                    PlaceSearch.kept(in: modelContext)
+                }
+            }
         }
     }
 
@@ -280,30 +281,6 @@ struct TripStopPlacePicker: View {
                         .lineLimit(1)
                 }
             }
-        }
-    }
-
-    private func search() async {
-        guard !query.isEmpty else {
-            results = []
-            status = .idle
-            return
-        }
-        status = .searching
-        try? await Task.sleep(for: .milliseconds(250))
-        guard !Task.isCancelled else { return }
-        do {
-            let found = try await GeocodingService().search(
-                query: query,
-                proximity: locationService.currentLocation?.coordinate
-            )
-            guard !Task.isCancelled else { return }
-            results = found
-            status = found.isEmpty ? .empty : .idle
-        } catch {
-            guard !Task.isCancelled else { return }
-            results = []
-            status = .failed
         }
     }
 }

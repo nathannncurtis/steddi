@@ -1619,13 +1619,13 @@ private struct ExpandedSearchView: View {
     let onPinResult: (GeocodingResult) -> Void
     let onDismiss: () -> Void
 
+    @Environment(\.modelContext) private var modelContext
     @State private var query = ""
-    @State private var results: [GeocodingResult] = []
-    @State private var searchTask: Task<Void, Never>?
+    @State private var search = PlaceSearch()
     @State private var selectedResult: GeocodingResult?
     @FocusState private var isSearchFocused: Bool
 
-    private let geocodingService = GeocodingService()
+    private var results: [GeocodingResult] { search.results }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -1648,13 +1648,13 @@ private struct ExpandedSearchView: View {
                     .focused($isSearchFocused)
                     .autocorrectionDisabled()
                     .onChange(of: query) { _, newValue in
-                        debounceSearch(newValue)
+                        look(for: newValue)
                     }
 
                 if !query.isEmpty {
                     Button {
                         query = ""
-                        results = []
+                        search.clear()
                     } label: {
                         Image(systemName: "xmark.circle.fill")
                             .foregroundStyle(SteddiTheme.textMuted)
@@ -1692,6 +1692,14 @@ private struct ExpandedSearchView: View {
             } else if !results.isEmpty {
                 ScrollView {
                     VStack(spacing: 2) {
+                        if let message = search.message {
+                            Text(message)
+                                .font(SteddiTheme.body(14))
+                                .foregroundStyle(SteddiTheme.textSecondary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 8)
+                        }
                         ForEach(results) { result in
                             Button {
                                 withAnimation(.easeOut(duration: 0.2)) { selectedResult = result }
@@ -1759,15 +1767,20 @@ private struct ExpandedSearchView: View {
                 .padding(.top, 6)
                 .frame(maxHeight: 360)
                 .transition(.opacity.combined(with: .scale(scale: 0.95, anchor: .top)))
-            } else if !query.isEmpty {
+            } else if search.status == .searching {
+                ProgressView()
+                    .tint(SteddiTheme.accent)
+                    .padding(.top, 24)
+            } else if let message = search.message {
                 // The empty-state string floats over the live map, so back it with
                 // the same surface the results card uses (surfacePrimary wash +
                 // hairline stroke + soft shadow) and draw it in textSecondary, which
                 // clears AA on that solid surface — textMuted alone over bare
                 // cartography washed out on bright tiles.
-                Text("No results")
+                Text(message)
                     .font(SteddiTheme.body(14))
                     .foregroundStyle(SteddiTheme.textSecondary)
+                    .multilineTextAlignment(.center)
                     .padding(.horizontal, 20)
                     .padding(.vertical, 14)
                     .background {
@@ -1786,25 +1799,14 @@ private struct ExpandedSearchView: View {
             // assignment doesn't register as a change.
             if !initialQuery.isEmpty, query.isEmpty {
                 query = initialQuery
-                debounceSearch(initialQuery)
+                look(for: initialQuery)
             }
             DispatchQueue.main.async { isSearchFocused = true }
         }
     }
 
-    private func debounceSearch(_ query: String) {
-        searchTask?.cancel()
-        guard !query.isEmpty else { results = []; return }
-        searchTask = Task {
-            try? await Task.sleep(for: .milliseconds(150))
-            guard !Task.isCancelled else { return }
-            do {
-                let r = try await geocodingService.search(query: query, proximity: currentLocation)
-                if !Task.isCancelled {
-                    withAnimation(.easeOut(duration: 0.2)) { results = r }
-                }
-            } catch {}
-        }
+    private func look(for text: String) {
+        search.search(text, near: currentLocation) { PlaceSearch.kept(in: modelContext) }
     }
 
     private func formattedDistance(to result: GeocodingResult) -> String? {
