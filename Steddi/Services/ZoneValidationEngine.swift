@@ -1,197 +1,184 @@
 import Foundation
 import CoreLocation
 
-/// Pure-geometry validation of candidate routes against no-go zones. Decodes a
-/// route polyline once and tests every active zone's geometry against it,
-/// reusing the predicates in `RouteGeometry`. Stateless — safe to reuse.
-final class ZoneValidationEngine {
+/// When a route will be driven, for zones that only apply at certain hours.
+enum ZoneTiming: Sendable {
+    /// Counts a zone if it is active when the car gets there, for any of these departures.
+    case departing([Date])
+    /// Counts every zone that can ever be active.
+    case anyTime
+
+    static var now: ZoneTiming { .departing([Date()]) }
+
+    /// Every hour the commute is scheduled to leave in this direction. Without a
+    /// schedule the departure is unknown, so every zone counts.
+    static func planning(
+        commute: Commute,
+        direction: CommuteDirection,
+        from now: Date = Date(),
+        calendar: Calendar = .current
+    ) -> ZoneTiming {
+        let schedule = direction == .originToDestination
+            ? (commute.scheduleToDestDays, commute.scheduleToDestStartHour, commute.scheduleToDestEndHour)
+            : (commute.scheduleToOriginDays, commute.scheduleToOriginStartHour, commute.scheduleToOriginEndHour)
+        guard let days = schedule.0, let start = schedule.1, let end = schedule.2, start != end else {
+            return .anyTime
+        }
+        let weekdays = Set(days.split(separator: ",").compactMap { Int($0) })
+        let today = calendar.startOfDay(for: now)
+        let lastHour = end > start ? end : end + 24
+        let departures = (0..<7)
+            .compactMap { calendar.date(byAdding: .day, value: $0, to: today) }
+            .filter { weekdays.contains(calendar.component(.weekday, from: $0)) }
+            .flatMap { day in
+                (start...lastHour).compactMap { calendar.date(byAdding: .hour, value: $0, to: day) }
+            }
+        return departures.isEmpty ? .anyTime : .departing(departures)
+    }
+}
+
+/// Where a trip really starts and ends, which can be off the route's own line.
+struct ZoneTripEnds: Sendable {
+    let origin: CLLocationCoordinate2D
+    let destination: CLLocationCoordinate2D
+}
+
+/// Measures candidate routes against no-go zones.
+final class ZoneValidationEngine: Sendable {
+
+    /// A route's line can start this far from the address it serves.
+    private static let endSnapMeters = 250.0
+    // Windows are whole hours, so half-hour checks cannot step over one.
+    private static let activityStep: TimeInterval = 1800
 
     init() {}
 
-    /// Validate a route (encoded polyline, precision 6) against the given zones.
-    /// Zones whose time window is inactive at `now` are skipped.
     func validateRoute(
         _ routePolyline: String,
         againstZones zones: [NoGoZone],
         now: Date = Date()
     ) -> RouteValidationResult {
-        let routeCoords = PolylineEncoder.decode(routePolyline, precision: 6)
-        return validateRoute(coordinates: routeCoords, againstZones: zones, now: now)
+        validateRoute(
+            coordinates: PolylineEncoder.decode(routePolyline, precision: 6),
+            againstZones: zones.map(\.snapshot),
+            timing: .departing([now])
+        )
     }
 
-    /// Validate a route already decoded to coordinates.
+    /// `duration` spreads arrival times along the route. A zone around either of `ends`
+    /// cannot be avoided, so it is reported as exempt instead of as a violation.
     func validateRoute(
-        coordinates routeCoords: [CLLocationCoordinate2D],
-        againstZones zones: [NoGoZone],
-        now: Date = Date()
+        coordinates route: [CLLocationCoordinate2D],
+        againstZones zones: [ZoneSnapshot],
+        timing: ZoneTiming,
+        duration: TimeInterval = 0,
+        ends: ZoneTripEnds? = nil,
+        calendar: Calendar = .current
     ) -> RouteValidationResult {
+        guard !route.isEmpty, !zones.isEmpty else { return .clear }
+        let total = RouteGeometry.cumulativeDistances(route).last ?? 0
         var violations: [ZoneViolation] = []
+        var exempt: [ZoneSnapshot] = []
 
         for zone in zones {
-            guard zone.isActive(now: now) else { continue }
-            if let type = violationType(routeCoords: routeCoords, geometry: zone.geometry) {
-                violations.append(ZoneViolation(zone: zone, violationType: type))
-            }
-        }
+            guard let shape = ZoneShape(zone.geometry) else { continue }
+            let holdsOrigin = ends.map { shape.contains($0.origin) } ?? false
+            let holdsDestination = ends.map { shape.contains($0.destination) } ?? false
+            var counted: [ZoneVisit] = []
+            var isExempt = false
 
-        return RouteValidationResult(violations: violations)
+            for visit in shape.visits(by: route) {
+                let isActive = Self.isActive(
+                    zone, during: visit, routeMeters: total, duration: duration,
+                    timing: timing, calendar: calendar
+                )
+                guard isActive else { continue }
+                if (holdsOrigin && visit.start <= Self.endSnapMeters)
+                    || (holdsDestination && visit.end >= total - Self.endSnapMeters) {
+                    isExempt = true
+                } else {
+                    counted.append(visit)
+                }
+            }
+
+            if isExempt { exempt.append(zone) }
+            if !counted.isEmpty { violations.append(ZoneViolation(zone: zone, visits: counted)) }
+        }
+        return RouteValidationResult(violations: violations, exemptZones: exempt)
     }
 
-    /// Whether a single route violates a single geometry, and how. Returns the
-    /// nearest/most-severe contact for richer messaging where applicable.
-    ///
-    /// Tests the route's SEGMENTS, not merely its vertices. MKDirections/OSRM
-    /// place a vertex only at a shape change, so a straight run can be hundreds
-    /// of meters between consecutive vertices; a small zone sitting on that
-    /// segment between two outside vertices would be missed by a vertex-only
-    /// test, and the route would drive straight through an avoided area. The
-    /// segment-vs-zone predicates mirror `RoutedZone.intersects` (the hard
-    /// no-go check in `DefaultCostModel`) so validation and routing agree.
-    private func violationType(
-        routeCoords: [CLLocationCoordinate2D],
-        geometry: ZoneGeometry
-    ) -> ViolationType? {
-        switch geometry {
-        case .circle(let center, let radiusMeters):
-            for i in routeCoords.indices {
-                // Vertex inside the circle (covers a route that starts/ends or
-                // turns inside the zone).
-                if RouteGeometry.isPoint(routeCoords[i], withinCircleCenter: center, radiusMeters: radiusMeters) {
-                    return .pointInZone
+    private static func isActive(
+        _ zone: ZoneSnapshot,
+        during visit: ZoneVisit,
+        routeMeters: Double,
+        duration: TimeInterval,
+        timing: ZoneTiming,
+        calendar: Calendar
+    ) -> Bool {
+        guard let window = zone.timeWindow else { return true }
+        switch timing {
+        case .anyTime:
+            return !window.daysOfWeek.isEmpty
+        case .departing(let departures):
+            let pace = routeMeters > 0 && duration.isFinite ? max(0, duration) / routeMeters : 0
+            return departures.contains { departure in
+                let exit = departure.addingTimeInterval(visit.end * pace)
+                var moment = departure.addingTimeInterval(visit.start * pace)
+                while moment < exit {
+                    if window.isActive(now: moment, calendar: calendar) { return true }
+                    moment = moment.addingTimeInterval(activityStep)
                 }
-                // Segment passing within the radius with neither endpoint inside
-                // (the straight edge that pierces a small zone between vertices).
-                if i + 1 < routeCoords.count {
-                    let d = RouteGeometry.projectOntoSegment(
-                        point: center, segStart: routeCoords[i], segEnd: routeCoords[i + 1]
-                    ).distance
-                    if d <= radiusMeters { return .pointInZone }
-                }
-            }
-            return nil
-
-        case .corridor(let encodedPolyline, let bufferMeters):
-            // decodeValidated guards against a precision-mismatched polyline
-            // silently misaligning the buffer; an out-of-bounds decode is
-            // skipped rather than mis-tested.
-            guard let centerline = PolylineEncoder.decodeValidated(encodedPolyline, precision: 6),
-                  !centerline.isEmpty else { return nil }
-            var nearest = Double.greatestFiniteMagnitude
-            // Vertex-to-centerline distance (point-to-segment under the hood).
-            for coord in routeCoords {
-                let d = RouteGeometry.distance(from: coord, toPolyline: centerline)
-                if d < nearest { nearest = d }
-            }
-            // Segment-to-segment distance: catches a long straight route edge
-            // crossing a narrow corridor perpendicular with both endpoints
-            // farther than `bufferMeters` from the centerline. Symmetric with
-            // the polygon/circle cases above.
-            if routeCoords.count >= 2, centerline.count >= 2 {
-                for i in 0..<(routeCoords.count - 1) {
-                    let a = routeCoords[i], b = routeCoords[i + 1]
-                    for j in 0..<(centerline.count - 1) {
-                        let d = RoutedZone.segmentToSegmentDistance(a, b, centerline[j], centerline[j + 1])
-                        if d < nearest { nearest = d }
-                    }
-                }
-            }
-            return nearest <= bufferMeters ? .corridorViolation(distanceMeters: nearest) : nil
-
-        case .polygon(let encodedPolyline):
-            guard let polygon = PolylineEncoder.decodeValidated(encodedPolyline, precision: 6) else { return nil }
-            // A route VERTEX inside the polygon (covers a route that starts/ends
-            // or turns inside the zone).
-            for coord in routeCoords {
-                if RouteGeometry.isPoint(coord, insidePolygon: polygon) {
-                    return .polygonViolation
-                }
-            }
-            // Drop a duplicated closing vertex so the wrap-around edge isn't
-            // tested twice; the boundary scan below closes the ring itself.
-            var ring = polygon
-            if ring.count >= 2, let first = ring.first, let last = ring.last,
-               first.latitude == last.latitude, first.longitude == last.longitude {
-                ring.removeLast()
-            }
-            guard ring.count >= 3, routeCoords.count >= 2 else { return nil }
-            // A route SEGMENT that crosses a polygon boundary edge — catches the
-            // straight edge running through a zone smaller than the block with
-            // neither endpoint inside.
-            for i in 0..<(routeCoords.count - 1) {
-                let a = routeCoords[i], b = routeCoords[i + 1]
-                var k = ring.count - 1
-                for j in 0..<ring.count {
-                    if RoutedZone.segmentsIntersect(a, b, ring[k], ring[j]) {
-                        return .polygonViolation
-                    }
-                    k = j
-                }
-            }
-            // A polygon wholly contained within a single route segment crosses
-            // no boundary edge and contains no route vertex; catch it via
-            // polygon-vertex-to-route-segment distance, mirroring RoutedZone.
-            for v in ring {
-                for i in 0..<(routeCoords.count - 1) {
-                    let proj = RouteGeometry.projectOntoSegment(
-                        point: v, segStart: routeCoords[i], segEnd: routeCoords[i + 1]
-                    )
-                    if proj.distance <= RoutedZone.containedVertexToleranceMeters {
-                        return .polygonViolation
-                    }
-                }
-            }
-            return nil
-        }
-    }
-
-    /// Among candidate routes (encoded polylines), the index of the one with
-    /// the fewest violations — the "least-violation" fallback when every route
-    /// passes through an excluded area. This predicate has no duration data, so
-    /// ties on violation count break toward the earlier index only; callers that
-    /// can compare travel time (e.g. `DirectionsService.fetchRouteWithExclusions`)
-    /// should break ties by duration to honor "only reroute if it saves time".
-    /// nil when there are no candidates.
-    func leastViolatingRouteIndex(
-        candidates: [String],
-        againstZones zones: [NoGoZone],
-        now: Date = Date()
-    ) -> Int? {
-        guard !candidates.isEmpty else { return nil }
-        var bestIndex = 0
-        var bestCount = Int.max
-        for (index, polyline) in candidates.enumerated() {
-            let count = validateRoute(polyline, againstZones: zones, now: now).violationCount
-            if count < bestCount {
-                bestCount = count
-                bestIndex = index
+                return window.isActive(now: exit, calendar: calendar)
             }
         }
-        return bestIndex
     }
 }
 
 // MARK: - Result Types
 
-/// A single zone violation: which zone and how it was contacted.
-struct ZoneViolation {
-    let zone: NoGoZone
-    let violationType: ViolationType
+/// A zone the route drives through, and where.
+struct ZoneViolation: Sendable {
+    let zone: ZoneSnapshot
+    let visits: [ZoneVisit]
+
+    var metersInside: Double { visits.reduce(0) { $0 + $1.metersInside } }
+
+    var violationType: ViolationType {
+        switch zone.geometry {
+        case .circle: return .pointInZone
+        case .corridor: return .corridorViolation(distanceMeters: visits.map(\.nearestMeters).min() ?? 0)
+        case .polygon: return .polygonViolation
+        }
+    }
 }
 
-/// How a route contacts a zone.
-enum ViolationType: Equatable {
+enum ViolationType: Equatable, Sendable {
     case pointInZone
     case corridorViolation(distanceMeters: Double)
     case polygonViolation
 }
 
-/// Outcome of validating one route against a set of zones.
-struct RouteValidationResult {
+struct RouteValidationResult: Sendable {
+    static let clear = RouteValidationResult(violations: [], exemptZones: [])
+
     let violations: [ZoneViolation]
+    /// Zones left out because the trip starts or ends inside them.
+    let exemptZones: [ZoneSnapshot]
 
     var isValid: Bool { violations.isEmpty }
     var violationCount: Int { violations.count }
-    var violatedZones: [NoGoZone] { violations.map(\.zone) }
+    var violatedZones: [ZoneSnapshot] { violations.map(\.zone) }
+    var metersInside: Double { violations.reduce(0) { $0 + $1.metersInside } }
+
+    /// "Passes through School zone", or nil when the route is clear.
+    var warning: String? {
+        isValid ? nil : "Passes through \(Self.names(violatedZones))"
+    }
+
+    /// "Starts or ends inside Home block", or nil when no zone was exempt.
+    var exemptionNotice: String? {
+        exemptZones.isEmpty ? nil : "Starts or ends inside \(Self.names(exemptZones))"
+    }
 
     var severity: ValidationSeverity {
         switch violationCount {
@@ -199,6 +186,13 @@ struct RouteValidationResult {
         case 1: return .warning
         default: return .critical
         }
+    }
+
+    private static func names(_ zones: [ZoneSnapshot]) -> String {
+        var names = zones.compactMap(\.name).filter { !$0.isEmpty }
+        let unnamed = zones.count - names.count
+        if unnamed > 0 { names.append(unnamed == 1 ? "a no-go zone" : "\(unnamed) no-go zones") }
+        return names.formatted(.list(type: .and))
     }
 }
 

@@ -11,18 +11,21 @@ targets:
     platform: iOS
     sources:
       - Steddi
-      # Shared with the SteddiLiveActivity extension: a single ActivityAttributes
-      # source of truth compiled into both targets so the type can't silently
-      # drift across the app/extension process boundary.
       - Shared/NavigationAttributes.swift
+      - path: Shared/PrivacyInfo.xcprivacy
+        buildPhase: resources
     info:
       path: Steddi/Info.plist
       properties:
         UILaunchScreen: {}
         CFBundleDisplayName: Steddi
         NSSupportsLiveActivities: true
-        NSLocationWhenInUseUsageDescription: "Steddi needs your location to navigate and record routes."
-        NSLocationAlwaysAndWhenInUseUsageDescription: "Steddi needs background location access to continue navigation when the app is in the background."
+        NSLocationWhenInUseUsageDescription: "Steddi uses your location to guide you turn by turn, including while your screen is locked, and to record the routes you drive."
+        NSLocationTemporaryUsageDescriptionDictionary:
+          Navigation: "Turn-by-turn directions need your precise location to know which road you are on."
+        NSAppleMusicUsageDescription: "Steddi shows what is playing and lets you control it while you drive."
+        LSApplicationQueriesSchemes:
+          - music
         CFBundleURLTypes:
           - CFBundleURLSchemes:
               - steddi
@@ -39,6 +42,7 @@ targets:
           - to.nathancurtis.steddi.commutecheck
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: true
+          CPSupportsDashboardNavigationScene: true
           UISceneConfigurations:
             CPTemplateApplicationSceneSessionRoleApplication:
               - UISceneConfigurationName: "CarPlay"
@@ -71,6 +75,9 @@ targets:
     platform: iOS
     sources:
       - SteddiWidget
+      - Shared/SharedAccent.swift
+      - path: Shared/PrivacyInfo.xcprivacy
+        buildPhase: resources
     info:
       path: SteddiWidget/Info.plist
       properties:
@@ -93,9 +100,10 @@ targets:
     platform: iOS
     sources:
       - SteddiLiveActivity
-      # Same single NavigationAttributes source shared with the Steddi app
-      # target — keeps the Activity<NavigationAttributes> type identical here.
       - Shared/NavigationAttributes.swift
+      - Shared/SharedAccent.swift
+      - path: Shared/PrivacyInfo.xcprivacy
+        buildPhase: resources
     info:
       path: SteddiLiveActivity/Info.plist
       properties:
@@ -119,12 +127,9 @@ targets:
     platform: iOS
     sources:
       - SteddiTests
-      # CommuteETAEntry's staleness/liveness logic lives in the widget extension
-      # target; compile this one self-contained file (WidgetKit + SwiftUI only,
-      # no app-type deps) into the test target too so it can be unit-tested
-      # directly. xcodegen owns membership, so it must be declared here — a manual
-      # pbxproj edit does not survive regeneration.
+      # Extension code cannot be imported, so the tests compile their own copy.
       - SteddiWidget/CommuteETAWidget.swift
+      - Shared/SharedAccent.swift
     settings:
       GENERATE_INFOPLIST_FILE: YES
       DEVELOPMENT_TEAM: Z46423B3U9
