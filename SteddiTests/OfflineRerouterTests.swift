@@ -26,6 +26,8 @@ private struct Town {
     static let size = 10
 
     var rowTags: [Int: [String: String]] = [:]
+    /// Row 1 is private unless this is set, so the shortest way round is north of the missed left.
+    var opensSouth = false
     var relations: [Element] = []
 
     static func id(_ row: Int, _ column: Int) -> Int64 { Int64(row * 100 + column + 1) }
@@ -42,7 +44,7 @@ private struct Town {
             }
         }
         for line in 0..<Self.size {
-            elements.append(way(Int64(1_000 + line), (0..<Self.size).map { Self.id(line, $0) }, rowTags[line] ?? [:]))
+            elements.append(way(Int64(1_000 + line), (0..<Self.size).map { Self.id(line, $0) }, rowTags[line] ?? (line == 1 && !opensSouth ? ["access": "private"] : [:])))
             elements.append(way(Int64(2_000 + line), (0..<Self.size).map { Self.id($0, line) }))
         }
         return RoadGraphBuilder.buildGraph(from: OverpassGraphResponse(elements: elements + relations))
@@ -117,6 +119,16 @@ struct WayBackTests {
         let onRoute = try #require(RouteGeometry.coordinate(atDistance: along, polyline: Town.route, cumulative: cumulative))
         #expect(RouteGeometry.haversineDistance(from: onRoute, to: last) < 5)
         #expect(found.expectedTravelTime > found.distanceMeters / 30)
+    }
+
+    @Test("Three rights and straight on are chosen over two lefts across traffic")
+    func threeRights() throws {
+        let found = try wayBack(Town.missedTurn(), in: Town(opensSouth: true))
+        #expect(found.drives((2, 4), (1, 4)))
+        #expect(found.drives((1, 3), (2, 3)))
+        #expect(!found.beginsWithUTurn)
+        let last = found.polyline[found.polyline.count - 1]
+        #expect(last.latitude > found.polyline[found.polyline.count - 2].latitude)
     }
 
     @Test("A one-way street against the car and a private street are left alone", arguments: [

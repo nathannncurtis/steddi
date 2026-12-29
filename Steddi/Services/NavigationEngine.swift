@@ -151,8 +151,10 @@ final class NavigationEngine {
     nonisolated static let missedLimitLookupsBeforeClear = 3
     /// The car is drawn on a matched road only when the matcher is at least this sure of it.
     nonisolated static let placementConfidence = 0.8
-    /// Share of the gap to the matched road position closed by each weak fix.
+    /// Share of the gap to where a weak fix puts the car closed by each such fix.
     nonisolated static let weakFixPull = 0.2
+    /// A fix less precise than this says nothing about where the car is.
+    nonisolated static let roughAccuracyMeters = 200.0
     /// Alerts and heading stop trusting the matched position this far off the line.
     private let offRouteDistance: CLLocationDistance = 80
     private let headingSmoothingSeconds: Double = 2.3
@@ -453,8 +455,8 @@ final class NavigationEngine {
         publishBanner()
     }
 
-    /// The roads under the route, handed over again as more of them load. Until they are known, and past where they are, distance and
-    /// course alone decide whether the car has left it.
+    /// The roads under the route, handed over again as more of them load. Where they are not known,
+    /// distance and course alone decide whether the car has left it.
     func useRoads(_ track: RouteRoadTrack) {
         guard isNavigating else { return }
         if roadDetector == nil {
@@ -631,53 +633,113 @@ final class NavigationEngine {
         return RouteGeometry.angularDifference(location.course, position.bearing) <= 45 ? position.coordinate : nil
     }
 
-    /// A fix too imprecise to match on its own. On the route the position is carried along at the
-    /// last good speed, drawn toward the road the matcher is sure of; off it, the car goes where
-    /// that road is.
+    /// A fix too imprecise to match on its own still moves the car. On the route it is carried
+    /// along the line at its speed; off it, along its course. Either is drawn a little toward the
+    /// matched road, or toward the fix itself, so the guess cannot run away from the car.
     private func coast(on location: CLLocation, road: RoadReading, dt: Double) {
-        let time = location.timestamp
         isGPSWeak = true
-        let matched = placement(on: road, of: location)
-        if !hasArrived, guidanceState != .onRoute, let matched, let shown = currentCoordinate,
-           RouteGeometry.haversineDistance(from: shown, to: matched) <= max(0, location.speed) * dt + 60,
-           let projection = projector?.project(
-               matched, course: nil, speed: max(0, location.speed), timestamp: time, accuracy: location.horizontalAccuracy
-           ) {
-            currentCoordinate = matched
-            isPlacedOnRoad = true
-            publishPose(
-                projection, speed: max(0, location.speed), time: time,
-                course: location.course >= 0 ? location.course : nil, accuracy: nil
-            )
+        etaAtLastFix = max(0, etaAtLastFix - dt)
+        etaSeconds = etaAtLastFix
+        guard !hasArrived else { return }
+        if guidanceState == .onRoute {
+            coastAlongRoute(on: location, road: road)
+        } else {
+            coastOffRoute(on: location, road: road, dt: dt)
         }
-        if guidanceState == .onRoute, let last = lastGood, let along = routePosition(on: road, near: last.along) {
-            let expected = last.along + last.speed * time.timeIntervalSince(last.time)
-            lastGood = (max(last.along, expected + Self.weakFixPull * (along - expected)), last.speed, time)
+        updateHeading(
+            course: location.course >= 0 && location.courseAccuracy >= 0 ? location.course : nil,
+            speedMPS: max(0, location.speed), dt: dt
+        )
+    }
+
+    private func coastAlongRoute(on location: CLLocation, road: RoadReading) {
+        let time = location.timestamp
+        guard let last = lastGood else { return }
+        let elapsed = max(0, time.timeIntervalSince(last.time))
+        let reportedSpeed = Self.reportedSpeed(of: location)
+        let expected = last.along + last.speed * elapsed
+        let seen = roughPosition(of: location, road: road, near: last.along, expected: expected)
+        if seen != nil || reportedSpeed != nil {
+            let pull = reportedSpeed.map { $0 < courseMinimumSpeedMPS } == true ? 0 : Self.weakFixPull
+            let along = expected + pull * ((seen ?? expected) - expected)
+            let farthest = last.along + 2 * last.speed * elapsed + 10
+            lastGood = (min(max(last.along, along), farthest), reportedSpeed ?? last.speed, time)
         }
-        guard !hasArrived, guidanceState == .onRoute, let last = lastGood,
-              time.timeIntervalSince(last.time) <= Self.coastSeconds,
+        guard let last = lastGood, time.timeIntervalSince(last.time) <= Self.coastSeconds,
               let projection = projector?.projection(atDistance: last.along + last.speed * time.timeIntervalSince(last.time))
-        else {
-            etaAtLastFix = max(0, etaAtLastFix - dt)
-            etaSeconds = etaAtLastFix
-            return
-        }
-        publishPose(projection, speed: last.speed, time: time, course: nil, accuracy: nil)
+        else { return }
+        publishPose(projection, speed: last.speed, time: time, course: nil, accuracy: location.horizontalAccuracy)
+        currentCoordinate = projection.snappedCoordinate
+        isPlacedOnRoad = false
         let along = projection.distanceAlongRoute
         lastAlong = along
-        stepDistanceRaw = max(0, (currentManeuver?.along ?? along) - along)
-        stepDistance = MeasurementUnit.current.formatManeuverDistance(meters: stepDistanceRaw)
+        if seen != nil, let target = currentManeuver {
+            progress.update(
+                route: route, along: along, speed: last.speed, time: time,
+                mayAdvance: along >= target.along + location.horizontalAccuracy
+            )
+            roadName = route.road(at: along)
+            publishBanner()
+            announce(along: along)
+        } else {
+            stepDistanceRaw = max(0, (currentManeuver?.along ?? along) - along)
+            stepDistance = MeasurementUnit.current.formatManeuverDistance(meters: stepDistanceRaw)
+        }
         publishDistanceAndETA(along: along, eta: tripETA.remaining(along: along))
     }
 
-    /// How far along the route a sure match on the route's own road is.
-    private func routePosition(on road: RoadReading, near along: Double) -> Double? {
-        guard case .road(let position, _) = road, position.confidence >= Self.placementConfidence,
-              let track = roadDetector?.track, track.place(of: position, near: along) == .onRoute else { return nil }
-        return RouteGeometry.alongDistance(
-            of: position.coordinate, polyline: route.polyline, cumulative: route.cumulative,
-            notBefore: along, expected: nil
-        ).flatMap { $0.perpendicular <= 40 ? $0.along : nil }
+    private func coastOffRoute(on location: CLLocation, road: RoadReading, dt: Double) {
+        guard let shown = currentCoordinate else { return }
+        let speed = Self.reportedSpeed(of: location) ?? 0
+        let reach = speed * dt + 60
+        var next = shown
+        if let spot = placement(on: road, of: location),
+           RouteGeometry.haversineDistance(from: shown, to: spot) <= reach {
+            next = spot
+            isPlacedOnRoad = true
+        } else {
+            isPlacedOnRoad = false
+            if speed >= courseMinimumSpeedMPS, location.course >= 0 {
+                next = RouteGeometry.offsetCoordinate(
+                    shown, distanceMeters: speed * min(dt, 10), bearingDegrees: location.course
+                )
+            }
+            if location.horizontalAccuracy <= Self.roughAccuracyMeters {
+                next = RouteGeometry.interpolate(from: next, to: location.coordinate, t: Self.weakFixPull)
+            }
+        }
+        guard let projection = projector?.project(
+            next, course: nil, speed: speed, timestamp: location.timestamp, accuracy: location.horizontalAccuracy
+        ) else { return }
+        currentCoordinate = next
+        publishPose(
+            projection, speed: speed, time: location.timestamp,
+            course: location.course >= 0 ? location.course : nil, accuracy: location.horizontalAccuracy
+        )
+    }
+
+    private static func reportedSpeed(of location: CLLocation) -> Double? {
+        location.speed >= 0 && location.speedAccuracy >= 0 ? min(location.speed, 60) : nil
+    }
+
+    /// How far along the route a weak fix puts the car: by the matched road when that is sure and
+    /// on the route, else by the fix itself when the route lies within its accuracy.
+    private func roughPosition(
+        of location: CLLocation, road: RoadReading, near along: Double, expected: Double
+    ) -> Double? {
+        func onLine(_ point: CLLocationCoordinate2D, within meters: Double) -> Double? {
+            RouteGeometry.alongDistance(
+                of: point, polyline: route.polyline, cumulative: route.cumulative,
+                notBefore: max(0, along - 100), expected: expected
+            ).flatMap { $0.perpendicular <= meters ? $0.along : nil }
+        }
+        if case .road(let position, _) = road, position.confidence >= Self.placementConfidence,
+           let track = roadDetector?.track, track.place(of: position, near: along) == .onRoute,
+           let matched = onLine(position.coordinate, within: 40) {
+            return matched
+        }
+        guard location.horizontalAccuracy <= Self.roughAccuracyMeters else { return nil }
+        return onLine(location.coordinate, within: location.horizontalAccuracy)
     }
 
     // MARK: - Route State

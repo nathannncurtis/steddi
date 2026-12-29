@@ -39,6 +39,7 @@ struct SwiftDataDriveStoreTests {
             )
             context.insert(route)
             route.commute = commute
+            commute.routes = [route]
         }
         try context.save()
         return commute
