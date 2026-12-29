@@ -125,8 +125,8 @@ enum RoadMatcher {
 
     private struct Solution {
         let total: Double
-        /// The total without what loose fixes added: they share one error for a minute or more,
-        /// so they help pick the line but do not make it sure.
+        /// The total without what loose fixes added. They share one error for a minute or more, so
+        /// they help pick the line, and the second look for another way leaves them out.
         let sure: Double
         let used: [Int]
         let chosen: [Int]
@@ -280,7 +280,7 @@ enum RoadMatcher {
 
         func emit(_ k: Int, _ candidate: RoadNet.Candidate, avoiding: Set<EdgeIndex>?) -> Double {
             var cost = RoadMatcher.emission(of: candidate, for: samples[k], course: courses[k], favored: favored, in: net)
-            if let fix = rough[k] {
+            if avoiding == nil, let fix = rough[k] {
                 cost += min(Tuning.coarseCap, 0.5 * pow(candidate.point.distance(to: fix.point) / max(fix.accuracy, 1), 2))
             }
             if beside[k], avoiding?.contains(candidate.edge) == true { cost += Tuning.avoidCost }
@@ -361,7 +361,7 @@ enum RoadMatcher {
                 }
             }
             var loose = 0.0
-            for (n, k) in used.enumerated() {
+            for (n, k) in used.enumerated() where avoiding == nil {
                 guard let fix = rough[k] else { continue }
                 let off = places[k][chosen[n]].point.distance(to: fix.point) / max(fix.accuracy, 1)
                 loose += min(Tuning.coarseCap, 0.5 * off * off)
