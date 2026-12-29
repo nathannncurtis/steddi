@@ -39,6 +39,7 @@ Custom turn-by-turn engine — no navigation SDK. NavigationEngine works entirel
 
 ### Roads during a drive
 `DriveSession` is the one place a route starts, changes or ends, and it keeps `DriveRoads` in step:
+- **Start** - `DriveStartRoutes` asks Apple first. With no answer in 3 seconds, or a failure, `PhoneRouteFinder` looks for a whole route in the saved roads while Apple may still answer, and the first route wins. A route from the phone is timed at the speed limits, says it has no live traffic, and goes through the same `LiveRouteCheck` as an offline reroute. With neither, `PhoneRouteGap` names the part that is missing. The phone's search is limited to 200 km, 12 seconds, 16 MB of road files and 400,000 nodes, and a start gives up on Apple after 10 seconds.
 - **RoadAheadCache** follows the route on start, reroute, route switch and trip leg, and downloads the roads along all of it. Tiles come from Steddi's road files when the build has their address, then from Overpass. Up to 200 MB stays on the phone, and the roads near the car are held in memory.
 - **Position** - each fix goes through the live road matcher once, before guidance. When the car has left the line it is drawn on the matched road if the matcher is at least 80% sure. When GPS is weak the car keeps moving along the route at its speed, drawn toward the matched road or the fix, and it stops only after 30 seconds with nothing to go on.
 - **Off route** - `RouteRoadTrack` lays the route out on its roads and `RoadDeviationDetector` decides from the road the car is on. Where the roads are not known or cannot tell, distance from the line and course decide. Beside a parallel road closer than five times the accuracy of the fix, distance does not decide, and the roads need about twice the evidence.
@@ -152,7 +153,9 @@ The reroute engine uses a percentage-based threshold evaluated against REMAINING
 - Users can manually download routes for persistent offline access (Documents/, managed from the commute detail view)
 - A downloaded route keeps its geometry, distance, usual time and turns, and downloading it also fetches the roads along it
 - RoadAheadCache keeps the roads along every route driven (Caches/, 200 MB cap, refreshed after 30 days, older copies still used without signal)
-- With those roads on the phone, guidance, off-route detection and rerouting work without signal. Traffic times do not
+- TripRoadKeeper fetches the roads around and between saved places, commute ends and trip stops ahead of time: arterials to 10 km from a place, connectors to 5 km, side streets to 3 km, and a band along each way between. It works on connections that are not metered, never during a drive, at most 60 map server requests a day with 5 seconds between them, and stops at 150 MB so the drive under way has room. Hosted road files have no such limits
+- RoadShelf decides what goes when the 200 MB are full: replaced files, then unplanned roads, then ahead-of-time roads, then saved routes, and never the drive's own
+- With those roads on the phone, starting a new trip, guidance, off-route detection and rerouting work without signal. Traffic times do not
 
 ## MapKit / OSM / OSRM Integration Points
 | Feature | API | When Used |

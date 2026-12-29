@@ -12,11 +12,11 @@
 - Make custom-router travel time traffic-aware, or keep ETA on MapKit (current design keeps reroute ETA on MapKit deliberately)
 
 ## Voice & Offline
-- Download voice packs for offline use (support offline mapping end-to-end)
+- Download voice packs for offline use
 - Note: AVSpeechSynthesizer voices are OS-managed — can prompt users to download enhanced voices in Settings but can't bundle them. May need to explore pre-generating audio for common instructions as alternative.
 - Wire OfflineCacheService's active-navigation cache into nav (cacheActiveRoute/scheduleCleanup/loadCachedRoute have no callers yet)
-- Cache turn-by-turn instructions, not just geometry/distance/duration
-- Offline turn-by-turn and traffic data
+- Map background without signal (MapKit keeps only what it cached; the route line and the car are still drawn)
+- Recent destinations (only saved places and trip stops are kept, so only those can be found without signal)
 
 ## Wearables
 - Apple Watch support — vibration-based turn alerts for accessibility (post-launch)
@@ -52,6 +52,7 @@
 - Reroute engine with sigmoid-scaled thresholds
 - No-go zones (global + per-route)
 - Offline route caching
+- New trips without signal, on roads saved ahead of time
 - Donation milestones
 - Saved route routing fix
 - App Store listing copy + privacy policy

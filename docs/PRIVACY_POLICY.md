@@ -16,7 +16,7 @@ Navigation does need outside services. To find routes, speed limits, cameras and
 - Road and camera reports you add. They are not sent to anyone.
 - Your settings
 - An emergency contact number if you add one, encrypted in the iPhone's Keychain
-- Road, speed limit and camera data downloaded for your routes. Steddi keeps the roads along a whole route, not only the part you are driving, so directions work without signal. Up to 200 MB of road map is kept. It is refreshed after 30 days, and older roads are still used when there is no signal.
+- Road, speed limit and camera data downloaded for your routes. Steddi keeps the roads along a whole route, not only the part you are driving, so directions work without signal. It also keeps the roads around your saved places, commute ends and trip stops, and between them, so a new trip can start without signal. Up to 200 MB of road map is kept. It is refreshed after 30 days, and older roads are still used when there is no signal.
 
 If you back up your device, this data may be part of that backup.
 
@@ -27,6 +27,7 @@ If you back up your device, this data may be part of that backup.
 - Your current location and points along the route ahead, about every five minutes while you drive, for travel times with traffic
 - Your location and destination when you leave the route. If Apple does not answer within a few seconds, Steddi finds the way back from the roads on your phone, and asks Apple again to check it against traffic.
 - Points along a route you plan or have saved, for its travel time
+- Pairs of your saved places, commute ends and trip stops, to learn the way between them and save its roads ahead of time
 - Your location and your commute destinations, for weather
 - Apple's privacy policy applies.
 
@@ -36,10 +37,11 @@ If you back up your device, this data may be part of that backup.
 
 **OpenStreetMap data servers, known as Overpass** (`overpass-api.de` and `overpass.private.coffee`)
 - The area around your route, or around you if you leave it, to download roads, speed limits, cameras and tunnels
+- The areas around and between your saved places, commute ends and trip stops, to download their roads ahead of time. This happens when you are not driving, on Wi-Fi or another connection that is not metered.
 - Steddi asks these servers in the order listed and moves to the next one only if the one before it fails.
 
 **GitHub** (`github.com`)
-- Some versions of Steddi first look for road map files that Steddi publishes on GitHub. Each request asks for the part of a region's file that covers the area around your route, or around you if you leave it.
+- Some versions of Steddi first look for road map files that Steddi publishes on GitHub. Each request asks for the part of a region's file that covers the area around your route, around you if you leave it, or around and between your saved places.
 
 These requests identify the app as Steddi. They do not identify you. We do not control how long these services keep their logs.
 
