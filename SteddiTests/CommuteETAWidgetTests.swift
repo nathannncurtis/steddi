@@ -146,3 +146,36 @@ struct CommuteETAWidgetStalenessTests {
         #expect(entry.isStale == false)
     }
 }
+
+@Suite("CommuteETAEntry wording")
+struct CommuteETAWidgetWordingTests {
+    private let now = Date(timeIntervalSince1970: 1_750_000_000)
+
+    private func entry(minutes: Int? = 25, isNavigating: Bool = false, age: TimeInterval = 60) -> CommuteETAEntry {
+        CommuteETAEntry(
+            date: now, commuteName: "Work", etaMinutes: minutes, destinationName: "Office",
+            isNavigating: isNavigating, etaUpdatedAt: now.addingTimeInterval(-age)
+        )
+    }
+
+    @Test("What was left of a killed drive is not shown as the next commute")
+    func deadDriveHidesMinutes() {
+        #expect(entry(minutes: 2, isNavigating: true, age: 600).durationText == nil)
+        #expect(entry(minutes: 2, isNavigating: true, age: 30).durationText == "2 min")
+        #expect(entry(minutes: 75).durationText == "1 hr 15 min")
+    }
+
+    @Test("Arrival counts from now before a drive and from the last ETA during one")
+    func arrival() {
+        #expect(entry().arrivalDate == now.addingTimeInterval(25 * 60))
+        #expect(entry(isNavigating: true).arrivalDate == now.addingTimeInterval(24 * 60))
+        #expect(entry(age: 45 * 60).arrivalDate == nil)
+    }
+
+    @Test("The timeline refreshes the arrival time and turns stale on time")
+    func timeline() {
+        let entries = entry(age: 20 * 60).timeline(until: now.addingTimeInterval(15 * 60))
+        #expect(entries.map { $0.date.timeIntervalSince(now) } == [0, 300, 600, 601])
+        #expect(entries.map(\.isStale) == [false, false, false, true])
+    }
+}

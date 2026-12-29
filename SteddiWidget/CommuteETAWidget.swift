@@ -10,87 +10,73 @@ private enum WidgetKeys {
     static let etaUpdatedAt = "widget.etaUpdatedAt"
 }
 
-/// How long an idle ETA is considered "fresh" enough to present as a current
-/// glance rather than a clearly-stale last-known value (seconds).
 private let etaFreshnessWindow: TimeInterval = 30 * 60
 
-/// How long a "navigating" entry may go without a fresh live ETA write before
-/// the widget stops presenting it as a live drive (seconds).
-///
-/// A live nav session writes a new ETA on a tight cadence (every GPS update /
-/// live sync), so a navigating flag whose last ETA timestamp is older than this
-/// means the session almost certainly died (OOM / watchdog kill) without running
-/// any teardown path — the App Group still says `isNavigating == true` with a
-/// frozen near-arrival ETA. The writer only reconciles this at the next app
-/// launch (NavigationStateManager.reconcileWidgetSessionAtLaunch); until then the
-/// widget would render a phantom "Navigating" pill with a dead ETA. Bounding it
-/// here caps that window to a couple of minutes instead of "until next launch".
+/// A live drive rewrites its ETA constantly, so an older one means the app was killed mid-drive.
 private let navigatingStalenessWindow: TimeInterval = 3 * 60
 
-/// Data for the commute ETA widget
 struct CommuteETAEntry: TimelineEntry {
     let date: Date
     let commuteName: String
     let etaMinutes: Int?
     let destinationName: String
     let isNavigating: Bool
-    /// When the ETA was computed, if known. Drives the freshness label so a
-    /// value written by an earlier drive/check isn't shown as if it were live.
     let etaUpdatedAt: Date?
 
-    /// Whether this entry represents a *live* navigation session — the navigating
-    /// flag is set AND the last live ETA write is recent enough to trust.
-    ///
-    /// A live drive writes a fresh ETA on a tight cadence, so a navigating flag
-    /// whose last timestamp is missing or older than `navigatingStalenessWindow`
-    /// is a dead session: the app was killed mid-drive (OOM / watchdog) before any
-    /// teardown ran, leaving `isNavigating == true` with a frozen ETA, and the
-    /// next-launch reconcile (NavigationStateManager.reconcileWidgetSessionAtLaunch)
-    /// hasn't run yet. The widget must NOT present that as a live drive, so it
-    /// independently bounds the staleness here rather than trusting the flag.
     var isLiveNavigating: Bool {
-        guard isNavigating else { return false }
-        guard let updated = etaUpdatedAt else { return false }
+        guard isNavigating, let updated = etaUpdatedAt else { return false }
         return date.timeIntervalSince(updated) <= navigatingStalenessWindow
     }
 
-    /// The ETA is considered stale (worth labeling as last-known) when it isn't
-    /// a live navigation value and isn't a verifiably-fresh idle value.
-    ///
-    /// Robustness note (coordinates with NavigationStateManager.clearWidgetSession,
-    /// owned elsewhere): when a drive ends, the last live write left a ~near-arrival
-    /// ETA (e.g. 1–2 min) with a *recent* timestamp and `isNavigating` flips to
-    /// false — that terminal value must NOT be presented as the upcoming-commute
-    /// ETA. The writer side clears/recomputes the idle ETA on nav end; the widget
-    /// must stay correct regardless of exactly how it does so. So:
-    /// - Live-navigating (flag set AND ETA write recent): never stale (the live
-    ///   ETA is authoritative).
-    /// - A stuck navigating flag (set but the ETA write is old/missing) is a dead
-    ///   session: stale *immediately* (the moment it stops being live). The live
-    ///   nav cadence is tight, so once the navigating write ages past
-    ///   `navigatingStalenessWindow` the value is a frozen, likely near-arrival ETA
-    ///   from a killed drive — bounding it by the much wider idle `etaFreshnessWindow`
-    ///   here would leave it shown as a plain current number (no pill, no "as of …"
-    ///   qualifier) for up to ~27 min after the live pill is retired. Treating it as
-    ///   stale right away qualifies it as last-known instead of implying it is fresh.
-    /// - Not navigating with no timestamp: treat as stale — we can't prove the
-    ///   value is a fresh pre-drive computation, so label it rather than imply it
-    ///   is a live current ETA.
-    /// - Not navigating with a timestamp: stale once outside the freshness window.
-    /// A cleared ETA (see `etaMinutes`) renders as "No ETA yet" and never reaches
-    /// the stale path.
+    /// Whether the ETA must be labeled as last-known. A drive that stopped updating is stale at once.
     var isStale: Bool {
         if isLiveNavigating { return false }
-        // A navigating flag that isn't live is a dead/stale session (OOM/watchdog
-        // kill before teardown): qualify it the instant the live window lapses
-        // rather than deferring to the wider idle freshness window.
         if isNavigating { return true }
         guard let updated = etaUpdatedAt else { return true }
         return date.timeIntervalSince(updated) > etaFreshnessWindow
     }
+
+    /// The minutes worth showing. What was left of a drive that died is not the next commute's time.
+    var shownMinutes: Int? {
+        isNavigating && !isLiveNavigating ? nil : etaMinutes
+    }
+
+    var durationText: String? {
+        guard let minutes = shownMinutes else { return nil }
+        guard minutes >= 60 else { return "\(minutes) min" }
+        let rest = minutes % 60
+        return rest == 0 ? "\(minutes / 60) hr" : "\(minutes / 60) hr \(rest) min"
+    }
+
+    /// When the driver gets there: from the live drive's ETA, or by leaving at this entry's time.
+    var arrivalDate: Date? {
+        guard !isStale, let minutes = shownMinutes, let updated = etaUpdatedAt else { return nil }
+        return (isNavigating ? updated : date).addingTimeInterval(Double(minutes) * 60)
+    }
+
+    func at(_ newDate: Date) -> CommuteETAEntry {
+        CommuteETAEntry(
+            date: newDate, commuteName: commuteName, etaMinutes: etaMinutes,
+            destinationName: destinationName, isNavigating: isNavigating, etaUpdatedAt: etaUpdatedAt
+        )
+    }
+
+    /// This entry, one every five minutes until `end` so "leave now" stays true, and one just past
+    /// the moment the ETA stops being current.
+    func timeline(until end: Date) -> [CommuteETAEntry] {
+        var dates: Set<Date> = [date]
+        for offset in stride(from: 0, to: end.timeIntervalSince(date), by: 5 * 60) {
+            dates.insert(date.addingTimeInterval(offset))
+        }
+        if let updated = etaUpdatedAt {
+            let window = isNavigating ? navigatingStalenessWindow : etaFreshnessWindow
+            let crossing = updated.addingTimeInterval(window + 1)
+            if crossing > date { dates.insert(crossing) }
+        }
+        return dates.sorted().map { at($0) }
+    }
 }
 
-/// Timeline provider — reads shared data from App Group
 struct CommuteETAProvider: TimelineProvider {
     private let defaults = UserDefaults(suiteName: "group.to.nathancurtis.steddi")
 
@@ -99,209 +85,112 @@ struct CommuteETAProvider: TimelineProvider {
     }
 
     func getSnapshot(in context: Context, completion: @escaping (CommuteETAEntry) -> Void) {
-        let entry = currentEntry()
-        completion(entry)
+        completion(context.isPreview ? placeholder(in: context) : currentEntry())
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<CommuteETAEntry>) -> Void) {
-        let now = Date.now
         let entry = currentEntry()
-        var entries = [entry]
-
-        // The freshness/liveness labels are time-based state transitions, but
-        // they're computed against each entry's own `date`. With a single entry
-        // frozen at `now`, a value that crosses a staleness boundary mid-cycle
-        // wouldn't flip until the next ~15-min reload (up to ~15 min late). Emit a
-        // second entry dated exactly at the next crossing instant so the widget
-        // re-renders right when the state changes.
-        //
-        // - Navigating: the crossing is when a stuck flag from an OOM/watchdog
-        //   kill stops being "live" (etaUpdatedAt + navigatingStalenessWindow), so
-        //   the phantom "Navigating" pill is retired without waiting for an app
-        //   launch.
-        // - Idle: the crossing is when a fresh idle ETA goes stale
-        //   (etaUpdatedAt + etaFreshnessWindow) and flips to the "as of …" label.
-        if let updated = entry.etaUpdatedAt {
-            let window = entry.isNavigating ? navigatingStalenessWindow : etaFreshnessWindow
-            let crossingAt = updated.addingTimeInterval(window)
-            if crossingAt > now {
-                entries.append(CommuteETAEntry(
-                    date: crossingAt,
-                    commuteName: entry.commuteName,
-                    etaMinutes: entry.etaMinutes,
-                    destinationName: entry.destinationName,
-                    isNavigating: entry.isNavigating,
-                    etaUpdatedAt: entry.etaUpdatedAt
-                ))
-            }
-        }
-
-        // Refresh every 15 minutes so the freshness label/relative age advances
-        // even when the app doesn't write new defaults in between.
-        let nextUpdate = Calendar.current.date(byAdding: .minute, value: 15, to: now) ?? now.addingTimeInterval(900)
-        let timeline = Timeline(entries: entries, policy: .after(nextUpdate))
-        completion(timeline)
+        let nextUpdate = entry.date.addingTimeInterval(15 * 60)
+        completion(Timeline(entries: entry.timeline(until: nextUpdate), policy: .after(nextUpdate)))
     }
 
     private func currentEntry() -> CommuteETAEntry {
-        let name = defaults?.string(forKey: WidgetKeys.commuteName) ?? "Commute"
         let eta = defaults?.integer(forKey: WidgetKeys.etaMinutes) ?? 0
-        let dest = defaults?.string(forKey: WidgetKeys.destinationName) ?? ""
-        let isNav = defaults?.bool(forKey: WidgetKeys.isNavigating) ?? false
         let updatedRaw = defaults?.double(forKey: WidgetKeys.etaUpdatedAt) ?? 0
 
         return CommuteETAEntry(
             date: .now,
-            commuteName: name,
-            // 0 is the cleared/idle sentinel (e.g. clearWidgetSession on nav end);
-            // any non-positive value means "no ETA to show" rather than a real one.
+            commuteName: defaults?.string(forKey: WidgetKeys.commuteName) ?? "Commute",
+            // 0 is the writer's "cleared" value.
             etaMinutes: eta > 0 ? eta : nil,
-            destinationName: dest,
-            isNavigating: isNav,
+            destinationName: defaults?.string(forKey: WidgetKeys.destinationName) ?? "",
+            isNavigating: defaults?.bool(forKey: WidgetKeys.isNavigating) ?? false,
             etaUpdatedAt: updatedRaw > 0 ? Date(timeIntervalSince1970: updatedRaw) : nil
         )
     }
 }
 
-/// The widget definition
 struct CommuteETAWidget: Widget {
     let kind: String = "CommuteETAWidget"
 
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: kind, provider: CommuteETAProvider()) { entry in
             CommuteETAView(entry: entry)
-                .containerBackground(Color(red: 0.055, green: 0.051, blue: 0.071), for: .widget)
+                .containerBackground(SharedAccent.background, for: .widget)
         }
         .configurationDisplayName("Next Commute")
-        .description("See your commute ETA at a glance.")
+        .description("Drive time to your next commute, and when you'd arrive.")
         .supportedFamilies([.systemSmall, .systemMedium])
     }
 }
 
-/// Widget view
 struct CommuteETAView: View {
     let entry: CommuteETAEntry
 
     @Environment(\.widgetFamily) var family
 
     var body: some View {
-        switch family {
-        case .systemSmall:
-            smallView
-        case .systemMedium:
-            mediumView
-        default:
-            smallView
-        }
-    }
-
-    var smallView: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
                 Image(systemName: "car.fill")
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(Color(red: 0.608, green: 0.557, blue: 0.769))
+                    .foregroundStyle(SharedAccent.color)
+                    .accessibilityHidden(true)
                 Text(entry.commuteName)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.7))
-            }
-
-            Spacer()
-
-            if let eta = entry.etaMinutes {
-                HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    Text("\(eta)")
-                        .font(.system(size: 36, weight: .bold, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.8))
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+                if entry.isLiveNavigating, family == .systemMedium {
+                    Text("Navigating")
+                        .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(.white)
-                    Text("min")
-                        .font(.system(size: 14))
-                        .foregroundStyle(.white.opacity(0.5))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(SharedAccent.color.opacity(0.35), in: Capsule())
                 }
-                if entry.isStale, let updated = entry.etaUpdatedAt {
-                    Text("as of \(updated, style: .time)")
-                        .font(.system(size: 10))
-                        .foregroundStyle(.white.opacity(0.35))
-                }
-            } else {
-                Text("No ETA yet")
-                    .font(.system(size: 14))
-                    .foregroundStyle(.white.opacity(0.5))
             }
+            .font(.system(size: 14, weight: .semibold))
+
+            Spacer(minLength: 0)
+
+            if let duration = entry.durationText {
+                Text(duration)
+                    .font(.system(size: family == .systemMedium ? 40 : 32, weight: .bold))
+                    .monospacedDigit()
+                    .foregroundStyle(.white.opacity(entry.isStale ? 0.6 : 1))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+            } else {
+                Text("Open Steddi for the drive time")
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.8))
+            }
+
+            timing
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(.white.opacity(0.85))
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
 
             if !entry.destinationName.isEmpty {
                 Text("to \(entry.destinationName)")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.white.opacity(0.4))
+                    .font(.system(size: 13))
+                    .foregroundStyle(.white.opacity(0.7))
                     .lineLimit(1)
             }
         }
-        .padding(4)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    var mediumView: some View {
-        HStack(spacing: 16) {
-            // Left: ETA
-            VStack(alignment: .leading, spacing: 4) {
-                HStack {
-                    Image(systemName: "car.fill")
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(Color(red: 0.608, green: 0.557, blue: 0.769))
-                    Text(entry.commuteName)
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.7))
-                }
-
-                Spacer()
-
-                if let eta = entry.etaMinutes {
-                    HStack(alignment: .firstTextBaseline, spacing: 4) {
-                        Text("\(eta)")
-                            .font(.system(size: 42, weight: .bold, design: .monospaced))
-                            .foregroundStyle(.white)
-                        Text("min")
-                            .font(.system(size: 16))
-                            .foregroundStyle(.white.opacity(0.5))
-                    }
-                    if entry.isStale, let updated = entry.etaUpdatedAt {
-                        Text("as of \(updated, style: .time)")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.white.opacity(0.35))
-                    }
-                } else {
-                    Text("No ETA yet")
-                        .font(.system(size: 16))
-                        .foregroundStyle(.white.opacity(0.5))
-                }
+    @ViewBuilder
+    private var timing: some View {
+        if let arrival = entry.arrivalDate {
+            if entry.isNavigating || family == .systemSmall {
+                Text("Arrive \(arrival, style: .time)")
+            } else {
+                Text("Leave now, arrive \(arrival, style: .time)")
             }
-
-            Spacer()
-
-            // Right: destination and status
-            VStack(alignment: .trailing, spacing: 8) {
-                // Only show the live "Navigating" pill for a session whose ETA is
-                // still being written; a stuck flag from an OOM/watchdog kill is
-                // NOT live (see CommuteETAEntry.isLiveNavigating).
-                if entry.isLiveNavigating {
-                    Text("Navigating")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(Color(red: 0.608, green: 0.557, blue: 0.769))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(Color(red: 0.608, green: 0.557, blue: 0.769).opacity(0.15))
-                        .clipShape(Capsule())
-                }
-
-                Spacer()
-
-                if !entry.destinationName.isEmpty {
-                    Text("to \(entry.destinationName)")
-                        .font(.system(size: 13))
-                        .foregroundStyle(.white.opacity(0.5))
-                        .lineLimit(2)
-                        .multilineTextAlignment(.trailing)
-                }
-            }
+        } else if entry.durationText != nil, let updated = entry.etaUpdatedAt {
+            Text("as of \(updated, style: .time)")
         }
-        .padding(4)
     }
 }

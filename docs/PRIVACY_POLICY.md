@@ -1,37 +1,67 @@
 # Steddi Privacy Policy
 
-**Effective date:** March 2026
+**Effective date:** December 28, 2026
 
 ## The short version
 
-Steddi does not collect your data. Everything stays on your device. There are no accounts, no analytics, no ads, and no tracking.
+Steddi has no accounts, no ads, no analytics and no tracking, and we run no servers. Your commutes, routes and drive history are stored on your device.
 
-## What data Steddi stores
+Navigation does need outside services. To find routes, speed limits, cameras and weather, Steddi sends locations and parts of your route to the services listed below. They get no name or account from Steddi, but like any website they see your device's IP address.
 
-Steddi stores your saved routes, commute locations, driving history, no-go zones, and preferences. All of this data lives locally on your device in app storage. None of it is sent to any server we operate — because we don't operate any.
+## What Steddi stores on your device
 
-## Network requests Steddi makes
+- Saved places, commutes, trips, routes and no-go zones
+- Drive history, including the GPS trace of each drive
+- Road and camera reports you add. They are not sent to anyone.
+- Your settings, and an emergency contact number if you add one
+- Road, speed limit and camera data downloaded for your routes
 
-Steddi does make network requests to function as a navigation app. Here's exactly what goes where:
+If you back up your device, this data may be part of that backup.
 
-**Mapbox** — Steddi uses Mapbox for maps, turn-by-turn navigation, traffic data, and route matching. When you navigate or record a route, GPS coordinates and route geometry are sent to Mapbox's servers to provide directions and snap GPS traces to roads. No user identity, account information, or personal data is attached to these requests. Mapbox's privacy policy applies to their processing of this data.
+## What Steddi sends, and to whom
 
-**Apple MapKit** — Steddi uses Apple's MKDirections and MKLocalSearch for certain routing and search features. These are standard MapKit APIs and are subject to Apple's privacy policy.
+**Apple** (Maps, search and WeatherKit)
+- Your location, your destination and the text of your place searches, for maps, directions, travel times and addresses
+- Your location and your commute destinations, for weather
+- Apple's privacy policy applies.
 
-That's it. Those are the only two services Steddi communicates with.
+**OSRM, a public routing service** (`router.project-osrm.org`)
+- The recorded GPS points and times of a drive, when you save that drive as a route
+- The points you draw or choose, when you plan a route or draw a no-go zone
+- Points along a saved route, if its stored travel time looks wrong
+- Your current location and points along the rest of your route, about every five minutes while you drive a saved commute, to compare travel times
+
+**OpenStreetMap data servers, known as Overpass** (`overpass-api.de`, `overpass.kumi.systems` and `maps.mail.ru`)
+- Points along your route, to download speed limits, cameras, tunnels and road data
+- Steddi asks these servers in the order listed and moves to the next one only if the one before it fails. The last is run by a company in Russia.
+
+These requests identify the app as Steddi. They do not identify you. We do not control how long these services keep their logs.
+
+## When you choose to open or share something
+
+- Review and map links open Yelp (`www.yelp.com`), Google Maps (`www.google.com`) or Apple Maps (`maps.apple.com`) with the place's name and location.
+- Emergency services search opens Apple Maps with your location.
+- "Share My Location" gives your location, as an Apple Maps link, to the person or app you pick.
+- Data credit links open `www.openstreetmap.org` and `developer.apple.com`.
+- Tips are paid through Apple. Steddi never sees your payment details.
+
+## Permissions
+
+- **Location:** for guidance, including while the screen is locked during a drive, and to record your drives. Steddi asks for access only while you use it.
+- **Precise location:** needed for turn-by-turn directions. If it is off, Steddi asks to turn it on for the drive.
+- **Notifications:** for commute alerts and the offer to save a route.
+- **Apple Music:** to show and control what is playing. This stays on your device.
 
 ## What we don't do
 
 - We don't create user accounts
-- We don't collect personal information
-- We don't track your location history on any server
-- We don't use analytics or telemetry
-- We don't show ads
-- We don't sell, share, or transmit your data to anyone
+- We don't use analytics, telemetry or advertising
+- We don't sell your data
+- We don't receive your location or your drives
 
 ## Deleting your data
 
-All data can be deleted at any time from within the app via **Settings > Delete All Data**. You can also delete the app, which removes all stored data from your device.
+**Settings > Delete All Data** deletes your places, commutes, trips, routes, drives, no-go zones, reports and statistics. Your settings, your emergency contact number and downloaded route and map data stay until you delete the app, which removes everything Steddi stored on the device.
 
 ## Contact
 
