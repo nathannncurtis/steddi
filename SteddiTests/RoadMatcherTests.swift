@@ -207,7 +207,8 @@ struct RoadMatcherTests {
                 coordinate: RoadFixture.at(spot.east, spot.north), accuracy: 5,
                 timestamp: Date(timeIntervalSince1970: 1_800_000_000 + spot.time), speed: 28, course: 90
             )
-            let position = try #require(live.update(fix, on: RoadFixture.graph))
+            let found = live.update(fix, on: RoadFixture.graph)
+            let position = try #require(found)
             #expect(position.wayID == RoadFixture.freeway)
             if (300...800).contains(spot.east) { #expect(position.confidence > 0.9) }
         }
@@ -221,7 +222,8 @@ struct RoadMatcherTests {
                 coordinate: RoadFixture.at(spot.east, -15), accuracy: 10,
                 timestamp: Date(timeIntervalSince1970: 1_800_000_000 + spot.time), speed: 15, course: 90
             )
-            let position = try #require(live.update(fix, on: RoadFixture.graph))
+            let found = live.update(fix, on: RoadFixture.graph)
+            let position = try #require(found)
             if (300...800).contains(spot.east) { #expect(position.confidence < 0.7) }
         }
     }
@@ -235,7 +237,8 @@ struct RoadMatcherTests {
                 coordinate: RoadFixture.at(spot.east, drift), accuracy: 10,
                 timestamp: Date(timeIntervalSince1970: 1_800_000_000 + spot.time), speed: 28, course: 90
             )
-            let position = try #require(live.update(fix, on: RoadFixture.graph))
+            let found = live.update(fix, on: RoadFixture.graph)
+            let position = try #require(found)
             if spot.east < 400 || spot.east > 600 { #expect(position.wayID == RoadFixture.freeway) }
         }
     }

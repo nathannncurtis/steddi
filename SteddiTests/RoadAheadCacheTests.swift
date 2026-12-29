@@ -91,7 +91,8 @@ struct RoadAheadCacheTests {
             coordinate: car, altitude: 0, horizontalAccuracy: 8, verticalAccuracy: 5,
             course: 90, speed: 28, timestamp: Date()
         )
-        let position = try #require(cache.position(for: location))
+        let found = cache.position(for: location)
+        let position = try #require(found)
         #expect(position.wayID == RoadFixture.freeway)
         #expect(RouteGeometry.haversineDistance(from: position.coordinate, to: car) <= 2)
     }
