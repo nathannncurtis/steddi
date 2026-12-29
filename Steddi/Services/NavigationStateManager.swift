@@ -1087,6 +1087,11 @@ final class NavigationStateManager {
     /// since the next sync immediately repopulates the live values.
     func reconcileWidgetSessionAtLaunch() {
         guard !isNavigating else { return }
+        clearLiveWidget()
+    }
+
+    /// The app is closing: nothing will update the widget's drive again.
+    func clearLiveWidget() {
         guard widgetDefaults?.bool(forKey: Self.kIsNavigating) == true else { return }
         clearWidgetSession()
     }

@@ -661,6 +661,22 @@ struct NavigationStateManagerWidgetSyncTests {
         #expect(defaults.bool(forKey: "widget.isNavigating") == false)
     }
 
+    @Test("Closing the app during a drive takes the drive off the widget")
+    func closingClearsTheLiveDrive() throws {
+        let defaults = try #require(UserDefaults(suiteName: Self.widgetSuite))
+        defaults.set(true, forKey: "widget.isNavigating")
+        defaults.set(12, forKey: "widget.etaMinutes")
+        defaults.set(Date().timeIntervalSince1970, forKey: "widget.etaUpdatedAt")
+
+        let manager = NavigationStateManager()
+        manager.isNavigating = true
+        manager.clearLiveWidget()
+
+        #expect(!defaults.bool(forKey: "widget.isNavigating"))
+        #expect(defaults.integer(forKey: "widget.etaMinutes") == 0)
+        manager.isNavigating = false
+    }
+
     /// Must not clobber a genuinely live session (e.g. a CarPlay-first relaunch
     /// into an active drive where isNavigating is already true).
     @Test("reconcileWidgetSessionAtLaunch is a no-op while actually navigating")
