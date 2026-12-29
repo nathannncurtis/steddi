@@ -26,7 +26,7 @@ struct WeatherThemeCoefficients: Equatable {
     static let neutral = WeatherThemeCoefficients()
 }
 
-/// What counts as a normal day here: 65°F is warm in Anchorage and cool in San Diego.
+/// What counts as a normal day here: 65°F is warm in Anchorage and cool in Miami.
 struct TemperatureNorm: Equatable {
     var typicalHighF: Double
     var typicalLowF: Double

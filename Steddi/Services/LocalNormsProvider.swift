@@ -2,7 +2,7 @@ import Foundation
 import CoreLocation
 
 /// Maps a location to historical temperature norms — 65°F is warm in Anchorage
-/// and cool in San Diego, and temperature tinting must know the difference.
+/// and cool in Miami, and temperature tinting must know the difference.
 ///
 /// Pragmatic, fully offline strategy: named climate-zone boxes (checked first,
 /// they capture coast/desert/mountain microclimates the bands miss), then
