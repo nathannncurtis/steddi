@@ -57,24 +57,25 @@ struct DataEraser {
             folders: [
                 URL.documentsDirectory.appending(path: "DownloadedRoutes"),
                 DriveTraceStore.folder,
+                RoadAheadCache.folder,
+                caches.appending(path: "RoadFiles"),
                 caches.appending(path: "SteadyRouteCache"),
                 caches.appending(path: "SpeedLimits"),
                 caches.appending(path: "SpeedCameras"),
-                caches.appending(path: "RoadGraphs"),
-                caches.appending(path: "RoadFiles"),
-                RoadAheadCache.folder
+                caches.appending(path: "RoadGraphs")
             ],
             files: ModelStoreLocator.unusedStoreFiles(activeStores: context.container.configurations.map(\.url)),
             defaults: .standard,
             widgetDefaults: UserDefaults(suiteName: ModelStoreLocator.appGroupIdentifier),
             emergencyContact: .shared,
             clearLiveState: {
+                await RoadAheadCache.shared.forget()
+                await RoadFiles.shared?.forget()
                 ArrivalNotificationService.shared.cancelPending()
                 await CommuteNotificationCenter.shared.cancelAllCommuteAlerts()
                 _ = PendingCommuteStartStore.shared.consume()
                 _ = PendingUIRouteStore.shared.consume()
                 SpeedCameraService.shared.loadOSMCameras([], routeKey: "")
-                RoadAheadCache.shared.forget()
                 WidgetCenter.shared.reloadAllTimelines()
             },
             stopWork: { await (UIApplication.shared.delegate as? AppDelegate)?.tripRoads.stopAndWait() }

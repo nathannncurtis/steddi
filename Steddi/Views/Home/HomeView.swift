@@ -943,11 +943,6 @@ struct HomeView: View {
         }
     }
 
-    /// Whether a `Route` model is still safe to read; a deleted one traps.
-    nonisolated static func isSwitchableRoute(_ route: Route) -> Bool {
-        !route.isDeleted && route.modelContext != nil
-    }
-
     /// The old planner added up its legs and saved times far too long. One that fails the sanity
     /// bound gets Apple's time along the saved line.
     private func migrateInflatedPlannedDuration(_ savedRoute: Route, coords: [CLLocationCoordinate2D]) {

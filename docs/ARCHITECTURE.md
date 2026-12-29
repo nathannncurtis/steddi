@@ -17,7 +17,7 @@ Services  <----  NavigationStateManager (shared nav state)
   MapMatchingService      OfflineCacheService*
   CustomRouteBuilder      OSMSpeedLimitService
   VoiceGuidanceService    HapticService
-  LiveActivityService     FuzzyRouteParser
+  LiveActivityService
   ThemeEngine / DisplayModeService / WeatherKitService
   AudioDuckingService / NowPlayingService
   SpeedCameraService / RoadConditionService
@@ -162,7 +162,7 @@ The reroute engine uses a percentage-based threshold evaluated against REMAINING
 |---------|-----|-----------|
 | Map display | MKMapView (phone + CarPlay) | Always |
 | Routing & traffic ETAs | MKDirections | Planning, previews, reroute evaluation (default route engine) |
-| Place search | MKLocalSearch | Search, fuzzy route parsing |
+| Place search | MKLocalSearch | Search |
 | Route snapping | Road matcher on the phone; OSRM Map Matching (router.project-osrm.org) when the roads cannot be had | After drive-it recording; OSRM for freehand no-go zones |
 | Via-routing | OSRM | Multi-stop / dot-to-dot zone corridors |
 | Roads, speed limits, cameras | Road files on GitHub when the build has their address; Overpass (OpenStreetMap) | Roads along every drive, custom router graph, speed-limit corridors, OSM cameras |

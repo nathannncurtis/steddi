@@ -601,7 +601,7 @@ struct OSMSpeedLimitCacheTests {
         defer { try? FileManager.default.removeItem(at: directory) }
 
         let transport = TransportStub { request in
-            if request.url?.host?.contains("overpass-api.de") == true {
+            if request.url?.host?.contains("overpass.private.coffee") == true {
                 throw URLError(.timedOut)
             }
             return httpOK(overpassData(wayJSON(id: 1, highway: "residential", maxspeed: "25 mph", coords: [(0, 0), (0.001, 0)])), url: request.url)
@@ -610,8 +610,8 @@ struct OSMSpeedLimitCacheTests {
         await service.prefetch(for: polyline, routeKey: "route-1")
 
         #expect(transport.requests.count == 2)
-        #expect(transport.requests.first?.url?.host?.contains("overpass-api.de") == true)
-        #expect(transport.requests.last?.url?.host?.contains("overpass.private.coffee") == true)
+        #expect(transport.requests.first?.url?.host?.contains("overpass.private.coffee") == true)
+        #expect(transport.requests.last?.url?.host?.contains("overpass-api.de") == true)
         #expect(service.speedLimit(at: onRoad, heading: nil)?.mph == 25)
     }
 
@@ -651,7 +651,7 @@ struct OSMSpeedLimitCacheTests {
         defer { try? FileManager.default.removeItem(at: directory) }
 
         let transport = TransportStub { request in
-            if request.url?.host?.contains("overpass-api.de") == true {
+            if request.url?.host?.contains("overpass.private.coffee") == true {
                 return httpResponse(status: 429, url: request.url)
             }
             return httpOK(overpassData(wayJSON(id: 1, highway: "residential", maxspeed: "25 mph", coords: [(0, 0), (0.001, 0)])), url: request.url)
@@ -669,7 +669,7 @@ struct OSMSpeedLimitCacheTests {
         defer { try? FileManager.default.removeItem(at: directory) }
 
         let transport = TransportStub { request in
-            if request.url?.host?.contains("overpass-api.de") == true {
+            if request.url?.host?.contains("overpass.private.coffee") == true {
                 return httpResponse(status: 504, url: request.url)
             }
             return httpOK(overpassData(wayJSON(id: 1, highway: "residential", maxspeed: "25 mph", coords: [(0, 0), (0.001, 0)])), url: request.url)
@@ -1375,7 +1375,7 @@ struct OSMSpeedLimitRouteTests {
         let good = overpassData(wayJSON(id: 1, tags: ["highway": "primary", "maxspeed": "45 mph"], line: line))
         let gaveUp = Data(#"{"elements":[],"remark":"runtime error: Query timed out in \"query\" at line 1 after 25 seconds."}"#.utf8)
         let stub = TransportStub { request in
-            httpOK(request.url?.host == "overpass-api.de" ? gaveUp : good, url: request.url)
+            httpOK(request.url?.host == "overpass.private.coffee" ? gaveUp : good, url: request.url)
         }
         let service = makeService(stub.transport)
         await service.prefetch(for: line, routeKey: "a")
@@ -1396,14 +1396,14 @@ struct OSMSpeedLimitRouteTests {
         let line = northLine(from: 0, to: 30_000)
         let data = overpassData(wayJSON(id: 1, tags: ["highway": "primary", "maxspeed": "55 mph"], line: line))
         let stub = TransportStub { request in
-            request.url?.host == "overpass-api.de"
+            request.url?.host == "overpass.private.coffee"
                 ? httpResponse(status: 406, url: request.url) : httpOK(data, url: request.url)
         }
         let service = makeService(stub.transport)
         await service.prefetch(for: line, routeKey: "a")
 
         let hosts = stub.requests.compactMap { $0.url?.host }
-        #expect(hosts.filter { $0 == "overpass-api.de" }.count == 1)
+        #expect(hosts.filter { $0 == "overpass.private.coffee" }.count == 1)
         #expect(hosts.count == RouteCorridor.split(line).count + 1)
         #expect(service.speedLimit(at: coord(meters(25_000), 0), heading: 0)?.mph == 55)
     }
@@ -1518,8 +1518,8 @@ struct OSMSpeedLimitRouteTests {
     @Test("Routes are only sent to the approved map servers")
     func approvedServers() async {
         #expect(OverpassEndpoints.all == [
-            "https://overpass-api.de/api/interpreter",
             "https://overpass.private.coffee/api/interpreter",
+            "https://overpass-api.de/api/interpreter",
         ])
         let stub = TransportStub { _ in throw URLError(.timedOut) }
         let service = makeService(stub.transport)

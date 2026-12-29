@@ -30,7 +30,7 @@ struct NavBannerView: View {
                 }
             }
             if let notice = banner.notice {
-                Label(notice, systemImage: "location.slash.fill")
+                Label(notice, systemImage: banner.noticeSymbol)
                     .font(SteddiTheme.body(screen.base(.detail), highContrast: highContrast).weight(.semibold))
                     .foregroundStyle(SteddiTheme.textPrimary)
                     .legibleOverMap()

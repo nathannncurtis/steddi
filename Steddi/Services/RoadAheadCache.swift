@@ -118,6 +118,7 @@ final class RoadAheadCache: RoadLookup {
     private var saved: [RoadTile: Date]?
     private var task: Task<Void, Never>?
     private var generation = 0
+    private var erases = 0
     private var failures = 0
     private var nextAttempt = Date.distantPast
     private var returnsAtFailure = 0
@@ -176,6 +177,22 @@ final class RoadAheadCache: RoadLookup {
         graph = nil
         loadedTiles = []
         live.reset()
+    }
+
+    /// Drops every road, on disk too. A download still on its way is not kept.
+    func forget() async {
+        stop()
+        erases += 1
+        saved = [:]
+        await removeFiles()
+    }
+
+    private func removeFiles() async {
+        let directory = store.directory
+        await Task.detached(priority: .userInitiated) {
+            let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+            for file in files { try? FileManager.default.removeItem(at: file) }
+        }.value
     }
 
     func moved(to coordinate: CLLocationCoordinate2D, course: Double?) {
@@ -335,19 +352,29 @@ final class RoadAheadCache: RoadLookup {
     }
 
     private func fetch(_ tiles: Set<RoadTile>) async -> Bool {
+        let asked = erases
         var remaining = tiles
         for source in sources where !remaining.isEmpty {
             if source is OverpassRoadSource { serverRequests += 1 }
             guard let data = await source.roads(for: remaining), !data.tiles.isDisjoint(with: remaining) else { continue }
+            guard asked == erases else { return false }
             let time = now()
             let store = self.store
             await Task.detached(priority: .utility) {
                 store.save(raw: data.raw, tiles: data.tiles, fetchedAt: time)
             }.value
+            guard asked == erases else {
+                await removeFiles()
+                return false
+            }
             for tile in data.tiles { saved?[tile] = time }
             remaining.subtract(data.tiles)
         }
         if remaining.count < tiles.count { await trim(to: Self.maxDiskBytes, givingUp: .savedRoutes) }
+        guard asked == erases else {
+            await removeFiles()
+            return false
+        }
         return remaining.isEmpty
     }
 
@@ -372,11 +399,6 @@ final class RoadAheadCache: RoadLookup {
     /// Gives up roads nobody planned for. False when what is left still reaches the limit.
     func makeRoom(under limit: Int) async -> Bool {
         await trim(to: limit, givingUp: .unplanned) < limit
-    }
-
-    /// Everything on disk was erased.
-    func forget() {
-        saved = nil
     }
 
     @discardableResult

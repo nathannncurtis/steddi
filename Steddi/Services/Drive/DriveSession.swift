@@ -58,6 +58,7 @@ final class DriveSession {
     var isDriving: Bool { drive != nil }
     var guidance: GuidanceState { drive?.engine.guidanceState ?? .onRoute }
 
+    @ObservationIgnored private var zonesEndAt = 0.0
     @ObservationIgnored private let location: DriveLocationSource
     @ObservationIgnored private let fetcher: RouteFetching
     @ObservationIgnored private let startRoutes: DriveStartRoutes
@@ -187,7 +188,7 @@ final class DriveSession {
         if phase == .arrived { end(.superseded) }
         guard phase == .idle, !isCalculatingRoute else { return }
         beginFresh(plan, context)
-        warn(drive?.zones.validate(plan.zoneCandidate).warning)
+        warnOfZones(on: plan)
     }
 
     private func resolveAndBegin(
@@ -266,7 +267,7 @@ final class DriveSession {
             }
         }
         begin(plan, context, fresh: fresh)
-        warn(check.warning)
+        warnOfZones(on: plan)
         return .started
     }
 
@@ -307,9 +308,10 @@ final class DriveSession {
     }
 
     private func begin(_ choice: DriveRouteChoice.Start, _ context: DriveContext, fresh: Bool) {
-        begin(choice.routes[0].adhocPlan, context, fresh: fresh)
+        let plan = choice.routes[0].adhocPlan
+        begin(plan, context, fresh: fresh)
+        warnOfZones(on: plan, after: choice.phoneNotice)
         if choice.phoneNotice != nil { beginLiveCheck() }
-        warn(choice.warning, after: choice.phoneNotice)
     }
 
     private func startRoute(
@@ -326,10 +328,17 @@ final class DriveSession {
         )
     }
 
-    private func warn(_ warning: String?, after notice: String? = nil) {
-        zoneWarning = warning
-        let lines = [notice, warning].compactMap { $0 }
-        if !lines.isEmpty { effects.speak(lines.joined(separator: ". ") + ".") }
+    /// Shown until the last zone is behind the car, and said once for each new route.
+    private func warnOfZones(on plan: RoutePlan, isNewRoute: Bool = true, after notice: String? = nil) {
+        guard let drive, let first = plan.polyline.first, let last = plan.polyline.last else { return }
+        let check = drive.zones.validate(
+            plan.zoneCandidate,
+            ends: ZoneTripEnds(origin: first, destination: drive.context.destination ?? last)
+        )
+        zoneWarning = check.warning
+        zonesEndAt = check.violations.flatMap(\.visits).map(\.end).max() ?? 0
+        let lines = [notice, check.warning].compactMap { $0 }
+        if isNewRoute, !lines.isEmpty { effects.speak(lines.joined(separator: ". ") + ".") }
     }
 
     /// A fix young and tight enough to start from. The last one from before the app was
@@ -477,6 +486,8 @@ final class DriveSession {
                 if !engine.isOffRoute, recovery.pendingEvent != nil, !recovery.isInFlight {
                     recovery.returnedToRoute()
                 }
+                if zoneWarning != nil, !engine.isOffRoute,
+                   let along = engine.navPose?.distanceAlongRoute, along > zonesEndAt { zoneWarning = nil }
                 tendRoute(engine)
                 activity.update(engine, usualDeltaMinutes(of: drive))
                 touchArchive()
@@ -728,7 +739,7 @@ final class DriveSession {
         wiring.rewarm(engine)
         effects.haptic(.rerouteSuggestion)
         engine.announceRerouting(line)
-        if let zones = drive?.zones { zoneWarning = zones.validate(plan.zoneCandidate).warning }
+        warnOfZones(on: plan)
         persistSnapshot()
     }
 
@@ -889,10 +900,10 @@ final class DriveSession {
         recovery.reset(keepingBudget: false)
         self.drive?.plan = plan
         self.drive?.zones = store.zones(for: drive.context, routeID: routeID)
-        zoneWarning = nil
         guide(drive.engine, on: plan, isNewDrive: false)
         lookForTurns(of: plan)
         wiring.wire(drive.engine, savedRouteID: routeID)
+        warnOfZones(on: plan)
         recordRoute()
         observe()
         persistSnapshot()
@@ -1138,6 +1149,7 @@ final class DriveSession {
         activeTripID = tripID
         install(plan: plan, context: context, id: snapshot.driveID, startedAt: snapshot.startedAt)
         if snapshot.lacksLiveTraffic == true { beginLiveCheck() }
+        warnOfZones(on: plan, isNewRoute: false)
         effects.speak("Resuming navigation to \(snapshot.destinationName).")
     }
 }

@@ -300,6 +300,33 @@ struct DriveSessionTests {
         #expect(h.spoken == ["Passes through School."])
     }
 
+    @Test("A no-go zone stays named until it is behind the car")
+    func zoneWarningClears() async {
+        let h = DriveHarness()
+        h.useSavedCommute()
+        h.store.zoneList = [zone(east: 1_000)]
+        h.fetcher.fails = true
+        _ = await h.session.start(outbound)
+        h.drive(from: 0, to: 700)
+        #expect(h.session.zoneWarning == "Passes through School")
+        h.drive(from: 713, to: 1_300)
+        #expect(h.session.zoneWarning == nil)
+        #expect(h.spoken == ["Passes through School."])
+    }
+
+    @Test("A new route after a missed turn that still enters the zone says so once and shows it")
+    func rerouteThroughZone() async {
+        let h = DriveHarness()
+        h.useSavedCommute()
+        h.store.zoneList = [zone(east: 5_000)]
+        h.fetcher.fails = true
+        _ = await h.session.start(outbound)
+        h.fetcher.fails = false
+        await missTurn(h)
+        #expect(h.session.zoneWarning == "Passes through School")
+        #expect(h.spoken == ["Passes through School.", "Passes through School."])
+    }
+
     @Test("Every road Apple offers crosses the zone: a detour is built past it and driven")
     func detourAroundZone() async {
         let h = DriveHarness()

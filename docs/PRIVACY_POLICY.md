@@ -35,7 +35,7 @@ If you back up your device, this data may be part of that backup.
 - The recorded GPS points and times of a drive you save as a route, when the roads it used cannot be downloaded to your phone
 - The points you draw or choose, when you plan a route or draw a no-go zone
 
-**OpenStreetMap data servers, known as Overpass** (`overpass-api.de` and `overpass.private.coffee`)
+**OpenStreetMap data servers, known as Overpass** (`overpass.private.coffee` and `overpass-api.de`)
 - The area around your route, or around you if you leave it, to download roads, speed limits, cameras and tunnels
 - The areas around and between your saved places, commute ends and trip stops, to download their roads ahead of time. This happens when you are not driving, on Wi-Fi or another connection that is not metered.
 - Steddi asks these servers in the order listed and moves to the next one only if the one before it fails.

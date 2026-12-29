@@ -22,6 +22,21 @@ private final class RoadFixtureSource: RoadTileSource, @unchecked Sendable {
     }
 }
 
+/// Runs something while a download is on its way.
+private struct RoadInterruptedSource: RoadTileSource {
+    let meanwhile: @MainActor @Sendable () async -> Void
+
+    func roads(for tiles: Set<RoadTile>) async -> RoadTileData? {
+        await meanwhile()
+        return RoadTileData(tiles: tiles, raw: Data(RoadFixture.json.utf8), roads: RoadFixture.roads)
+    }
+}
+
+@MainActor
+private final class RoadCacheBox {
+    var cache: RoadAheadCache?
+}
+
 @MainActor
 private final class RoadFixtureLookup: RoadLookup {
     var loadedTiles: Set<RoadTile> = []
@@ -113,6 +128,26 @@ struct RoadAheadCacheTests {
         #expect(offline.requests.isEmpty)
         #expect(second.roads(near: RoadFixture.at(3500, 0), radiusMeters: 100) != nil)
         #expect(await second.roads(along: freeway, download: true) != nil)
+    }
+
+    @Test("Forgetting the roads empties the phone, and a download still on its way is not kept")
+    func forget() async throws {
+        let directory = roadCacheDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let cache = makeCache([RoadFixtureSource()], in: directory)
+        cache.follow(freeway)
+        await cache.settle()
+        let before = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+        #expect(!before.isEmpty)
+        await cache.forget()
+        #expect(cache.loadedTiles.isEmpty)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty)
+
+        let box = RoadCacheBox()
+        let late = makeCache([RoadInterruptedSource { await box.cache?.forget() }], in: directory)
+        box.cache = late
+        #expect(await late.roads(along: freeway, download: true) == nil)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty)
     }
 
     @Test("With no signal and nothing saved there are no roads, and no straight-line guess")
@@ -242,7 +277,7 @@ struct RoadAheadCacheTests {
         let refusals = OverpassRefusals()
         let transport: RoadGraphSource.Transport = { request in
             log.note(request)
-            return request.url?.host == "overpass-api.de"
+            return request.url?.host == "overpass.private.coffee"
                 ? roadReply("", status: 429, to: request)
                 : roadReply(RoadFixture.json, to: request)
         }
@@ -250,7 +285,7 @@ struct RoadAheadCacheTests {
         let tiles = RoadBand.tiles(near: RoadFixture.at(500, 0))
         #expect(await source.roads(for: tiles)?.tiles == tiles)
         #expect(await source.roads(for: tiles) != nil)
-        #expect(log.hosts == ["overpass-api.de", "overpass.private.coffee", "overpass.private.coffee"])
+        #expect(log.hosts == ["overpass.private.coffee", "overpass-api.de", "overpass-api.de"])
     }
 
     @Test("Limits saved more than 30 days ago still show when the map servers cannot be reached")
