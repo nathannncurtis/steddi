@@ -57,6 +57,9 @@ targets:
       CODE_SIGN_STYLE: Automatic
       INFOPLIST_FILE: Steddi/Info.plist
       CODE_SIGN_ENTITLEMENTS: Steddi/Steddi.entitlements
+    scheme:
+      testTargets:
+        - SteddiTests
     dependencies:
       - framework: CarPlay.framework
         embed: false
