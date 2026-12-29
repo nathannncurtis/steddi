@@ -42,6 +42,9 @@ final class LocationService {
     nonisolated static let maxFixAge: TimeInterval = 10
     nonisolated static let commuteFixMaxAge: TimeInterval = 15 * 60
     static let temporaryAccuracyPurposeKey = "Navigation"
+    /// Approximate positions are never this good.
+    nonisolated static let preciseMeters: CLLocationAccuracy = 100
+    private static let answerSeconds: TimeInterval = 60
 
     var currentLocation: CLLocation?
     var deviceHeading: Double = 0 // magnetometer heading (direction phone is facing)
@@ -59,6 +62,8 @@ final class LocationService {
     private let refreshWeather: @MainActor (CLLocation) -> Void
     private let locationManager = CLLocationManager()
     @ObservationIgnored private var isNavigationMode = false
+    @ObservationIgnored private var hasAskedPermission = false
+    @ObservationIgnored private var askedForFullAccuracyAt: Date?
     nonisolated(unsafe) private var orientationObserver: NSObjectProtocol?
 
     /// Readable off the main actor, for the background commute check.
@@ -105,6 +110,7 @@ final class LocationService {
     }
 
     func requestPermission() {
+        hasAskedPermission = true
         locationManager.requestWhenInUseAuthorization()
     }
 
@@ -140,10 +146,30 @@ final class LocationService {
         isNavigationMode = true
         locationManager.desiredAccuracy = kCLLocationAccuracyBestForNavigation
         locationManager.allowsBackgroundLocationUpdates = true
-        if isReducedAccuracy {
-            locationManager.requestTemporaryFullAccuracyAuthorization(
+        Task { await askForFullAccuracy() }
+    }
+
+    /// Approximate positions are off by kilometers. One start asks once, however many steps need a position.
+    private func askForFullAccuracy() async {
+        guard isReducedAccuracy, UIApplication.shared.applicationState == .active,
+              askedForFullAccuracyAt.map({ Date().timeIntervalSince($0) > Self.answerSeconds }) ?? true else { return }
+        askedForFullAccuracyAt = Date()
+        let manager = locationManager
+        _ = await TimeLimit.value(within: Self.answerSeconds) { () -> Bool? in
+            try? await manager.requestTemporaryFullAccuracyAuthorization(
                 withPurposeKey: Self.temporaryAccuracyPurposeKey
             )
+            return true
+        }
+        askedForFullAccuracyAt = Date()
+        isReducedAccuracy = manager.accuracyAuthorization == .reducedAccuracy
+    }
+
+    /// Returns once `isAsking` is false, or the limit passes.
+    static func wait(atMost seconds: TimeInterval, while isAsking: () -> Bool) async {
+        let end = Date().addingTimeInterval(seconds)
+        while isAsking(), Date() < end, !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(100))
         }
     }
 
@@ -174,13 +200,24 @@ final class LocationService {
     /// A position good enough to start a drive from, or nil when permission is refused or none arrives in time.
     func freshLocation(
         maxAge: TimeInterval = LocationService.maxFixAge,
-        maxAccuracy: CLLocationAccuracy = 100,
+        maxAccuracy: CLLocationAccuracy = LocationService.preciseMeters,
         timeout: TimeInterval = 10
     ) async -> CLLocation? {
         startUpdating()
         if !isNavigationMode { locationManager.desiredAccuracy = kCLLocationAccuracyBest }
         defer {
             if !isNavigationMode { locationManager.desiredAccuracy = kCLLocationAccuracyHundredMeters }
+        }
+
+        // Time the driver spends reading a permission question is not time spent waiting for a position.
+        await Self.wait(atMost: Self.answerSeconds) {
+            hasAskedPermission && authorizationStatus == .notDetermined
+                && UIApplication.shared.applicationState != .background
+        }
+        let isAllowed = authorizationStatus == .authorizedWhenInUse || authorizationStatus == .authorizedAlways
+        if isAllowed, isReducedAccuracy, maxAccuracy <= Self.preciseMeters {
+            await askForFullAccuracy()
+            if isReducedAccuracy { return nil }
         }
 
         let deadline = Date().addingTimeInterval(timeout)

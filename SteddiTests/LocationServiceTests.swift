@@ -105,4 +105,18 @@ struct LocationServiceTests {
         #expect(health(reduced: true) == .reduced)
         #expect(health(.denied, reduced: true, age: 11) == .denied)
     }
+
+    @Test("Waiting for an answer to a permission question ends with the answer, or at its limit")
+    func waitsForAnswer() async {
+        var looks = 0
+        await LocationService.wait(atMost: 30) {
+            looks += 1
+            return looks < 3
+        }
+        #expect(looks == 3)
+
+        let start = Date()
+        await LocationService.wait(atMost: 0.2) { true }
+        #expect(Date().timeIntervalSince(start) >= 0.2)
+    }
 }
