@@ -923,9 +923,11 @@ struct HomeView: View {
         }
     }
 
-    /// Resolve the raw direction result for a commute
-    private func resolveCardResult(_ commute: Commute) -> CommuteDirectionResolver.Result {
-        CommuteDirectionResolver.resolve(commute: commute, currentLocation: locationService.currentLocation)
+    /// Which way a tap on the card goes, or that it has to ask.
+    static func cardResult(
+        _ commute: Commute, at location: CLLocation?, now: Date = Date()
+    ) -> CommuteDirectionResolver.Result {
+        CommuteDirectionResolver.resolve(commute: commute, currentLocation: location, now: now)
     }
 
     /// Routes that only change what this screen shows. Starts are the session's.
@@ -976,7 +978,7 @@ struct HomeView: View {
     }
 
     private func commuteCard(_ commute: Commute) -> some View {
-        let result = resolveCardResult(commute)
+        let result = Self.cardResult(commute, at: locationService.currentLocation)
         let isConfident: Bool
         let confidentDirection: CommuteDirection?
 

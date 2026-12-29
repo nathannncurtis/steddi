@@ -349,4 +349,21 @@ struct StartDirectionTests {
             commute: commute, currentLocation: lot, now: mondayNoon
         ) else { Issue.record("Expected to head home"); return }
     }
+
+    @Test("Home's commute card without a position goes the scheduled way, and asks when nothing is scheduled")
+    @MainActor
+    func cardWithoutAPosition() throws {
+        let (container, commute) = try makeScheduledCommute()
+        _ = container
+        let monday4pm = try date(day: 8, hour: 16)
+        guard case .confident(.destinationToOrigin, _) = HomeView.cardResult(commute, at: nil, now: monday4pm) else {
+            Issue.record("Expected the scheduled way")
+            return
+        }
+        let mondayNoon = try date(day: 8, hour: 12)
+        guard case .ambiguous = HomeView.cardResult(commute, at: nil, now: mondayNoon) else {
+            Issue.record("Expected to be asked")
+            return
+        }
+    }
 }
