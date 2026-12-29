@@ -141,8 +141,28 @@ struct DriveDirectionQuestion: Identifiable, Equatable {
 
 enum DriveStartFailure: Equatable {
     case noLocation
-    case noRoute
+    /// Neither Apple nor the roads on the phone had one.
+    case noRoute(PhoneRouteGap, to: String)
     case notFound
+
+    /// What is said when nothing on screen asked for the start.
+    var message: String {
+        switch self {
+        case .noLocation: return "Steddi can’t find your location yet. Try again in a moment."
+        case .noRoute(let gap, let name): return gap.message(to: name)
+        case .notFound: return "That destination is no longer available."
+        }
+    }
+}
+
+/// A start from Siri, a notification, a link or a trip carrying on, which no screen is waiting to hear about.
+struct UnattendedStartFailure: Identifiable, Equatable {
+    let id = UUID()
+    let failure: DriveStartFailure
+    /// Nil for a trip's next leg, which has its own way to try again.
+    let retry: DriveStartRequest?
+
+    static func == (a: UnattendedStartFailure, b: UnattendedStartFailure) -> Bool { a.id == b.id }
 }
 
 enum DriveStartOutcome {
@@ -240,6 +260,8 @@ struct DriveSnapshot: Codable {
     var destinationName: String
     var destinationLatitude: Double?
     var destinationLongitude: Double?
+    /// The time in it has no live traffic. Missing from snapshots saved by older versions.
+    var lacksLiveTraffic: Bool?
 }
 
 @MainActor
@@ -363,6 +385,8 @@ enum DriveRouteChoice {
         var isDetour = false
         /// Set when even the best route runs through a no-go zone.
         var warning: String?
+        /// Set for a route found on the phone: what the driver should know about it.
+        var phoneNotice: String?
     }
 
     @MainActor

@@ -249,7 +249,7 @@ final class CarPlayBrowser {
     static func message(for failure: DriveStartFailure, name: String) -> String {
         switch failure {
         case .noLocation: return "Your location is not available yet. Try again in a moment."
-        case .noRoute: return "No route to \(name) came back. Try again in a moment."
+        case .noRoute(let gap, let stop): return gap.message(to: stop)
         case .notFound: return "\(name) is no longer saved."
         }
     }

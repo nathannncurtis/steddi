@@ -245,6 +245,7 @@ extension DriveSession {
             commuteStarts: .shared,
             uiRoutes: .shared,
             roads: RoadAheadCache.shared,
+            phoneRoutes: PhoneRouteFinder.shared,
             makeEngine: { NavigationEngine() }
         ))
     }

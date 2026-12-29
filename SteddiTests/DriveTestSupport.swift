@@ -286,6 +286,8 @@ final class FakeRoads: DriveRoadSource {
 @MainActor
 final class DriveHarness {
     let roads = FakeRoads()
+    /// Road files for finding whole routes on the phone; empty until a test saves some.
+    let savedRoads: URL
     let clock = TestClock()
     let location = FakeLocation()
     let fetcher = FakeFetcher()
@@ -318,6 +320,7 @@ final class DriveHarness {
     init(relaunching killed: DriveHarness? = nil) {
         archive = killed?.archive ?? FakeArchive()
         traceDirectory = killed?.traceDirectory ?? temporaryDirectory()
+        savedRoads = killed?.savedRoads ?? temporaryDirectory()
         container = killed?.container ?? (try! ModelContainer(
             for: ModelStoreLocator.schema,
             configurations: ModelConfiguration(isStoredInMemoryOnly: true)
@@ -361,6 +364,7 @@ final class DriveHarness {
             commuteStarts: commuteStarts,
             uiRoutes: uiRoutes,
             roads: roads,
+            phoneRoutes: PhoneRouteFinder(directory: savedRoads),
             makeEngine: { NavigationEngine(speech: guidanceSpeech, clock: { clock.now }) }
         ))
     }
