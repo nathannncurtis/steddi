@@ -128,7 +128,6 @@ final class DriveSession {
         guard !isAttached else { return }
         isAttached = true
         location.onFix = { [weak self] fix in self?.ingest(fix) }
-        mirror.sessionEnder = { [weak self] in _ = self?.end(.tripDeleted) }
         watchPendingStarts()
         drainPendingStarts()
     }

@@ -723,7 +723,7 @@ struct DriveSessionTests {
         #expect(h.store.pausedTrips == 0)
     }
 
-    @Test("The active trip is deleted from the Trips list: the session ends the drive")
+    @Test("The active trip is deleted: the drive ends and nothing is paused")
     func deletedTripEndsTheDrive() async {
         let h = DriveHarness()
         h.session.attach()
@@ -731,7 +731,7 @@ struct DriveSessionTests {
         h.store.legs = [leg("Stop 1", trip: trip, index: 1, continuous: true)]
         _ = await h.session.start(.trip(id: trip))
 
-        h.mirror.endActiveTripSession()
+        h.session.end(.tripDeleted)
         #expect(h.session.phase == .idle)
         #expect(h.session.drive == nil)
         #expect(h.store.pausedTrips == 0)

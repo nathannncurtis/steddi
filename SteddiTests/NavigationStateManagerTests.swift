@@ -1348,66 +1348,6 @@ struct NavigationStateManagerRerouteDismissTests {
     }
 }
 
-// MARK: - Active Trip Teardown Tests
-
-@Suite("NavigationStateManager active trip teardown")
-@MainActor
-struct NavigationStateManagerTripTeardownTests {
-
-    private func startedEngine() -> NavigationEngine {
-        let engine = NavigationEngine()
-        let polyline = (0...10).map { CLLocationCoordinate2D(latitude: 33.0 + Double($0) * 0.001, longitude: -117.0) }
-        let steps = [
-            NavStep(instruction: "", distance: 1000, coordinate: polyline[0], maneuverSymbol: "arrow.up"),
-            NavStep(instruction: "", distance: 0, coordinate: polyline[10], maneuverSymbol: "flag.fill"),
-        ]
-        engine.startNavigation(polyline: polyline, steps: steps)
-        return engine
-    }
-
-    /// Deleting the actively-navigated trip routes through endActiveTripSession.
-    /// It must stop the engine, end the session (isNavigating -> false, the edge
-    /// HomeView observes to tear down its own overlay/@State), and clear
-    /// activeTrip so nothing is left pointing at the deleted model.
-    @Test("endActiveTripSession stops the engine and clears the session")
-    func endActiveTripSessionTearsDown() {
-        let manager = NavigationStateManager()
-        let engine = startedEngine()
-        let trip = Trip(name: "Errands")
-
-        manager.startObserving(engine: engine, trip: trip)
-        #expect(manager.isNavigating == true)
-        #expect(manager.activeTrip != nil)
-        #expect(engine.isNavigating == true)
-
-        manager.endActiveTripSession()
-
-        // Engine stopped so no further ticks fire on the deleted trip.
-        #expect(engine.isNavigating == false)
-        // isNavigating flipped false — the edge HomeView's onChange observes to
-        // drive its own teardown (overlay dismissal, GPS mode, Live Activity).
-        #expect(manager.isNavigating == false)
-        // Nothing left pointing at the model that's about to be deleted.
-        #expect(manager.activeTrip == nil)
-        #expect(manager.activeEngine == nil)
-    }
-
-    /// endActiveTripSession is the teardown HomeView keys off, so it must be
-    /// safe to call when no session is active (e.g. a stale call) without
-    /// crashing or leaving partial state.
-    @Test("endActiveTripSession is safe with no active session")
-    func endActiveTripSessionIdempotent() {
-        let manager = NavigationStateManager()
-
-        manager.endActiveTripSession()
-        manager.endActiveTripSession()
-
-        #expect(manager.isNavigating == false)
-        #expect(manager.activeTrip == nil)
-        #expect(manager.activeEngine == nil)
-    }
-}
-
 // MARK: - Mid-Drive Rebuild Re-Adoption Tests
 
 /// Regression guard for the HIGH bug: toggling Reduce Transparency (or Increase

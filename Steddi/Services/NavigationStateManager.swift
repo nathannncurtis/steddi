@@ -186,11 +186,6 @@ final class NavigationStateManager {
     /// Route coordinates for map rendering
     var activeRouteCoords: [CLLocationCoordinate2D] = []
 
-    /// Set by the drive session so an end raised here (the active trip was
-    /// deleted) runs the session's one teardown.
-    @ObservationIgnored
-    var sessionEnder: (() -> Void)?
-
     // MARK: - Task Storage
 
     private var pollingTask: Task<Void, Never>?
@@ -885,18 +880,6 @@ final class NavigationStateManager {
                 reload(Self.widgetKind)
             }
         }
-    }
-
-    /// The active trip was deleted out from under navigation. The drive
-    /// session ends it; with no session attached the manager stands down alone.
-    func endActiveTripSession() {
-        if let sessionEnder {
-            sessionEnder()
-            return
-        }
-        activeEngine?.stopNavigation()
-        stopObserving()
-        LiveActivityService.shared.endActivity(reason: .cancelled)
     }
 
     /// The driver DELIBERATELY tapped "Stay". Clear the visible suggestion AND
