@@ -81,7 +81,8 @@ struct HomeView: View {
     @State private var isResolvingCurrentLocation = false
     @State private var showCommuteList = false
     @State private var showTripList = false
-    @State private var postArrivalDrive: EndedDrive?
+    @State private var postArrivalDrive: DriveRecord?
+    @State private var placeToDelete: PlaceDeletion?
     @State private var longPressCoordinate: CLLocationCoordinate2D?
 
     @State private var dismissedResumeBanners: Set<UUID> = []
@@ -89,9 +90,6 @@ struct HomeView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     private var isLandscape: Bool { verticalSizeClass == .compact }
-
-    // Live ETAs for commute cards — key: "\(commute.id)-toOrigin" or "\(commute.id)-toDest"
-    @State private var commuteETAs: [String: Int] = [:]
 
     /// Distance in miles from current location to a coordinate
     private func distanceMiles(to coord: CLLocationCoordinate2D) -> Double? {
@@ -147,9 +145,7 @@ struct HomeView: View {
                 onLongPress: { coord in
                     longPressCoordinate = coord
                     showAddLocation = true
-                },
-                onArrival: {},
-                onCancelled: {}
+                }
             )
             .ignoresSafeArea() // map fills everything, UI floats on top
 
@@ -173,7 +169,7 @@ struct HomeView: View {
                         }
                     },
                     onReportCamera: { kind, coordinate in
-                        SpeedCameraService.shared.reportCamera(kind: kind, coordinate: coordinate)
+                        session.reportCamera(kind, at: coordinate, heading: drive.engine.headingDegrees)
                     },
                     commute: activeCommute,
                     direction: activeDirection,
@@ -219,8 +215,8 @@ struct HomeView: View {
             syncDrivePresentation()
             consumePresentationRoute()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .steddiSaveRouteFromNotification)) { _ in
-            if postArrivalDrive == nil { postArrivalDrive = session.routeSaveOffer }
+        .onChange(of: PendingRouteSaveStore.shared.version) { _, _ in
+            presentRouteSave()
         }
         .onChange(of: pendingUIRoute.version) { _, _ in
             consumePresentationRoute()
@@ -346,18 +342,12 @@ struct HomeView: View {
             session.clearRouteSaveOffer()
             presentRoadConditionReconfirmIfNeeded()
         }) { drive in
-            let commute = commutes.first { $0.id == drive.commuteID }
-            PostArrivalSheet(
-                recordedPoints: drive.points,
-                commute: commute,
-                direction: drive.direction,
-                onEditRoute: {
-                    if let commute = commute ?? commutes.first {
-                        routePlannerCommute = commute
-                        showRoutePlanner = true
-                    }
-                }
-            )
+            let commute = drive.associatedCommute
+            PostArrivalSheet(drive: drive, onEditRoute: {
+                guard let commute else { return }
+                routePlannerCommute = commute
+                showRoutePlanner = true
+            })
             .presentationDetents([.large])
         }
         .sheet(isPresented: $showRoadConditionReconfirm) {
@@ -475,9 +465,7 @@ struct HomeView: View {
             syncedDriveID = nil
             activeRoadConditions = []
             is3DNav = true
-            if postArrivalDrive == nil, let offer = session.routeSaveOffer {
-                postArrivalDrive = offer
-            }
+            presentRouteSave()
             return
         }
         guard let routeID = drive.plan.savedRouteID,
@@ -491,6 +479,16 @@ struct HomeView: View {
             syncedDriveID = drive.id
             migrateInflatedPlannedDuration(route, coords: drive.plan.polyline)
         }
+    }
+
+    /// The offer from the drive that just ended, or the one a tapped notification names.
+    private func presentRouteSave() {
+        guard session.phase == .idle || session.phase == .arrived, postArrivalDrive == nil else { return }
+        let tapped = PendingRouteSaveStore.shared.consume()
+        guard let id = tapped ?? session.routeSaveOffer?.recordID else { return }
+        postArrivalDrive = try? modelContext.fetch(
+            FetchDescriptor<DriveRecord>(predicate: #Predicate { $0.id == id })
+        ).first
     }
 
     /// After the save-route sheet closes, offer to reconfirm any condition on
@@ -563,6 +561,9 @@ struct HomeView: View {
                         .steddiGlass(tint: nil, interactive: true, in: .circle)
                 }
                 .accessibilityLabel("Settings")
+
+                EmergencyButton()
+                    .buttonStyle(MapCircleButtonStyle(diameter: 44, font: .body.weight(.medium)))
             }
         }
         .padding(.horizontal, 16)
@@ -696,6 +697,9 @@ struct HomeView: View {
                                     .contentShape(Circle())
                             }
                             .accessibilityLabel("Settings")
+
+                            EmergencyButton()
+                                .buttonStyle(MapCircleButtonStyle(diameter: 36, font: .caption))
                         }
                     }
                     .padding(.horizontal, 12)
@@ -941,17 +945,6 @@ struct HomeView: View {
         )
     }
 
-    /// Legacy helper used by ETA refresh
-    private func resolveCardDirection(_ commute: Commute) -> (destination: String, direction: CommuteDirection) {
-        let result = resolveCardResult(commute)
-        switch result {
-        case .confident(let dir, let name):
-            return (name, dir)
-        case .ambiguous(let originName, let destName):
-            return ("\(originName) ↔ \(destName)", .originToDestination)
-        }
-    }
-
     /// Routes that only change what this screen shows. Starts are the session's.
     private func consumePresentationRoute() {
         guard let route = pendingUIRoute.consumePresentation() else { return }
@@ -1139,6 +1132,16 @@ struct HomeView: View {
                 }
             }
         }
+        .alert(
+            "Delete this place?",
+            isPresented: Binding(get: { placeToDelete != nil }, set: { if !$0 { placeToDelete = nil } }),
+            presenting: placeToDelete
+        ) { deletion in
+            Button("Delete", role: .destructive) { modelContext.delete(deletion.place) }
+            Button("Cancel", role: .cancel) {}
+        } message: { deletion in
+            Text(deletion.warning)
+        }
     }
 
     /// "Add Place" entry point on the Places tab. Mirrors the Commutes tab's
@@ -1212,7 +1215,11 @@ struct HomeView: View {
         }
         Divider()
         Button(role: .destructive) {
-            modelContext.delete(location)
+            if let warning = location.deletionWarning {
+                placeToDelete = PlaceDeletion(place: location, warning: warning)
+            } else {
+                modelContext.delete(location)
+            }
         } label: {
             Label("Delete", systemImage: "trash")
         }
@@ -1313,8 +1320,14 @@ struct HomeView: View {
             onTap: { startTrip(trip) },
             onEdit: { showTripList = true },
             onArchive: { trip.isArchived = true },
-            onDelete: { modelContext.delete(trip) }
+            onDelete: { deleteTrip(trip) }
         )
+    }
+
+    /// A running trip ends first; its drive must not read a deleted trip.
+    private func deleteTrip(_ trip: Trip) {
+        if session.activeTripID == trip.id { _ = session.end(.tripDeleted) }
+        modelContext.delete(trip)
     }
 
     // MARK: - Trip Navigation
@@ -1486,54 +1499,6 @@ struct HomeView: View {
                 .font(SteddiTheme.body(14))
                 .foregroundStyle(SteddiTheme.textSecondary)
                 .multilineTextAlignment(.center)
-        }
-    }
-
-    // Distance is calculated locally via formattedDistance() — ETAs fetched async in background
-
-    /// Fetch ETAs for all commute destinations in parallel
-    private func refreshCommuteETAs() async {
-        guard let userLocation = locationService.currentLocation else { return }
-
-        await withTaskGroup(of: (String, Int?).self) { group in
-            for commute in commutes {
-                if let dest = commute.destination {
-                    let key = "\(commute.id)-toDest"
-                    let coord = dest.coordinate
-                    group.addTask {
-                        let eta = await Self.fetchETA(from: userLocation.coordinate, to: coord)
-                        return (key, eta)
-                    }
-                }
-                if let origin = commute.origin {
-                    let key = "\(commute.id)-toOrigin"
-                    let coord = origin.coordinate
-                    group.addTask {
-                        let eta = await Self.fetchETA(from: userLocation.coordinate, to: coord)
-                        return (key, eta)
-                    }
-                }
-            }
-
-            for await (key, eta) in group {
-                if let eta {
-                    commuteETAs[key] = eta
-                }
-            }
-        }
-    }
-
-    /// Calculate ETA in minutes using MKDirections
-    private static func fetchETA(from source: CLLocationCoordinate2D, to destination: CLLocationCoordinate2D) async -> Int? {
-        let request = MKDirections.Request()
-        request.source = MKMapItem(location: CLLocation(latitude: source.latitude, longitude: source.longitude), address: nil)
-        request.destination = MKMapItem(location: CLLocation(latitude: destination.latitude, longitude: destination.longitude), address: nil)
-        request.transportType = .automobile
-        do {
-            let response = try await MKDirections(request: request).calculateETA()
-            return Int(response.expectedTravelTime / 60)
-        } catch {
-            return nil
         }
     }
 
@@ -1978,4 +1943,29 @@ private struct AddLocationSheet: View {
         .modelContainer(for: PinnedLocation.self, inMemory: true)
         .environment(LocationService())
         .environment(PendingCommuteStartStore())
+}
+
+/// The warning is kept as text: the alert still reads it while closing, after the place is gone.
+private struct PlaceDeletion {
+    let place: PinnedLocation
+    let warning: String
+}
+
+/// The round glass control beside the search field, for a button that brings its own label.
+private struct MapCircleButtonStyle: ButtonStyle {
+    let diameter: CGFloat
+    let font: Font
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .labelStyle(.iconOnly)
+            .font(font)
+            .foregroundStyle(SteddiTheme.warmRedText)
+            .legibleOverMap()
+            .frame(width: diameter, height: diameter)
+            .mapGlassScrim(in: .circle)
+            .steddiGlass(tint: nil, interactive: true, in: .circle)
+            .frame(width: 44, height: 44)
+            .contentShape(Circle())
+    }
 }

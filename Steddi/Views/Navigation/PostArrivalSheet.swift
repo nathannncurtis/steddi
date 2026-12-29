@@ -9,8 +9,6 @@ struct PostArrivalSheet: View {
     let direction: CommuteDirection?
     let onEditRoute: () -> Void
     var drive: DriveRecord? = nil
-    /// Ignored: a route is only ever built from the driver's own points.
-    var preMatchedPolyline: String? = nil
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
@@ -262,7 +260,7 @@ struct PostArrivalSheet: View {
 
                 if selectedConditionKind != nil {
                     Text(pinnedConditionCoordinate == nil
-                         ? "Tap the map to pin the spot (optional)"
+                         ? "Tap the map to pin the spot. Without a pin it isn't saved."
                          : "Pinned — tap again to adjust")
                         .font(SteddiTheme.body(12))
                         .foregroundStyle(SteddiTheme.textMuted)
@@ -399,26 +397,17 @@ struct PostArrivalSheet: View {
             return
         }
 
-        if let kind = selectedConditionKind {
-            let coordinate = pinnedConditionCoordinate
-                ?? Self.midpoint(of: matched.coordinates)
-                ?? matched.coordinates.first
-            if let coordinate {
-                let condition = RoadCondition(kind: kind, coordinate: coordinate, route: route)
-                modelContext.insert(condition)
-                if route.roadConditions == nil { route.roadConditions = [] }
-                route.roadConditions?.append(condition)
-                try? modelContext.save()
-            }
+        if let kind = selectedConditionKind, let coordinate = pinnedConditionCoordinate {
+            let condition = RoadCondition(kind: kind, coordinate: coordinate, route: route)
+            modelContext.insert(condition)
+            if route.roadConditions == nil { route.roadConditions = [] }
+            route.roadConditions?.append(condition)
+            try? modelContext.save()
         }
 
         dismiss()
     }
 
-    private static func midpoint(of coordinates: [CLLocationCoordinate2D]) -> CLLocationCoordinate2D? {
-        guard !coordinates.isEmpty else { return nil }
-        return coordinates[coordinates.count / 2]
-    }
 }
 
 extension PostArrivalSheet {
@@ -429,7 +418,8 @@ extension PostArrivalSheet {
         self.init(
             recordedPoints: points,
             commute: commute,
-            direction: commute.flatMap { CommuteRouteCheck.likelyDirection(of: points, commute: $0) },
+            direction: drive.direction
+                ?? commute.flatMap { CommuteRouteCheck.likelyDirection(of: points, commute: $0) },
             onEditRoute: onEditRoute,
             drive: drive
         )
