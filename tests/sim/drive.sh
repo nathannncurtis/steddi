@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
-# Simulated drive runner: build, install, and drive Steddi along a waypoint
-# file in the iOS simulator, capturing timed screenshots.
+# Builds Steddi, installs it in the simulator, starts navigation and drives it
+# along a waypoint file, taking screenshots on the way.
 #
 # Usage: tests/sim/drive.sh [udid] [waypoints-file] [speed-m/s] [screenshot-dir]
 #
@@ -10,8 +10,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
-UDID="${1:-892569A3-4378-41E6-850D-C275724E0466}"
-WAYPOINTS="${2:-$REPO_ROOT/TestLocations/sample_offroute_drive.waypoints}"
+UDID="${1:-$(bash "$REPO_ROOT/.github/scripts/pick-simulator.sh")}"
+WAYPOINTS="${2:-$SCRIPT_DIR/national-mall.waypoints}"
 SPEED="${3:-15}"
 SHOT_DIR="${4:-/tmp/steddi-run}"
 
@@ -28,20 +28,29 @@ while IFS= read -r line; do
 done < "$WAYPOINTS"
 [[ ${#WAYPOINT_ARGS[@]} -ge 2 ]] || { echo "need at least 2 waypoints" >&2; exit 1; }
 
+DESTINATION="${WAYPOINT_ARGS[${#WAYPOINT_ARGS[@]}-1]}"
+
+DRIVE_SECONDS="$(printf '%s\n' "${WAYPOINT_ARGS[@]}" | awk -F, -v speed="$SPEED" '
+    { lat = $1 * 0.0174533; lng = $2 * 0.0174533 }
+    NR > 1 {
+        x = (lng - lastLng) * cos((lat + lastLat) / 2); y = lat - lastLat
+        meters += 6371000 * sqrt(x * x + y * y)
+    }
+    { lastLat = lat; lastLng = lng }
+    END { printf "%d", meters / speed + 0.5 }')"
+
 cleanup() {
     xcrun simctl location "$UDID" clear || true
     xcrun simctl terminate "$UDID" "$BUNDLE_ID" 2>/dev/null || true
 }
 trap cleanup EXIT
 
-# Sleep for a duration tuned to the default 15 m/s, rescaled for actual speed.
-drive_sleep() {
-    sleep "$(awk -v t="$1" -v s="$SPEED" 'BEGIN { printf "%d", (t * 15 / s) + 0.5 }')"
-}
-
-shot() {
-    xcrun simctl io "$UDID" screenshot "$SHOT_DIR/$1.png"
-    echo "screenshot: $SHOT_DIR/$1.png"
+# Waits until the given percent of the drive is done, then takes a screenshot.
+shot_at() {
+    local wait=$((DRIVE_SECONDS * $1 / 100 - (SECONDS - DRIVE_START)))
+    if [[ $wait -gt 0 ]]; then sleep "$wait"; fi
+    xcrun simctl io "$UDID" screenshot "$SHOT_DIR/$2.png"
+    echo "screenshot: $SHOT_DIR/$2.png"
 }
 
 mkdir -p "$SHOT_DIR"
@@ -50,16 +59,16 @@ echo "== boot $UDID"
 xcrun simctl bootstatus "$UDID" -b
 
 echo "== build"
+(cd "$REPO_ROOT" && xcodegen generate --quiet)
 xcodebuild -project "$REPO_ROOT/Steddi.xcodeproj" -scheme Steddi \
     -destination 'generic/platform=iOS Simulator' \
     -derivedDataPath "$DERIVED_DATA" build -quiet
 
 echo "== install + prep"
 xcrun simctl install "$UDID" "$APP_PATH"
-xcrun simctl privacy "$UDID" grant location-always "$BUNDLE_ID"
+xcrun simctl privacy "$UDID" grant location "$BUNDLE_ID"
 xcrun simctl spawn "$UDID" defaults write "$BUNDLE_ID" hasCompletedOnboarding -bool true
-# Pre-approve the steddi:// scheme so `simctl openurl` doesn't hang on the
-# "Open in Steddi?" SpringBoard confirmation (appears on iOS 18.4+ runtimes).
+# Without this, `simctl openurl` stops at the "Open in Steddi?" question.
 xcrun simctl spawn "$UDID" defaults write com.apple.launchservices.schemeapproval \
     "com.apple.CoreSimulator.CoreSimulatorBridge-->steddi" -string "$BUNDLE_ID"
 xcrun simctl location "$UDID" set "${WAYPOINT_ARGS[0]}"
@@ -67,21 +76,17 @@ xcrun simctl location "$UDID" set "${WAYPOINT_ARGS[0]}"
 echo "== launch + start navigation"
 xcrun simctl terminate "$UDID" "$BUNDLE_ID" 2>/dev/null || true
 xcrun simctl launch "$UDID" "$BUNDLE_ID"
-xcrun simctl openurl "$UDID" "steddi://navigate?lat=35.02055&lng=-115.97502&name=Sample%20Drive"
+xcrun simctl openurl "$UDID" "steddi://navigate?lat=${DESTINATION%,*}&lng=${DESTINATION#*,}&name=Test%20Drive"
 sleep 12
 
-echo "== drive: ${#WAYPOINT_ARGS[@]} waypoints at ${SPEED} m/s"
+echo "== drive: ${#WAYPOINT_ARGS[@]} waypoints at ${SPEED} m/s, about $DRIVE_SECONDS s"
 xcrun simctl location "$UDID" start --speed="$SPEED" --interval=1 "${WAYPOINT_ARGS[@]}"
+DRIVE_START=$SECONDS
 
-drive_sleep 5
-shot 01-nav-start
-drive_sleep 55
-shot 02-mid-drive
-drive_sleep 80
-shot 03-off-route
-drive_sleep 50
-shot 04-post-reroute
-drive_sleep 90
-shot 05-arrival
+shot_at 1 01-start
+shot_at 8 02-on-route
+shot_at 14 03-off-route
+shot_at 40 04-rerouted
+shot_at 103 05-arrival
 
 echo "== done"

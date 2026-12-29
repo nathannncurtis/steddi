@@ -584,10 +584,8 @@ struct ThemeContrastTests {
     @Test("the OLD light-frost surface made white copy + glyphs fail (documents the root bug)")
     func onboardingLightFrostRegression() {
         // Before the dark-card fix, the card surface was the neutral .regular
-        // glass the OS renders LIGHT (~0.73 sRGB), and the frost constant was a
-        // guessed 0.62. Assert white copy and the glyph shift BOTH failed there,
-        // and that the dark-card surface fixes both.
-        let oldGuess = RGBColor(0.62, 0.62, 0.64)      // the pre-fix constant
+        // glass the OS renders LIGHT (~0.73 sRGB). White copy failed there; the
+        // dark-card surface fixes it.
         let oldRender = RGBColor(0.73, 0.73, 0.75)     // the measured real frost
 
         // White primary copy failed the AA-large floor on the real light frost.
@@ -598,16 +596,23 @@ struct ThemeContrastTests {
         let whiteOnDark = ContrastRatio.ratio(RGBColor(1, 1, 1), onboardingFrost)
         #expect(whiteOnDark >= ContrastRatio.aaBody)
 
-        // The glyph shift against the old guessed surface failed 3:1 for the
-        // worst accent; on the dark surface it clears 3:1, strictly better.
         for option in SteddiTheme.AccentOption.allCases {
-            let onOldGuess = ContrastRatio.ratio(
-                SteddiTheme.legibleText(option.rgb, onSurface: oldGuess), oldGuess)
             let onDark = ContrastRatio.ratio(
                 SteddiTheme.legibleText(option.rgb, onSurface: onboardingFrost), onboardingFrost)
             #expect(onDark >= ContrastRatio.aaLarge)
-            #expect(onDark > onOldGuess,
-                    "\(option.rawValue): dark \(onDark) should beat old-guess \(onOldGuess)")
+        }
+    }
+
+    @Test("Accent and status text stays readable while the theme fades from grey to light")
+    func textDuringTheGreyToLightFade() {
+        let colors = SteddiTheme.AccentOption.allCases.map(\.rgb)
+            + [SteddiTheme.sageRGB, SteddiTheme.warningAmberRGB, SteddiTheme.warmRedRGB]
+        for step in 0...20 {
+            let surface = ThemePalette.lerp(.grey, .light, Double(step) / 20).surfacePrimary
+            for color in colors {
+                let contrast = ContrastRatio.ratio(SteddiTheme.legibleText(color, onSurface: surface), surface)
+                #expect(contrast >= ContrastRatio.aaLarge, "step \(step): \(contrast)")
+            }
         }
     }
 

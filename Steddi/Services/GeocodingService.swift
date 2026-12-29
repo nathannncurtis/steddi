@@ -105,11 +105,3 @@ struct GeocodingResult: Identifiable, Hashable {
         hasher.combine(id)
     }
 }
-
-enum GeocodingError: Error, LocalizedError {
-    case apiError
-
-    var errorDescription: String? {
-        "Geocoding request failed."
-    }
-}

@@ -315,7 +315,7 @@ struct EmergencyContactView: View {
                 } else if !emergencyContact.isEmpty, EmergencyActions.dialable(emergencyContact) == nil {
                     Text("Enter a phone number that can be dialed.")
                 } else {
-                    Text("Steddi calls or texts this number only when you tap it. It stays on this iPhone.")
+                    Text("Steddi calls or texts this number only when you tap it, and sends it to no one.")
                 }
             }
 

@@ -4,6 +4,7 @@ import SwiftData
 struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
+    @Environment(OfflineCacheService.self) private var downloads: OfflineCacheService?
 
     @AppStorage("steddi.voiceGuidanceEnabled") private var voiceGuidanceEnabled: Bool = true
     @AppStorage("steddi.units") private var units: String = MeasurementUnit.miles.rawValue
@@ -177,7 +178,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Music & Audio")
                 } footer: {
-                    Text("Music and podcasts get quieter instead of pausing. Titles and artwork show for Apple Music. Other apps show a plain Now Playing bar.")
+                    Text("Music and podcasts get quieter instead of pausing. Apple Music shows titles, artwork and a play button. Other apps show a plain Now Playing bar.")
                 }
 
                 // MARK: - Display Modes
@@ -187,7 +188,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Display")
                 } footer: {
-                    Text("Passenger mode enlarges text and simplifies controls. Accessibility mode adds high contrast and larger icons. Both can be active together.")
+                    Text("Passenger mode makes text and icons larger while you drive. Accessibility mode makes them larger still, raises contrast and leaves road names out of the directions on screen.")
                 }
 
                 // MARK: - Commutes
@@ -240,7 +241,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Developer")
                 } footer: {
-                    Text("Generate routes with Steddi's own road-graph router instead of Apple Maps. Experimental — falls back to Apple Maps automatically when the custom router can't produce a route. Apple Maps still owns live traffic and ETA.")
+                    Text("Experimental. Plans the routes you build for a commute with Steddi's own router. If it finds no route, Steddi uses Apple Maps.")
                 }
 
                 // MARK: - About
@@ -251,6 +252,18 @@ struct SettingsView: View {
                         Text(Self.appVersion)
                             .foregroundStyle(SteddiTheme.textSecondary)
                             .font(SteddiTheme.mono(14))
+                    }
+
+                    NavigationLink {
+                        ScrollView {
+                            DataCreditsView()
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(20)
+                        }
+                        .navigationTitle("Map and Weather Data")
+                        .navigationBarTitleDisplayMode(.inline)
+                    } label: {
+                        Label("Map and Weather Data", systemImage: "map")
                     }
 
                     Button {
@@ -328,6 +341,8 @@ struct SettingsView: View {
 
     private func eraseAllData() async {
         isErasing = true
+        // A download still running would write its route back after the erase.
+        downloads?.removeDownloads(except: [])
         let failures = await DataEraser.live(context: modelContext).eraseAll()
         isErasing = false
         eraseResult = failures.isEmpty ? .done : .failed(failures)

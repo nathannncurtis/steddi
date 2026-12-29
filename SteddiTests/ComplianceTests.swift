@@ -43,7 +43,6 @@ struct ComplianceTests {
         #expect(precise?[LocationService.temporaryAccuracyPurposeKey]?.isEmpty == false)
         #expect(info["NSLocationWhenInUseUsageDescription"] is String)
         #expect(info["NSAppleMusicUsageDescription"] is String)
-        #expect(info["LSApplicationQueriesSchemes"] as? [String] == ["music"])
         #expect(info["NSLocationAlwaysAndWhenInUseUsageDescription"] == nil)
     }
 

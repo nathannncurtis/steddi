@@ -5,7 +5,7 @@ import SwiftData
 final class Route {
     var id: UUID
     var rank: Int                    // 0 = preferred, 1 = fallback 1, etc.
-    var name: String?                // Optional user label, e.g. "The 60", "I-10 FasTrak"
+    var name: String?                // Optional user label, e.g. "Back roads", "Bridge way"
     var encodedPolyline: String      // Encoded polyline geometry from Map Matching
     var encodedSteps: String?        // JSON-encoded turn-by-turn steps (saved at planning time)
     var distanceMeters: Double?

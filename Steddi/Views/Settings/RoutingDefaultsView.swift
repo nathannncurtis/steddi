@@ -55,7 +55,7 @@ struct RoutingDefaultsView: View {
             } header: {
                 Text("No-Go Zones")
             } footer: {
-                Text("Areas Steddi keeps every route out of. Swipe a zone to delete it.")
+                Text("Steddi goes around these areas when it finds a way. If it can't, voice guidance says so when the drive starts. A zone around your start or destination doesn't count. Swipe a zone to delete it.")
             }
         }
         .navigationTitle("Routing Defaults")

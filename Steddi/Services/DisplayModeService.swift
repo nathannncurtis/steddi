@@ -7,13 +7,11 @@ final class DisplayModeService {
 
     private init() {}
 
-    /// Passenger mode: bigger text, simplified UI, passenger handles reroute/reports
     var isPassengerMode: Bool {
         get { UserDefaults.standard.bool(forKey: "steddi.passengerMode") }
         set { UserDefaults.standard.set(newValue, forKey: "steddi.passengerMode") }
     }
 
-    /// Accessibility mode: larger icons, higher contrast, simplified instructions
     var isAccessibilityMode: Bool {
         get { UserDefaults.standard.bool(forKey: "steddi.accessibilityMode") }
         set { UserDefaults.standard.set(newValue, forKey: "steddi.accessibilityMode") }
@@ -48,14 +46,14 @@ final class DisplayModeService {
 
     // MARK: - Instruction Simplifier
 
-    /// Connectors that always introduce road-name detail ("Merge onto I-215 S").
+    /// Connectors that always introduce road-name detail ("Merge onto I-70 W").
     private static let alwaysCutConnectors = [" onto ", " towards ", " toward "]
     /// Connectors that introduce road names unless followed by "the …" —
     /// "on the right" / "at the fork" is maneuver detail, not a road name.
     private static let guardedConnectors = [" to ", " on ", " at "]
 
     /// Strip road-name detail from a maneuver instruction, leaving the bare
-    /// maneuver: "Turn left onto N Orange St" -> "Turn left".
+    /// maneuver: "Turn left onto N Main St" -> "Turn left".
     /// Display-time transform only — voice guidance keeps the full instruction.
     static func simplifiedInstruction(_ instruction: String) -> String {
         let trimmed = instruction.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -8,9 +8,7 @@ import UIKit
 /// The button's *visible* glyph circle is intentionally smaller than 44pt
 /// (`height - 14` in the portrait/non-compact variant = 38pt; the compact
 /// variant's circle is 32pt), but the tappable area must still meet Apple's
-/// 44×44pt HIG minimum — this is the play/pause control used while driving, and
-/// a near-miss otherwise falls through to the bar's tap gesture, launching the
-/// music app out of navigation. The fix wraps the visual circle in a
+/// 44×44pt HIG minimum, because it is used while driving. The visual circle sits in a
 /// `.frame(width: 44, height: 44).contentShape(Circle())`, the same pattern
 /// HomeView uses for its sub-44 glyph buttons.
 ///

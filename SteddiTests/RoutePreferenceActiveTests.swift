@@ -202,4 +202,12 @@ struct RoutePreferenceActiveTests {
         #expect(prefs.labels(hasTolls: nil, hasHighways: nil).isEmpty)
         #expect(prefs.labels(hasTolls: false, hasHighways: true) == ["Avoiding tolls", "Highways"])
     }
+
+    @Test("A saved route that may cross a toll bridge isn't called toll-free")
+    func savedRouteClaimsNothing() {
+        let saved = RoutePlan(kind: .saved(routeID: UUID()), polyline: [], steps: [], expectedTravelTime: nil, mkRoute: nil)
+        let prefs = RoutePreferences(avoidsTolls: true, avoidsHighways: true)
+        #expect(prefs.labels(for: saved).isEmpty)
+        #expect(prefs.labels(for: nil).isEmpty)
+    }
 }

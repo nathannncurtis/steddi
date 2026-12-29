@@ -8,27 +8,27 @@ import Foundation
 struct SimplifiedInstructionTests {
 
     @Test("Strips road-name detail to the bare maneuver", arguments: [
-        ("Turn left onto N Orange St", "Turn left"),
-        ("Turn right onto US-60 W toward Riverside", "Turn right"),
-        ("Merge onto I-215 S", "Merge"),
+        ("Turn left onto N Main St", "Turn left"),
+        ("Turn right onto US-40 W toward Topeka", "Turn right"),
+        ("Merge onto I-70 W", "Merge"),
         ("Continue on Main St", "Continue"),
-        ("Continue straight to stay on N Orange St", "Continue straight"),
-        ("Keep left to stay on I-10 W", "Keep left"),
-        ("Turn left to merge onto I-10 W", "Turn left"),
-        ("Head south on Market St", "Head south"),
-        ("Make a U-turn at Mission Ave", "Make a U-turn"),
+        ("Continue straight to stay on N Main St", "Continue straight"),
+        ("Keep left to stay on I-80 W", "Keep left"),
+        ("Turn left to merge onto I-80 W", "Turn left"),
+        ("Head south on Elm St", "Head south"),
+        ("Make a U-turn at Cedar Ave", "Make a U-turn"),
         ("Take exit 22 toward Downtown", "Take exit 22"),
-        ("Bear right onto the I-10 ramp", "Bear right"),
-        ("Slight left towards Magnolia Ave", "Slight left"),
+        ("Bear right onto the I-80 ramp", "Bear right"),
+        ("Slight left towards Maple Ave", "Slight left"),
     ])
     func stripsRoadNames(input: String, expected: String) {
         #expect(DisplayModeService.simplifiedInstruction(input) == expected)
     }
 
     @Test("Keeps side detail when it precedes the road name", arguments: [
-        ("Take the ramp on the right toward Los Angeles", "Take the ramp on the right"),
+        ("Take the ramp on the right toward Denver", "Take the ramp on the right"),
         ("At the roundabout, take the 2nd exit onto High St", "At the roundabout, take the 2nd exit"),
-        ("Keep right at the fork to continue on I-15 S", "Keep right at the fork"),
+        ("Keep right at the fork to continue on I-25 S", "Keep right at the fork"),
     ])
     func keepsManeuverSideDetail(input: String, expected: String) {
         #expect(DisplayModeService.simplifiedInstruction(input) == expected)

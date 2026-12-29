@@ -29,19 +29,19 @@ The Settings screen surfaces things users reasonably want to tweak: appearance, 
 ## Technical Foundation
 
 ### Architecture
-MVVM. SwiftUI views → ViewModels → Services → SwiftData Models. iOS 26+ deployment target. Swift, SwiftUI, UIKit (CarPlay). No CocoaPods — SPM only.
+SwiftUI views → `@Observable` services → SwiftData models. iOS 26+ deployment target. Swift, SwiftUI, UIKit (CarPlay). No third-party packages.
 
 ### Map Stack
 - **Display & routing:** MapKit (MKMapView, MKDirections, MKRoute)
-- **Map matching:** OSRM
+- **Recorded drives and drawn points:** OSRM
 - **Geocoding:** MKLocalSearch
 - **Road data (tunnels, speed cameras, road segments):** OpenStreetMap
 - **Weather:** WeatherKit (first-party, free tier)
 
-### Extension Targets (planned)
+### Extension Targets
 - Live Activity widget extension (ActivityKit)
 - Home screen widget extension (WidgetKit)
-- Apple Watch app + extension (WatchKit, WatchConnectivity) — post-launch
+- Planned after launch: Apple Watch app + extension (WatchKit, WatchConnectivity)
 
 ### App Group
 Shared container (`group.to.nathancurtis.steddi`) for data sharing between main app and all extensions. Set up before any extension work begins — plumbing in place early so every extension feature is simpler.
@@ -49,8 +49,7 @@ Shared container (`group.to.nathancurtis.steddi`) for data sharing between main 
 ### Signing & Distribution
 - Automatic code signing, Team ID: Z46423B3U9
 - Bundle ID: `to.nathancurtis.steddi`
-- CarPlay navigation entitlement: applied, awaiting Apple approval
-- CarPlay entitlements removed from build until approved
+- CarPlay navigation entitlement: approved and in the build
 
 ---
 
@@ -60,6 +59,7 @@ Shared container (`group.to.nathancurtis.steddi`) for data sharing between main 
 Do before anything else. These are blockers.
 
 #### Location Tracking Bug
+- **Status:** Fixed. Background location runs only during a drive.
 - **Problem:** Location appears to be tracked when no route is active.
 - **Action:** Investigate whether this is intentional (direction detection, commute proximity) or a bug (location service not stopping after nav ends).
 - **Rule:** If intentional, it must be toggleable and clearly justified to the user. If a bug, fix it. Apple reviewers scrutinize location usage — every mode of location access needs a defensible reason.
@@ -125,8 +125,8 @@ This phase makes someone pick up the app and immediately feel like they're holdi
 
 #### Passenger Mode & Accessibility
 - **Two separate toggles.** These serve different needs and can be active simultaneously.
-- **Passenger mode:** Bigger text, simplified UI. Passenger handles reroute decisions and hazard reports so the driver doesn't touch the phone. Changes *what* you interact with.
-- **Accessibility mode:** Larger maneuver icons, higher contrast, simplified instruction language, better VoiceOver support. Changes *how* it looks and reads.
+- **Passenger mode:** Larger text and icons on the driving screen.
+- **Accessibility mode:** Text and icons larger still, higher contrast, and directions without road names.
 - **Overlap:** A visually impaired passenger would enable both.
 
 #### Onboarding
@@ -175,9 +175,8 @@ What makes Steddi irreplaceable.
 - **Long-term value:** Steddi builds a proprietary dataset of *your* specific route conditions. Nobody else has this.
 
 #### Music & Podcast Integration
-- **Phone nav UI:** Now Playing mini-bar with album art, song title, play/pause/skip/back buttons. Uses `MPNowPlayingInfoCenter` for metadata and `MPRemoteCommandCenter` for playback control. Works with whatever audio app is active.
-- **Full-screen CarPlay nav:** Steddi owns media remote commands. Steering wheel buttons (play/pause/skip/back) handled by Steddi, routed to the active audio app. Long-press skip to seek through track (à la Spotify, via `seekForwardCommand`/`seekBackwardCommand`).
-- **CarPlay widget view:** Steddi does not intercept media controls. Native music app handles its own.
+- **Phone nav UI:** Now Playing mini-bar with album art, song title and a play/pause button for Apple Music. iOS gives no access to other apps' players, so for them the bar only says something is playing.
+- **CarPlay:** Steddi does not handle media controls. The music app keeps the steering wheel buttons.
 - **Design challenge:** Mini-bar must fit into nav overlay without cluttering it.
 
 ---
@@ -198,9 +197,9 @@ What makes Steddi irreplaceable.
   - **Freehand draw:** Trace finger along road, line snaps to road geometry. Quick and intuitive.
   - **Dot-to-dot:** Tap waypoints, app connects them along road network (same paradigm as route planning). Better for precision and longer stretches.
   - **Polygon:** Tap vertices on map to define arbitrary area.
-- **Named road avoidance:** "Always avoid the 91 between Main and the 15."
+- **Named road avoidance:** "Always avoid Harbor Road between Main Street and Mill Lane."
 - **Time-based zones:** Active only during specified hours (school zones, construction windows).
-- **Technical notes:** Road segment identification likely requires reverse-geocoding taps to OSRM road segments. Routing engine must evaluate all zone types at route-calculation time.
+- **Routing:** Every zone type is checked when a route is calculated. Steddi looks for a route around the zone. If there is none, it drives the route and voice guidance names the zone. A zone at the start or destination doesn't count.
 
 #### Theming & Appearance
 The most comprehensive dynamic theming system in any nav app.
@@ -210,7 +209,7 @@ The most comprehensive dynamic theming system in any nav app.
   - **Solar position:** Dark at night, light during day. Uses existing GPS-based solar calculation.
   - **Sunset/sunrise:** Warm palette during golden hour. Full 45-minute gradual transition — so slow it's imperceptible. Color interpolation across the entire golden hour window calculated from user's GPS coordinates.
   - **Weather:** Grey mode auto-applies when overcast/rainy. WeatherKit data.
-  - **Temperature:** Warmer color tones when hot, cooler/bluer tones when cold. **Relative to local historical norms** — 65°F in SoCal is cold (cool tint), 65°F in Alaska is warm (warm tint). Subtle even at extremes; a sliding scale where the further from "neutral" the more the shift, but never overwhelming.
+  - **Temperature:** Warmer color tones when hot, cooler/bluer tones when cold. **Relative to local historical norms** — 65°F in Miami is cold (cool tint), 65°F in Alaska is warm (warm tint). Subtle even at extremes; a sliding scale where the further from "neutral" the more the shift, but never overwhelming.
   - **Tunnel detection:** Quick fade to dark on tunnel entry (GPS signal drop + OSM tunnel data as confirmation), fade back on exit. Timing doesn't need to be perfect — slight delay on entry and slight early exit feels natural since eyes adjust gradually too.
 - **Grey mode:** Also available as a standalone theme option independent of Dynamic. A mid-tone palette between light and dark.
 
@@ -230,8 +229,8 @@ The most comprehensive dynamic theming system in any nav app.
 ### Phase 5 — Moonshots
 
 #### AI Route Planner
-- **v1 (build now):** Fuzzy parser. Handles highway names, street names, and connectors ("to," "via," "exit at") via string parsing + geocoding lookups. No ML model required. Covers ~80% of the practical use case.
-- **v2 (deferred):** Full natural language understanding. "Take the 91 to the 15 north, exit at Main." Requires on-device ML. Wait for Apple Intelligence APIs and on-device models to mature. **No forced large ML downloads.** Likely iPhone 15 Pro+ exclusive when it happens.
+- **v1 (not in the app):** Fuzzy parser. Handles highway names, street names, and connectors ("to," "via," "exit at") via string parsing + geocoding lookups. No ML model required.
+- **v2 (deferred):** Full natural language understanding. "Take Harbor Road to Route 7 north, exit at Mill Lane." Requires on-device ML. Wait for Apple Intelligence APIs and on-device models to mature. **No forced large ML downloads.** Likely iPhone 15 Pro+ exclusive when it happens.
 
 #### Apple Watch
 - **Post-launch.** Whole new platform target (WatchKit UI, WatchConnectivity).
@@ -259,21 +258,21 @@ Steddi has three types of navigation content:
 - **Rule:** Any Steddi audio (voice guidance, alerts, speed trap tones) ducks media playback — never pauses it. Music volume lowers, Steddi audio plays over it, music volume restores. This is the `.duckOthers` AVAudioSession option.
 - **Scope:** Applies to all audio events — voice nav instructions, reroute alerts, speed trap/camera alerts, arrival announcements, hazard warnings.
 - **Settings:** Voice nav ducking and alert ducking should be combined by default (one "duck media" behavior) but also independently configurable in settings for users who want voice nav to duck but alerts to play at full mix, or vice versa.
-- **Already partially implemented:** VoiceGuidanceService uses `.duckOthers`. Needs to be extended to all future alert audio paths.
 
 ### Reroute Engine
 Sigmoid-scaled threshold based on remaining ETA. Base percentage (user-configurable, default 20%) scaled by a sigmoid curve centered at 30 minutes remaining. Hard minute floor as secondary gate. Re-evaluated continuously. Full algorithm documented in ARCHITECTURE.md.
 
 ### Offline Strategy
-- Active nav: route geometry + TBT instructions cached on start.
-- Auto-delete 5 min after nav ends.
-- Manual persistent downloads available.
-- Offline mode: TBT works, traffic unavailable (clear UI indicator).
+- Active nav: the route and its turns are saved on the phone when the drive starts and removed when it ends.
+- Saved routes start and give directions without signal.
+- Saved routes can be downloaded, which adds road names to turns that have none.
+- Traffic needs a connection.
 
 ### Data & Privacy
-- All user data stored locally via SwiftData. No cloud sync (for now).
+- All user data stored on the phone: SwiftData, the Keychain for the emergency contact, and files for downloads and drives in progress. No cloud sync (for now).
 - No analytics, no tracking, no third-party SDKs collecting data.
 - Location used only for navigation, direction detection, and features the user explicitly opts into.
+- Locations and parts of routes go to Apple and public map servers for routes, traffic, road data and weather. `docs/PRIVACY_POLICY.md` lists each one.
 - Road condition reports stored locally — not shared with other users (for now).
 - Privacy policy published at steddi.io.
 
@@ -294,7 +293,7 @@ Known: no toll pricing API, MKPlacemark deprecated in iOS 26. Potential: road se
 UIFeedbackGenerator has no simulator support. All haptic tuning must happen on physical hardware. The five-level system (Off/Subtle/Standard/Dynamic/Advanced) needs extensive real-world testing to get the feel right.
 
 ### On-Device Testing
-Many features (GPS accuracy, Live Activity behavior, CarPlay, haptics, tunnel detection, speed trap alerts) cannot be meaningfully validated in the simulator. Primary test bed: daily 70-mile round trip commute — streets, highways, multiple route options, hierarchy routes, custom thresholds. The developer is the power user.
+Many features (GPS accuracy, Live Activity behavior, CarPlay, haptics, tunnel detection, speed trap alerts) cannot be meaningfully validated in the simulator. Primary test bed: daily driving on streets and highways, with multiple route options and custom thresholds. The developer is the power user.
 
 ---
 

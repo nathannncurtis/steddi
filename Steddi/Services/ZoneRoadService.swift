@@ -250,7 +250,7 @@ enum RoadName {
         guard numbers.count == 1, let ref else { return false }
         return ref.split(separator: ";").map { words(String($0)) }.contains { route in
             guard route.contains(numbers[0]) else { return false }
-            // The state prefix, as in "CA 60", counts as a road word.
+            // The state prefix, as in "CA 85", counts as a road word.
             guard others.isSubset(of: numberedRoadWords.union(route)) else { return false }
             return others.intersection(["i", "us"]).isSubset(of: route)
         }

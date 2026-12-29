@@ -30,3 +30,74 @@ struct TripStopMoveTests {
         #expect(stops[3].savedRoute != nil)
     }
 }
+
+@Suite("Deleting a trip")
+@MainActor
+struct TripDeletionTests {
+    private func makeTrip(stops: Int, in context: ModelContext) throws -> Trip {
+        let trip = Trip(name: "Weekend")
+        context.insert(trip)
+        trip.stops = (0..<stops).map {
+            TripStop(order: $0, name: "Stop \($0)", latitude: 38.5, longitude: -98.5 + Double($0) / 10)
+        }
+        try context.save()
+        return trip
+    }
+
+    @Test("The question matches the trip: not started, paused, or being driven")
+    func question() throws {
+        let context = try inMemoryContext()
+        let trip = try makeTrip(stops: 3, in: context)
+        #expect(TripEditing.deletionRequest(for: trip, isDriving: false).message == "Its stops are deleted too.")
+        trip.start()
+        trip.advanceAfterArrival()
+        let paused = TripEditing.deletionRequest(for: trip, isDriving: false).message
+        #expect(paused.contains("paused on leg 2 of 3"))
+        #expect(!paused.contains("directions"))
+        #expect(TripEditing.deletionRequest(for: trip, isDriving: true).message.contains("ends the directions"))
+    }
+
+    @Test("The stop being driven to and the only stop left stay")
+    func stopsThatStay() throws {
+        let context = try inMemoryContext()
+        let trip = try makeTrip(stops: 2, in: context)
+        trip.start()
+        let stops = trip.orderedStops
+        #expect(!TripEditing.canDelete(stops[0], from: trip, isDriving: true))
+        #expect(TripEditing.canDelete(stops[1], from: trip, isDriving: true))
+        #expect(TripEditing.canDelete(stops[0], from: trip, isDriving: false))
+        let short = try makeTrip(stops: 1, in: context)
+        #expect(!TripEditing.canDelete(short.orderedStops[0], from: short, isDriving: false))
+    }
+
+    @Test("Deleting a trip that waits between legs ends its session")
+    func deleteBetweenLegs() async throws {
+        let h = DriveHarness()
+        let context = h.container.mainContext
+        let trip = try makeTrip(stops: 2, in: context)
+        h.store.legs = (1...2).map { index in
+            TripLeg(
+                context: DriveContext(
+                    commuteID: nil, direction: nil, tripID: trip.id,
+                    leg: TripLegInfo(tripName: "Weekend", legIndex: index, totalLegs: 2),
+                    destinationName: "Stop \(index)", destination: DriveTestRoad.point(east: 1_000),
+                    origin: nil, preferences: nil
+                ),
+                address: nil,
+                savedPlan: DriveTestRoad.savedPlan(lengthMeters: 1_000),
+                preferences: RoutePreferences(avoidsTolls: false, avoidsHighways: false),
+                isContinuous: false
+            )
+        }
+        _ = await h.session.start(.trip(id: trip.id))
+        h.drive(from: 0, to: 950)
+        h.arrive(lengthMeters: 1_000)
+        #expect(h.session.phase == .betweenLegs)
+
+        try TripEditing.delete(trip, context: context, session: h.session)
+        #expect(h.session.phase == .idle)
+        #expect(h.session.activeTripID == nil)
+        #expect(try context.fetchCount(FetchDescriptor<Trip>()) == 0)
+        #expect(try context.fetchCount(FetchDescriptor<TripStop>()) == 0)
+    }
+}
