@@ -66,7 +66,7 @@ struct RouteLineRendererTests {
             lock.unlock()
         }
         #expect(wrong == 0)
-        #expect(renderer.strokeColor == .red)
+        #expect(renderer.strokeColor == UIColor.red)
         #expect(renderer.lineWidth == 8)
     }
 

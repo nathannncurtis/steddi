@@ -117,7 +117,8 @@ struct NavMotionModelTests {
         }
         #expect((samples.map(\.step).max() ?? .infinity) < 2)
         #expect(samples.allSatisfy { TestGrid.meters($0.frame.coordinate, $0.truth.coordinate) < 35 })
-        #expect(try #require(samples.last).frame.distanceAlongRoute == nil)
+        let last = try #require(samples.last)
+        #expect(last.frame.distanceAlongRoute == nil)
     }
 
     @Test("Driving the route backward shows the car going that way")
@@ -223,7 +224,8 @@ struct NavMotionModelTests {
         var model = NavMotionModel()
         model.setRoute([TestGrid.at(0, 1000), TestGrid.at(0, 0)], at: 0)
         model.open(at: TestGrid.at(5, 900), courseDegrees: -1, speedMPS: 0, now: 0)
-        let frame = try #require(model.frame(at: 0))
+        let drawn = model.frame(at: 0)
+        let frame = try #require(drawn)
         #expect(RouteGeometry.angleBetween(frame.headingDegrees, 180) < 1)
         #expect(TestGrid.meters(frame.coordinate, TestGrid.at(5, 900)) < 0.1)
     }
@@ -241,7 +243,8 @@ struct NavMotionModelTests {
             NavFix(coordinate: car, courseDegrees: nil, speedMPS: 0, horizontalAccuracy: 5, timestamp: epoch, pose: old),
             at: 0, wallClock: epoch
         )
-        let frame = try #require(model.frame(at: 0))
+        let drawn = model.frame(at: 0)
+        let frame = try #require(drawn)
         #expect(TestGrid.meters(frame.coordinate, car) < 1)
         #expect(frame.distanceAlongRoute == nil)
     }

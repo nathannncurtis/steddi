@@ -98,11 +98,14 @@ struct NavCameraPolicyTests {
     func gateDropsRepeats() {
         var gate = NavCameraGate()
         let state = NavCameraState(center: TestGrid.at(0, 0), distance: 600, pitch: 45, heading: 10)
-        #expect(gate.shouldWrite(state))
-        #expect(!gate.shouldWrite(state))
+        let writesFirst = gate.shouldWrite(state)
+        let writesRepeat = gate.shouldWrite(state)
         var moved = state
         moved.center = TestGrid.at(0, 1)
-        #expect(gate.shouldWrite(moved))
+        let writesMoved = gate.shouldWrite(moved)
+        #expect(writesFirst)
+        #expect(!writesRepeat)
+        #expect(writesMoved)
     }
 
     @Test("Free look waits for lifted fingers, ten quiet seconds and a moving car")

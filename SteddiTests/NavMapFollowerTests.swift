@@ -133,7 +133,8 @@ struct NavMapFollowerTests {
             if index % 30 == 0 { feed(engine, TestGrid.at(0, 15 * t), speed: 15, t: t) }
             step(follower, t)
             if t > 23 {
-                #expect(TestGrid.meters(try #require(follower.puckCoordinate), TestGrid.at(0, 15 * t)) < 5)
+                let puck = try #require(follower.puckCoordinate)
+                #expect(TestGrid.meters(puck, TestGrid.at(0, 15 * t)) < 5)
             }
         }
         #expect(TestGrid.meters(map.camera.centerCoordinate, TestGrid.at(0, 450)) < 200)
@@ -212,7 +213,8 @@ struct NavMapFollowerTests {
         ).apply(to: container)
         defer { container.stopNavigation() }
         #expect(container.isInNavigation)
-        expectLine(try #require(container.follower), matches: engine)
+        let follower = try #require(container.follower)
+        expectLine(follower, matches: engine)
     }
 }
 
@@ -239,7 +241,8 @@ struct CarPlayMapControllerTests {
         controller.startNavigation(routeCoords: [TestGrid.at(0, 0), TestGrid.at(0, 500)])
         controller.loadViewIfNeeded()
         defer { controller.stopNavigation() }
-        #expect(try mapView(in: controller).overlays.count == 1)
+        let map = try mapView(in: controller)
+        #expect(map.overlays.count == 1)
     }
 
     @Test("Dragging moves the map, and recentering follows the car again")

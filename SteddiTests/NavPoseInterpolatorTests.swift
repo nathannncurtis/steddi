@@ -23,14 +23,16 @@ struct NavPoseInterpolatorTests {
     @Test("Distance is nil before any pose is pushed")
     func nilBeforeFirstPush() {
         var interpolator = NavPoseInterpolator()
-        #expect(interpolator.distanceAlongRoute(at: 100) == nil)
+        let distance = interpolator.distanceAlongRoute(at: 100)
+        #expect(distance == nil)
     }
 
     @Test("The first pose shows where the car is now, not where the fix was taken")
     func firstPoseAccountsForAge() throws {
         var interpolator = NavPoseInterpolator()
         interpolator.push(pose(distance: 100), at: 50, fixAge: 0.5)
-        let d = try #require(interpolator.distanceAlongRoute(at: 50))
+        let predicted = interpolator.distanceAlongRoute(at: 50)
+        let d = try #require(predicted)
         #expect(abs(d - 105) < 1e-9)
     }
 
@@ -73,18 +75,24 @@ struct NavPoseInterpolatorTests {
     func predictionHorizon() throws {
         var interpolator = NavPoseInterpolator()
         interpolator.push(pose(distance: 0), at: 100)
-        #expect(abs(try #require(interpolator.distanceAlongRoute(at: 102)) - 20) < 1e-9)
-        #expect(abs(try #require(interpolator.distanceAlongRoute(at: 110)) - 30) < 1e-9)
+        let shownDistance = interpolator.distanceAlongRoute(at: 102)
+        let shown = try #require(shownDistance)
+        #expect(abs(shown - 20) < 1e-9)
+        let laterDistance = interpolator.distanceAlongRoute(at: 110)
+        let later = try #require(laterDistance)
+        #expect(abs(later - 30) < 1e-9)
     }
 
     @Test("A small backward correction never moves the puck backward")
     func smallBackwardCorrectionHolds() throws {
         var interpolator = NavPoseInterpolator()
         interpolator.push(pose(distance: 0), at: 100)
-        var previous = try #require(interpolator.distanceAlongRoute(at: 101))
+        let opening = interpolator.distanceAlongRoute(at: 101)
+        var previous = try #require(opening)
         interpolator.push(pose(distance: 0, speed: 5, t: 1), at: 101)
         for frame in 1...60 {
-            let shown = try #require(interpolator.distanceAlongRoute(at: 101 + Double(frame) / 30))
+            let predicted = interpolator.distanceAlongRoute(at: 101 + Double(frame) / 30)
+            let shown = try #require(predicted)
             #expect(shown >= previous)
             previous = shown
         }
@@ -96,8 +104,12 @@ struct NavPoseInterpolatorTests {
         interpolator.push(pose(distance: 100, speed: 0), at: 100)
         _ = interpolator.distanceAlongRoute(at: 100)
         interpolator.push(pose(distance: 80, speed: 0, t: 1), at: 101)
-        #expect(abs(try #require(interpolator.distanceAlongRoute(at: 101)) - 100) < 0.01)
-        #expect(abs(try #require(interpolator.distanceAlongRoute(at: 104)) - 80) < 0.1)
+        let shownDistance = interpolator.distanceAlongRoute(at: 101)
+        let shown = try #require(shownDistance)
+        #expect(abs(shown - 100) < 0.01)
+        let laterDistance = interpolator.distanceAlongRoute(at: 104)
+        let later = try #require(laterDistance)
+        #expect(abs(later - 80) < 0.1)
     }
 
     @Test("Unlocking after two minutes shows the car at once")
@@ -107,7 +119,9 @@ struct NavPoseInterpolatorTests {
         interpolator.push(pose(distance: 30, speed: 30, t: 1), at: 1)
         _ = interpolator.distanceAlongRoute(at: 1.5)
         interpolator.push(pose(distance: 3630, speed: 30, t: 121), at: 121)
-        #expect(abs(try #require(interpolator.distanceAlongRoute(at: 121)) - 3630) < 1e-9)
+        let shownDistance = interpolator.distanceAlongRoute(at: 121)
+        let shown = try #require(shownDistance)
+        #expect(abs(shown - 3630) < 1e-9)
     }
 
     @Test("A nine second gap leaves nothing behind in the fixes after it")
@@ -122,7 +136,8 @@ struct NavPoseInterpolatorTests {
                 interpolator.push(pose(distance: speed * next, speed: speed, t: next), at: now, fixAge: now - next)
                 fixes.removeFirst()
             }
-            let shown = try #require(interpolator.distanceAlongRoute(at: now))
+            let predicted = interpolator.distanceAlongRoute(at: now)
+            let shown = try #require(predicted)
             if now > 11.1, let previous { #expect(abs(shown - previous) < 2) }
             previous = shown
         }
@@ -132,25 +147,31 @@ struct NavPoseInterpolatorTests {
     func maxDistanceClamp() throws {
         var interpolator = NavPoseInterpolator()
         interpolator.push(pose(distance: 20, speed: 20), at: 101, maxDistance: 22)
-        #expect(try #require(interpolator.distanceAlongRoute(at: 102.4)) == 22)
+        let shownDistance = interpolator.distanceAlongRoute(at: 102.4)
+        let shown = try #require(shownDistance)
+        #expect(shown == 22)
     }
 
     @Test("The limit never pulls the puck behind the fix")
     func maxDistanceClampNeverGoesBackward() throws {
         var interpolator = NavPoseInterpolator()
         interpolator.push(pose(distance: 20, speed: 20), at: 101, maxDistance: 5)
-        #expect(try #require(interpolator.distanceAlongRoute(at: 102.4)) == 20)
+        let shownDistance = interpolator.distanceAlongRoute(at: 102.4)
+        let shown = try #require(shownDistance)
+        #expect(shown == 20)
     }
 
     @Test("Released from a corner, the puck catches up without a jump", arguments: [15.0, 29, 45, 70])
     func releaseFromLimit(distancePastLimit: Double) throws {
         var interpolator = NavPoseInterpolator()
         interpolator.push(pose(distance: 90, speed: 10), at: 100, maxDistance: 100)
-        var previous = try #require(interpolator.distanceAlongRoute(at: 102))
+        let opening = interpolator.distanceAlongRoute(at: 102)
+        var previous = try #require(opening)
         #expect(previous == 100)
         interpolator.push(pose(distance: 100 + distancePastLimit, speed: 10, t: 2), at: 102)
         for frame in 1...180 {
-            let shown = try #require(interpolator.distanceAlongRoute(at: 102 + Double(frame) / 30))
+            let predicted = interpolator.distanceAlongRoute(at: 102 + Double(frame) / 30)
+            let shown = try #require(predicted)
             #expect(shown >= previous)
             #expect(shown - previous < 1.5)
             previous = shown
@@ -162,10 +183,12 @@ struct NavPoseInterpolatorTests {
     func limitBehindPuck() throws {
         var interpolator = NavPoseInterpolator()
         interpolator.push(pose(distance: 100, speed: 10), at: 100)
-        var previous = try #require(interpolator.distanceAlongRoute(at: 102))
+        let opening = interpolator.distanceAlongRoute(at: 102)
+        var previous = try #require(opening)
         interpolator.push(pose(distance: 95, speed: 10, t: 2), at: 102, maxDistance: 100)
         for frame in 0...90 {
-            let shown = try #require(interpolator.distanceAlongRoute(at: 102 + Double(frame) / 30))
+            let predicted = interpolator.distanceAlongRoute(at: 102 + Double(frame) / 30)
+            let shown = try #require(predicted)
             #expect(abs(shown - previous) < 1.5)
             previous = shown
         }
@@ -177,7 +200,9 @@ struct NavPoseInterpolatorTests {
         var interpolator = NavPoseInterpolator()
         for (second, jitter) in [0.0, 4, -5, 3, -2, 6].enumerated() {
             interpolator.push(pose(distance: 100 + jitter, speed: 0, t: Double(second)), at: 100 + Double(second))
-            #expect(try #require(interpolator.distanceAlongRoute(at: 100.5 + Double(second))) == 100)
+            let shownDistance = interpolator.distanceAlongRoute(at: 100.5 + Double(second))
+            let shown = try #require(shownDistance)
+            #expect(shown == 100)
         }
     }
 
@@ -187,6 +212,7 @@ struct NavPoseInterpolatorTests {
         interpolator.push(pose(distance: 10), at: 100)
         interpolator.reset()
         #expect(interpolator.currentPose == nil)
-        #expect(interpolator.distanceAlongRoute(at: 101) == nil)
+        let distance = interpolator.distanceAlongRoute(at: 101)
+        #expect(distance == nil)
     }
 }
