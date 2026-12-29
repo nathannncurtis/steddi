@@ -228,7 +228,8 @@ final class DriveHarness {
 
     private(set) var session: DriveSession!
 
-    init(archive: FakeArchive = FakeArchive()) {
+    init(archive: FakeArchive? = nil) {
+        let archive = archive ?? FakeArchive()
         self.archive = archive
         let clock = self.clock
         session = DriveSession(DriveSession.Dependencies(
