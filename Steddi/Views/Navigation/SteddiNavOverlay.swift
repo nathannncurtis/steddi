@@ -40,7 +40,6 @@ struct SteddiNavOverlay: View {
     @State private var toast: NavToast?
     @State private var toastCount = 0
     @State private var hiddenCameras: Set<String> = []
-    @State private var rerouteExpiresAt: Date?
     @State private var floatingButtonsAppeared = false
 
     @Namespace private var navGlassNamespace
@@ -147,13 +146,11 @@ struct SteddiNavOverlay: View {
             guard let degrees else { return }
             compassSector = NavDisplay.compassSector(current: compassSector, degrees: degrees)
         }
-        .onChange(of: navState.rerouteSuggestion, initial: true) { _, suggestion in
-            rerouteExpiresAt = suggestion == nil ? nil : Date().addingTimeInterval(RerouteCardView.displaySeconds)
-        }
         .onChange(of: navState.isCarPlayActive) { _, isActive in
             if isActive { showReportSheet = false }
         }
         .task(id: [engine.hasArrived, engine.currentCoordinate == nil]) { await watchGPS() }
+        .task { await watchOtherAudio() }
         .task(id: toast) {
             guard let toast else { return }
             try? await Task.sleep(for: .seconds(toast.isFailure ? 4 : 2))
@@ -169,6 +166,14 @@ struct SteddiNavOverlay: View {
         while !Task.isCancelled {
             let state = NavGPS.current(engine: engine, location: location)
             if gps != state { gps = state }
+            try? await Task.sleep(for: .seconds(1))
+        }
+    }
+
+    /// Other apps send no notice when they start or stop playing.
+    private func watchOtherAudio() async {
+        while showNowPlayingBar, !Task.isCancelled {
+            nowPlaying.followOtherAudio()
             try? await Task.sleep(for: .seconds(1))
         }
     }
@@ -342,7 +347,7 @@ struct SteddiNavOverlay: View {
 
     private func rerouteCard(_ suggestion: NavigationStateManager.RerouteSuggestionSnapshot) -> some View {
         RerouteCardView(
-            suggestion: suggestion, expiresAt: rerouteExpiresAt, navState: navState, onSwitch: onSwitchRoute
+            suggestion: suggestion, navState: navState, onSwitch: onSwitchRoute
         )
         .id(suggestion.routeID)
     }
@@ -420,14 +425,19 @@ struct SteddiNavOverlay: View {
         .accessibilityHint(DriveEmergencyScreen.buttonHint)
     }
 
+    /// A small label, not a circle like the buttons around it, because it only shows the heading.
     private func compass(_ size: Double) -> some View {
         Text(compassSector.map { Self.compassLetters[$0] } ?? "–")
             .font(.system(size: size * 0.34, weight: .heavy, design: .rounded))
             .foregroundStyle(SteddiTheme.textPrimary.opacity(compassSector == nil ? 0.35 : 1))
             .legibleOverMap()
-            .frame(width: size, height: size)
-            .steddiGlass(tint: nil, interactive: false, in: .circle)
+            .lineLimit(1)
+            .padding(.horizontal, size * 0.12)
+            .padding(.vertical, size * 0.08)
+            .mapGlassScrim(in: Capsule())
+            .steddiGlass(tint: nil, interactive: false, in: Capsule(), fallbackStrokeOpacity: 0.25)
             .glassEffectID("nav.compass", in: navGlassNamespace)
+            .frame(width: size, height: size)
             .accessibilityLabel("Heading")
             .accessibilityValue(compassSector.map { Self.compassWords[$0] } ?? "Unavailable")
     }
