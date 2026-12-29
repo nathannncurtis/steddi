@@ -345,7 +345,7 @@ struct OSMSpeedLimitDownsampleTests {
         let query = OSMSpeedLimitService.overpassQuery(for: [coord(33.1, -117.2), coord(33.2, -117.3)])
         #expect(query.hasPrefix("[out:json][timeout:25];"))
         #expect(query.hasSuffix("out tags geom;"))
-        #expect(query.components(separatedBy: "way(around:25,").count - 1 == 1)
+        #expect(query.components(separatedBy: "way(around:35,").count - 1 == 1)
         #expect(query.contains("33.100000,-117.200000,33.200000,-117.300000"))
         #expect(query.contains(#"["highway"~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|motorway_link|trunk_link|primary_link|secondary_link|tertiary_link)$"]"#))
     }
@@ -354,7 +354,7 @@ struct OSMSpeedLimitDownsampleTests {
     func multipleAroundClauses() {
         let points = (0..<260).map { coord(Double($0) * 0.0001, 0) }
         let query = OSMSpeedLimitService.overpassQuery(for: points)
-        #expect(query.components(separatedBy: "way(around:25,").count - 1 == 2)
+        #expect(query.components(separatedBy: "way(around:35,").count - 1 == 2)
     }
 
     @Test("Cache key is deterministic and polyline-sensitive")
@@ -611,7 +611,7 @@ struct OSMSpeedLimitCacheTests {
 
         #expect(transport.requests.count == 2)
         #expect(transport.requests.first?.url?.host?.contains("overpass-api.de") == true)
-        #expect(transport.requests.last?.url?.host?.contains("overpass.kumi.systems") == true)
+        #expect(transport.requests.last?.url?.host?.contains("overpass.private.coffee") == true)
         #expect(service.speedLimit(at: onRoad, heading: nil)?.mph == 25)
     }
 
@@ -625,7 +625,7 @@ struct OSMSpeedLimitCacheTests {
         let service = OSMSpeedLimitService(transport: transport.transport, cacheDirectory: directory)
         await service.prefetch(for: polyline, routeKey: "route-1")
 
-        #expect(transport.requests.count == 3)
+        #expect(transport.requests.count == 2)
         for request in transport.requests {
             #expect(request.value(forHTTPHeaderField: "User-Agent") == "Steddi/1.0 (steddi.io)")
         }
@@ -640,7 +640,7 @@ struct OSMSpeedLimitCacheTests {
         let service = OSMSpeedLimitService(transport: transport.transport, cacheDirectory: directory)
         await service.prefetch(for: polyline, routeKey: "route-1")
 
-        #expect(transport.requests.count == 3)
+        #expect(transport.requests.count == 2)
         #expect(service.loadedRouteKey == nil)
         #expect(service.speedLimit(at: onRoad, heading: nil) == nil)
     }
@@ -778,7 +778,7 @@ struct OSMSpeedLimitCacheTests {
 
         // Two geographically distinct routes. The first loads successfully; the
         // second's prefetch fails on every mirror. Route A's first mirror
-        // succeeds in one request; route B then fails on all three mirrors —
+        // succeeds in one request; route B then fails on every mirror —
         // so the first request is route A and every later one is route B.
         let firstPolyline = [coord(0, 0), coord(0.001, 0)]
         let secondPolyline = [coord(5, 5), coord(5.001, 5)]
@@ -1187,5 +1187,363 @@ struct OSMSpeedLimitLookupTests {
 
         // ~211m north: out of grid neighborhood and out of the 30m gate.
         #expect(service.speedLimit(at: coord(0.002, 0.0005), heading: nil) == nil)
+    }
+}
+
+// MARK: - Limits along the route
+
+/// Straight lines near the equator: 0.0001 degrees is 11.1 m on both axes.
+private func meters(_ value: Double) -> Double { value / 111_194.93 }
+
+private func northLine(from start: Double, to end: Double, step: Double = 100, east: Double = 0) -> [CLLocationCoordinate2D] {
+    var points = stride(from: start, to: end, by: step).map { coord(meters($0), meters(east)) }
+    points.append(coord(meters(end), meters(east)))
+    return points
+}
+
+private func wayJSON(id: Int, tags: [String: String], line: [CLLocationCoordinate2D]) -> String {
+    let tagList = tags.map { #""\#($0.key)":"\#($0.value)""# }.joined(separator: ",")
+    let geometry = line.map { #"{"lat":\#($0.latitude),"lon":\#($0.longitude)}"# }.joined(separator: ",")
+    return #"{"type":"way","id":\#(id),"tags":{\#(tagList)},"geometry":[\#(geometry)]}"#
+}
+
+private final class TestClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var time = Date(timeIntervalSince1970: 1_750_000_000)
+    var now: Date { lock.withLock { time } }
+    func advance(_ seconds: TimeInterval) { lock.withLock { time += seconds } }
+}
+
+@MainActor
+private final class Box<Value> {
+    var value: Value
+    init(_ value: Value) { self.value = value }
+}
+
+@Suite("Speed limits along the route")
+@MainActor
+struct OSMSpeedLimitRouteTests {
+
+    private func makeService(
+        _ transport: @escaping OSMSpeedLimitService.Transport,
+        clock: TestClock = TestClock(),
+        returns: @escaping @MainActor () -> Int = { 0 },
+        onRoads: @escaping @MainActor (RouteRoads) -> Void = { _ in }
+    ) -> OSMSpeedLimitService {
+        OSMSpeedLimitService(
+            transport: transport, cacheDirectory: tempCacheDirectory(),
+            now: { clock.now }, networkReturns: returns, onRoads: onRoads
+        )
+    }
+
+    @Test("Driving the right lane past an exit keeps the freeway limit")
+    func rampNeverWins() async {
+        let mainline = northLine(from: 0, to: 2_000)
+        // Leaves the freeway at 500 m and moves 1 m right for every 20 m forward.
+        let ramp = (0...10).map { coord(meters(500 + Double($0) * 100), meters(Double($0) * 5)) }
+        let data = overpassData(
+            wayJSON(id: 1, tags: ["highway": "motorway", "maxspeed": "65 mph"], line: mainline),
+            wayJSON(id: 2, tags: ["highway": "motorway_link", "maxspeed": "35 mph"], line: ramp)
+        )
+        let service = makeService { httpOK(data, url: $0.url) }
+        await service.prefetch(for: mainline, routeKey: "freeway")
+
+        for along in stride(from: 0.0, through: 1_990, by: 30) {
+            let limit = service.speedLimit(at: coord(meters(along), meters(7.4)), heading: 0)
+            #expect(limit?.mph == 65, "at \(along) m")
+        }
+    }
+
+    @Test("A 45 to 25 turn changes the limit once")
+    func limitChangesOnceAtATurn() async {
+        let north = northLine(from: 0, to: 600)
+        let east = (0...6).map { coord(meters(600), meters(Double($0) * 100)) }
+        let data = overpassData(
+            wayJSON(id: 1, tags: ["highway": "primary", "maxspeed": "45 mph"], line: north),
+            wayJSON(id: 2, tags: ["highway": "residential", "maxspeed": "25 mph"], line: east)
+        )
+        let service = makeService { httpOK(data, url: $0.url) }
+        await service.prefetch(for: north + east.dropFirst(), routeKey: "turn")
+
+        var seen: [Double] = []
+        var path: [(position: CLLocationCoordinate2D, heading: Double)] = []
+        for along in stride(from: 10.0, through: 590, by: 10) { path.append((coord(meters(along), 0), 0)) }
+        for along in stride(from: 10.0, through: 590, by: 10) { path.append((coord(meters(600), meters(along)), 90)) }
+        for (position, heading) in path {
+            guard let limit = service.speedLimit(at: position, heading: heading) else {
+                Issue.record("no limit at \(position)")
+                continue
+            }
+            if seen.last != limit.mph { seen.append(limit.mph) }
+        }
+        #expect(seen == [45, 25])
+    }
+
+    @Test("Looking up the road after the turn does not disturb the limit under the car")
+    func probeLeavesLiveLookupAlone() async {
+        let line = northLine(from: 0, to: 2_000)
+        let data = overpassData(
+            wayJSON(id: 1, tags: ["highway": "primary", "maxspeed": "45 mph"], line: Array(line[0...10])),
+            wayJSON(id: 2, tags: ["highway": "primary", "maxspeed": "25 mph"], line: Array(line[10...]))
+        )
+        let service = makeService { httpOK(data, url: $0.url) }
+        await service.prefetch(for: line, routeKey: "split")
+
+        #expect(service.speedLimit(at: coord(meters(960), 0), heading: 0)?.mph == 45)
+        #expect(service.speedLimit(at: coord(meters(1_000), 0), heading: 0, directionAware: true)?.mph == 25)
+        #expect(service.speedLimit(at: coord(meters(970), 0), heading: 0)?.mph == 45)
+    }
+
+    @Test("Leaving every mapped road clears the limit")
+    func noRoadNoLimit() async {
+        let line = northLine(from: 0, to: 1_000)
+        let data = overpassData(wayJSON(id: 1, tags: ["highway": "primary", "maxspeed": "45 mph"], line: line))
+        let service = makeService { httpOK(data, url: $0.url) }
+        await service.prefetch(for: line, routeKey: "a")
+        #expect(service.speedLimit(at: coord(meters(500), 0), heading: 0)?.mph == 45)
+        #expect(service.speedLimit(at: coord(meters(500), meters(120)), heading: 90) == nil)
+    }
+
+    @Test("No signal at the start: limits appear during the drive")
+    func failedFetchRetries() async {
+        let line = northLine(from: 0, to: 1_000)
+        let data = overpassData(wayJSON(id: 1, tags: ["highway": "primary", "maxspeed": "45 mph"], line: line))
+        let counter = CallCounter()
+        let clock = TestClock()
+        let service = makeService({ request in
+            if counter.next() <= 2 { throw URLError(.notConnectedToInternet) }
+            return httpOK(data, url: request.url)
+        }, clock: clock)
+        await service.prefetch(for: line, routeKey: "garage")
+        let position = coord(meters(100), 0)
+        #expect(service.speedLimit(at: position, heading: 0) == nil)
+        #expect(service.retryTask == nil)
+
+        clock.advance(20)
+        #expect(service.speedLimit(at: position, heading: 0) == nil)
+        await service.retryTask?.value
+        #expect(service.speedLimit(at: position, heading: 0)?.mph == 45)
+        #expect(service.loadedRouteKey == "garage")
+    }
+
+    @Test("A connection that comes back is used at once")
+    func networkReturnRetriesAtOnce() async {
+        let line = northLine(from: 0, to: 1_000)
+        let data = overpassData(wayJSON(id: 1, tags: ["highway": "primary", "maxspeed": "45 mph"], line: line))
+        let counter = CallCounter()
+        let returns = Box(0)
+        let service = makeService({ request in
+            if counter.next() <= 2 { throw URLError(.notConnectedToInternet) }
+            return httpOK(data, url: request.url)
+        }, returns: { returns.value })
+        await service.prefetch(for: line, routeKey: "garage")
+        let position = coord(meters(100), 0)
+        _ = service.speedLimit(at: position, heading: 0)
+        #expect(service.retryTask == nil)
+
+        returns.value = 1
+        _ = service.speedLimit(at: position, heading: 0)
+        await service.retryTask?.value
+        #expect(service.speedLimit(at: position, heading: 0)?.mph == 45)
+    }
+
+    @Test("A detour with no signal keeps the limits on the road it rejoins")
+    func rerouteKeepsSharedRoad() async {
+        let saved = northLine(from: 0, to: 30_000)
+        let data = overpassData(wayJSON(id: 1, tags: ["highway": "primary", "maxspeed": "55 mph"], line: saved))
+        let pieces = RouteCorridor.split(saved).count
+        #expect(pieces > 1)
+        let counter = CallCounter()
+        let service = makeService { request in
+            guard counter.next() <= pieces else { throw URLError(.notConnectedToInternet) }
+            return httpOK(data, url: request.url)
+        }
+        await service.prefetch(for: saved, routeKey: "saved")
+        #expect(service.speedLimit(at: coord(meters(25_000), 0), heading: 0)?.mph == 55)
+
+        let detour = [coord(meters(1_000), meters(400)), coord(meters(1_500), meters(400))]
+            + saved.filter { $0.latitude >= meters(1_950) }
+        await service.prefetch(for: detour, routeKey: "detour")
+        for along in [2_500.0, 9_000, 15_000, 25_000, 29_900] {
+            #expect(service.speedLimit(at: coord(meters(along), 0), heading: 0)?.mph == 55, "at \(along) m")
+        }
+    }
+
+    @Test("A server that gave up mid-query is not saved as a road without limits")
+    func runtimeErrorTriesNextServer() async throws {
+        let line = northLine(from: 0, to: 1_000)
+        let good = overpassData(wayJSON(id: 1, tags: ["highway": "primary", "maxspeed": "45 mph"], line: line))
+        let gaveUp = Data(#"{"elements":[],"remark":"runtime error: Query timed out in \"query\" at line 1 after 25 seconds."}"#.utf8)
+        let stub = TransportStub { request in
+            httpOK(request.url?.host == "overpass-api.de" ? gaveUp : good, url: request.url)
+        }
+        let service = makeService(stub.transport)
+        await service.prefetch(for: line, routeKey: "a")
+        #expect(stub.requests.count == 2)
+        #expect(service.speedLimit(at: coord(meters(500), 0), heading: 0)?.mph == 45)
+
+        let directory = tempCacheDirectory()
+        let failing = OSMSpeedLimitService(
+            transport: { httpOK(gaveUp, url: $0.url) }, cacheDirectory: directory
+        )
+        await failing.prefetch(for: line, routeKey: "a")
+        let saved = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+        #expect(saved.isEmpty)
+    }
+
+    @Test("A server that answers 406 is passed over for the rest of the route")
+    func refusalMovesOn() async {
+        let line = northLine(from: 0, to: 30_000)
+        let data = overpassData(wayJSON(id: 1, tags: ["highway": "primary", "maxspeed": "55 mph"], line: line))
+        let stub = TransportStub { request in
+            request.url?.host == "overpass-api.de"
+                ? httpResponse(status: 406, url: request.url) : httpOK(data, url: request.url)
+        }
+        let service = makeService(stub.transport)
+        await service.prefetch(for: line, routeKey: "a")
+
+        let hosts = stub.requests.compactMap { $0.url?.host }
+        #expect(hosts.filter { $0 == "overpass-api.de" }.count == 1)
+        #expect(hosts.count == RouteCorridor.split(line).count + 1)
+        #expect(service.speedLimit(at: coord(meters(25_000), 0), heading: 0)?.mph == 55)
+    }
+
+    @Test("A refusal is never saved, and the server rests before it is asked again",
+          arguments: [(429, 60.0), (406, 3_600), (403, 3_600)])
+    func refusalRests(status: Int, rest: TimeInterval) async {
+        let directory = tempCacheDirectory()
+        let clock = TestClock()
+        let line = northLine(from: 0, to: 1_000)
+        let stub = TransportStub { httpResponse(status: status, url: $0.url) }
+        let service = OSMSpeedLimitService(
+            transport: stub.transport, cacheDirectory: directory, now: { clock.now }
+        )
+        await service.prefetch(for: line, routeKey: "a")
+        #expect(stub.requests.count == 2)
+        #expect(service.loadedRouteKey == nil)
+        let saved = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+        #expect(saved.isEmpty)
+
+        let position = coord(meters(100), 0)
+        clock.advance(rest - 5)
+        _ = service.speedLimit(at: position, heading: 0)
+        await service.retryTask?.value
+        #expect(stub.requests.count == 2)
+
+        clock.advance(125)
+        _ = service.speedLimit(at: position, heading: 0)
+        await service.retryTask?.value
+        #expect(stub.requests.count == 4)
+    }
+
+    @Test("An empty answer for a real road is not saved")
+    func emptyAnswerNotSaved() async {
+        let directory = tempCacheDirectory()
+        let service = OSMSpeedLimitService(
+            transport: { httpOK(overpassData(), url: $0.url) }, cacheDirectory: directory
+        )
+        await service.prefetch(for: northLine(from: 0, to: 500), routeKey: "a")
+        let saved = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+        #expect(saved.isEmpty)
+    }
+
+    @Test("Each direction of a road reads its own limit")
+    func directionalLimits() async throws {
+        let line = northLine(from: 0, to: 500)
+        let data = overpassData(wayJSON(
+            id: 1,
+            tags: ["highway": "secondary", "maxspeed:forward": "40 mph", "maxspeed:backward": "30 mph"],
+            line: line
+        ))
+        let way = try #require(try OSMSpeedLimitService.parseOverpassResponse(data).first)
+        #expect(way.limitMph == 40)
+        #expect(way.isEstimated == false)
+
+        let service = makeService { httpOK(data, url: $0.url) }
+        await service.prefetch(for: line, routeKey: "out")
+        #expect(service.speedLimit(at: coord(meters(250), 0), heading: 0)?.mph == 40)
+        await service.prefetch(for: line.reversed(), routeKey: "back")
+        #expect(service.speedLimit(at: coord(meters(250), 0), heading: 180)?.mph == 30)
+    }
+
+    @Test("A bare 45 among mph signs is a guess of 45, not a posted 28")
+    func missingUnitIsAGuess() throws {
+        let line = northLine(from: 0, to: 100)
+        let ways = try OSMSpeedLimitService.parseOverpassResponse(overpassData(
+            wayJSON(id: 1, tags: ["highway": "primary", "maxspeed": "45"], line: line),
+            wayJSON(id: 2, tags: ["highway": "primary", "maxspeed": "50 mph"], line: line),
+            wayJSON(id: 3, tags: ["highway": "primary", "maxspeed": "55 mph"], line: line)
+        ))
+        let bare = try #require(ways.first { $0.wayID == 1 })
+        #expect(bare.limitMph == 45)
+        #expect(bare.isEstimated)
+    }
+
+    @Test("A bare 50 where signs are metric stays 31 mph")
+    func metricRoadStaysMetric() throws {
+        let line = northLine(from: 0, to: 100)
+        let ways = try OSMSpeedLimitService.parseOverpassResponse(overpassData(
+            wayJSON(id: 1, tags: ["highway": "primary", "maxspeed": "50"], line: line)
+        ))
+        let way = try #require(ways.first)
+        #expect(abs(way.limitMph - 31.07) < 0.01)
+        #expect(!way.isEstimated)
+    }
+
+    @Test("A winding 70-mile route stays within 10 m of the line that is searched")
+    func windingRouteKeepsItsShape() {
+        let route = (0...9_000).map { i -> CLLocationCoordinate2D in
+            let along = Double(i) * 12.5
+            return coord(meters(along), meters(120 * sin(along / 150)))
+        }
+        for piece in RouteCorridor.split(route) {
+            let searched = RouteCorridor.simplify(piece.points)
+            for point in piece.points {
+                #expect(RouteGeometry.distance(from: point, toPolyline: searched) <= 10)
+            }
+        }
+    }
+
+    @Test("Pieces cover the whole route with no gap")
+    func piecesAreContinuous() throws {
+        let route = northLine(from: 0, to: 60_000)
+        let pieces = RouteCorridor.split(route)
+        #expect(pieces.first?.start == 0)
+        for (piece, next) in zip(pieces, pieces.dropFirst()) {
+            #expect(piece.end == next.start)
+        }
+        #expect(abs(try #require(pieces.last).end - 60_000) < 1)
+    }
+
+    @Test("Routes are only sent to the approved map servers")
+    func approvedServers() async {
+        #expect(OverpassEndpoints.all == [
+            "https://overpass-api.de/api/interpreter",
+            "https://overpass.private.coffee/api/interpreter",
+        ])
+        let stub = TransportStub { _ in throw URLError(.timedOut) }
+        let service = makeService(stub.transport)
+        await service.prefetch(for: northLine(from: 0, to: 500), routeKey: "a")
+        #expect(stub.requests.compactMap { $0.url?.absoluteString } == OverpassEndpoints.all)
+    }
+
+    @Test("The route's own tunnel is reported, a road crossing below is not")
+    func tunnelsComeFromTheRoute() async throws {
+        let line = northLine(from: 0, to: 2_000)
+        let below = [coord(meters(1_500), meters(-200)), coord(meters(1_500), meters(200))]
+        let data = overpassData(
+            wayJSON(id: 1, tags: ["highway": "primary", "maxspeed": "45 mph"], line: Array(line[0...5])),
+            wayJSON(id: 2, tags: ["highway": "primary", "maxspeed": "45 mph", "tunnel": "yes"], line: Array(line[5...10])),
+            wayJSON(id: 3, tags: ["highway": "primary", "maxspeed": "45 mph"], line: Array(line[10...])),
+            wayJSON(id: 4, tags: ["highway": "tertiary", "tunnel": "yes"], line: below)
+        )
+        let roads = Box<RouteRoads?>(nil)
+        let service = makeService({ httpOK(data, url: $0.url) }, onRoads: { roads.value = $0 })
+        await service.prefetch(for: line, routeKey: "a")
+        let tunnels = try #require(roads.value).tunnels
+        #expect(tunnels.count == 1)
+        let tunnel = try #require(tunnels.first)
+        #expect(abs(tunnel.lowerBound - 500) <= 15)
+        #expect(abs(tunnel.upperBound - 1_000) <= 15)
     }
 }
