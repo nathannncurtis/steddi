@@ -60,8 +60,8 @@ struct PhoneCompanionView: View {
 
                 VStack(spacing: 8) {
                     if !readout.hasArrived, let alert = engine?.approachingCamera {
-                        NavCameraCardView(
-                            card: companionCard(alert), kind: alert.kind, screen: screen,
+                        NavAheadCardView(
+                            card: companionCard(alert), ahead: .camera(alert), screen: screen,
                             highContrast: highContrast, onNotThere: {}
                         )
                         .padding(.horizontal, 16)
@@ -92,7 +92,7 @@ struct PhoneCompanionView: View {
     }
 
     /// CarPlay is the screen being driven by, so the phone only names the camera.
-    private func companionCard(_ alert: SpeedCameraAlert) -> NavCameraCard {
+    private func companionCard(_ alert: SpeedCameraAlert) -> NavAheadCard {
         NavDisplay.cameraCard(alert, hasRerouteCard: true)
     }
 

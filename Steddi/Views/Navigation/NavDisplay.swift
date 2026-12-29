@@ -1,5 +1,5 @@
 import CoreLocation
-import Foundation
+import SwiftUI
 
 /// What the driver can trust about the position on screen.
 enum NavGPS: Equatable {
@@ -134,7 +134,47 @@ struct NavTrip: Equatable {
     var spoken: String
 }
 
-struct NavCameraCard: Equatable {
+/// What the card above the bottom bar warns about.
+enum NavAhead {
+    case camera(SpeedCameraAlert)
+    case condition(RoadConditionSnapshot, meters: Double)
+
+    var id: String {
+        switch self {
+        case .camera(let alert): return alert.alertID
+        case .condition(let condition, _): return "condition-\(condition.id.uuidString)"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .camera(let alert): return alert.kind.icon
+        case .condition(let condition, _): return condition.kind.icon
+        }
+    }
+
+    var color: Color {
+        switch self {
+        case .camera(let alert): return alert.kind.color
+        case .condition(let condition, _): return condition.kind.color
+        }
+    }
+
+    /// For picking a readable color on `color`.
+    var rgb: RGBColor {
+        switch self {
+        case .camera(let alert): return alert.kind.kindRGB
+        case .condition(let condition, _):
+            switch condition.kind {
+            case .pothole: return SteddiTheme.warmRedRGB
+            case .construction, .debris: return SteddiTheme.warningAmberRGB
+            case .roughSurface, .other: return SteddiTheme.currentAccentOption.rgb
+            }
+        }
+    }
+}
+
+struct NavAheadCard: Equatable {
     var title: String
     var distance: String
     var isCompact: Bool
@@ -344,14 +384,40 @@ enum NavDisplay {
         )
     }
 
-    // MARK: - Cameras
+    // MARK: - Cameras and road conditions
+
+    /// One card at a time. A camera goes first when both are close.
+    static func ahead(
+        camera: SpeedCameraAlert?, condition: RoadConditionSnapshot?, position: CLLocationCoordinate2D?
+    ) -> NavAhead? {
+        if let camera { return .camera(camera) }
+        guard let condition, let position else { return nil }
+        return .condition(
+            condition, meters: RouteGeometry.haversineDistance(from: position, to: condition.coordinate)
+        )
+    }
+
+    static func aheadCard(_ ahead: NavAhead, hasRerouteCard: Bool, unit: MeasurementUnit = .current) -> NavAheadCard {
+        switch ahead {
+        case .camera(let alert):
+            return cameraCard(alert, hasRerouteCard: hasRerouteCard, unit: unit)
+        case .condition(let condition, let meters):
+            let title = "\(condition.kind.spokenName) ahead"
+            let distance = unit.formatManeuverDistance(meters: meters)
+            return NavAheadCard(
+                title: title, distance: distance,
+                isCompact: hasRerouteCard || condition.alertClass == .iconOnly,
+                canDismiss: false, spoken: "\(title), \(distance)"
+            )
+        }
+    }
 
     static func cameraCard(
         _ alert: SpeedCameraAlert, hasRerouteCard: Bool, unit: MeasurementUnit = .current
-    ) -> NavCameraCard {
+    ) -> NavAheadCard {
         let distance = unit.formatManeuverDistance(meters: alert.distanceMeters)
         let isCompact = hasRerouteCard || alert.alertClass == .iconOnly
-        return NavCameraCard(
+        return NavAheadCard(
             title: "\(alert.kind.displayName) ahead",
             distance: distance,
             isCompact: isCompact,

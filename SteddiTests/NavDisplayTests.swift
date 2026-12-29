@@ -282,6 +282,39 @@ struct NavControlsDisplayTests {
         #expect(NavDisplay.cameraCard(alert("osm-1", meters: 300, alertClass: .iconOnly), hasRerouteCard: false).isCompact)
     }
 
+    private static func condition(_ kind: RoadConditionKind, metersNorth: Double) -> RoadConditionSnapshot {
+        RoadConditionSnapshot(
+            kind: kind,
+            coordinate: RouteGeometry.offsetCoordinate(TestGeometry.origin, distanceMeters: metersNorth, bearingDegrees: 0)
+        )
+    }
+
+    @Test("A camera takes the card first, then the road condition")
+    func cameraBeforeCondition() {
+        let pothole = Self.condition(.pothole, metersNorth: 100)
+        let both = NavDisplay.ahead(camera: alert("osm-1", meters: 300), condition: pothole, position: TestGeometry.origin)
+        #expect(both?.id == "osm-1")
+        let alone = NavDisplay.ahead(camera: nil, condition: pothole, position: TestGeometry.origin)
+        #expect(alone?.id == "condition-\(pothole.id.uuidString)")
+        #expect(NavDisplay.ahead(camera: nil, condition: nil, position: TestGeometry.origin) == nil)
+        #expect(NavDisplay.ahead(camera: nil, condition: pothole, position: nil) == nil)
+    }
+
+    @Test("The condition card says what is ahead, in the words that are spoken, and how far", arguments: [
+        (RoadConditionKind.pothole, "Pothole ahead"), (.construction, "Construction ahead"),
+        (.roughSurface, "Rough road ahead"), (.debris, "Debris ahead"), (.other, "Road condition ahead")
+    ])
+    func conditionCard(kind: RoadConditionKind, title: String) throws {
+        let ahead = try #require(NavDisplay.ahead(
+            camera: nil, condition: Self.condition(kind, metersNorth: 300), position: TestGeometry.origin
+        ))
+        let card = NavDisplay.aheadCard(ahead, hasRerouteCard: false, unit: .kilometers)
+        #expect(card.title == title && card.distance == "300 m")
+        #expect(card.spoken == "\(title), 300 m")
+        #expect(!card.isCompact && !card.canDismiss)
+        #expect(NavDisplay.aheadCard(ahead, hasRerouteCard: true).isCompact)
+    }
+
     @Test("Not there takes the report out of the alerts")
     @MainActor
     func removesReport() throws {

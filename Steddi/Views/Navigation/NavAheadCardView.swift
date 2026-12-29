@@ -1,8 +1,8 @@
 import SwiftUI
 
-struct NavCameraCardView: View {
-    let card: NavCameraCard
-    let kind: CameraReportKind
+struct NavAheadCardView: View {
+    let card: NavAheadCard
+    let ahead: NavAhead
     let screen: NavScreen
     let highContrast: Bool
     let onNotThere: () -> Void
@@ -11,17 +11,17 @@ struct NavCameraCardView: View {
 
     private var foreground: Color {
         _ = glassRevision
-        return SteddiTheme.cameraBannerForeground(kind: kind.kindRGB, glassAvailable: SteddiGlass.isAvailable)
+        return SteddiTheme.cameraBannerForeground(kind: ahead.rgb, glassAvailable: SteddiGlass.isAvailable)
     }
 
     var body: some View {
         HStack(spacing: 12) {
             HStack(spacing: 12) {
-                Image(systemName: kind.icon)
+                Image(systemName: ahead.icon)
                     .font(.system(size: screen.points(.card), weight: .semibold))
-                    .foregroundStyle(SteddiTheme.contrastingForeground(on: kind.kindRGB))
+                    .foregroundStyle(SteddiTheme.contrastingForeground(on: ahead.rgb))
                     .frame(width: iconSide, height: iconSide)
-                    .background(kind.color, in: RoundedRectangle(cornerRadius: 10))
+                    .background(ahead.color, in: RoundedRectangle(cornerRadius: 10))
                 if card.isCompact {
                     Text("\(card.title), \(card.distance)")
                         .font(titleFont)
@@ -35,7 +35,7 @@ struct NavCameraCardView: View {
             }
             .foregroundStyle(foreground)
             .legibleOverMap()
-            .lineLimit(1)
+            .lineLimit(card.isCompact ? NavLayout.aheadLines(card, on: screen) : 1)
             .minimumScaleFactor(0.6)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(card.spoken)
@@ -59,7 +59,7 @@ struct NavCameraCardView: View {
         .padding(.horizontal, 14)
         .padding(.vertical, card.isCompact ? 6 : 10)
         .mapGlassScrim(in: SteddiGlass.mediumShape)
-        .steddiGlass(tint: kind.color, interactive: false, in: SteddiGlass.mediumShape, fallbackStrokeOpacity: 0.35)
+        .steddiGlass(tint: ahead.color, interactive: false, in: SteddiGlass.mediumShape, fallbackStrokeOpacity: 0.35)
     }
 
     private var titleFont: Font {

@@ -11,8 +11,7 @@ struct SteddiNavOverlay: View {
     var onToggleView: (Bool) -> Void = { _ in }
     var onSwitchRoute: ((UUID) -> Void)? = nil
     var onReport: ((String, CLLocationCoordinate2D) -> Void)? = nil
-    var onReportCamera: ((CameraReportKind, CLLocationCoordinate2D) -> Void)? = nil
-    /// Used instead of `onReportCamera` when set: also carries the heading the car had when Report was opened.
+    /// The heading is the one the car had when Report was opened.
     var onReportCameraHeading: ((CameraReportKind, CLLocationCoordinate2D, Double?) -> Void)? = nil
     var commute: Commute? = nil
     var direction: CommuteDirection? = nil
@@ -53,7 +52,7 @@ struct SteddiNavOverlay: View {
     private struct Moment {
         var readout: NavReadout
         var banner: NavBanner
-        var camera: SpeedCameraAlert?
+        var ahead: NavAhead?
         var suggestion: NavigationStateManager.RerouteSuggestionSnapshot?
         var isFreeLook: Bool
         var hasNowPlaying: Bool
@@ -61,8 +60,8 @@ struct SteddiNavOverlay: View {
         /// A trip stop is not the end of the drive.
         var isDone: Bool
 
-        var cameraCard: NavCameraCard? {
-            camera.map { NavDisplay.cameraCard($0, hasRerouteCard: suggestion != nil) }
+        var aheadCard: NavAheadCard? {
+            ahead.map { NavDisplay.aheadCard($0, hasRerouteCard: suggestion != nil) }
         }
     }
 
@@ -76,7 +75,9 @@ struct SteddiNavOverlay: View {
                 destination: tripContext?.nextStopName ?? session?.drive?.context.destinationName,
                 simplified: DisplayModeService.shared.useSimplifiedInstructions
             ),
-            camera: readout.hasArrived ? nil : camera,
+            ahead: readout.hasArrived ? nil : NavDisplay.ahead(
+                camera: camera, condition: engine.approachingRoadCondition, position: engine.currentCoordinate
+            ),
             suggestion: readout.hasArrived ? nil : navState.rerouteSuggestion,
             isFreeLook: mapState.isFreeLook,
             hasNowPlaying: showNowPlayingBar && nowPlaying.hasNowPlaying,
@@ -100,7 +101,7 @@ struct SteddiNavOverlay: View {
                 hasStreet: !moment.readout.roadName.isEmpty,
                 hasBadge: !moment.badges.isEmpty,
                 hasNowPlaying: moment.hasNowPlaying,
-                camera: moment.cameraCard,
+                ahead: moment.aheadCard,
                 hasReroute: moment.suggestion != nil,
                 isFreeLook: moment.isFreeLook
             ),
@@ -122,7 +123,7 @@ struct SteddiNavOverlay: View {
                     portrait(moment, plan, screen)
                 }
             }
-            .animation(TransitionKit.standardEntrance, value: moment.camera?.alertID)
+            .animation(TransitionKit.standardEntrance, value: moment.ahead?.id)
             .animation(TransitionKit.standardEntrance, value: moment.suggestion)
         }
         .sheet(isPresented: $showReportSheet) {
@@ -206,8 +207,8 @@ struct SteddiNavOverlay: View {
             .frame(minHeight: screen.buttonSize + (moment.isFreeLook ? NavLayout.pillHeight + 8 : 0))
             .padding(.vertical, NavLayout.controlGap / 2)
 
-            if let camera = moment.camera, let card = moment.cameraCard {
-                cameraCard(camera, card, screen).padding(.bottom, 8)
+            if let ahead = moment.ahead, let card = moment.aheadCard {
+                aheadCard(ahead, card, screen).padding(.bottom, 8)
             }
             if let suggestion = moment.suggestion {
                 rerouteCard(suggestion)
@@ -247,7 +248,7 @@ struct SteddiNavOverlay: View {
                 if plan.showsBadge { badge(moment.badges, screen) }
                 Spacer(minLength: 0)
                 if moment.isFreeLook { recenterPill(screen).padding(.trailing, 56) }
-                if let camera = moment.camera, let card = moment.cameraCard { cameraCard(camera, card, screen) }
+                if let ahead = moment.ahead, let card = moment.aheadCard { aheadCard(ahead, card, screen) }
                 if let suggestion = moment.suggestion {
                     rerouteCard(suggestion).padding(.horizontal, -16)
                 }
@@ -326,13 +327,15 @@ struct SteddiNavOverlay: View {
 
     // MARK: - Cards
 
-    private func cameraCard(_ alert: SpeedCameraAlert, _ card: NavCameraCard, _ screen: NavScreen) -> some View {
-        NavCameraCardView(card: card, kind: alert.kind, screen: screen, highContrast: highContrast) {
+    private func aheadCard(_ ahead: NavAhead, _ card: NavAheadCard, _ screen: NavScreen) -> some View {
+        NavAheadCardView(card: card, ahead: ahead, screen: screen, highContrast: highContrast) {
+            guard case .camera(let alert) = ahead else { return }
             hiddenCameras.insert(alert.alertID)
             if SpeedCameraService.shared.removeReport(alertID: alert.alertID) {
                 show(NavToast(id: nextToastID(), text: "Camera report removed", isFailure: false))
             }
         }
+        .id(ahead.id)
         .transition(.move(edge: .bottom).combined(with: .opacity))
     }
 
@@ -573,11 +576,7 @@ struct SteddiNavOverlay: View {
             case .general(let label):
                 onReport?(label, spot.coordinate)
             case .camera(let kind):
-                if let onReportCameraHeading {
-                    onReportCameraHeading(kind, spot.coordinate, spot.heading)
-                } else {
-                    onReportCamera?(kind, spot.coordinate)
-                }
+                onReportCameraHeading?(kind, spot.coordinate, spot.heading)
             }
         }
         show(NavToast.reported(choice.label, hasSpot: spot != nil, id: nextToastID()))

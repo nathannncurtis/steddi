@@ -28,7 +28,7 @@ struct NavLayoutTests {
         }
     }
 
-    private static let camera = NavCameraCard(
+    private static let camera = NavAheadCard(
         title: "Red Light Camera ahead", distance: "500 ft", isCompact: true, canDismiss: false, spoken: ""
     )
 
@@ -43,9 +43,38 @@ struct NavLayoutTests {
     func fits(screen: NavScreen) {
         var content = Self.full(screen)
         #expect(NavLayout.plan(content, on: screen).used <= screen.height)
-        content.camera = Self.camera
+        content.ahead = Self.camera
         content.hasReroute = true
         #expect(NavLayout.plan(content, on: screen).used <= screen.height)
+    }
+
+    @Test("A road condition fits and gives way like a camera at every text size", arguments: NavLayoutTests.screens)
+    func conditionFits(screen: NavScreen) {
+        let condition = RoadConditionSnapshot(kind: .other, coordinate: TestGeometry.origin)
+        for hasReroute in [false, true] {
+            var content = Self.full(screen)
+            content.hasReroute = hasReroute
+            let card = NavDisplay.aheadCard(.condition(condition, meters: 290), hasRerouteCard: hasReroute, unit: .miles)
+            content.ahead = card
+            let plan = NavLayout.plan(content, on: screen)
+            #expect(plan.used <= screen.height)
+            let camera = NavAheadCard(
+                title: card.title, distance: card.distance, isCompact: card.isCompact, canDismiss: false, spoken: ""
+            )
+            content.ahead = camera
+            #expect(NavLayout.plan(content, on: screen) == plan)
+        }
+    }
+
+    @Test("Beside a wide banner the short card takes a second line instead of cutting text off")
+    func shortCardWraps() {
+        var small = Self.phones[3]
+        #expect(NavLayout.aheadLines(Self.camera, on: small) == 1)
+        small.typeScale = 2.35
+        #expect(NavLayout.aheadLines(Self.camera, on: small) == 2)
+        var tall = Self.phones[1]
+        tall.typeScale = 2.35
+        #expect(NavLayout.aheadLines(Self.camera, on: tall) == 1)
     }
 
     @Test("The turn after next is on screen at every text size when no card is up", arguments: NavLayoutTests.screens)
@@ -132,9 +161,12 @@ struct NavLayoutTests {
     @Test("Not there is a full-size target")
     @MainActor
     func cameraCardSize() {
-        let card = NavCameraCard(title: "Speed Camera ahead", distance: "500 ft", isCompact: false, canDismiss: true, spoken: "")
-        let view = NavCameraCardView(
-            card: card, kind: .speedCamera, screen: Self.phones[0], highContrast: false, onNotThere: {}
+        let card = NavAheadCard(title: "Speed Camera ahead", distance: "500 ft", isCompact: false, canDismiss: true, spoken: "")
+        let alert = SpeedCameraAlert(
+            alertID: "osm-1", kind: .speedCamera, coordinate: TestGeometry.origin, distanceMeters: 150
+        )
+        let view = NavAheadCardView(
+            card: card, ahead: .camera(alert), screen: Self.phones[0], highContrast: false, onNotThere: {}
         )
         #expect(size(view.frame(width: 343)).height >= 60)
     }

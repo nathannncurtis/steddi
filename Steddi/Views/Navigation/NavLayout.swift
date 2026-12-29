@@ -106,7 +106,7 @@ struct NavContent: Equatable {
     var hasStreet = false
     var hasBadge = false
     var hasNowPlaying = false
-    var camera: NavCameraCard?
+    var ahead: NavAheadCard?
     var hasReroute = false
     var isFreeLook = false
 }
@@ -199,13 +199,25 @@ enum NavLayout {
 
     static func cardsHeight(_ content: NavContent, on screen: NavScreen) -> Double {
         var height = 0.0
-        if let camera = content.camera {
-            height += (camera.isCompact ? screen.line(.card) + 20 : 2 * screen.line(.card) + 24) + 8
+        if let ahead = content.ahead {
+            let lines = Double(aheadLines(ahead, on: screen))
+            height += lines * screen.line(.card) + (ahead.isCompact ? 20 : 24) + 8
         }
         if content.hasReroute {
             height += 2 * screen.line(.card) + screen.line(.savings) + rerouteButtonHeight(on: screen) + 52 + 8
         }
         return height
+    }
+
+    /// Beside the wide banner of large text, a one-line card would cut its own distance off.
+    static func aheadLines(_ card: NavAheadCard, on screen: NavScreen) -> Int {
+        guard card.isCompact else { return 2 }
+        let column = screen.isLandscape
+            ? min(380, screen.width - screen.leading - screen.trailing - screen.bannerWidth - 12)
+            : screen.width - 32
+        let room = column - 28 - screen.points(.card) * 1.4 - 12
+        let text = Double("\(card.title), \(card.distance)".count) * screen.points(.card) * 0.55
+        return text * 0.65 <= room ? 1 : 2
     }
 
     static func rerouteButtonHeight(on screen: NavScreen) -> Double { max(52, screen.line(.button) + 24) }
