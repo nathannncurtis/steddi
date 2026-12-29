@@ -36,14 +36,14 @@ struct CommuteETABaselineTests {
         record(60, daysAgo: 2)
         #expect(usual() == nil)
         record(22, daysAgo: 3)
-        #expect(usual() == 22 * 60)
+        #expect(usual() == 1320.0)
     }
 
     @Test("Today's jam never counts as usual")
     func todayIsLeftOut() {
         for day in 1...3 { record(20, daysAgo: day) }
         record(90, daysAgo: 0)
-        #expect(usual() == 20 * 60)
+        #expect(usual() == 1200.0)
     }
 
     @Test("A new workplace starts over")
