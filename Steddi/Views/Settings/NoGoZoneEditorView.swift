@@ -68,6 +68,7 @@ struct NoGoZoneEditorView: View {
             }
         }
         .preferredColorScheme(resolvedColorScheme)
+        .interactiveDismissDisabled(draft.keepsEditorOpen)
         .onAppear { startCoordinate = locationService.currentLocation?.coordinate }
         .onDisappear { snapTask?.cancel() }
     }
@@ -206,7 +207,7 @@ struct NoGoZoneEditorView: View {
 
     private var namedRoadInputs: some View {
         VStack(spacing: 10) {
-            TextField("Road name (e.g. 'I-91')", text: $roadName)
+            TextField("Road name (e.g. 'I-87')", text: $roadName)
                 .font(SteddiTheme.body(15))
                 .padding(10)
                 .background(SteddiTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 10))
@@ -215,7 +216,7 @@ struct NoGoZoneEditorView: View {
                     .font(SteddiTheme.body(14))
                     .padding(10)
                     .background(SteddiTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 10))
-                TextField("To (e.g. 'Route 15')", text: $roadEnd)
+                TextField("To (e.g. 'Route 17')", text: $roadEnd)
                     .font(SteddiTheme.body(14))
                     .padding(10)
                     .background(SteddiTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 10))
