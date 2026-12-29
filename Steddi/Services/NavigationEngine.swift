@@ -87,6 +87,8 @@ final class NavigationEngine {
 
     /// The enforcement camera currently being approached, for the overlay banner.
     var approachingCamera: SpeedCameraAlert? = nil
+    /// The nearest remembered condition ahead, cleared once passed.
+    private(set) var approachingRoadCondition: RoadConditionSnapshot?
 
     /// Position-based speed limit lookup. The `Bool` asks for a signed heading match, used when
     /// a maneuver may have reversed the direction of travel.
@@ -243,6 +245,7 @@ final class NavigationEngine {
             alertedCameraIDs.removeAll()
         }
         approachingCamera = nil
+        showRoadCondition(nil)
         routePolylineCoordinates = polyline
         if let destination { destinationPin = destination }
 
@@ -370,6 +373,7 @@ final class NavigationEngine {
         speedLimitMph = nil
         speedLimitIsEstimated = false
         approachingCamera = nil
+        showRoadCondition(nil)
         headingDegrees = nil
         currentCoordinate = nil
         snappedCoordinate = nil
@@ -510,6 +514,7 @@ final class NavigationEngine {
             || (projection.map { $0.perpendicularDistance > offRouteDistance } ?? false)
         if offCorridor {
             approachingCamera = nil
+            showRoadCondition(nil)
         } else {
             checkRoadConditionProximity(speedMPS: speedMPS)
             checkSpeedCameraProximity()
@@ -704,10 +709,19 @@ final class NavigationEngine {
     // MARK: - Alerts
 
     private func checkRoadConditionProximity(speedMPS: Double) {
-        guard let provider = roadConditionProvider, let probe = snappedCoordinate ?? currentCoordinate else { return }
-        for condition in provider(probe, speedMPS) where alertedConditionIDs.insert(condition.id).inserted {
+        guard let provider = roadConditionProvider, let probe = snappedCoordinate ?? currentCoordinate else {
+            showRoadCondition(nil)
+            return
+        }
+        let ahead = provider(probe, speedMPS)
+        showRoadCondition(ahead.first)
+        for condition in ahead where alertedConditionIDs.insert(condition.id).inserted {
             onRoadConditionApproaching?(condition)
         }
+    }
+
+    private func showRoadCondition(_ condition: RoadConditionSnapshot?) {
+        if approachingRoadCondition?.id != condition?.id { approachingRoadCondition = condition }
     }
 
     private func checkSpeedCameraProximity() {

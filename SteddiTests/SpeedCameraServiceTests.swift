@@ -746,6 +746,26 @@ struct CameraAlertDebounceTests {
         #expect(engine.approachingCamera == nil)
     }
 
+    @Test("Muted driver near a pothole: the condition ahead is published for the screen, then clears once passed")
+    func roadConditionIsPublished() {
+        let engine = NavigationEngine()
+        let polyline = straightRoute(segments: 20)
+        engine.startNavigation(polyline: polyline, steps: silentSteps(along: polyline))
+
+        let pothole = RoadConditionSnapshot(
+            kind: .pothole, coordinate: CLLocationCoordinate2D(latitude: 33.005, longitude: -117.0)
+        )
+        var ahead = [pothole]
+        engine.roadConditionProvider = { _, _ in ahead }
+
+        engine.updateLocation(fix(lat: 33.002, lon: -117.0, t: 0))
+        #expect(engine.approachingRoadCondition?.id == pothole.id)
+
+        ahead = []
+        engine.updateLocation(fix(lat: 33.0025, lon: -117.0, t: 1))
+        #expect(engine.approachingRoadCondition == nil)
+    }
+
     @Test("Two distinct cameras each fire once")
     func distinctCamerasEachFire() {
         let engine = NavigationEngine()
