@@ -355,6 +355,7 @@ struct RoadTurnRouteTests {
 @MainActor
 private final class HeldRoads: RoadLookup {
     var graph: RoadGraph?
+    let loadedTiles: Set<RoadTile> = []
     private(set) var wasAskedToDownload = false
 
     func roads(near coordinate: CLLocationCoordinate2D, radiusMeters: Double) -> RoadGraph? { graph }
