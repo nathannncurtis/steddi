@@ -87,6 +87,7 @@ struct HomeView: View {
     @State private var longPressCoordinate: CLLocationCoordinate2D?
 
     @State private var dismissedResumeBanners: Set<UUID> = []
+    @State private var homeMap = HomeMapState()
 
     @State private var emergency = DriveEmergencyScreen.shared
     /// True from when Emergency slides in until it has slid out again.
@@ -361,6 +362,7 @@ struct HomeView: View {
                 savedRoutePolyline: session.drive.flatMap { $0.plan.mkRoute == nil ? $0.plan.polyline : nil },
                 engine: session.drive?.engine,
                 roadConditions: activeRoadConditions,
+                home: homeMap,
                 onLongPress: { coord in
                     guard !session.isDriving else { return }
                     longPressCoordinate = coord
@@ -617,6 +619,17 @@ struct HomeView: View {
         .accessibilityHint("Share your location or call for help.")
     }
 
+    private var showsRecenter: Bool {
+        homeMap.isAway && !showSearch && locationService.currentLocation != nil
+    }
+
+    private var recenterButton: some View {
+        Button { homeMap.recenter() } label: {
+            Label("Recenter map", systemImage: "location.fill")
+        }
+        .buttonStyle(MapCircleButtonStyle(diameter: 44, font: .body.weight(.medium), color: SteddiTheme.accent))
+    }
+
     // MARK: - Portrait Layout
 
     private var portraitLayout: some View {
@@ -646,6 +659,11 @@ struct HomeView: View {
             .padding(.top, isLandscape ? 0 : 54) // keep UI below status bar in portrait only
 
             VStack(spacing: 10) {
+                if showsRecenter {
+                    recenterButton
+                        .padding(.trailing, 16)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                }
                 if let trip = resumableTrip {
                     resumeTripBanner(trip)
                 }
@@ -798,8 +816,16 @@ struct HomeView: View {
                     .shadow(color: .black.opacity(0.3), radius: 12, x: 4)
             )
 
-            // Map fills the rest
-            Spacer(minLength: 0)
+            VStack(spacing: 10) {
+                Spacer(minLength: 0)
+                if showsRecenter {
+                    recenterButton
+                        .padding(.trailing, 16)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                }
+            }
+            .padding(.trailing, NavScreen.live(size: .zero).insets.trailing)
+            .padding(.bottom, 24)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
     }
@@ -2022,12 +2048,13 @@ extension Binding {
 private struct MapCircleButtonStyle: ButtonStyle {
     let diameter: CGFloat
     let font: Font
+    var color: Color?
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .labelStyle(.iconOnly)
             .font(font)
-            .foregroundStyle(SteddiTheme.warmRedText)
+            .foregroundStyle(color ?? SteddiTheme.warmRedText)
             .legibleOverMap()
             .frame(width: diameter, height: diameter)
             .mapGlassScrim(in: .circle)

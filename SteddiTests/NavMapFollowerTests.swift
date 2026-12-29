@@ -298,4 +298,29 @@ struct PhoneMapTests {
         #expect(!SteddiMapContainer.isSeen(sceneState: .background, isCarPlayActive: false))
         #expect(!SteddiMapContainer.isSeen(sceneState: nil, isCarPlayActive: false))
     }
+
+    @Test("The way back shows once the map is moved on Home, and never during a drive")
+    func away() {
+        let home = HomeMapState()
+        #expect(!home.isAway)
+        home.trackingChanged(to: .none, isDriving: false)
+        #expect(home.isAway)
+        home.trackingChanged(to: .follow, isDriving: false)
+        #expect(!home.isAway)
+        home.trackingChanged(to: .none, isDriving: true)
+        #expect(!home.isAway)
+    }
+
+    @Test("The Home map reports being moved to its controls")
+    func delegateReports() throws {
+        let container = SteddiMapContainer()
+        let home = HomeMapState()
+        container.home = home
+        container.loadViewIfNeeded()
+        let map = try #require(container.view.subviews.compactMap { $0 as? MKMapView }.first)
+        container.mapView(map, didChange: .none, animated: false)
+        #expect(home.isAway)
+        container.mapView(map, didChange: .follow, animated: false)
+        #expect(!home.isAway)
+    }
 }

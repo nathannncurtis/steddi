@@ -3,6 +3,22 @@ import MapKit
 import UIKit
 import CoreLocation
 
+/// Whether the Home map has been moved off the driver's position, and the way back.
+@Observable
+@MainActor
+final class HomeMapState {
+    private(set) var isAway = false
+    @ObservationIgnored fileprivate var onRecenter: (@MainActor () -> Void)?
+
+    func recenter() { onRecenter?() }
+
+    /// During a drive the camera is not MapKit's to follow, and the driving screen has its own recenter.
+    func trackingChanged(to mode: MKUserTrackingMode, isDriving: Bool) {
+        let isAway = mode == .none && !isDriving
+        if self.isAway != isAway { self.isAway = isAway }
+    }
+}
+
 /// Manages the map in a single UIKit view controller.
 /// Navigation uses the same map — Steddi's custom SwiftUI overlay replaces Apple's stock UI.
 struct SteddiMapView: UIViewControllerRepresentable {
@@ -13,11 +29,14 @@ struct SteddiMapView: UIViewControllerRepresentable {
     var engine: NavigationEngine?
     /// Active conditions for the displayed route, rendered as map badges.
     var roadConditions: [RoadCondition] = []
+    var home: HomeMapState?
     let onLongPress: (CLLocationCoordinate2D) -> Void
 
     func makeUIViewController(context: Context) -> SteddiMapContainer {
         let vc = SteddiMapContainer()
         vc.onLongPress = onLongPress
+        vc.home = home
+        home?.onRecenter = { [weak vc] in vc?.recenter() }
         vc.view.insetsLayoutMarginsFromSafeArea = false
         return vc
     }
@@ -55,6 +74,7 @@ class SteddiMapContainer: UIViewController, UIGestureRecognizerDelegate {
     }
 
     private var mapView: MKMapView!
+    var home: HomeMapState?
     private(set) var follower: NavMapFollower?
     var isInNavigation: Bool { follower?.isActive ?? false }
     private var currentIs3D = true
@@ -306,6 +326,11 @@ class SteddiMapContainer: UIViewController, UIGestureRecognizerDelegate {
         follower?.set3D(is3D)
     }
 
+    func recenter() {
+        guard !isInNavigation else { return }
+        mapView.setUserTrackingMode(.follow, animated: SteddiMotion.shouldAnimate)
+    }
+
     func startNavigation(route: [CLLocationCoordinate2D]) {
         follower?.start(route: route, is3D: currentIs3D)
     }
@@ -326,6 +351,10 @@ class SteddiMapContainer: UIViewController, UIGestureRecognizerDelegate {
 // MARK: - MKMapViewDelegate
 
 extension SteddiMapContainer: MKMapViewDelegate {
+
+    func mapView(_ mapView: MKMapView, didChange mode: MKUserTrackingMode, animated: Bool) {
+        home?.trackingChanged(to: mode, isDriving: isInNavigation)
+    }
 
     func mapView(_ mapView: MKMapView, viewFor annotation: MKAnnotation) -> MKAnnotationView? {
         if let puckView = follower?.puckView(for: annotation) { return puckView }
