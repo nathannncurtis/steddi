@@ -490,6 +490,8 @@ struct HomeView: View {
             presentRouteSave()
             return
         }
+        postArrivalDrive = nil
+        showRoadConditionReconfirm = false
         guard let routeID = drive.plan.savedRouteID,
               let route = NavigationStateManager.fetchLiveRoute(id: routeID, in: modelContext) else {
             activeRoadConditions = []
@@ -516,7 +518,7 @@ struct HomeView: View {
     /// After the save-route sheet closes, offer to reconfirm any condition on
     /// the route just driven that is past its 14-day window.
     private func presentRoadConditionReconfirmIfNeeded() {
-        guard let routeID = drivenSavedRouteID,
+        guard session.phase == .idle || session.phase == .arrived, let routeID = drivenSavedRouteID,
               let route = NavigationStateManager.fetchLiveRoute(id: routeID, in: modelContext) else { return }
         drivenSavedRouteID = nil
         let stale = RoadConditionService.shared.staleConditionsOnRoute(route)

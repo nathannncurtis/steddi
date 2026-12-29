@@ -626,7 +626,7 @@ final class NavigationEngine {
     private func placement(on road: RoadReading, of location: CLLocation) -> CLLocationCoordinate2D? {
         guard case .road(let position, _) = road, position.confidence >= Self.placementConfidence,
               position.distanceMeters <= min(80, max(20, 1.5 * location.horizontalAccuracy)),
-              roadVerdict != .setAside else { return nil }
+              roadVerdict != .setAside || guidanceState != .onRoute else { return nil }
         guard location.speed >= courseMinimumSpeedMPS, location.course >= 0 else {
             return isPlacedOnRoad ? position.coordinate : nil
         }

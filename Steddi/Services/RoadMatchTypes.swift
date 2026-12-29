@@ -86,3 +86,13 @@ struct RoadMatch: Sendable {
     let offRoadMeters: Double
     let confidence: Double
 }
+
+/// One second of what the phone felt, recorded through a drive.
+struct RoadMotion: Sendable, Codable, Equatable {
+    var timestamp: Date
+    /// Degrees turned clockwise, seen from above, since recording began.
+    var yawDegrees: Double
+    var isStopped: Bool
+    /// False while the phone itself was being moved, when its turning says nothing about the car's.
+    var isSteady: Bool
+}

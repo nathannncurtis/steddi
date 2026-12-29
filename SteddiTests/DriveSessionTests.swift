@@ -739,6 +739,63 @@ struct DriveSessionTests {
         #expect(relaunched.records.first?.rawGPSPoints.count == 81)
     }
 
+    @Test("Motion is felt from the start of a drive, through a relaunch, until arrival, and loose fixes are kept")
+    func motionRunsForTheWholeDrive() async {
+        let first = DriveHarness()
+        first.useSavedCommute(lengthMeters: 2_000)
+        #expect(!first.motion.isRunning)
+        _ = await first.session.start(outbound)
+        #expect(first.motion.isRunning)
+        first.drive(from: 0, to: 390)
+        for east in stride(from: 403.0, through: 520, by: 13) {
+            first.clock.advance(1)
+            first.session.ingest(DriveTestRoad.fix(east: east, accuracy: 150, at: first.clock.now))
+            first.motion.onSample?(RoadMotion(
+                timestamp: first.clock.now, yawDegrees: 0, isStopped: false, isSteady: true
+            ))
+        }
+        #expect(first.traces.current?.coarse.count == 10)
+        #expect(first.motion.isRunning)
+
+        let relaunched = DriveHarness(relaunching: first)
+        relaunched.clock.now = first.clock.now.addingTimeInterval(30)
+        relaunched.session.resumeInterruptedDrive()
+        #expect(relaunched.motion.isRunning)
+        #expect(relaunched.traces.current?.coarse.count == 10)
+        #expect(relaunched.traces.current?.motion.count == 10)
+
+        relaunched.drive(from: 910, to: 1_950)
+        relaunched.arrive(lengthMeters: 2_000)
+        #expect(relaunched.session.phase == .arrived)
+        #expect(!relaunched.motion.isRunning)
+        let kept = relaunched.traces.evidence(for: relaunched.records.first?.rawGPSPoints ?? [])
+        #expect(kept?.coarse.count == 10)
+        #expect(kept?.motion.count == 10)
+    }
+
+    @Test("Leaving the save offer unanswered keeps the drive, and it is not offered again on the next one")
+    func unansweredOfferKeepsTheDrive() async {
+        let h = DriveHarness()
+        h.useSavedCommute(lengthMeters: 1_000)
+        h.store.wantsRoute = true
+        _ = await h.session.start(outbound)
+        h.drive(from: 0, to: 507)
+        #expect(h.session.routeSaveOffer == nil)
+        h.drive(from: 520, to: 950)
+        h.arrive(lengthMeters: 1_000)
+        _ = h.session.end(.userEnded)
+        let kept = h.records.map(\.id)
+        #expect(kept.count == 1)
+
+        h.session.clearRouteSaveOffer()
+        h.placeFreshFix()
+        _ = await h.session.start(outbound)
+        h.drive(from: 0, to: 507)
+        #expect(h.session.routeSaveOffer == nil)
+        #expect(h.records.map(\.id) == kept)
+        #expect(h.routeSavePrompts == kept)
+    }
+
     @Test("Reopened an hour later: the drive is not resumed and its trace is kept")
     func oldDriveIsFinalized() async {
         let first = await startedHarness()

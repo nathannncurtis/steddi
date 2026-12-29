@@ -12,6 +12,7 @@ Navigation does need outside services. To find routes, speed limits, cameras and
 
 - Saved places, commutes, trips, routes and no-go zones
 - Drive history, including the GPS trace of each drive
+- How the phone turned and when the car stopped on each of those drives, and GPS positions too rough for the trace. Steddi uses them on your phone to fill in roads where GPS was lost, and never sends them. They are deleted with the drive or with Delete All Data. Otherwise, a later drive's save deletes them once they are 60 days old or 60 newer drives have been kept.
 - Road and camera reports you add. They are not sent to anyone.
 - Your settings
 - An emergency contact number if you add one, encrypted in the iPhone's Keychain
@@ -67,7 +68,7 @@ These requests identify the app as Steddi. They do not identify you. We do not c
 
 ## Deleting your data
 
-**Settings > Delete All Data** deletes your places, commutes, trips, routes, drives, no-go zones, reports, statistics, downloaded route and map data, and your emergency contact number. Your settings stay until you delete the app.
+**Settings > Delete All Data** deletes your places, commutes, trips, routes, drives and what was recorded with them, no-go zones, reports, statistics, downloaded route and map data, and your emergency contact number. Your settings stay until you delete the app.
 
 Deleting the app removes everything Steddi stored on the device except the emergency contact number, because iOS can keep Keychain items after an app is deleted. To remove the number, use **Delete All Data** or **Settings > Emergency contact > Remove Contact** before you delete the app.
 

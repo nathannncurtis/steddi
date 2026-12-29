@@ -292,6 +292,8 @@ final class DriveHarness {
     let archive: FakeArchive
     let container: ModelContainer
     let traceDirectory: URL
+    let motion = RoadFixtureMotionSource()
+    let traces: DriveTraceStore
     /// What guidance itself says; `spoken` is what the session says.
     let guidanceSpeech = RecordingSpeech()
     let mirror = NavigationStateManager()
@@ -318,6 +320,7 @@ final class DriveHarness {
             for: ModelStoreLocator.schema,
             configurations: ModelConfiguration(isStoredInMemoryOnly: true)
         ))
+        traces = DriveTraceStore(directory: traceDirectory, motionSource: motion)
         let clock = self.clock
         let guidanceSpeech = self.guidanceSpeech
         location.now = { clock.now }
@@ -327,7 +330,7 @@ final class DriveHarness {
             store: store,
             wiring: wiring,
             archive: archive,
-            recorder: DriveRecorder(trace: DriveTraceStore(directory: traceDirectory), container: container),
+            recorder: DriveRecorder(trace: traces, container: container),
             activity: DriveActivity(
                 start: { [unowned self] name, _, _ in self.activity.append("start:\(name)") },
                 update: { [unowned self] _, delta in

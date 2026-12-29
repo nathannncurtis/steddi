@@ -176,8 +176,8 @@ Both share App Group `group.to.nathancurtis.steddi` with the app.
 ## Data Flow: Drive-It Route Recording
 1. User taps navigate to a pinned location
 2. NavigationEngine provides turn-by-turn
-3. LocationService simultaneously records raw GPS trace (GPSPoint array on DriveRecord)
+3. DriveTraceStore records the raw GPS trace (GPSPoint array on DriveRecord), fixes of 50 to 200 m, and how the phone turned and when the car stood still (DriveMotionRecorder). It runs with the phone locked and goes on when a killed app reopens. Trips are not recorded.
 4. If user deviates from the suggested route, GPS trace captures actual driven path
-5. On arrival, MapMatchingService matches the trace on the phone, or through OSRM when the roads cannot be downloaded
+5. On arrival, MapMatchingService matches the trace on the phone, rebuilds stretches without GPS from the recorded motion, or through OSRM when the roads cannot be downloaded
 6. The matched line becomes an encoded polyline, and its turns come from the roads
 7. User prompted to save as preferred route for this commute

@@ -33,9 +33,13 @@ final class MapMatchingService {
         self.roads = roads
     }
 
-    /// - Parameter hints: Lines the drive probably followed, such as the route it was guided along.
-    func matchTrace(_ points: [GPSPoint], hints: [[CLLocationCoordinate2D]] = []) async throws -> MatchedRoute {
-        if let matched = await matchOnRoads(points, hints: hints) { return matched }
+    /// Hints are lines the drive probably followed; evidence is what else the same drive recorded.
+    func matchTrace(
+        _ points: [GPSPoint],
+        hints: [[CLLocationCoordinate2D]] = [],
+        evidence: DriveEvidence? = nil
+    ) async throws -> MatchedRoute {
+        if let matched = await matchOnRoads(points, hints: hints, evidence: evidence) { return matched }
         let trace = Trace(points)
         guard trace.samples.count >= 2, trace.length > 0 else { throw MapMatchingError.insufficientPoints }
 
@@ -76,7 +80,11 @@ final class MapMatchingService {
         )
     }
 
-    private func matchOnRoads(_ points: [GPSPoint], hints: [[CLLocationCoordinate2D]]) async -> MatchedRoute? {
+    private func matchOnRoads(
+        _ points: [GPSPoint],
+        hints: [[CLLocationCoordinate2D]],
+        evidence: DriveEvidence?
+    ) async -> MatchedRoute? {
         guard let roads, points.count >= 2 else { return nil }
         let line = points.map(\.coordinate)
         guard let graph = await roads.roads(along: line, download: true) else { return nil }
@@ -89,8 +97,12 @@ final class MapMatchingService {
                 speed: point.speed >= 0 ? point.speed : nil
             )
         }
+        let motion = evidence?.motion ?? []
+        let coarse = (evidence?.coarse ?? []).map {
+            RoadFix(coordinate: $0.coordinate, accuracy: $0.horizontalAccuracy, timestamp: $0.timestamp)
+        }
         let match = await Task.detached(priority: .userInitiated) {
-            RoadMatcher.match(fixes, on: graph, hints: hints)
+            RoadMatcher.match(fixes, on: graph, hints: hints, motion: motion, coarse: coarse)
         }.value
         let length = RouteGeometry.cumulativeDistances(line).last ?? 0
         guard let match, match.line.count >= 2, match.offRoadMeters <= max(200, length * 0.1) else { return nil }

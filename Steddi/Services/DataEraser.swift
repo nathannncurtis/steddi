@@ -53,6 +53,7 @@ struct DataEraser {
             context: context,
             folders: [
                 URL.documentsDirectory.appending(path: "DownloadedRoutes"),
+                DriveTraceStore.folder,
                 caches.appending(path: "SteadyRouteCache"),
                 caches.appending(path: "SpeedLimits"),
                 caches.appending(path: "SpeedCameras"),
