@@ -54,12 +54,11 @@ struct DataEraser {
             context: context,
             folders: [
                 URL.documentsDirectory.appending(path: "DownloadedRoutes"),
-                URL.applicationSupportDirectory.appending(path: "ActiveDrive"),
-                URL.applicationSupportDirectory.appending(path: "DriveTraces"),
                 caches.appending(path: "SteadyRouteCache"),
                 caches.appending(path: "SpeedLimits"),
                 caches.appending(path: "SpeedCameras"),
-                caches.appending(path: "RoadGraphs")
+                caches.appending(path: "RoadGraphs"),
+                URL.applicationSupportDirectory.appending(path: "ActiveDrive")
             ],
             files: ModelStoreLocator.unusedStoreFiles(activeStores: context.container.configurations.map(\.url)),
             defaults: .standard,

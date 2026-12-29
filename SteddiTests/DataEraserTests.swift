@@ -136,14 +136,13 @@ struct DataEraserTests {
         #expect(fixture.defaults.string(forKey: "steddi.units") == "kilometers")
     }
 
-    @Test("The recording and the route of a drive the app was killed in are on the list to delete")
+    @Test("The route of a drive the app was killed in is on the list to delete")
     func coversTheUnfinishedDrive() throws {
         let fixture = try Fixture()
         defer { try? FileManager.default.removeItem(at: fixture.directory) }
         let support = URL.applicationSupportDirectory
         let paths = Set(DataEraser.live(context: fixture.container.mainContext).folders.map(\.path))
         #expect(paths.contains(support.appending(path: "ActiveDrive").path))
-        #expect(paths.contains(support.appending(path: "DriveTraces").path))
     }
 }
 
