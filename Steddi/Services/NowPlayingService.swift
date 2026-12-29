@@ -2,6 +2,39 @@ import MediaPlayer
 import UIKit
 import Observation
 
+/// Whose audio the bar stands for. Only Apple Music can be controlled, and it keeps its last track
+/// while another app plays, so a loaded track alone does not mean Apple Music is what is heard.
+struct NowPlayingJudge {
+    enum Source {
+        case none, appleMusic, otherApp
+    }
+
+    /// The system still reports other audio for a moment after Apple Music pauses.
+    static let musicTail: TimeInterval = 2
+    /// A podcast can pause while Steddi speaks. The bar stays up for that long.
+    static let otherAppPause: TimeInterval = 10
+
+    private var wasMusicPlaying = false
+    private var musicHeardAt: Date?
+    private var otherHeardAt: Date?
+
+    mutating func source(hasTrack: Bool, isMusicPlaying: Bool, isOtherAudio: Bool, now: Date) -> Source {
+        if isMusicPlaying || wasMusicPlaying { musicHeardAt = now }
+        wasMusicPlaying = isMusicPlaying
+        if isMusicPlaying {
+            otherHeardAt = nil
+            return hasTrack ? .appleMusic : .otherApp
+        }
+        if isOtherAudio {
+            if hasTrack, let musicHeardAt, now.timeIntervalSince(musicHeardAt) < Self.musicTail { return .appleMusic }
+            otherHeardAt = now
+            return .otherApp
+        }
+        if let otherHeardAt, now.timeIntervalSince(otherHeardAt) < Self.otherAppPause { return .otherApp }
+        return hasTrack ? .appleMusic : .none
+    }
+}
+
 /// Manages Now Playing media controls for CarPlay and the phone nav UI.
 ///
 /// iOS shares titles and artwork from Apple Music only, so other apps show as "Now Playing".
@@ -18,14 +51,11 @@ final class NowPlayingService {
     private(set) var nowPlayingArtist: String = ""
     /// Artwork — Apple Music only; nil for everything else.
     private(set) var nowPlayingArtwork: UIImage?
-    /// Whether *some* audio is playing right now (covers all apps via the
-    /// system music player's playback state, falling back to the audio session
-    /// when another app owns output).
+    /// Whether audio is playing, from Apple Music or another app.
     private(set) var isPlaying: Bool = false
 
-    /// True only when we have trustworthy title/artist (i.e. Apple Music is the
-    /// active player). The mini-bar shows generic chrome when this is false but
-    /// `isPlaying` is true.
+    /// Apple Music is what the driver hears, or nothing is and it has a track ready. Only then does the bar
+    /// name the track and offer Play and Pause.
     var hasReliableMetadata: Bool { !nowPlayingTitle.isEmpty }
 
     /// Anything to show in the mini-bar at all — either real metadata or a known
@@ -36,6 +66,8 @@ final class NowPlayingService {
 
     @ObservationIgnored private let commandCenter = MPRemoteCommandCenter.shared()
     @ObservationIgnored private let musicPlayer = MPMusicPlayerController.systemMusicPlayer
+    @ObservationIgnored private var judge = NowPlayingJudge()
+    @ObservationIgnored private var source = NowPlayingJudge.Source.none
     @ObservationIgnored private var isRegistered = false
     @ObservationIgnored private var isObserving = false
     /// Default seek increment in seconds (spec: 15s). Used by long-press skip.
@@ -71,22 +103,34 @@ final class NowPlayingService {
     @objc private func playbackStateChanged() { refresh() }
     @objc private func nowPlayingItemChanged() { refresh() }
 
-    /// Pull the latest state from the system music player. Apple Music exposes a
-    /// real `nowPlayingItem`; for other apps it's nil, so metadata stays empty
-    /// and we only report play/pause via `AVAudioSession.isOtherAudioPlaying`.
     func refresh() {
-        if let item = musicPlayer.nowPlayingItem {
-            nowPlayingTitle = item.title ?? ""
-            nowPlayingArtist = item.artist ?? ""
-            nowPlayingArtwork = item.artwork?.image(at: CGSize(width: 72, height: 72))
-            isPlaying = musicPlayer.playbackState == .playing
+        let item = musicPlayer.nowPlayingItem
+        let title = item?.title ?? ""
+        let isMusicPlaying = musicPlayer.playbackState == .playing
+        source = judge.source(
+            hasTrack: !title.isEmpty, isMusicPlaying: isMusicPlaying,
+            isOtherAudio: AVAudioSession.sharedInstance().isOtherAudioPlaying, now: Date()
+        )
+        if source == .appleMusic {
+            nowPlayingTitle = title
+            nowPlayingArtist = item?.artist ?? ""
+            nowPlayingArtwork = item?.artwork?.image(at: CGSize(width: 72, height: 72))
+            isPlaying = isMusicPlaying
         } else {
-            // No Apple Music item — could be a third-party app. Don't fake
-            // metadata; just report whether other audio is active.
             nowPlayingTitle = ""
             nowPlayingArtist = ""
             nowPlayingArtwork = nil
-            isPlaying = AVAudioSession.sharedInstance().isOtherAudioPlaying
+            isPlaying = source == .otherApp
+        }
+    }
+
+    /// Asks the music player again only when what is heard no longer matches the bar.
+    func followOtherAudio() {
+        let isOtherAudio = AVAudioSession.sharedInstance().isOtherAudioPlaying
+        switch source {
+        case .none: if isOtherAudio { refresh() }
+        case .otherApp: if !isOtherAudio { refresh() }
+        case .appleMusic: if isOtherAudio != isPlaying { refresh() }
         }
     }
 
@@ -117,6 +161,8 @@ final class NowPlayingService {
 
     /// Controls Apple Music only. iOS gives no way to control another app's player.
     func togglePlayPause() {
+        refresh()
+        guard hasReliableMetadata else { return }
         if musicPlayer.playbackState == .playing {
             musicPlayer.pause()
         } else {
@@ -131,6 +177,8 @@ final class NowPlayingService {
     /// Center long-press scrub via `beginSeekingCommand`. Apple Music scrubs
     /// directly; other apps receive the routed remote command.
     func beginSeeking(forward: Bool) {
+        refresh()
+        guard hasReliableMetadata else { return }
         let command = forward ? commandCenter.seekForwardCommand : commandCenter.seekBackwardCommand
         command.isEnabled = true
         if forward {

@@ -13,7 +13,6 @@ struct PhoneCompanionView: View {
 
     @State private var emergency = DriveEmergencyScreen.shared
     @State private var gps = NavGPS.ok
-    @State private var rerouteExpiresAt: Date?
 
     var onSwitchRoute: ((UUID) -> Void)? = nil
 
@@ -69,8 +68,7 @@ struct PhoneCompanionView: View {
                     }
                     if !readout.hasArrived, let suggestion = navState.rerouteSuggestion {
                         RerouteCardView(
-                            suggestion: suggestion, expiresAt: rerouteExpiresAt,
-                            navState: navState, onSwitch: onSwitchRoute
+                            suggestion: suggestion, navState: navState, onSwitch: onSwitchRoute
                         )
                         .id(suggestion.routeID)
                     }
@@ -81,9 +79,6 @@ struct PhoneCompanionView: View {
         }
         .modifier(DriveEmergencySheet(isHost: navState.isCarPlayActive))
         .preferredColorScheme((ThemeModeEx(rawValue: themeModeEx) ?? .dynamic).colorScheme)
-        .onChange(of: navState.rerouteSuggestion, initial: true) { _, suggestion in
-            rerouteExpiresAt = suggestion == nil ? nil : Date().addingTimeInterval(RerouteCardView.displaySeconds)
-        }
         .task {
             while !Task.isCancelled {
                 let state = engine.map { NavGPS.current(engine: $0, location: location) } ?? .ok

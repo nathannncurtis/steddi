@@ -76,6 +76,9 @@ final class NavigationStateManager {
         }
     }
 
+    /// When the waiting suggestion ends, for every screen that shows it.
+    private(set) var suggestionExpiresAt: Date?
+
     @ObservationIgnored
     var suggestionLifetime: Duration = .seconds(RerouteCardView.displaySeconds)
     @ObservationIgnored
@@ -925,7 +928,11 @@ final class NavigationStateManager {
     private func scheduleSuggestionExpiry() {
         suggestionExpiryTask?.cancel()
         suggestionExpiryTask = nil
-        guard rerouteSuggestion != nil else { return }
+        guard rerouteSuggestion != nil else {
+            suggestionExpiresAt = nil
+            return
+        }
+        suggestionExpiresAt = Date().addingTimeInterval(suggestionLifetime / Duration.seconds(1))
         suggestionExpiryTask = Task { [weak self, suggestionLifetime] in
             try? await Task.sleep(for: suggestionLifetime)
             guard !Task.isCancelled else { return }
