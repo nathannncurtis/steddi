@@ -52,6 +52,16 @@ struct CommuteETABaselineTests {
         #expect(usual(to: CLLocationCoordinate2D(latitude: 40.5, longitude: -100.0)) == nil)
     }
 
+    @Test("Another preferred route starts over")
+    func newRoute() {
+        let route = UUID()
+        for day in 1...3 { record(20, daysAgo: day) }
+        #expect(baseline.usualSeconds(
+            commuteId: id, direction: .originToDestination, route: route, from: home, to: office, now: today
+        ) == nil)
+        #expect(usual() == 1200.0)
+    }
+
     @Test("Forgetting a commute removes its numbers")
     func forget() {
         for day in 1...3 { record(20, daysAgo: day) }

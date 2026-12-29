@@ -14,7 +14,9 @@ private let serviceLog = Logger(subsystem: "to.nathancurtis.steddi", category: "
 @Observable
 final class CommuteNotificationService {
 
-    typealias ETAFetch = (CLLocationCoordinate2D, CLLocationCoordinate2D) async throws -> TimeInterval
+    typealias ETAFetch = (
+        _ start: CLLocationCoordinate2D, _ end: CLLocationCoordinate2D, _ savedLine: String?
+    ) async throws -> RouteETA
     typealias WeatherFetch = (CLLocationCoordinate2D) async -> WeatherCondition
 
     /// Must also be in Info.plist BGTaskSchedulerPermittedIdentifiers.
@@ -70,7 +72,7 @@ final class CommuteNotificationService {
             self.fetchETA = fetchETA
         } else {
             let directions = DirectionsService()
-            self.fetchETA = { try await directions.fetchDirectETA(from: $0, to: $1) }
+            self.fetchETA = { try await directions.fetchCommuteETA(from: $0, to: $1, savedLine: $2) }
         }
         if let fetchWeather {
             self.fetchWeather = fetchWeather
@@ -232,6 +234,12 @@ final class CommuteNotificationService {
         let end: CLLocationCoordinate2D?
         let destinationName: String
         let typicalDurationSeconds: TimeInterval?
+        let savedRoute: SavedRoute?
+    }
+
+    private struct SavedRoute: Sendable {
+        let id: UUID
+        let line: String
     }
 
     private func snapshot(
@@ -240,6 +248,7 @@ final class CommuteNotificationService {
         let toDestination = direction == .originToDestination
         let start = toDestination ? commute.origin : commute.destination
         let end = toDestination ? commute.destination : commute.origin
+        let route = commute.preferredRoute(for: direction)
         return DirectionSnapshot(
             commuteId: commute.id,
             name: commute.name,
@@ -252,7 +261,8 @@ final class CommuteNotificationService {
             start: start?.coordinate,
             end: end?.coordinate,
             destinationName: end?.name ?? "your destination",
-            typicalDurationSeconds: commute.preferredRoute(for: direction)?.typicalDurationSeconds
+            typicalDurationSeconds: route?.typicalDurationSeconds,
+            savedRoute: route.map { SavedRoute(id: $0.id, line: $0.encodedPolyline) }
         )
     }
 
@@ -332,16 +342,19 @@ final class CommuteNotificationService {
     }
 
     private func alert(for snapshot: DirectionSnapshot, now: Date) async -> CommuteAlert? {
-        let current = await currentETA(for: snapshot)
+        // Apple's best time to the same place says nothing about the saved route's usual time.
+        let answer = await currentETA(for: snapshot)
+        let current = answer.flatMap { $0.isPathAware || snapshot.savedRoute == nil ? $0.duration : nil }
         var usual = snapshot.typicalDurationSeconds
         if let start = snapshot.start, let end = snapshot.end {
             usual = baseline.usualSeconds(
-                commuteId: snapshot.commuteId, direction: snapshot.direction, from: start, to: end, now: now
+                commuteId: snapshot.commuteId, direction: snapshot.direction, route: snapshot.savedRoute?.id,
+                from: start, to: end, now: now
             ) ?? usual
             if let current {
                 baseline.record(
                     seconds: current, commuteId: snapshot.commuteId, direction: snapshot.direction,
-                    from: start, to: end, now: now
+                    route: snapshot.savedRoute?.id, from: start, to: end, now: now
                 )
             }
         }
@@ -380,10 +393,10 @@ final class CommuteNotificationService {
     }
 
     /// Drive time between the commute's own endpoints, so it doesn't depend on where the phone is.
-    private func currentETA(for snapshot: DirectionSnapshot) async -> TimeInterval? {
+    private func currentETA(for snapshot: DirectionSnapshot) async -> RouteETA? {
         guard let start = snapshot.start, let end = snapshot.end else { return nil }
         do {
-            return try await fetchETA(start, end)
+            return try await fetchETA(start, end, snapshot.savedRoute?.line)
         } catch {
             serviceLog.notice("ETA fetch failed: \(error.localizedDescription, privacy: .public)")
             return nil
@@ -397,7 +410,7 @@ final class CommuteNotificationService {
     func refreshIdleCommuteETA(now: Date = Date()) async {
         if await isNavigating() { return }
         guard let snapshot = nextCommuteSnapshot(now: now) else { return }
-        let seconds = await currentETA(for: snapshot) ?? snapshot.typicalDurationSeconds
+        let seconds = await currentETA(for: snapshot)?.duration ?? snapshot.typicalDurationSeconds
         guard let seconds, seconds > 0 else { return }
         let minutes = max(1, Int((seconds / 60).rounded()))
         await idleETASink(snapshot.name, snapshot.destinationName, minutes)

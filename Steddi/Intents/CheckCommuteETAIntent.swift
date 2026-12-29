@@ -61,12 +61,15 @@ struct CheckCommuteETAIntent: AppIntent {
         let startCoordinate = currentLocation?.coordinate ?? endpoints.startCoordinate
 
         do {
-            let eta = try await DirectionsService().fetchDirectETA(
+            let answer = try await DirectionsService().fetchCommuteETA(
                 from: startCoordinate,
-                to: endpoints.destinationCoordinate
+                to: endpoints.destinationCoordinate,
+                savedLine: endpoints.savedLine
             )
-            // The usual time covers the whole commute, so it only compares from an end of it.
-            let isWholeCommute = currentLocation.map { snapshot.proximityDirection(currentLocation: $0) != nil } ?? true
+            let eta = answer.duration
+            // The usual time covers the whole saved route, so it only compares with a time for all of it.
+            let isWholeCommute = answer.isPathAware
+                && (currentLocation.map { snapshot.proximityDirection(currentLocation: $0) != nil } ?? true)
             return respond(Self.etaReply(
                 destination: endpoints.destinationName,
                 seconds: eta,
@@ -174,6 +177,8 @@ struct CheckCommuteETAIntent: AppIntent {
 struct CommuteETASnapshot: Sendable {
     /// Captured schedule rules (proximity-independent direction resolution).
     let schedule: CommuteScheduleSnapshot
+    let toDestinationLine: String?
+    let toOriginLine: String?
     let originCoordinate: CLLocationCoordinate2D
     let destinationCoordinate: CLLocationCoordinate2D
     let originName: String
@@ -189,6 +194,7 @@ struct CommuteETASnapshot: Sendable {
         let destinationCoordinate: CLLocationCoordinate2D
         let destinationName: String
         let typicalDurationSeconds: TimeInterval?
+        let savedLine: String?
     }
 
     /// Build the snapshot by reading every needed `@Model` property while still
@@ -199,6 +205,8 @@ struct CommuteETASnapshot: Sendable {
             return nil
         }
         self.schedule = CommuteScheduleSnapshot(commute: commute)
+        self.toDestinationLine = commute.preferredRoute(for: .originToDestination)?.encodedPolyline
+        self.toOriginLine = commute.preferredRoute(for: .destinationToOrigin)?.encodedPolyline
         self.originCoordinate = origin.coordinate
         self.destinationCoordinate = destination.coordinate
         self.originName = origin.name
@@ -231,14 +239,16 @@ struct CommuteETASnapshot: Sendable {
                 startCoordinate: originCoordinate,
                 destinationCoordinate: destinationCoordinate,
                 destinationName: destinationName,
-                typicalDurationSeconds: toDestinationTypicalSeconds
+                typicalDurationSeconds: toDestinationTypicalSeconds,
+                savedLine: toDestinationLine
             )
         case .destinationToOrigin:
             return DirectionEndpoints(
                 startCoordinate: destinationCoordinate,
                 destinationCoordinate: originCoordinate,
                 destinationName: originName,
-                typicalDurationSeconds: toOriginTypicalSeconds
+                typicalDurationSeconds: toOriginTypicalSeconds,
+                savedLine: toOriginLine
             )
         }
     }

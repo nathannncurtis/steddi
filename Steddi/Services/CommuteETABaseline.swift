@@ -32,13 +32,14 @@ struct CommuteETABaseline {
     func usualSeconds(
         commuteId: UUID,
         direction: CommuteDirection,
+        route: UUID? = nil,
         from start: CLLocationCoordinate2D,
         to end: CLLocationCoordinate2D,
         now: Date,
         calendar: Calendar = .current
     ) -> TimeInterval? {
         let today = calendar.startOfDay(for: now)
-        let seconds = history(commuteId: commuteId, direction: direction, from: start, to: end).readings
+        let seconds = history(commuteId: commuteId, direction: direction, route: route, from: start, to: end).readings
             .filter { $0.day < today }
             .map(\.seconds)
             .sorted()
@@ -52,6 +53,7 @@ struct CommuteETABaseline {
         seconds: TimeInterval,
         commuteId: UUID,
         direction: CommuteDirection,
+        route: UUID? = nil,
         from start: CLLocationCoordinate2D,
         to end: CLLocationCoordinate2D,
         now: Date,
@@ -59,7 +61,7 @@ struct CommuteETABaseline {
     ) {
         guard seconds > 0 else { return }
         let today = calendar.startOfDay(for: now)
-        var history = self.history(commuteId: commuteId, direction: direction, from: start, to: end)
+        var history = self.history(commuteId: commuteId, direction: direction, route: route, from: start, to: end)
         guard !history.readings.contains(where: { $0.day == today }) else { return }
         history.readings.append(Reading(day: today, seconds: seconds))
         history.readings = Array(history.readings.suffix(Self.maximumDays))
@@ -76,12 +78,13 @@ struct CommuteETABaseline {
     private func history(
         commuteId: UUID,
         direction: CommuteDirection,
+        route: UUID? = nil,
         from start: CLLocationCoordinate2D,
         to end: CLLocationCoordinate2D
     ) -> History {
         let endpoints = String(
             format: "%.3f,%.3f;%.3f,%.3f", start.latitude, start.longitude, end.latitude, end.longitude
-        )
+        ) + (route.map { ";\($0.uuidString)" } ?? "")
         guard let data = defaults.data(forKey: Self.key(commuteId: commuteId, direction: direction)),
               let stored = try? JSONDecoder().decode(History.self, from: data),
               stored.endpoints == endpoints

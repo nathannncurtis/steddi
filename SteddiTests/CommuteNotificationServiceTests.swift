@@ -208,15 +208,16 @@ struct ServiceAlertTests {
         etaMinutes: Double = 40,
         location: CLLocationCoordinate2D? = nil,
         isNavigating: Bool = false,
+        onSavedRoads: Bool = true,
         requests: ETARequests = ETARequests()
     ) -> CommuteNotificationService {
         let defaults = freshDefaults()
         return CommuteNotificationService(
             modelContainer: container,
             notificationCenter: CommuteNotificationCenter(defaults: defaults),
-            fetchETA: { start, _ in
+            fetchETA: { start, _, _ in
                 await requests.add(start)
-                return etaMinutes * 60
+                return RouteETA(duration: etaMinutes * 60, isPathAware: onSavedRoads)
             },
             fetchWeather: { _ in .clear },
             locationProvider: { location },
@@ -291,6 +292,14 @@ struct ServiceAlertTests {
         #expect(alerts.count == 1)
         let starts = await requests.starts.map(\.latitude)
         #expect(starts == [home.latitude])
+    }
+
+    @Test("A time for other roads is not compared with the saved route's usual time")
+    func otherRoads() async throws {
+        let container = try inMemoryContainer()
+        try scheduled(container)
+        let alerts = await service(container, onSavedRoads: false).alerts(now: try at(hour: 7))
+        #expect(alerts.isEmpty)
     }
 
     @Test("No alert during a drive")
@@ -560,7 +569,7 @@ struct ServiceIdleETAExtractionTests {
     private func service(_ container: ModelContainer) -> CommuteNotificationService {
         CommuteNotificationService(
             modelContainer: container,
-            fetchETA: { _, _ in throw URLError(.notConnectedToInternet) },
+            fetchETA: { _, _, _ in throw URLError(.notConnectedToInternet) },
             defaults: freshDefaults(),
             isNavigating: { false },
             idleETASink: { _, _, _ in }
@@ -669,7 +678,7 @@ struct ServiceIdleETAExtractionTests {
         let capture = ETACapture()
         let svc = CommuteNotificationService(
             modelContainer: container,
-            fetchETA: { _, _ in throw URLError(.notConnectedToInternet) },
+            fetchETA: { _, _, _ in throw URLError(.notConnectedToInternet) },
             defaults: defaults,
             isNavigating: { false },
             idleETASink: { name, _, minutes in
@@ -711,7 +720,7 @@ struct ServiceIdleETAExtractionTests {
         let capture = ETACapture()
         let svc = CommuteNotificationService(
             modelContainer: container,
-            fetchETA: { _, _ in throw URLError(.notConnectedToInternet) },
+            fetchETA: { _, _, _ in throw URLError(.notConnectedToInternet) },
             defaults: freshDefaults(),
             isNavigating: { false },
             idleETASink: { name, _, minutes in
@@ -779,7 +788,7 @@ struct ServiceIdleETAExtractionTests {
         let capture = ETACapture()
         let svc = CommuteNotificationService(
             modelContainer: container,
-            fetchETA: { _, _ in throw URLError(.notConnectedToInternet) },
+            fetchETA: { _, _, _ in throw URLError(.notConnectedToInternet) },
             defaults: freshDefaults(),
             isNavigating: { false },
             idleETASink: { _, dest, minutes in
