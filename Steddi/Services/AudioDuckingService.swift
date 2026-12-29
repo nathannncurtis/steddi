@@ -110,7 +110,7 @@ final class AudioDuckingService {
 
     private let session: AudioSessionControlling
     private let schedule: Scheduler
-    private let log = Logger(subsystem: "to.nathancurtis.steddi", category: "audio")
+    private let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "steddi", category: "audio")
     private var releaseAttempt = 0
 
     convenience init(session: AVAudioSession = .sharedInstance()) {

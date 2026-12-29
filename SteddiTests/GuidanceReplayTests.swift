@@ -273,6 +273,19 @@ struct GuidanceAnnouncerTests {
         #expect(again.first?.distanceToAlong == route.maneuvers[1].along)
     }
 
+    @Test("Staying on the same road is shown but not spoken")
+    func continueIsSilent() {
+        let polyline = TestGeometry.path(legs: [(0, 900)])
+        let steps = [
+            NavStep(instruction: "Continue on Main St", distance: 400, coordinate: polyline[20], maneuverSymbol: "arrow.up"),
+        ]
+        let route = GuidanceRoute(polyline: polyline, steps: steps, expectedTravelTime: nil)
+        #expect(route.maneuvers[1].kind == .continueOn)
+        var announcer = GuidanceAnnouncer()
+        let said = run(&announcer, route: route, target: 1, from: 200, to: 400, speed: 10)
+        #expect(said.isEmpty)
+    }
+
     @Test("Stopped in traffic, nothing new is announced")
     func stoppedSaysNothing() {
         let route = route()

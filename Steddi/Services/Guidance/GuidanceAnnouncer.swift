@@ -123,7 +123,8 @@ struct GuidanceAnnouncer {
         }
         lastTarget = input.targetIndex
 
-        guard level != .silent else { return [] }
+        // Staying on the road is not something to act on; the banner shows it and the voice stays quiet.
+        guard level != .silent, target.kind != .continueOn else { return [] }
 
         let atStart = input.along < 150
         if isFirst, input.isRestart || !atStart { orientationPending = level == .full }
