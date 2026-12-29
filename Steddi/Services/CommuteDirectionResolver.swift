@@ -2,8 +2,7 @@ import Foundation
 import CoreLocation
 import SwiftData
 
-/// Resolves which direction a user is likely going when they tap a commute.
-/// Only uses proximity — if you're at one endpoint, go to the other. Otherwise, ask.
+/// Resolves which way a commute goes: where the driver is, then the schedule, then ask.
 struct CommuteDirectionResolver {
 
     enum Result {
@@ -11,14 +10,13 @@ struct CommuteDirectionResolver {
         case ambiguous(originName: String, destinationName: String)
     }
 
-    /// The radius (meters) within which we're confident the user is "at" an endpoint (~500 feet).
     private static let proximityRadius: Double = 152
+    /// Large work lots and side streets: close to one end while the other is much farther away.
+    private static let nearbyRadius: Double = 600
 
-    /// Resolve the likely direction for a commute from the user's current location.
-    /// Only auto-resolves if the user is physically at one of the endpoints.
     static func resolve(
         commute: Commute,
-        currentLocation: CLLocation,
+        currentLocation: CLLocation?,
         now: Date = Date()
     ) -> Result {
         guard let origin = commute.origin, let destination = commute.destination else {
@@ -28,28 +26,46 @@ struct CommuteDirectionResolver {
             )
         }
 
-        let originLoc = CLLocation(latitude: origin.latitude, longitude: origin.longitude)
-        let destLoc = CLLocation(latitude: destination.latitude, longitude: destination.longitude)
-
-        let distToOrigin = currentLocation.distance(from: originLoc)
-        let distToDest = currentLocation.distance(from: destLoc)
-
-        // Only auto-resolve if physically at one endpoint
-        if distToOrigin < proximityRadius && distToDest >= proximityRadius {
-            return .confident(.originToDestination, destinationName: destination.name)
+        let direction = currentLocation.flatMap { directionLeavingNearbyEnd(commute: commute, from: $0) }
+            ?? scheduledDirection(commute: commute, now: now)
+        guard let direction else {
+            return .ambiguous(originName: origin.name, destinationName: destination.name)
         }
-        if distToDest < proximityRadius && distToOrigin >= proximityRadius {
-            return .confident(.destinationToOrigin, destinationName: origin.name)
-        }
+        return .confident(direction, destinationName: direction == .originToDestination ? destination.name : origin.name)
+    }
 
-        // 2. Schedule-based direction — user-configured time rules
-        if let scheduleDir = scheduledDirection(commute: commute, now: now) {
-            let name = scheduleDir == .originToDestination ? destination.name : origin.name
-            return .confident(scheduleDir, destinationName: name)
+    /// Direction for a start that cannot stop to ask first (Siri, CarPlay, a notification).
+    /// nil means nothing points either way, so show the direction picker.
+    static func startDirection(
+        commute: Commute,
+        currentLocation: CLLocation?,
+        now: Date = Date()
+    ) -> CommuteDirection? {
+        guard !commute.needsPlace else { return nil }
+        if case .confident(let direction, _) = resolve(commute: commute, currentLocation: currentLocation, now: now) {
+            return direction
         }
+        if let next = nextScheduledDirection(commute: commute, now: now) { return next }
+        guard let distances = currentLocation.flatMap({ endDistances(commute: commute, from: $0) }) else { return nil }
+        return distances.toDestination >= distances.toOrigin ? .originToDestination : .destinationToOrigin
+    }
 
-        // 3. Not at either endpoint and no schedule match — ask
-        return .ambiguous(originName: origin.name, destinationName: destination.name)
+    private static func directionLeavingNearbyEnd(commute: Commute, from location: CLLocation) -> CommuteDirection? {
+        guard let (toOrigin, toDestination) = endDistances(commute: commute, from: location) else { return nil }
+        let near = min(toOrigin, toDestination), far = max(toOrigin, toDestination)
+        guard far >= proximityRadius, near < proximityRadius || (near < nearbyRadius && far > near * 4) else { return nil }
+        return toOrigin < toDestination ? .originToDestination : .destinationToOrigin
+    }
+
+    private static func endDistances(
+        commute: Commute,
+        from location: CLLocation
+    ) -> (toOrigin: Double, toDestination: Double)? {
+        guard let origin = commute.origin, let destination = commute.destination else { return nil }
+        return (
+            location.distance(from: CLLocation(latitude: origin.latitude, longitude: origin.longitude)),
+            location.distance(from: CLLocation(latitude: destination.latitude, longitude: destination.longitude))
+        )
     }
 
     // MARK: - Schedule Rules
@@ -87,15 +103,7 @@ struct CommuteDirectionResolver {
         return nil
     }
 
-    /// Whether the schedule (its set of weekdays + [start, end) hour window) is
-    /// active at `(day, hour)`. Mirrors `NoGoZone.TimeWindow.isActive` EXACTLY,
-    /// including its midnight-wrap day attribution: for a wrapping window
-    /// (start > end, e.g. 22→6) the evening portion (hour >= start) belongs to the
-    /// scheduled day, but the morning portion (hour < end) belongs to the PREVIOUS
-    /// weekday's window — so a Monday-only 22→6 schedule is active Tue 02:00, not
-    /// Mon 02:00. `day` is `Calendar.weekday` (Sun=1 .. Sat=7); the end hour is
-    /// exclusive. Previously this only checked `days.contains(today)` for both
-    /// portions, diverging from the zone semantics it claims to share.
+    /// Hours past midnight belong to the day the window started on, as in `TimeWindow.isActive`.
     static func windowActive(day: Int, hour: Int, days: Set<Int>, start: Int, end: Int) -> Bool {
         if start < end {
             // Same-day window: day must match and hour within [start, end).
