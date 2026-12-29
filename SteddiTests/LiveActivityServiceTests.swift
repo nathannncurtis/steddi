@@ -1,89 +1,331 @@
 import Testing
 import Foundation
+import CoreLocation
 @testable import Steddi
 
-// MARK: - Finding 2: Live Activity lifecycle serialization (end-then-late-update race)
+@MainActor
+private final class FakeActivity: LiveActivityHandle {
+    var status: LiveActivityStatus = .running
+    private let client: FakeActivityClient
 
-/// An in-flight `updateActivity` Task could previously land AFTER `endActivity`
-/// and resurrect a just-ended activity (lost-update race). The fix serializes all
-/// activity mutations through one ordered chain (`enqueueLifecycle`) plus a
-/// `sessionEnded` latch, so an update can never apply after an end.
-///
-/// ActivityKit can't vend a real `Activity` in a unit test, so these drive the
-/// exact serialization + latch logic the production paths use via the service's
-/// test seam, recording the order operations actually apply in.
-// `.serialized`: every test drives the process-wide `LiveActivityService.shared`
-// singleton (resetForTesting + the one ordered lifecycle chain + the sessionEnded
-// latch). Swift Testing parallelizes tests within a suite by default, so without
-// this the three cases race on that shared state — one test's reset/end clobbers
-// another's in-flight chain, producing nondeterministic failures (applied == []
-// instead of ["update"], or sessionEnded read as false). Serializing the suite
-// makes each case own the singleton for its duration.
-@Suite("LiveActivityService lifecycle serialization", .serialized)
+    init(client: FakeActivityClient) { self.client = client }
+
+    func update(_ state: NavigationAttributes.ContentState, staleDate: Date?) async {
+        client.log.append("update")
+        client.shown.append(state)
+        client.staleDates.append(staleDate)
+    }
+
+    func end(_ state: NavigationAttributes.ContentState?, lingerSeconds: TimeInterval) async {
+        client.log.append("end")
+        client.ends.append((state, lingerSeconds))
+        status = .ended
+    }
+}
+
+@MainActor
+private final class FakeActivityClient: LiveActivityClient {
+    struct Refused: Error {}
+
+    var isEnabled = true
+    var refusesRequests = false
+    var activities: [FakeActivity] = []
+    var log: [String] = []
+    var shown: [NavigationAttributes.ContentState] = []
+    var staleDates: [Date?] = []
+    var ends: [(state: NavigationAttributes.ContentState?, linger: TimeInterval)] = []
+
+    var existing: [any LiveActivityHandle] { activities.filter { $0.status == .running } }
+
+    func request(_ state: NavigationAttributes.ContentState, staleDate: Date?) throws -> any LiveActivityHandle {
+        if refusesRequests { throw Refused() }
+        log.append("request")
+        shown.append(state)
+        staleDates.append(staleDate)
+        let activity = FakeActivity(client: self)
+        activities.append(activity)
+        return activity
+    }
+
+    func endAllBlocking(timeout: TimeInterval) { log.append("endAll") }
+}
+
+@MainActor
+private final class Clock {
+    var now = Date(timeIntervalSince1970: 1_750_000_000)
+}
+
+@Suite("LiveActivityService")
 @MainActor
 struct LiveActivityServiceTests {
+    private let client = FakeActivityClient()
+    private let clock = Clock()
+    private let service: LiveActivityService
+    private let engine = NavigationEngine()
+
+    init() {
+        let time = self.clock
+        service = LiveActivityService(client: self.client, now: { time.now })
+        engine.isNavigating = true
+        engine.instruction = "Turn left onto Main St"
+        engine.maneuverType = "arrow.turn.up.left"
+        engine.stepDistance = "0.5 mi"
+        engine.stepDistanceRaw = 805
+        engine.etaMinutes = 12
+        engine.distanceRemaining = "6.0 mi"
+        engine.arrivalTime = "8:42 AM"
+    }
+
+    private func fix(at date: Date) {
+        engine.navPose = NavPose(
+            snappedCoordinate: CLLocationCoordinate2D(latitude: 40, longitude: -100),
+            segmentIndex: 0, t: 0, distanceAlongRoute: 0,
+            segmentBearingDegrees: 0, speedMPS: 10, fixTimestamp: date
+        )
+    }
+
+    // MARK: - Ordering
 
     @Test("An update applies in a live session (before any end)")
     func updateAppliesWhileLive() async {
-        let service = LiveActivityService.shared
-        service.resetForTesting()
-        let sink = LifecycleRecorder()
+        service.startActivity(destinationName: "Office", engine: engine)
+        engine.instruction = "Turn right"
+        service.updateActivity(engine: engine)
+        await service.drain()
+        #expect(client.log == ["request", "update"])
 
-        // No end pending — the update applies, then drains.
-        service.enqueueSimulatedUpdateForTesting("update", into: sink)
-        await service.drainLifecycleForTesting()
-
-        let applied = await sink.applied
-        #expect(applied == ["update"], "A live-session update must apply")
-
-        // Then end the session — it applies after the update.
-        service.enqueueSimulatedEndForTesting("end", into: sink)
-        await service.drainLifecycleForTesting()
-        #expect(await sink.applied == ["update", "end"])
+        service.endActivity(reason: .cancelled)
+        await service.drain()
+        #expect(client.log == ["request", "update", "end"])
     }
 
     @Test("An update submitted AFTER an end is dropped — never resurrects the activity")
     func lateUpdateAfterEndIsDropped() async {
-        let service = LiveActivityService.shared
-        service.resetForTesting()
-        let sink = LifecycleRecorder()
+        service.startActivity(destinationName: "Office", engine: engine)
+        service.endActivity(reason: .cancelled)
+        engine.instruction = "Turn right"
+        service.updateActivity(engine: engine)
+        await service.drain()
 
-        // End first (latches sessionEnded synchronously)...
-        service.enqueueSimulatedEndForTesting("end", into: sink)
-        // ...then a late update tick fires. It must be dropped, not applied after.
-        service.enqueueSimulatedUpdateForTesting("late-update", into: sink)
-        await service.drainLifecycleForTesting()
-
-        let applied = await sink.applied
-        #expect(applied == ["end"], "A late update after end must be dropped, never resurrecting the activity")
-        #expect(service.sessionEnded, "The end latch stays set until a new session starts")
+        #expect(client.log == ["request", "end"])
+        #expect(service.sessionEnded)
     }
 
-    // The actual safety invariant: once an end is issued, NO update applies after
-    // it. The end latches `sessionEnded` synchronously, so any update whose chained
-    // op runs after the end (whether submitted before or after) is dropped — the
-    // resurrection window is closed. Strict pre-end ordering is not promised (and
-    // not needed); "nothing applies after the end" is.
     @Test("No update ever lands after the end")
     func noUpdateLandsAfterEnd() async {
-        let service = LiveActivityService.shared
-        service.resetForTesting()
-        let sink = LifecycleRecorder()
+        service.startActivity(destinationName: "Office", engine: engine)
+        for turn in ["u1", "u2"] {
+            engine.instruction = turn
+            service.updateActivity(engine: engine)
+        }
+        service.endActivity(reason: .cancelled)
+        for turn in ["u3", "u4"] {
+            engine.instruction = turn
+            service.updateActivity(engine: engine)
+        }
+        await service.drain()
 
-        service.enqueueSimulatedUpdateForTesting("u1", into: sink)
-        service.enqueueSimulatedUpdateForTesting("u2", into: sink)
-        service.enqueueSimulatedEndForTesting("end", into: sink)
-        // These arrive after the end — all must be dropped.
-        service.enqueueSimulatedUpdateForTesting("u3", into: sink)
-        service.enqueueSimulatedUpdateForTesting("u4", into: sink)
-        await service.drainLifecycleForTesting()
+        #expect(client.log.last == "end")
+        #expect(!client.shown.contains { ["u3", "u4"].contains($0.instruction) })
+    }
 
-        let applied = await sink.applied
-        // The end is applied, and is the LAST applied operation — nothing after it.
-        #expect(applied.contains("end"), "The end must apply")
-        #expect(applied.last == "end", "Nothing may apply after the end")
-        // Post-end updates are always dropped (resurrection window closed).
-        #expect(!applied.contains("u3"))
-        #expect(!applied.contains("u4"))
+    // MARK: - One activity per drive
+
+    @Test("The next trip leg updates the activity, since a locked phone cannot start one")
+    func legChangeKeepsActivity() async {
+        service.startActivity(
+            destinationName: "Bakery", engine: engine,
+            tripContext: TripActivityContext(tripName: "Errands", legIndex: 1, totalLegs: 2)
+        )
+        client.refusesRequests = true
+        service.endActivity(immediate: true)
+        service.startActivity(
+            destinationName: "Library", engine: engine,
+            tripContext: TripActivityContext(tripName: "Errands", legIndex: 2, totalLegs: 2)
+        )
+        await service.drain()
+
+        #expect(client.log == ["request", "update", "update"])
+        #expect(client.shown.map(\.destinationName) == ["Bakery", "Bakery", "Library"])
+        #expect(client.shown[1].phase == .stopReached)
+        #expect(client.shown.last?.legIndex == 2)
+    }
+
+    @Test("A stop with no next leg closes the activity")
+    func abandonedHandoffCloses() async throws {
+        let service = LiveActivityService(client: client, legHandoffTimeout: .milliseconds(1))
+        service.startActivity(destinationName: "Bakery", engine: engine)
+        service.holdForNextLeg()
+        while !service.sessionEnded { await Task.yield() }
+        await service.drain()
+        #expect(client.log.last == "end")
+        #expect(client.ends.last?.state == nil)
+    }
+
+    @Test("Switching routes mid-drive leaves one activity")
+    func routeSwitchReusesActivity() async {
+        service.startActivity(destinationName: "Office", engine: engine)
+        service.startActivity(destinationName: "Office", engine: engine)
+        await service.drain()
+        #expect(client.activities.count == 1)
+        #expect(!client.log.contains("end"))
+    }
+
+    @Test("Starting clears activities left by an earlier run")
+    func startEndsLeftovers() async {
+        let leftover = FakeActivity(client: client)
+        client.activities = [leftover]
+        service.startActivity(destinationName: "Office", engine: engine)
+        await service.drain()
+        #expect(leftover.status == .ended)
+        #expect(client.existing.count == 1)
+    }
+
+    @Test("A drive started with the phone locked shows up when the app is opened")
+    func refusedStartIsRetried() async {
+        client.refusesRequests = true
+        service.startActivity(destinationName: "Office", engine: engine)
+        #expect(client.activities.isEmpty)
+
+        client.refusesRequests = false
+        engine.instruction = "Turn right"
+        service.updateActivity(engine: engine)
+        service.restoreIfNeeded()
+        #expect(client.shown.map(\.instruction) == ["Turn right"])
+    }
+
+    @Test("An activity the driver swiped away is not brought back")
+    func dismissedStaysAway() {
+        service.startActivity(destinationName: "Office", engine: engine)
+        client.activities[0].status = .dismissed
+        service.restoreIfNeeded()
+        service.startActivity(destinationName: "Office", engine: engine)
+        #expect(client.activities.count == 1)
+    }
+
+    // MARK: - Ending
+
+    @Test("Ending halfway clears at once and never says arrived")
+    func cancelledEnd() async {
+        service.startActivity(destinationName: "Office", engine: engine)
+        service.endActivity()
+        await service.drain()
+        #expect(client.ends.count == 1)
+        #expect(client.ends[0].state == nil)
+        #expect(client.ends[0].linger == 0)
+    }
+
+    @Test("Ending after arrival lingers on the arrival")
+    func arrivedEnd() async {
+        service.startActivity(destinationName: "Office", engine: engine)
+        engine.hasArrived = true
+        service.updateActivity(engine: engine)
+        service.endActivity()
+        await service.drain()
+        #expect(client.ends.last?.state?.phase == .arrived)
+        #expect(client.ends.last?.linger == LiveActivityService.arrivalLinger)
+    }
+
+    // MARK: - Pacing and staleness
+
+    @Test("A minute of unchanged ticks without a new fix pushes nothing")
+    func identicalTicksAreDropped() async {
+        fix(at: clock.now)
+        service.startActivity(destinationName: "Office", engine: engine)
+        for _ in 0..<60 {
+            clock.now += 1
+            service.updateActivity(engine: engine)
+        }
+        await service.drain()
+        #expect(client.log == ["request"])
+    }
+
+    @Test("Countdown text waits, a new maneuver does not")
+    func maneuverIsImmediate() async {
+        service.startActivity(destinationName: "Office", engine: engine)
+        clock.now += 1
+        engine.stepDistanceRaw = 640
+        service.updateActivity(engine: engine)
+        await service.drain()
+        #expect(client.log == ["request"])
+
+        engine.instruction = "Turn right onto Oak Ave"
+        service.updateActivity(engine: engine)
+        await service.drain()
+        #expect(client.log == ["request", "update"])
+
+        clock.now += LiveActivityService.minimumTextInterval
+        engine.stepDistanceRaw = 320
+        service.updateActivity(engine: engine)
+        await service.drain()
+        #expect(client.log == ["request", "update", "update"])
+    }
+
+    @Test("Waiting at a light keeps the activity current")
+    func redLightRenewsStaleDate() async throws {
+        fix(at: clock.now)
+        service.startActivity(destinationName: "Office", engine: engine)
+        for _ in 0..<120 {
+            clock.now += 1
+            fix(at: clock.now)
+            service.updateActivity(engine: engine)
+        }
+        await service.drain()
+        let last = try #require(client.staleDates.last ?? nil)
+        #expect(last > clock.now)
+        #expect(client.log.count < 10)
+    }
+
+    @Test("Without new fixes the stale date stays with the last one")
+    func lostSignalGoesStale() async throws {
+        let lastFix = clock.now
+        fix(at: lastFix)
+        service.startActivity(destinationName: "Office", engine: engine)
+        clock.now += 300
+        engine.instruction = "Turn right"
+        service.updateActivity(engine: engine)
+        await service.drain()
+        let last = try #require(client.staleDates.last ?? nil)
+        #expect(last == lastFix.addingTimeInterval(LiveActivityService.staleAfter))
+    }
+}
+
+@Suite("Live Activity wording")
+struct LiveActivityDisplayTests {
+    private func state(_ phase: NavigationAttributes.Phase) -> NavigationAttributes.ContentState {
+        NavigationAttributes.ContentState(
+            phase: phase, destinationName: "Office", instruction: "Turn left",
+            stepDistance: "0.5 mi", maneuverSymbol: "arrow.turn.up.left", nextManeuverSymbol: "",
+            etaMinutes: 12, distanceRemaining: "6.0 mi", arrivalTime: "8:42 AM", roadName: ""
+        )
+    }
+
+    @Test("Minutes never read as meters")
+    func units() {
+        #expect(state(.navigating).display(isStale: false).duration == "12 min")
+        #expect(NavigationAttributes.ContentState.duration(minutes: 60) == "1 hr")
+        #expect(NavigationAttributes.ContentState.duration(minutes: 95) == "1 hr 35 min")
+    }
+
+    @Test("A stale or off-route drive shows no turn, distance or ETA", arguments: [true, false])
+    func untrustedStates(isStale: Bool) {
+        let display = state(isStale ? .navigating : .offRoute).display(isStale: isStale)
+        #expect(display.headline == (isStale ? "Not updating" : "Off route"))
+        #expect(display.symbol != "arrow.turn.up.left")
+        #expect(display.duration == nil && display.distance == nil && display.arrival == nil)
+    }
+
+    @Test("Arrival has no zero minutes or empty arrival line")
+    func arrived() {
+        let display = state(.arrived).display(isStale: true)
+        #expect(display.headline == "You have arrived")
+        #expect(display.duration == nil && display.arrival == nil)
+    }
+
+    @Test("Close distances move in steps a slow refresh can keep up with")
+    func glanceDistance() {
+        #expect(LiveActivityService.glanceDistance(meters: 104, unit: .miles) == "350 ft")
+        #expect(LiveActivityService.glanceDistance(meters: 104, unit: .kilometers) == "100 m")
+        #expect(LiveActivityService.glanceDistance(meters: 805, unit: .miles) == "0.5 mi")
     }
 }

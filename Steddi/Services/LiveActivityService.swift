@@ -81,6 +81,7 @@ final class LiveActivityService {
         self.client = client
         self.now = now
         self.legHandoffTimeout = legHandoffTimeout
+        Self.mirrorAccentToAppGroup()
         accentObserver = NotificationCenter.default.addObserver(
             forName: .steddiAccentColorChanged,
             object: nil,

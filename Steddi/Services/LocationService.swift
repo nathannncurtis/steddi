@@ -59,6 +59,7 @@ final class LocationService {
     @ObservationIgnored private(set) var recordedPoints: [GPSPoint] = []
 
     private let delegate: LocationDelegate
+    private let refreshWeather: @MainActor (CLLocation) -> Void
     private let locationManager = CLLocationManager()
     @ObservationIgnored private var isNavigationMode = false
     nonisolated(unsafe) private var orientationObserver: NSObjectProtocol?
@@ -66,7 +67,8 @@ final class LocationService {
     /// Readable off the main actor, for the background commute check.
     nonisolated private static let latestFix = OSAllocatedUnfairLock<CLLocation?>(initialState: nil)
 
-    init() {
+    init(refreshWeather: @escaping @MainActor (CLLocation) -> Void = LocationService.refreshThemeWeather) {
+        self.refreshWeather = refreshWeather
         delegate = LocationDelegate()
         locationManager.delegate = delegate
         locationManager.activityType = .automotiveNavigation
@@ -244,9 +246,12 @@ final class LocationService {
 
         LastKnownLocation.update(newest.coordinate)
         Self.latestFix.withLock { $0 = newest }
-        if ThemeEngine.shared.isDynamicTheming {
-            Task { await WeatherKitService.shared.refresh(at: newest) }
-        }
+        refreshWeather(newest)
+    }
+
+    static func refreshThemeWeather(at location: CLLocation) {
+        guard ThemeEngine.shared.isDynamicTheming else { return }
+        Task { await WeatherKitService.shared.refresh(at: location) }
     }
 
     /// Where a commute check may assume the driver is; nil once the last fix is too old to say.
