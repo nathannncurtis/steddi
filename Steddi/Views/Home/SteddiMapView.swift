@@ -191,11 +191,19 @@ class SteddiMapContainer: UIViewController, UIGestureRecognizerDelegate {
         follower.engine = { [weak self] in self?.navigationEngine }
         // Locking the phone with CarPlay connected backgrounds only this scene, not the app.
         follower.isVisible = { [weak self] in
-            self?.view.window?.windowScene?.activationState == .foregroundActive
+            Self.isSeen(
+                sceneState: self?.view.window?.windowScene?.activationState,
+                isCarPlayActive: NavigationStateManager.shared.isCarPlayActive
+            )
         }
         follower.onFollowingChanged = { [weak self] in self?.followingChanged() }
         follower.onNewFix = { [weak self] in self?.applyThemeStyle() }
         self.follower = follower
+    }
+
+    /// While CarPlay has the map, the phone's list of turns covers this one.
+    static func isSeen(sceneState: UIScene.ActivationState?, isCarPlayActive: Bool) -> Bool {
+        sceneState == .foregroundActive && !isCarPlayActive
     }
 
     /// Day and night can change without a theme notification, so this also runs on every fix.

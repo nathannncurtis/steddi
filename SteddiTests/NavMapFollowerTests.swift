@@ -287,3 +287,15 @@ struct CarPlayMapControllerTests {
         #expect(CarPlayMapController.mapStyle(mode: .light, carStyle: .dark) == .light)
     }
 }
+
+@MainActor
+@Suite("Phone map")
+struct PhoneMapTests {
+    @Test("The phone map draws only while someone can see it")
+    func seen() {
+        #expect(SteddiMapContainer.isSeen(sceneState: .foregroundActive, isCarPlayActive: false))
+        #expect(!SteddiMapContainer.isSeen(sceneState: .foregroundActive, isCarPlayActive: true))
+        #expect(!SteddiMapContainer.isSeen(sceneState: .background, isCarPlayActive: false))
+        #expect(!SteddiMapContainer.isSeen(sceneState: nil, isCarPlayActive: false))
+    }
+}
