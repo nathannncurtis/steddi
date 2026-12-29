@@ -378,9 +378,9 @@ struct NavControlsDisplayTests {
         #expect(failed.isFailure && failed.text.contains("not saved"))
     }
 
-    @Test("Every report kind is on the sheet once")
+    @Test("Only reports that warn on a later drive are offered, each once")
     func reportChoices() {
-        #expect(Set(NavReportChoice.all.map(\.id)).count == 7)
+        #expect(NavReportChoice.all == [.camera(.speedCamera), .camera(.redLightCamera), .camera(.mobileSpeedTrap)])
     }
 
     @Test("The reroute countdown follows its deadline")

@@ -6,7 +6,6 @@ enum NavReportChoice: Identifiable, Hashable {
     case camera(CameraReportKind)
 
     static let all: [NavReportChoice] = [
-        .general("Hazard"), .general("Police"), .general("Accident"), .general("Road Closure"),
         .camera(.speedCamera), .camera(.redLightCamera), .camera(.mobileSpeedTrap)
     ]
 

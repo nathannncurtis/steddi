@@ -386,15 +386,6 @@ struct HomeView: View {
                     onSwitchRoute: { routeID in
                         _ = session.switchRoute(to: routeID)
                     },
-                    onReport: { type, coordinate in
-                        let report = Report(type: type, latitude: coordinate.latitude, longitude: coordinate.longitude)
-                        modelContext.insert(report)
-                        do {
-                            try modelContext.save()
-                        } catch {
-                            print("[STEDDI-NAV] failed to save in-drive Report: \(error.localizedDescription)")
-                        }
-                    },
                     onReportCameraHeading: { kind, coordinate, heading in
                         session.reportCamera(kind, at: coordinate, heading: heading)
                     },
