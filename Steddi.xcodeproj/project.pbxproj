@@ -112,7 +112,6 @@
 		582FE0E6D5C09FB8C889784D /* NavLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5DED978F6FA5AC687B097640 /* NavLayout.swift */; };
 		588009FBBE1A06D28500B657 /* PhoneCompanionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53EB5BD45FD5C3961CFC647C /* PhoneCompanionView.swift */; };
 		58B6CA47C48CD5134BB34AD0 /* PersistedEnumFallbackTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7D8DB6F60416DA34EB0E0951 /* PersistedEnumFallbackTests.swift */; };
-		59451CAF3B36B885AB85F921 /* ZoneBadgeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E319751B2B97D0465371DA38 /* ZoneBadgeView.swift */; };
 		5950C1B577E6BD5476A0FBB9 /* NowPlayingServiceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B38C089A52E68514BB12E0C0 /* NowPlayingServiceTests.swift */; };
 		5B2584D9782B38D9637E350A /* TrendInsightCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = ADE05CCCE2E6BA708ED405BF /* TrendInsightCard.swift */; };
 		5B788433CEC960EFABBA35CF /* OnboardingShowpieceCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = ECBFDD8D303FEA07FE7338F7 /* OnboardingShowpieceCard.swift */; };
@@ -656,7 +655,6 @@
 		E0261D3246F7A3D3DB86D524 /* SteddiLiveActivityBundle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SteddiLiveActivityBundle.swift; sourceTree = "<group>"; };
 		E0F16028B16E55D125568971 /* DefaultCostModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DefaultCostModelTests.swift; sourceTree = "<group>"; };
 		E2C015B4C67DB02FC7CEB214 /* NavMapFollowerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NavMapFollowerTests.swift; sourceTree = "<group>"; };
-		E319751B2B97D0465371DA38 /* ZoneBadgeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ZoneBadgeView.swift; sourceTree = "<group>"; };
 		E3FE9F1E95BC1F9738DBC186 /* PendingCommuteStartStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PendingCommuteStartStoreTests.swift; sourceTree = "<group>"; };
 		E405431CBEA343D6390FC09F /* RecordedRouteSaver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordedRouteSaver.swift; sourceTree = "<group>"; };
 		E4948500BFF4831029CD8477 /* PreferenceLearnerInvariantHardeningTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PreferenceLearnerInvariantHardeningTests.swift; sourceTree = "<group>"; };
@@ -972,7 +970,6 @@
 				3E82602A3BD1D2B76ECE87C0 /* RerouteSensitivityControls.swift */,
 				3B4E84E4C9DD265359EFD1EE /* RoadConditionAnnotation.swift */,
 				EBD2CEE6BF282A7424D54D6E /* SearchResultActionCard.swift */,
-				E319751B2B97D0465371DA38 /* ZoneBadgeView.swift */,
 			);
 			path = Components;
 			sourceTree = "<group>";
@@ -1651,7 +1648,6 @@
 				CDEDE64AAE4D8364D9ADB16A /* VoicePicker.swift in Sources */,
 				9275C4BC68051B778B8E32C5 /* WeatherKitService.swift in Sources */,
 				FC21C5E7E7ED4263C4ECA7D1 /* ZoneAvoidanceService.swift in Sources */,
-				59451CAF3B36B885AB85F921 /* ZoneBadgeView.swift in Sources */,
 				662B3C9BCAC4712C31C22DE0 /* ZoneDraft.swift in Sources */,
 				7563ED49C5D46457AD882CA4 /* ZoneDrawingService.swift in Sources */,
 				D59D8EFB5C4E898C4E5C1A6D /* ZoneRoadService.swift in Sources */,

@@ -86,7 +86,6 @@ enum SteddiTheme {
     /// `accent` (text-safe) and `accentBrand` (fill) intentionally diverge.
     static var accentBrand: Color { currentAccentOption.color }
 
-    static var accentLight: Color { accent.opacity(0.7) }
     static var accentSubtle: Color { accentBrand.opacity(0.15) }
     static var accentUIColor: UIColor { currentAccentOption.uiColor }
 
@@ -160,7 +159,6 @@ enum SteddiTheme {
     /// Single source of truth is `sageRGB`; `sage` is the fill/dark-surface hue.
     static let sageRGB = RGBColor(0.13, 0.74, 0.45)                     // #22BD73
     static let sage = sageRGB.color
-    static let sageSubtle = sageRGB.color.opacity(0.15)
 
     /// Soft red — warnings, delays, problems. Not alarming.
     static let warmRedRGB = RGBColor(0.91, 0.30, 0.24)                  // #E84D3D
@@ -543,7 +541,6 @@ enum SteddiTheme {
 
     // MARK: - Corner Radii
 
-    static let radiusSmall: CGFloat = 10
     static let radiusMedium: CGFloat = 16
     static let radiusLarge: CGFloat = 24
     static let radiusCard: CGFloat = 20

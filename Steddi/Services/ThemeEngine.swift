@@ -104,11 +104,6 @@ final class ThemeEngine {
         }
     }
 
-    var isGreyModeEnabled: Bool {
-        get { dynamicComponents.greyMode }
-        set { dynamicComponents.greyMode = newValue }
-    }
-
     var isDynamicTheming: Bool { baseMode.isDynamic }
 
     // MARK: Inputs
@@ -437,15 +432,6 @@ final class ThemeEngine {
         let w = Float(min(1, max(-1, warmth)))
         guard w != 0 else { return .zero }
         return SIMD3<Float>(0.040 * w, 0.008 * w, -0.035 * w)
-    }
-
-    nonisolated static func applyWarmthTint(
-        baseColor: RGBColor,
-        temperatureF: Double,
-        localNorm: TemperatureNorm
-    ) -> RGBColor {
-        let warmth = Tuning.temperatureWarmth * temperatureWarmth(temperatureF: temperatureF, norm: localNorm)
-        return baseColor.offset(by: warmthVector(for: warmth))
     }
 
     // MARK: - Cadence

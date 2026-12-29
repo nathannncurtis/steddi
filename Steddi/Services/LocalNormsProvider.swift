@@ -60,16 +60,6 @@ struct LocalNormsProvider {
 
     // MARK: - Lookups
 
-    /// Typical high for the month (1–12) at a coordinate.
-    func getTypicalHigh(at coordinate: CLLocationCoordinate2D, forMonth month: Int) -> Double {
-        norm(at: coordinate, month: month).typicalHighF
-    }
-
-    /// Typical low for the month (1–12) at a coordinate.
-    func getTypicalLow(at coordinate: CLLocationCoordinate2D, forMonth month: Int) -> Double {
-        norm(at: coordinate, month: month).typicalLowF
-    }
-
     /// Norm for the current calendar month at a coordinate.
     func getNormForToday(at coordinate: CLLocationCoordinate2D) -> TemperatureNorm {
         norm(at: coordinate, month: calendar.component(.month, from: now()))
