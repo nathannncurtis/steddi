@@ -147,6 +147,7 @@ final class CorridorLoader<Element: Codable & Sendable> {
     private let queue: OverpassQueue?
     private let refusals: OverpassRefusals
     private let networkReturns: @MainActor () -> Int
+    private let phoneRoads: PhoneRoadLimits?
 
     private var change: Change?
     private var generation = 0
@@ -166,8 +167,10 @@ final class CorridorLoader<Element: Codable & Sendable> {
         now: @escaping () -> Date,
         queue: OverpassQueue?,
         refusals: OverpassRefusals?,
-        networkReturns: @escaping @MainActor () -> Int
+        networkReturns: @escaping @MainActor () -> Int,
+        phoneRoads: PhoneRoadLimits? = nil
     ) {
+        self.phoneRoads = phoneRoads
         self.source = source
         self.transport = transport
         self.cacheDirectory = cacheDirectory
@@ -276,9 +279,16 @@ final class CorridorLoader<Element: Codable & Sendable> {
     }
 
     private func fetch(_ piece: CorridorPiece) async -> Outcome {
+        if let kept = await onPhone(piece, allowExpired: false) {
+            await save(kept, for: piece)
+            return .loaded(kept)
+        }
         await queue?.enter()
         let outcome = await request(piece)
         await queue?.leave()
+        if case .failed = outcome, old[piece.key] == nil, let kept = await onPhone(piece, allowExpired: true) {
+            return .loaded(kept)
+        }
         return outcome
     }
 
@@ -325,6 +335,18 @@ final class CorridorLoader<Element: Codable & Sendable> {
             }
         }
         return .failed
+    }
+
+    /// The roads saved for driving carry their limits, so a route over them asks no server.
+    private func onPhone(_ piece: CorridorPiece, allowExpired: Bool) async -> [Element]? {
+        guard let phoneRoads else { return nil }
+        let source = self.source
+        let time = now()
+        return await Task.detached(priority: .userInitiated) { () -> [Element]? in
+            guard let data = phoneRoads.document(along: piece.points, now: time, allowExpired: allowExpired),
+                  let elements = try? source.parse(data), !elements.isEmpty else { return nil }
+            return elements
+        }.value
     }
 
     /// Steddi's own road files hold limits and cameras too; nil sends the piece to the map servers.

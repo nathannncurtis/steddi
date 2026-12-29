@@ -94,21 +94,27 @@ actor RoadFiles: RoadTileSource {
         let tiers: [RoadTier] = [.arterial, .connector, .local]
         guard let found = await readAll(along: line, radiusMeters: radiusMeters, layers: tiers.map(\.rawValue))
         else { return nil }
-        return await Task.detached(priority: .userInitiated) { () -> Data? in
-            let places = found.places
-            let corridor = RoadCorridor(line, radiusMeters: radiusMeters)
-            let ways = found.elements.compactMap { element -> RoadDocument.Element? in
-                guard element.type == "way", let highway = element.tags?["highway"],
-                      highway != "service", highway != "living_street" else { return nil }
-                let geometry = (element.nodes ?? []).compactMap { places[$0] }
-                guard geometry.count >= 2, corridor.touches(geometry) else { return nil }
-                var way = RoadDocument.Element(element)
-                way.nodes = nil
-                way.geometry = geometry.map { RoadDocument.Point(lat: $0.latitude, lon: $0.longitude) }
-                return way
-            }
-            return try? JSONEncoder().encode(RoadDocument(elements: ways))
+        return await Task.detached(priority: .userInitiated) {
+            Self.limits(in: found.elements, places: found.places, along: line, radiusMeters: radiusMeters)
         }.value
+    }
+
+    static func limits(
+        in elements: [OverpassGraphResponse.Element], places: [Int64: CLLocationCoordinate2D],
+        along line: [CLLocationCoordinate2D], radiusMeters: Double
+    ) -> Data? {
+        let corridor = RoadCorridor(line, radiusMeters: radiusMeters)
+        let ways = elements.compactMap { element -> RoadDocument.Element? in
+            guard element.type == "way", let highway = element.tags?["highway"],
+                  highway != "service", highway != "living_street" else { return nil }
+            let geometry = (element.nodes ?? []).compactMap { places[$0] }
+            guard geometry.count >= 2, corridor.touches(geometry) else { return nil }
+            var way = RoadDocument.Element(element)
+            way.nodes = nil
+            way.geometry = geometry.map { RoadDocument.Point(lat: $0.latitude, lon: $0.longitude) }
+            return way
+        }
+        return try? JSONEncoder().encode(RoadDocument(elements: ways))
     }
 
     /// The document a map server gives for the camera query on this line, or nil as above.
