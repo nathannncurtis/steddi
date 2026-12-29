@@ -4,9 +4,7 @@ import Observation
 
 // MARK: - Theme Domain Types
 
-/// Weather reduced to exactly what theming needs. Produced by
-/// WeatherKitService (or its heuristics fallback) — never WeatherKit types,
-/// so the engine compiles and tests without the entitlement.
+/// The weather as far as the theme cares. Holds no WeatherKit types, so it works without the entitlement.
 struct WeatherConditionSnapshot: Equatable {
     enum Kind: String, CaseIterable {
         case clear, partlyCloudy, overcast, fog, rain, snow, storm, unknown
@@ -19,41 +17,25 @@ struct WeatherConditionSnapshot: Equatable {
     static let unknown = WeatherConditionSnapshot()
 }
 
-/// How a weather condition bends the theme.
 struct WeatherThemeCoefficients: Equatable {
-    /// 0 = no pull, 1 = fully grey. Overcast and fog pull toward the grey palette.
+    /// 0 = no pull, 1 = fully grey.
     var greyPull: Double = 0
-    /// Shifts the dark↔light progress: negative darkens (storms), positive brightens (snow glare).
+    /// Negative darkens, positive brightens.
     var brightnessShift: Double = 0
 
     static let neutral = WeatherThemeCoefficients()
 }
 
-/// Local climate context for temperature tinting: 65°F reads warm in Anchorage
-/// and cool in San Diego.
+/// What counts as a normal day here: 65°F is warm in Anchorage and cool in San Diego.
 struct TemperatureNorm: Equatable {
     var typicalHighF: Double
     var typicalLowF: Double
 
-    /// Continental-US average — last-resort fallback when no table row matches.
+    /// Continental-US average.
     static let nationalAverage = TemperatureNorm(typicalHighF: 65, typicalLowF: 45)
 }
 
-enum ThemeTransitionType: String, Equatable {
-    case solar, weather, temperature, tunnel
-}
-
-/// Per-layer easing description. Solar drifts over the golden window; tunnel
-/// entry is sharp (signal-loss feedback) while exit fades late.
-struct ThemeTransitionCurve: Equatable {
-    enum Easing { case linear, easeInOut, sharpIn, delayedOut }
-
-    var duration: TimeInterval
-    var easing: Easing
-}
-
-/// Immutable snapshot of the complete visual state at one moment.
-/// ~200 bytes of value-type data; recomputed at most 1x/second.
+/// Every theme color at one moment.
 struct ThemeState: Equatable {
     var surfacePrimary: RGBColor
     var surfaceSecondary: RGBColor
@@ -62,17 +44,14 @@ struct ThemeState: Equatable {
     var textSecondary: RGBColor
     var textMuted: RGBColor
 
-    /// Temperature/golden-hour RGB offset already applied to the surfaces above.
+    /// Offset already applied to the surfaces above.
     var warmthVector: SIMD3<Float> = .zero
-    /// Normalized day progress: 0 = full night, 1 = full day. (Spec sketched a
-    /// 0…0.5 noon scale; a plain 0…1 day fraction is the clearer contract.)
+    /// 0 = full night, 1 = full day.
     var solarElevationNorm: Double = 0
     var weatherCondition: WeatherConditionSnapshot = .unknown
     var isTunnelDetected: Bool = false
     var tunnelTransitionProgress: Double = 0
-    var interpolationProgress: Double = 0
-    var activeTransition: ThemeTransitionType?
-    /// True when the resolved surfaces are dark enough to want dark chrome.
+    /// True when the text is light. Panels, status bar and map all follow this one answer.
     var prefersDarkChrome: Bool = true
 
     init(palette: ThemePalette) {
@@ -82,31 +61,27 @@ struct ThemeState: Equatable {
         textPrimary = palette.textPrimary
         textSecondary = palette.textSecondary
         textMuted = palette.textMuted
-        prefersDarkChrome = palette.surfacePrimary.luminance < 0.5
+        prefersDarkChrome = ThemeEngine.wantsLightText(on: palette.surfacePrimary)
     }
 }
 
 // MARK: - ThemeEngine
 
-/// Central computation engine producing a continuous ThemeState from solar
-/// elevation, weather, temperature, and tunnel signals. Singleton, same
-/// pattern as the other global services. Environmental services push their
-/// inputs in; the engine owns composition, cadence, and notification fan-out.
+/// Turns the sun, weather, temperature and tunnels into one `ThemeState`. The services push
+/// what they see; the engine eases toward it and tells the app when the colors change.
 @Observable
 @MainActor
 final class ThemeEngine {
     static let shared = ThemeEngine()
 
-    /// Nonisolated mirror of `currentState` for the SteddiTheme static facade,
-    /// which is called from nonisolated contexts. Written only on the main
-    /// actor; a torn read can at worst mix two adjacent 1Hz frames of color.
+    /// Runs the action once after the interval; the returned closure cancels it.
+    typealias Scheduler = @MainActor (TimeInterval, @escaping @MainActor () -> Void) -> () -> Void
+
+    /// `currentState` for the SteddiTheme colors, which are read off the main actor.
+    /// A torn read can at worst mix two neighboring frames of color.
     nonisolated(unsafe) private(set) static var snapshot: ThemeState = ThemeEngine.bootstrapState()
 
-    /// Monotonic counter bumped on every published state change. The app root
-    /// mirrors this into the window's `ThemeRevisionTrait`, which forces every
-    /// `Color(UIColor { ... })`-backed facade color in the hosted tree to
-    /// re-resolve against the latest `snapshot` — the mechanism that carries a
-    /// dynamic theme step into HomeView / the nav overlay without editing them.
+    /// Bumped on every change; `ThemeRevisionTrait` carries it into the views so colors resolve again.
     nonisolated(unsafe) private(set) static var revision: Int = 0
 
     private(set) var currentState: ThemeState
@@ -136,49 +111,50 @@ final class ThemeEngine {
 
     var isDynamicTheming: Bool { baseMode.isDynamic }
 
-    // MARK: External inputs (pushed by environmental services)
+    // MARK: Inputs
 
     private(set) var weatherCondition: WeatherConditionSnapshot = .unknown
     private(set) var weatherCoefficients: WeatherThemeCoefficients = .neutral
     private(set) var currentTemperatureF: Double?
     private(set) var localNorm: TemperatureNorm?
-    private(set) var tunnelTransitionProgress: Double = 0
     private(set) var isTunnelDetected = false
 
-    private var updateTimer: Timer?
-    /// Cadence the live `updateTimer` was scheduled at. Lets `scheduleNextUpdate`
-    /// coalesce rapid successive calls: if the required interval is unchanged and
-    /// a timer is already pending, we leave it running instead of thrashing
-    /// invalidate/recreate on every input update.
-    private var scheduledInterval: TimeInterval?
+    // MARK: Eased values
+
+    @ObservationIgnored private var tunnel = Ramp(at: 0)
+    @ObservationIgnored private var greyPull = Ramp(at: 0)
+    @ObservationIgnored private var brightnessShift = Ramp(at: 0)
+    @ObservationIgnored private var temperature: Ramp?
+
+    @ObservationIgnored private var cancelUpdate: (() -> Void)?
+    @ObservationIgnored private var scheduledInterval: TimeInterval?
+    @ObservationIgnored private var scheduleCount = 0
+    private let schedule: Scheduler
     private let locationProvider: () -> CLLocationCoordinate2D?
     private let now: () -> Date
     private let normsProvider = LocalNormsProvider()
 
     init(
         locationProvider: (() -> CLLocationCoordinate2D?)? = nil,
-        now: @escaping () -> Date = { Date() }
+        now: @escaping () -> Date = { Date() },
+        schedule: Scheduler? = nil
     ) {
         if let locationProvider {
             self.locationProvider = locationProvider
         } else {
-            // Read the process-wide, lock-guarded last-known fix FIRST: the live
-            // location/navigation feed publishes every fix to `LastKnownLocation`,
-            // so the singleton built at launch (which never starts its own updates
-            // or requests authorization) still gets a real coordinate for the
-            // solar/golden-hour math. A freshly-created `CLLocationManager`'s
-            // `.location` read cold is almost always nil — relying on it silently
-            // degraded dynamic theming to the fixed 7am–7pm clock fallback and
-            // golden-hour warmth never fired. Fall back to the cold manager only
-            // when no fix has been recorded this process. Mirrors the same fix
-            // already applied to `SteddiTheme.ThemeMode.isDaytime`.
+            // A new manager's cached location is almost always nil, so the live feed's last fix goes first.
             let manager = CLLocationManager()
             self.locationProvider = { LastKnownLocation.current ?? manager.location?.coordinate }
         }
         self.now = now
+        if let schedule {
+            self.schedule = schedule
+        } else {
+            self.schedule = ThemeEngine.runLoopScheduler
+        }
         baseMode = ThemeModeEx.current()
         dynamicComponents = DynamicThemeComponents.load()
-        currentState = ThemeState(palette: .dark)
+        currentState = ThemeEngine.snapshot
         updateThemeState()
     }
 
@@ -186,31 +162,52 @@ final class ThemeEngine {
 
     func setWeather(condition: WeatherConditionSnapshot, coefficients: WeatherThemeCoefficients) {
         guard condition != weatherCondition || coefficients != weatherCoefficients else { return }
+        // The first observation is what it already looks like outside, so there is nothing to ease from.
+        let duration = weatherCondition.kind == .unknown ? 0 : Tuning.weatherSeconds
         weatherCondition = condition
         weatherCoefficients = coefficients
-        if let temp = condition.temperatureF { currentTemperatureF = temp }
+        let time = now()
+        greyPull.move(to: coefficients.greyPull, over: duration, from: time)
+        brightnessShift.move(to: coefficients.brightnessShift, over: duration, from: time)
+        if let temp = condition.temperatureF { easeTemperature(to: temp) }
         updateThemeState()
     }
 
     func setTemperature(currentF: Double?, norm: TemperatureNorm?) {
         guard currentF != currentTemperatureF || norm != localNorm else { return }
-        currentTemperatureF = currentF
+        easeTemperature(to: currentF)
         localNorm = norm
         updateThemeState()
     }
 
-    func setTunnel(progress: Double, isDetected: Bool) {
-        let clamped = min(1, max(0, progress))
-        guard clamped != tunnelTransitionProgress || isDetected != isTunnelDetected else { return }
-        tunnelTransitionProgress = clamped
+    private func easeTemperature(to target: Double?) {
+        currentTemperatureF = target
+        guard let target else {
+            temperature = nil
+            return
+        }
+        guard temperature != nil else {
+            temperature = Ramp(at: target)
+            return
+        }
+        temperature?.move(to: target, over: Tuning.temperatureSeconds, from: now())
+    }
+
+    /// Darkens fast on the way in and lifts slowly on the way out, so a short dropout never flickers.
+    func setTunnel(isDetected: Bool) {
+        guard isDetected != isTunnelDetected else { return }
         isTunnelDetected = isDetected
+        tunnel.move(
+            to: isDetected ? 1 : 0,
+            over: isDetected ? Tuning.tunnelEntrySeconds : Tuning.tunnelExitSeconds,
+            from: now()
+        )
         updateThemeState()
     }
 
     // MARK: - State computation
 
-    /// Recompute the current state from all sources, publish it, and schedule
-    /// the next periodic update at the appropriate cadence.
+    /// Work out the colors for right now, publish them if they changed, and plan the next look.
     func updateThemeState() {
         let coordinate = locationProvider()
         let timestamp = now()
@@ -222,10 +219,13 @@ final class ThemeEngine {
             solarElevation: elevation,
             fallbackHour: Self.fractionalHour(of: timestamp),
             weatherCondition: weatherCondition,
-            weatherCoefficients: weatherCoefficients,
-            temperatureF: currentTemperatureF,
+            weatherCoefficients: WeatherThemeCoefficients(
+                greyPull: greyPull.value(at: timestamp),
+                brightnessShift: brightnessShift.value(at: timestamp)
+            ),
+            temperatureF: temperature?.value(at: timestamp),
             localNorm: localNorm ?? coordinate.map { normsProvider.getNormForToday(at: $0) },
-            tunnelProgress: tunnelTransitionProgress,
+            tunnelProgress: tunnel.value(at: timestamp),
             isTunnelDetected: isTunnelDetected
         )
 
@@ -236,18 +236,13 @@ final class ThemeEngine {
             Self.revision &+= 1
             NotificationCenter.default.post(name: .steddiDynamicThemeUpdated, object: nil)
             if chromeFlipped {
-                // Map surfaces re-resolve SteddiTheme.currentThemeMode on this
-                // existing notification — repost so dynamic day/night flips
-                // reach them without any map-file changes.
                 NotificationCenter.default.post(name: .steddiThemeModeChanged, object: nil)
             }
         }
 
-        scheduleNextUpdate(solarElevation: elevation)
+        scheduleNextUpdate(solarElevation: elevation, at: timestamp)
     }
 
-    /// Pure composition of a ThemeState from explicit inputs. Nonisolated and
-    /// side-effect free so blending behavior is directly unit-testable.
     nonisolated static func composeState(
         mode: ThemeModeEx,
         components: DynamicThemeComponents,
@@ -267,7 +262,6 @@ final class ThemeEngine {
             dayProgress = Self.fallbackDayProgress(forHour: fallbackHour)
         }
 
-        // 1. Base dark↔light progress per mode.
         var progress: Double
         var throughGrey = false
         switch mode {
@@ -283,7 +277,6 @@ final class ThemeEngine {
             throughGrey = components.greyMode
         }
 
-        // 2. Weather layer (dynamic mode only): brightness shift plus grey pull.
         var greyPull: Double = 0
         if mode == .dynamic && components.weatherResponse {
             progress = min(1, max(0, progress + weatherCoefficients.brightnessShift))
@@ -295,14 +288,11 @@ final class ThemeEngine {
             palette = ThemePalette.lerp(palette, .grey, greyPull)
         }
 
-        // 3. Tunnel layer: highest priority — pull hard toward dark on entry.
         let effectiveTunnel = (mode == .dynamic && components.tunnelDetection) ? min(1, max(0, tunnelProgress)) : 0
         if effectiveTunnel > 0 {
             palette = ThemePalette.lerp(palette, .dark, effectiveTunnel)
         }
 
-        // 4. Warmth: golden-hour glow (solar layer) + deviation vs local norms
-        //    (temperature layer). Surfaces only — text keeps full contrast.
         var warmth: Double = 0
         if mode == .dynamic && components.solarCycle, let solarElevation {
             warmth += Tuning.goldenHourWarmth * goldenHourFactor(forSolarElevation: solarElevation)
@@ -311,7 +301,6 @@ final class ThemeEngine {
            let temperatureF, let localNorm {
             warmth += Tuning.temperatureWarmth * temperatureWarmth(temperatureF: temperatureF, norm: localNorm)
         }
-        // Tunnels mute warmth along with everything else.
         warmth *= (1 - effectiveTunnel)
         let warmthVector = Self.warmthVector(for: warmth)
         if warmthVector != .zero {
@@ -320,30 +309,61 @@ final class ThemeEngine {
             palette.surfaceElevated = palette.surfaceElevated.offset(by: warmthVector)
         }
 
-        var state = ThemeState(palette: palette)
+        var state = ThemeState(palette: withReadableText(palette))
         state.warmthVector = warmthVector
         state.solarElevationNorm = dayProgress
         state.weatherCondition = weatherCondition
         state.isTunnelDetected = isTunnelDetected
         state.tunnelTransitionProgress = effectiveTunnel
-
-        // Active transition, by priority: tunnel > solar.
-        if effectiveTunnel > 0 && effectiveTunnel < 1 {
-            state.activeTransition = .tunnel
-            state.interpolationProgress = effectiveTunnel
-        } else if mode == .dynamic && components.solarCycle && dayProgress > 0 && dayProgress < 1 {
-            state.activeTransition = .solar
-            state.interpolationProgress = dayProgress
-        }
         return state
+    }
+
+    // MARK: - Text
+
+    nonisolated static func wantsLightText(on surface: RGBColor) -> Bool {
+        ContrastRatio.relativeLuminance(surface) <= ContrastRatio.foregroundFlipLuminance
+    }
+
+    /// Text cannot be blended like the surfaces: dark text turning light passes through the
+    /// surface color. Take the light or the dark set, then push each tier until it reads.
+    private nonisolated static func withReadableText(_ blended: ThemePalette) -> ThemePalette {
+        let isLight = wantsLightText(on: blended.surfacePrimary)
+        var base = ThemePalette.light
+        if isLight {
+            let dark = ContrastRatio.relativeLuminance(ThemePalette.dark.surfacePrimary)
+            let grey = ContrastRatio.relativeLuminance(ThemePalette.grey.surfacePrimary)
+            let surface = ContrastRatio.relativeLuminance(blended.surfacePrimary)
+            base = ThemePalette.lerp(.dark, .grey, (surface - dark) / (grey - dark))
+        }
+
+        func readable(_ text: RGBColor) -> RGBColor {
+            let shift: (Double) -> RGBColor = {
+                isLight ? ContrastRatio.lighten(text, by: $0) : ContrastRatio.darken(text, by: $0)
+            }
+            let reads: (RGBColor) -> Bool = {
+                ContrastRatio.ratio($0, blended.surfacePrimary) >= ContrastRatio.aaBody
+                    && ContrastRatio.ratio($0, blended.surfaceSecondary) >= ContrastRatio.aaLarge
+                    && ContrastRatio.ratio($0, blended.surfaceElevated) >= ContrastRatio.aaLarge
+            }
+            if reads(text) { return text }
+            var low = 0.0, high = 1.0
+            for _ in 0..<12 {
+                let middle = (low + high) / 2
+                if reads(shift(middle)) { high = middle } else { low = middle }
+            }
+            return shift(high)
+        }
+
+        var palette = blended
+        palette.textPrimary = readable(base.textPrimary)
+        palette.textSecondary = readable(base.textSecondary)
+        palette.textMuted = readable(base.textMuted)
+        return palette
     }
 
     // MARK: - Solar math
 
-    /// Continuous solar elevation in degrees (-90…+90). Same declination and
-    /// solar-time model as `ThemeMode.sunIsUp` — `elevation > 0` agrees with
-    /// the legacy binary answer — extended through the full elevation formula:
-    /// sin(el) = sin(lat)·sin(dec) + cos(lat)·cos(dec)·cos(hourAngle).
+    /// Degrees above the horizon: sin(el) = sin(lat)·sin(dec) + cos(lat)·cos(dec)·cos(hourAngle).
     nonisolated static func computeSolarElevation(
         at coordinate: CLLocationCoordinate2D,
         timestamp: Date
@@ -368,23 +388,12 @@ final class ThemeEngine {
         return asin(min(1, max(-1, sinElevation))) * 180.0 / .pi
     }
 
-    /// Map solar elevation onto 0…1 day progress with a smooth twilight band.
-    /// The band (civil twilight −6° up to +4°) spans roughly 45 minutes of sun
-    /// travel at mid latitudes — the spec's sunrise/sunset transition window.
+    /// The −6° to +4° band is about 45 minutes of sunrise or sunset at mid latitudes.
     nonisolated static func dayProgress(forSolarElevation elevation: Double) -> Double {
         smoothstep(elevation, from: Tuning.nightElevation, to: Tuning.dayElevation)
     }
 
-    /// Golden-hour warmth factor in [0, 1]: peaks (1) at the horizon, fades to
-    /// zero by +10° (sun well clear) and at/below −8° (dusk has settled),
-    /// monotonic and continuous in between.
-    ///
-    /// The negative branch was both unbounded *and* inverted: the old
-    /// `1 + elevation / -goldenLowerElevation` divides by −8, so it rose with
-    /// depth instead of falling (2.0 at −8°, 2.25 at −10° — backwards and out of
-    /// range). Dividing by +goldenLowerElevation gives the intended ramp —
-    /// 1 at the horizon down to 0 at −8° — and clamping pins everything to [0, 1]
-    /// so deeper twilight stays at 0.
+    /// 1 at the horizon, 0 from +10° up and from −8° down.
     nonisolated static func goldenHourFactor(forSolarElevation elevation: Double) -> Double {
         let factor: Double
         if elevation >= 0 {
@@ -417,23 +426,19 @@ final class ThemeEngine {
 
     // MARK: - Warmth math
 
-    /// Signed warmth (−1 cool … +1 warm) of a temperature relative to the
-    /// local norm band: 0 at the high/low midpoint, ±1 one full band out.
+    /// −1 cool to +1 warm: 0 midway between the usual high and low, ±1 one full band out.
     nonisolated static func temperatureWarmth(temperatureF: Double, norm: TemperatureNorm) -> Double {
         let mid = (norm.typicalHighF + norm.typicalLowF) / 2
         let halfBand = max(5, (norm.typicalHighF - norm.typicalLowF) / 2)
         return min(1, max(-1, (temperatureF - mid) / (halfBand * 2)))
     }
 
-    /// RGB offset for a signed warmth value. Warm pushes red up / blue down;
-    /// cool does the inverse. Magnitudes stay subtle by construction.
     nonisolated static func warmthVector(for warmth: Double) -> SIMD3<Float> {
         let w = Float(min(1, max(-1, warmth)))
         guard w != 0 else { return .zero }
         return SIMD3<Float>(0.040 * w, 0.008 * w, -0.035 * w)
     }
 
-    /// Spec-shaped convenience over the warmth pipeline.
     nonisolated static func applyWarmthTint(
         baseColor: RGBColor,
         temperatureF: Double,
@@ -443,64 +448,52 @@ final class ThemeEngine {
         return baseColor.offset(by: warmthVector(for: warmth))
     }
 
-    // MARK: - Transition curves
-
-    nonisolated static func resolveTransitionCurve(for type: ThemeTransitionType) -> ThemeTransitionCurve {
-        switch type {
-        case .solar:
-            return ThemeTransitionCurve(duration: 45 * 60, easing: .easeInOut)
-        case .weather:
-            return ThemeTransitionCurve(duration: 8, easing: .easeInOut)
-        case .temperature:
-            return ThemeTransitionCurve(duration: 12, easing: .linear)
-        case .tunnel:
-            // Entry ramp; exit timing (delayed fade) lives in TunnelDetectionService.
-            return ThemeTransitionCurve(duration: 1, easing: .sharpIn)
-        }
-    }
-
     // MARK: - Cadence
 
-    /// Adaptive cadence: 1s while a transition animates, 10s inside the solar
-    /// twilight band, 5min otherwise. Nothing here allocates per frame.
-    private func scheduleNextUpdate(solarElevation: Double?) {
+    private func scheduleNextUpdate(solarElevation: Double?, at time: Date) {
         let interval: TimeInterval
-        if currentState.activeTransition == .tunnel {
-            interval = 1
-        } else if isDynamicTheming, dynamicComponents.solarCycle,
-                  let solarElevation,
-                  solarElevation > Tuning.nightElevation - 2,
-                  solarElevation < Tuning.dayElevation + 2 {
+        if tunnel.isMoving(at: time) {
+            interval = Tuning.tunnelTick
+        } else if greyPull.isMoving(at: time) || brightnessShift.isMoving(at: time)
+                    || temperature?.isMoving(at: time) == true {
+            interval = Tuning.weatherTick
+        } else if isDynamicTheming, dynamicComponents.solarCycle, isTwilight(solarElevation) {
             interval = 10
         } else {
             interval = 300
         }
 
-        // Coalesce: when the cadence is unchanged and a timer is already pending,
-        // let the in-flight timer keep running rather than invalidating and
-        // recreating it on every rapid input update. Only reschedule when the
-        // required interval actually changes (e.g. entering/leaving the tunnel
-        // or twilight band) or no timer is live.
-        if let existing = updateTimer, existing.isValid, scheduledInterval == interval {
-            return
+        if cancelUpdate != nil, scheduledInterval == interval { return }
+        cancelUpdate?()
+        scheduledInterval = interval
+        scheduleCount += 1
+        let turn = scheduleCount
+        cancelUpdate = schedule(interval) { [weak self] in
+            // A timer that fired just before it was cancelled still gets here.
+            guard let self, self.scheduleCount == turn else { return }
+            self.cancelUpdate = nil
+            self.updateThemeState()
         }
+    }
 
-        updateTimer?.invalidate()
+    /// Without a location the next fix may land in twilight, so keep looking.
+    private func isTwilight(_ elevation: Double?) -> Bool {
+        guard let elevation else { return true }
+        return elevation > Tuning.nightElevation - 2 && elevation < Tuning.dayElevation + 2
+    }
+
+    private static let runLoopScheduler: Scheduler = { interval, action in
         let timer = Timer(timeInterval: interval, repeats: false) { _ in
-            Task { @MainActor in
-                ThemeEngine.shared.updateThemeState()
-            }
+            Task { @MainActor in action() }
         }
         timer.tolerance = interval * 0.1
         RunLoop.main.add(timer, forMode: .common)
-        updateTimer = timer
-        scheduledInterval = interval
+        return { timer.invalidate() }
     }
 
     // MARK: - Bootstrap
 
-    /// Initial facade snapshot before the engine spins up: resolve the stored
-    /// mode against the time-of-day fallback so first paint is already right.
+    /// Colors for the first frame, before the engine exists.
     nonisolated private static func bootstrapState() -> ThemeState {
         composeState(
             mode: ThemeModeEx.current(),
@@ -511,20 +504,54 @@ final class ThemeEngine {
     }
 
     private enum Tuning {
-        /// Twilight band: full night at −6° (end of civil twilight), full day at +4°.
         static let nightElevation: Double = -6
         static let dayElevation: Double = 4
         static let goldenUpperElevation: Double = 10
         static let goldenLowerElevation: Double = 8
-        /// Peak surface warmth contributed by golden hour / temperature deviation.
         static let goldenHourWarmth: Double = 0.8
         static let temperatureWarmth: Double = 0.6
+        static let tunnelEntrySeconds: TimeInterval = 1
+        static let tunnelExitSeconds: TimeInterval = 5
+        static let weatherSeconds: TimeInterval = 8
+        static let temperatureSeconds: TimeInterval = 12
+        static let tunnelTick: TimeInterval = 0.2
+        static let weatherTick: TimeInterval = 1
+    }
+}
+
+/// A value on its way to a target.
+private struct Ramp {
+    private var from: Double
+    private var target: Double
+    private var start = Date.distantPast
+    private var duration: TimeInterval = 0
+
+    init(at value: Double) {
+        from = value
+        target = value
+    }
+
+    mutating func move(to newTarget: Double, over seconds: TimeInterval, from time: Date) {
+        guard newTarget != target else { return }
+        from = value(at: time)
+        target = newTarget
+        start = time
+        duration = seconds
+    }
+
+    func value(at time: Date) -> Double {
+        guard isMoving(at: time) else { return target }
+        return from + (target - from) * max(0, time.timeIntervalSince(start)) / duration
+    }
+
+    func isMoving(at time: Date) -> Bool {
+        time.timeIntervalSince(start) < duration
     }
 }
 
 // MARK: - Notifications
 
 extension Notification.Name {
-    /// Fires whenever the dynamic ThemeState changes (at most ~1Hz).
+    /// Posted whenever any theme color changes.
     static let steddiDynamicThemeUpdated = Notification.Name("steddiDynamicThemeUpdated")
 }

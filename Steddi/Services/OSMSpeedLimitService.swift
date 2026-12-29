@@ -3,376 +3,286 @@ import CoreLocation
 import CryptoKit
 import Observation
 
-/// A road segment with a known or estimated speed limit, sourced from OpenStreetMap.
-struct SpeedLimitWay: Codable {
-    let wayID: Int
-    let limitMph: Double
-    let isEstimated: Bool
-    let geometry: [SpeedLimitPoint]
-}
-
 /// A single way geometry vertex. Field names match Overpass `out geom` output.
 struct SpeedLimitPoint: Codable {
     let lat: Double
     let lon: Double
 }
 
-/// On-disk cache payload for one route's speed-limit data.
-struct CachedSpeedLimits: Codable {
-    let ways: [SpeedLimitWay]
-    let fetchedAt: Date
+struct RoadLimit: Codable, Equatable {
+    let mph: Double
+    /// True when no usable sign value is mapped and this is the usual limit for the road class.
+    let isEstimated: Bool
 }
 
-/// Fetches real speed limits along a route from OpenStreetMap via the Overpass API.
-/// Prefetch once per route (one POST, disk-cached for 30 days), then answer
-/// synchronous in-memory lookups during navigation.
+/// A road segment with a known or estimated speed limit, sourced from OpenStreetMap.
+struct SpeedLimitWay: Codable {
+    let wayID: Int
+    /// Limit when driving in the order of `geometry`.
+    let limitMph: Double
+    let isEstimated: Bool
+    let geometry: [SpeedLimitPoint]
+    /// Limit against the order of `geometry`, when it differs.
+    var opposite: RoadLimit? = nil
+    var isOneway = false
+    var isTunnel = false
+}
+
+/// What is known about the roads under a route, in meters along it.
+struct RouteRoads {
+    let polyline: [CLLocationCoordinate2D]
+    /// Stretches whose map data has arrived.
+    let loaded: [ClosedRange<Double>]
+    let tunnels: [ClosedRange<Double>]
+}
+
+/// Speed limits along a route from OpenStreetMap. Each road is matched to the route once, when
+/// its data arrives, so a lookup on the route reads a limit by distance along it.
 @Observable
 @MainActor
 final class OSMSpeedLimitService {
-    static let shared = OSMSpeedLimitService()
-
+    static let shared = OSMSpeedLimitService(
+        queue: .shared,
+        networkReturns: { NetworkReturns.shared.count },
+        onRoads: { TunnelDetectionService.shared.install($0) }
+    )
 
     typealias Transport = @Sendable (URLRequest) async throws -> (Data, URLResponse)
 
-    /// Route key of the currently indexed speed-limit data.
+    /// Route whose limits are available, nil until any part of it has loaded.
     private(set) var loadedRouteKey: String?
-    private(set) var isPrefetching = false
+    var isPrefetching: Bool { loader.isLoading }
+    var retryTask: Task<Void, Never>? { loader.retryTask }
 
-    /// Monotonic prefetch token. A reroute can start a new prefetch while an
-    /// older one is still in flight; only the newest generation may publish
-    /// its ways or clear `isPrefetching`, so a slow stale fetch can never
-    /// clobber the active route's data.
-    private var prefetchGeneration = 0
+    private let loader: CorridorLoader<SpeedLimitWay>
+    private let onRoads: @MainActor (RouteRoads) -> Void
 
-    private let transport: Transport
-    private let cacheDirectory: URL
-    private let now: () -> Date
+    @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var publishedGeneration = 0
+    @ObservationIgnored private var roads: [String: PieceRoads] = [:]
+    /// Stretches of this route answered by roads loaded for the previous one.
+    @ObservationIgnored private var carried: [String: [RouteStretch]] = [:]
+    @ObservationIgnored private var carriedIndexes: [RoadIndex] = []
+    @ObservationIgnored private var limits: [RouteStretch] = []
+    @ObservationIgnored private var projector: RouteProjector?
+    @ObservationIgnored private var isOnRoute = true
 
-    /// Per-way speed limits for the currently loaded route. Way geometry is
-    /// dropped after indexing — the segments carry their own copies, so
-    /// retaining the full `SpeedLimitWay` set would hold every vertex twice
-    /// for the length of the drive.
-    private var wayLimits: [WayLimit] = []
-
-    /// Spatial hash grid: cell -> indices into `segments`.
-    private var segments: [Segment] = []
-    private var grid: [GridCell: [Int]] = [:]
-
-    /// Hysteresis: stick with the last matched way unless the same challenger
-    /// stays meaningfully closer for several consecutive lookups. The streak
-    /// is per-challenger — two different ways alternating must not pool one.
-    private var lastWayIndex: Int?
-    private var challengerIndex: Int?
-    private var challengerStreak = 0
-
-    /// Age-out streak for the within-margin case. The fast `challengerStreak`
-    /// only accrues when a challenger is closer than the held way by more than
-    /// the hysteresis margin, so a genuinely-changed road that runs within the
-    /// margin of the old one (tightly-parallel frontage/service roads, slip
-    /// lanes) could otherwise pin the readout to the stale way indefinitely.
-    /// This slower streak forces a switch once a *different* way has been the
-    /// strict-nearest qualifying candidate for long enough that it can't be
-    /// jitter — the driver has clearly left the old way. Strict-nearest, so a
-    /// truly equidistant co-located pair never trips it (no flicker).
-    private var staleChallengerIndex: Int?
-    private var staleChallengerStreak = 0
+    /// Off the route, stick with the last matched way unless the same challenger stays
+    /// closer for several consecutive lookups.
+    @ObservationIgnored private var lastWayID: Int?
+    @ObservationIgnored private var challengerID: Int?
+    @ObservationIgnored private var challengerStreak = 0
+    @ObservationIgnored private var staleChallengerID: Int?
+    @ObservationIgnored private var staleChallengerStreak = 0
 
     init(
         transport: @escaping Transport = { try await URLSession.shared.data(for: $0) },
         cacheDirectory: URL? = nil,
-        now: @escaping () -> Date = { Date() }
+        now: @escaping () -> Date = { Date() },
+        queue: OverpassQueue? = nil,
+        networkReturns: @escaping @MainActor () -> Int = { 0 },
+        onRoads: @escaping @MainActor (RouteRoads) -> Void = { _ in }
     ) {
-        self.transport = transport
-        if let cacheDirectory {
-            self.cacheDirectory = cacheDirectory
-        } else {
-            let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
-                ?? FileManager.default.temporaryDirectory
-            self.cacheDirectory = caches.appendingPathComponent("SpeedLimits", isDirectory: true)
-        }
-        self.now = now
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        self.loader = CorridorLoader(
+            source: .init(
+                version: 2,
+                cachesEmpty: false,
+                query: { OSMSpeedLimitService.overpassQuery(for: $0) },
+                parse: { try OSMSpeedLimitService.parseOverpassResponse($0) }
+            ),
+            transport: transport,
+            cacheDirectory: cacheDirectory
+                ?? caches.appendingPathComponent("SpeedLimits", isDirectory: true),
+            now: now,
+            queue: queue,
+            networkReturns: networkReturns
+        )
+        self.onRoads = onRoads
     }
 
     // MARK: - Prefetch
 
-    /// Fetch speed limits for all roads within 25m of the route polyline.
-    /// Disk cache hit short-circuits the network entirely.
-    ///
-    /// Disk IO, JSON coding, polyline simplification, and the spatial index
-    /// build all run off the main actor: a 70-mile corridor payload is
-    /// multi-megabyte and would hitch the UI right at route start.
+    /// Load the roads along a route. Returns after the first pass; pieces that failed are
+    /// retried from `speedLimit(at:heading:)` while the drive goes on.
     func prefetch(for polyline: [CLLocationCoordinate2D], routeKey: String) async {
         guard polyline.count >= 2 else { return }
-        prefetchGeneration += 1
-        let generation = prefetchGeneration
-        isPrefetching = true
-        defer {
-            if generation == prefetchGeneration { isPrefetching = false }
+        self.generation += 1
+        let generation = self.generation
+        let previous = roads.values.map(\.index) + carriedIndexes
+        await loader.load(polyline) { [weak self] in
+            await self?.publish(polyline, routeKey: routeKey, previous: previous, generation: generation)
         }
-
-        let directory = cacheDirectory
-        let currentDate = now()
-        let (fileURL, cached) = await Task.detached(priority: .userInitiated) { () -> (URL, CachedSpeedLimits?) in
-            let fileURL = directory.appendingPathComponent("\(Self.cacheKey(for: polyline)).json")
-            return (fileURL, Self.loadCachedPayload(at: fileURL, now: currentDate))
-        }.value
-        if let cached {
-            await install(ways: cached.ways, routeKey: routeKey, generation: generation)
-            return
-        }
-
-        // Cache MISS on a corridor change: the new route's data isn't available
-        // yet, and `fetch(query:)` below is a multi-second Overpass round-trip. If
-        // a PREVIOUS route's index is still installed (a route switch / recovery
-        // splice re-prefetch), leaving it in place means `speedLimit(at:)` keeps
-        // serving the abandoned route's posted limit wherever the new geometry
-        // incidentally runs within match radius of an old way — a wrong HUD limit
-        // (and wrong over-limit/camera comparison) for the whole in-flight window.
-        // Clear it up front so lookups return nil (callers fall back to the
-        // per-step instruction estimate) until the new corridor's index installs.
-        // Only when still the newest generation — a newer prefetch already
-        // superseded us, so we must not disturb its data. Mirrors the failed-fetch
-        // `clearIndex()` that already closed this exact gap on the failure path.
-        if generation == prefetchGeneration {
-            clearIndex()
-        }
-
-        let query = await Task.detached(priority: .userInitiated) {
-            let sampled = Self.downsample(
-                polyline,
-                tolerance: Tuning.downsampleToleranceMeters,
-                maxPoints: Tuning.maxQueryPoints
-            )
-            return Self.overpassQuery(for: sampled)
-        }.value
-        guard let fetched = await fetch(query: query) else {
-            // The new route's prefetch failed (all mirrors 429/5xx, a bad-query
-            // 4xx, or cancellation). If this is still the newest generation,
-            // drop any previously-loaded route's index instead of leaving it
-            // installed — otherwise speedLimit(at:) keeps serving the abandoned
-            // route's limits wherever the new route incidentally runs near the
-            // old one. A newer prefetch already superseded us: leave its data
-            // alone.
-            if generation == prefetchGeneration {
-                clearIndex()
-            }
-            return
-        }
-
-        // Cache the result regardless (it is keyed by this polyline), but only
-        // the newest prefetch may install ways for lookup.
-        let payload = CachedSpeedLimits(ways: fetched, fetchedAt: now())
-        await Task.detached(priority: .utility) {
-            Self.savePayload(payload, to: fileURL)
-        }.value
-        await install(ways: fetched, routeKey: routeKey, generation: generation)
     }
 
-    /// Replace the in-memory way set used for lookups and rebuild the spatial
-    /// index synchronously. Prefetch goes through `install` instead so the
-    /// build happens off the main actor.
-    func loadWays(_ newWays: [SpeedLimitWay], routeKey: String) {
-        apply(Self.buildIndex(for: newWays), routeKey: routeKey)
-    }
-
-    /// Build the spatial index off the main actor, then publish it — unless a
-    /// newer prefetch generation started in the meantime.
-    private func install(ways newWays: [SpeedLimitWay], routeKey: String, generation: Int) async {
-        let index = await Task.detached(priority: .userInitiated) {
-            Self.buildIndex(for: newWays)
-        }.value
-        guard generation == prefetchGeneration else { return }
-        apply(index, routeKey: routeKey)
-    }
-
-    private func apply(_ index: SpatialIndex, routeKey: String) {
-        wayLimits = index.wayLimits
-        segments = index.segments
-        grid = index.grid
+    /// Replace the roads used for lookups, without a route.
+    func loadWays(_ ways: [SpeedLimitWay], routeKey: String) {
+        self.generation += 1
+        roads = [routeKey: PieceRoads(index: Self.buildIndex(for: ways), stretches: [])]
+        carried = [:]
+        carriedIndexes = []
+        limits = []
+        projector = nil
         loadedRouteKey = routeKey
-        lastWayIndex = nil
-        resetChallenger()
+        forgetWay()
     }
 
-    /// Drop the in-memory index after a failed prefetch. With no segments,
-    /// `speedLimit(at:)` returns nil (callers fall back to the per-step
-    /// instruction estimate) instead of answering from the abandoned route's
-    /// geometry, and `loadedRouteKey` goes nil so callers can tell nothing
-    /// valid is loaded — never reporting the stale route as still current.
-    private func clearIndex() {
-        wayLimits = []
-        segments = []
-        grid = [:]
-        loadedRouteKey = nil
-        lastWayIndex = nil
-        resetChallenger()
-    }
+    private func publish(
+        _ polyline: [CLLocationCoordinate2D],
+        routeKey: String,
+        previous: [RoadIndex],
+        generation: Int
+    ) async {
+        let pieces = loader.pieces
+        let loaded = loader.loaded
+        let known = self.roads
+        let knownCarried = publishedGeneration == generation ? self.carried : [:]
 
-    private func resetChallenger() {
-        challengerIndex = nil
-        challengerStreak = 0
-        staleChallengerIndex = nil
-        staleChallengerStreak = 0
-    }
-
-    /// Reset only the fast (>margin) streak, leaving the slow age-out streak to
-    /// keep accruing across lookups that stay inside the margin.
-    private func resetFastChallenger() {
-        challengerIndex = nil
-        challengerStreak = 0
-    }
-
-    private nonisolated static func buildIndex(for newWays: [SpeedLimitWay]) -> SpatialIndex {
-        let usable = newWays.filter { $0.geometry.count >= 2 }
-        var wayLimits: [WayLimit] = []
-        wayLimits.reserveCapacity(usable.count)
-        var segments: [Segment] = []
-        var grid: [GridCell: [Int]] = [:]
-
-        for (wayIndex, way) in usable.enumerated() {
-            wayLimits.append(WayLimit(mph: way.limitMph, isEstimated: way.isEstimated))
-            for i in 0..<(way.geometry.count - 1) {
-                let a = CLLocationCoordinate2D(latitude: way.geometry[i].lat, longitude: way.geometry[i].lon)
-                let b = CLLocationCoordinate2D(latitude: way.geometry[i + 1].lat, longitude: way.geometry[i + 1].lon)
-                let segmentIndex = segments.count
-                segments.append(Segment(
-                    wayIndex: wayIndex,
-                    start: a,
-                    end: b,
-                    bearing: CustomRouteBuilder.bearing(from: a, to: b)
-                ))
-
-                // Register the segment in every cell its bounding box covers.
-                // A single segment spanning more than ~100km of cells on one
-                // axis is corrupt data or an antimeridian crossing (longitude
-                // jumping 179.99 -> -179.99 would enumerate ~360k cells), so
-                // leave it out of the grid rather than blow up the index.
-                let latRange = Self.cellRange(a.latitude, b.latitude)
-                let lonRange = Self.cellRange(a.longitude, b.longitude)
-                guard latRange.count <= Tuning.maxCellSpanPerSegment,
-                      lonRange.count <= Tuning.maxCellSpanPerSegment else { continue }
-                for latCell in latRange {
-                    for lonCell in lonRange {
-                        grid[GridCell(lat: latCell, lon: lonCell), default: []].append(segmentIndex)
+        let (matched, borrowed) = await Task.detached(priority: .userInitiated) {
+            () -> ([String: PieceRoads], [String: [RouteStretch]]) in
+            var roads: [String: PieceRoads] = [:]
+            var carried: [String: [RouteStretch]] = [:]
+            for piece in pieces {
+                if let ways = loaded[piece.key] {
+                    if let same = known[piece.key] {
+                        roads[piece.key] = same
+                    } else {
+                        let index = Self.buildIndex(for: ways)
+                        roads[piece.key] = PieceRoads(
+                            index: index, stretches: Self.match(piece.points, to: [index])
+                        )
                     }
+                } else if let same = knownCarried[piece.key] {
+                    carried[piece.key] = same
+                } else if !previous.isEmpty {
+                    carried[piece.key] = Self.match(piece.points, to: previous)
                 }
             }
+            return (roads, carried)
+        }.value
+        guard generation == self.generation else { return }
+
+        roads = matched
+        carried = borrowed
+        carriedIndexes = borrowed.isEmpty ? [] : previous
+        limits = Self.joined(pieces.flatMap { piece in
+            (matched[piece.key]?.stretches ?? borrowed[piece.key] ?? []).map { $0.shifted(by: piece.start) }
+        })
+        loadedRouteKey = loaded.isEmpty ? nil : routeKey
+        if publishedGeneration != generation {
+            publishedGeneration = generation
+            projector = RouteProjector(polyline: polyline)
+            isOnRoute = true
+            forgetWay()
         }
-        return SpatialIndex(wayLimits: wayLimits, segments: segments, grid: grid)
+        onRoads(RouteRoads(
+            polyline: polyline,
+            loaded: pieces.filter { loaded[$0.key] != nil }.map { $0.start...$0.end },
+            tunnels: limits.filter(\.isTunnel).map { $0.start...$0.end }
+        ))
     }
 
     // MARK: - Lookup
 
-    /// Synchronous in-memory speed limit lookup for the current position.
-    /// Candidates come from the spatial grid (cell + 8 neighbors), gated to 30m
-    /// perpendicular distance, heading-filtered, with way-switch hysteresis.
+    /// Speed limit at a position. On the route this is the limit of the matched road; away
+    /// from it, the nearest road that runs the same way. nil means nothing is known here.
     ///
-    /// `directionAware` selects the heading gate. The default (false) folds
-    /// bearings mod 180, so a way and its antiparallel twin both pass — fine for
-    /// the per-fix live readout, where the nearer carriageway already wins by
-    /// distance and the small fold tolerates GPS bearing jitter. Set true to gate
-    /// on the SIGNED full-circle delta (~90deg tolerance) so a way running the
-    /// opposite direction is rejected outright: needed when resolving the limit
-    /// of a freshly-advanced step that physically reverses direction (a
-    /// hairpin/switchback), where a mod-180 gate would let the oncoming
-    /// carriageway's way match and publish the wrong limit.
+    /// `directionAware` asks about a place the car has not reached yet: it rejects roads that
+    /// run the opposite way and leaves the state of the live lookup alone.
     func speedLimit(
         at coordinate: CLLocationCoordinate2D,
         heading: Double?,
         directionAware: Bool = false
     ) -> (mph: Double, isEstimated: Bool)? {
-        guard !segments.isEmpty else { return nil }
+        if directionAware {
+            var probe = projector
+            if let hit = probe?.project(coordinate), hit.perpendicularDistance <= Tuning.leaveRouteMeters {
+                let total = probe?.totalDistance ?? 0
+                return limit(atRouteDistance: min(total, hit.distanceAlongRoute + Tuning.probeAheadMeters))
+            }
+            let near = nearbyRoads(to: coordinate, heading: heading, directionAware: true)
+            return near.values.min { $0.distance < $1.distance }.map { ($0.limit.mph, $0.limit.isEstimated) }
+        }
 
-        let centerLat = Self.cellIndex(coordinate.latitude)
-        let centerLon = Self.cellIndex(coordinate.longitude)
-        var candidates = Set<Int>()
-        for dLat in -1...1 {
-            for dLon in -1...1 {
-                if let indices = grid[GridCell(lat: centerLat + dLat, lon: centerLon + dLon)] {
-                    candidates.formUnion(indices)
+        if let hit = projector?.project(coordinate) {
+            loader.retryIfDue(from: hit.distanceAlongRoute)
+            let reach = isOnRoute ? Tuning.leaveRouteMeters : Tuning.joinRouteMeters
+            isOnRoute = hit.perpendicularDistance <= reach
+            if isOnRoute {
+                forgetWay()
+                return limit(atRouteDistance: hit.distanceAlongRoute)
+            }
+        }
+        return nearestRoad(to: coordinate, heading: heading).map { ($0.mph, $0.isEstimated) }
+    }
+
+    private func limit(atRouteDistance distance: Double) -> (mph: Double, isEstimated: Bool)? {
+        limits.first { distance >= $0.start && distance <= $0.end }
+            .map { ($0.limit.mph, $0.limit.isEstimated) }
+    }
+
+    private func nearbyRoads(
+        to coordinate: CLLocationCoordinate2D,
+        heading: Double?,
+        directionAware: Bool
+    ) -> [Int: (distance: Double, limit: RoadLimit)] {
+        var found: [Int: (distance: Double, limit: RoadLimit)] = [:]
+        for piece in roads.values {
+            let index = piece.index
+            for i in index.segments(near: coordinate) {
+                let segment = index.segments[i]
+                if let heading {
+                    let fits = directionAware
+                        ? Self.signedBearingDelta(segment.bearing, heading) <= Tuning.directionAwareToleranceDegrees
+                        : Self.bearingDelta(segment.bearing, heading) <= Tuning.headingToleranceDegrees
+                    if !fits { continue }
                 }
+                let way = index.ways[segment.way]
+                let distance = Self.distanceToSegment(coordinate, segment.start, segment.end)
+                guard distance <= Tuning.matchRadiusMeters,
+                      distance < found[way.id]?.distance ?? .infinity else { continue }
+                found[way.id] = (distance, way.posted(heading: heading, along: segment))
             }
         }
+        return found
+    }
 
-        // Nearest qualifying distance per way.
-        var wayDistances: [Int: Double] = [:]
-        for segmentIndex in candidates {
-            let segment = segments[segmentIndex]
-            if let heading {
-                let withinHeading = directionAware
-                    ? Self.signedBearingDelta(segment.bearing, heading) <= Tuning.directionAwareToleranceDegrees
-                    : Self.bearingDelta(segment.bearing, heading) <= Tuning.headingToleranceDegrees
-                if !withinHeading { continue }
-            }
-            let distance = Self.distanceToSegment(coordinate, segment.start, segment.end)
-            guard distance <= Tuning.matchRadiusMeters else { continue }
-            if distance < wayDistances[segment.wayIndex] ?? .infinity {
-                wayDistances[segment.wayIndex] = distance
-            }
-        }
-
-        guard let nearest = wayDistances.min(by: { $0.value < $1.value }) else {
-            lastWayIndex = nil
-            resetChallenger()
+    private func nearestRoad(to coordinate: CLLocationCoordinate2D, heading: Double?) -> RoadLimit? {
+        let near = nearbyRoads(to: coordinate, heading: heading, directionAware: false)
+        guard let nearest = near.min(by: { $0.value.distance < $1.value.distance }) else {
+            forgetWay()
             return nil
         }
 
         var chosen = nearest.key
-        if let last = lastWayIndex, last != nearest.key {
-            if let lastDistance = wayDistances[last] {
-                if nearest.value < lastDistance - Tuning.hysteresisMarginMeters {
-                    // Challenger is meaningfully closer — switch only after the
-                    // same way sustains the streak.
-                    if challengerIndex == nearest.key {
-                        challengerStreak += 1
-                    } else {
-                        challengerIndex = nearest.key
-                        challengerStreak = 1
-                    }
-                    if challengerStreak < Tuning.hysteresisLookups {
-                        chosen = last
-                    } else {
-                        resetChallenger()
-                    }
-                } else if nearest.value < lastDistance {
-                    // Challenger is strictly nearer than the held way but inside
-                    // the flicker margin. Normally we hold `last` here so two
-                    // co-located ways don't ping-pong, but if the SAME way stays
-                    // the strict-nearest for a long run the driver has actually
-                    // left the old way (a tightly-parallel road that never gets
-                    // >margin closer) — age out the stale lock and switch.
-                    resetFastChallenger()
-                    if staleChallengerIndex == nearest.key {
-                        staleChallengerStreak += 1
-                    } else {
-                        staleChallengerIndex = nearest.key
-                        staleChallengerStreak = 1
-                    }
-                    if staleChallengerStreak < Tuning.staleWayLookups {
-                        chosen = last
-                    } else {
-                        resetChallenger()
-                    }
-                } else {
-                    // Held way is at least as near (equidistant or nearer):
-                    // genuine flicker territory — hold and reset both streaks.
-                    resetChallenger()
-                    chosen = last
-                }
+        if let last = lastWayID, last != nearest.key, let held = near[last] {
+            if nearest.value.distance < held.distance - Tuning.hysteresisMarginMeters {
+                challengerStreak = challengerID == nearest.key ? challengerStreak + 1 : 1
+                challengerID = nearest.key
+                if challengerStreak < Tuning.hysteresisLookups { chosen = last }
+            } else if nearest.value.distance < held.distance {
+                challengerID = nil
+                challengerStreak = 0
+                staleChallengerStreak = staleChallengerID == nearest.key ? staleChallengerStreak + 1 : 1
+                staleChallengerID = nearest.key
+                if staleChallengerStreak < Tuning.staleWayLookups { chosen = last }
             } else {
-                // Last way is no longer a candidate — switch immediately.
-                resetChallenger()
+                forgetWay()
+                chosen = last
             }
-        } else {
-            resetChallenger()
         }
+        if chosen == nearest.key { forgetWay() }
+        lastWayID = chosen
+        return near[chosen]?.limit
+    }
 
-        // Bounds-check before caching: never store an index we won't read, so a
-        // bad `chosen` can't poison `lastWayIndex` for the next lookup's hysteresis.
-        guard chosen < wayLimits.count else { return nil }
-        lastWayIndex = chosen
-        let limit = wayLimits[chosen]
-        return (limit.mph, limit.isEstimated)
+    private func forgetWay() {
+        lastWayID = nil
+        challengerID = nil
+        challengerStreak = 0
+        staleChallengerID = nil
+        staleChallengerStreak = 0
     }
 
     /// Angular difference between two bearings, ignoring direction of travel (mod 180).
@@ -382,82 +292,157 @@ final class OSMSpeedLimitService {
         return diff
     }
 
-    /// Signed full-circle angular difference between two bearings (0...180),
-    /// preserving direction of travel: a way and its antiparallel twin differ by
-    /// ~180deg here (vs. 0 under `bearingDelta`). Used by the direction-aware
-    /// heading gate so an opposite-direction carriageway can be rejected.
+    /// Angular difference between two bearings (0...180), keeping direction of travel.
     nonisolated static func signedBearingDelta(_ a: Double, _ b: Double) -> Double {
         var diff = abs(a - b).truncatingRemainder(dividingBy: 360)
         if diff > 180 { diff = 360 - diff }
         return diff
     }
 
-    private nonisolated static func cellIndex(_ degrees: Double) -> Int {
-        Int(floor(degrees / Tuning.cellSizeDegrees))
-    }
+    // MARK: - Matching roads to the route
 
-    private nonisolated static func cellRange(_ a: Double, _ b: Double) -> ClosedRange<Int> {
-        cellIndex(min(a, b))...cellIndex(max(a, b))
-    }
+    private nonisolated static func buildIndex(for ways: [SpeedLimitWay]) -> RoadIndex {
+        var roads: [IndexedWay] = []
+        var segments: [Segment] = []
+        var grid: [GridCell: [Int]] = [:]
 
-    // MARK: - Network
-
-    private func fetch(query: String) async -> [SpeedLimitWay]? {
-        guard let encoded = Self.formURLEncoded(query) else { return nil }
-        let body = Data("data=\(encoded)".utf8)
-
-        for endpoint in Tuning.endpoints {
-            guard let url = URL(string: endpoint) else { continue }
-            var request = URLRequest(url: url)
-            request.httpMethod = "POST"
-            request.setValue("application/x-www-form-urlencoded; charset=utf-8", forHTTPHeaderField: "Content-Type")
-            // Overpass usage policy asks for an identifying User-Agent.
-            request.setValue(Tuning.userAgent, forHTTPHeaderField: "User-Agent")
-            request.httpBody = body
-            request.timeoutInterval = 30
-
-            do {
-                let (data, response) = try await transport(request)
-                if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-                    // 429 and 5xx are mirror-specific; any other 4xx means the
-                    // query itself is bad and would fail identically everywhere.
-                    if http.statusCode == 429 || http.statusCode >= 500 { continue }
-                    return nil
+        for way in ways where way.geometry.count >= 2 {
+            roads.append(IndexedWay(
+                id: way.wayID,
+                limit: RoadLimit(mph: way.limitMph, isEstimated: way.isEstimated),
+                opposite: way.opposite,
+                isOneway: way.isOneway,
+                isTunnel: way.isTunnel,
+                nodes: Set(way.geometry.map(MapNode.init))
+            ))
+            for i in 0..<(way.geometry.count - 1) {
+                let a = CLLocationCoordinate2D(latitude: way.geometry[i].lat, longitude: way.geometry[i].lon)
+                let b = CLLocationCoordinate2D(latitude: way.geometry[i + 1].lat, longitude: way.geometry[i + 1].lon)
+                segments.append(Segment(
+                    way: roads.count - 1, start: a, end: b, bearing: CustomRouteBuilder.bearing(from: a, to: b)
+                ))
+                // Corrupt data or an antimeridian crossing would fill hundreds of thousands of cells.
+                let rows = GridCell.range(a.latitude, b.latitude)
+                let columns = GridCell.range(a.longitude, b.longitude)
+                guard rows.count <= Tuning.maxCellSpanPerSegment,
+                      columns.count <= Tuning.maxCellSpanPerSegment else { continue }
+                for lat in rows {
+                    for lon in columns {
+                        grid[GridCell(lat: lat, lon: lon), default: []].append(segments.count - 1)
+                    }
                 }
-                // Decode off-main: a long-corridor response can be several MB.
-                return try await Task.detached(priority: .userInitiated) {
-                    try Self.parseOverpassResponse(data)
-                }.value
-            } catch is CancellationError {
-                return nil
-            } catch {
-                // URLSession surfaces task cancellation as URLError(.cancelled);
-                // a cancelled prefetch must not keep POSTing to the next mirror.
-                if (error as? URLError)?.code == .cancelled || Task.isCancelled { return nil }
-                continue
             }
         }
-        return nil
+        return RoadIndex(ways: roads, segments: segments, grid: grid)
     }
 
-    /// Build the Overpass QL query for a downsampled polyline.
-    /// Splits into multiple `around` clauses within one request if the point count exceeds the per-clause cap.
+    /// The road under each part of a route piece. Chosen over the whole piece at once, by
+    /// distance and by which roads connect, so a ramp or a frontage road beside the route
+    /// never wins for a few meters.
+    private nonisolated static func match(
+        _ points: [CLLocationCoordinate2D], to indexes: [RoadIndex]
+    ) -> [RouteStretch] {
+        let cumulative = RouteGeometry.cumulativeDistances(points)
+        guard let total = cumulative.last, total > 0 else { return [] }
+
+        var stretches: [RouteStretch] = []
+        var run: [(at: Double, choices: [Choice])] = []
+
+        func closeRun() {
+            guard let last = run.last,
+                  var pick = last.choices.indices.min(by: { last.choices[$0].cost < last.choices[$1].cost })
+            else { return }
+            var path: [(at: Double, road: Candidate)] = []
+            for step in run.reversed() {
+                let choice = step.choices[pick]
+                path.append((step.at, choice.road))
+                pick = choice.previous
+            }
+            run = []
+            let half = Tuning.matchStepMeters / 2
+            for (at, road) in path.reversed() {
+                let start = max(0, at - half), end = min(total, at + half)
+                if let open = stretches.last, open.limit == road.limit, open.isTunnel == road.way.isTunnel,
+                   start - open.end < 1 {
+                    stretches[stretches.count - 1].end = end
+                } else {
+                    stretches.append(RouteStretch(
+                        start: start, end: end, limit: road.limit, isTunnel: road.way.isTunnel
+                    ))
+                }
+            }
+        }
+
+        for at in stride(from: 0, through: total, by: Tuning.matchStepMeters) {
+            guard let point = RouteGeometry.coordinate(atDistance: at, polyline: points, cumulative: cumulative),
+                  let bearing = RouteGeometry.bearing(
+                    atDistance: at, polyline: points, cumulative: cumulative,
+                    lookAheadMeters: Tuning.matchStepMeters
+                  ) else { continue }
+            let roads = candidates(at: point, bearing: bearing, in: indexes)
+            if roads.isEmpty {
+                closeRun()
+                continue
+            }
+            let before = run.last?.choices ?? []
+            run.append((at, roads.map { road in
+                let off = road.distance * road.distance / Tuning.matchSpread
+                var best = Choice(road: road, cost: before.isEmpty ? off : .infinity, previous: 0)
+                for (i, choice) in before.enumerated() {
+                    let cost = choice.cost + off + switchCost(from: choice.road.way, to: road.way)
+                    if cost < best.cost { best = Choice(road: road, cost: cost, previous: i) }
+                }
+                return best
+            }))
+        }
+        closeRun()
+        return stretches
+    }
+
+    private nonisolated static func switchCost(from a: IndexedWay, to b: IndexedWay) -> Double {
+        if a.id == b.id { return 0 }
+        return a.nodes.isDisjoint(with: b.nodes) ? Tuning.jumpCost : Tuning.junctionCost
+    }
+
+    private nonisolated static func candidates(
+        at point: CLLocationCoordinate2D, bearing: Double, in indexes: [RoadIndex]
+    ) -> [Candidate] {
+        var nearest: [Int: Candidate] = [:]
+        for index in indexes {
+            for i in index.segments(near: point) {
+                let segment = index.segments[i]
+                let way = index.ways[segment.way]
+                let turn = way.isOneway
+                    ? signedBearingDelta(segment.bearing, bearing)
+                    : bearingDelta(segment.bearing, bearing)
+                guard turn <= Tuning.matchToleranceDegrees else { continue }
+                let distance = distanceToSegment(point, segment.start, segment.end)
+                guard distance <= Double(Tuning.aroundRadiusMeters),
+                      distance < nearest[way.id]?.distance ?? .infinity else { continue }
+                nearest[way.id] = Candidate(
+                    way: way, distance: distance, limit: way.posted(heading: bearing, along: segment)
+                )
+            }
+        }
+        return nearest.values.sorted { $0.way.id < $1.way.id }
+    }
+
+    /// Close the small gaps left at junctions, where no road runs along the turn itself.
+    private nonisolated static func joined(_ stretches: [RouteStretch]) -> [RouteStretch] {
+        var result = stretches
+        for i in result.indices.dropLast() where (0...Tuning.bridgeMeters).contains(result[i + 1].start - result[i].end) {
+            result[i].end = result[i + 1].start
+        }
+        return result
+    }
+
+    // MARK: - Overpass
+
     nonisolated static func overpassQuery(for points: [CLLocationCoordinate2D]) -> String {
         guard !points.isEmpty else { return "" }
         let highwayFilter = #"["highway"~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|motorway_link|trunk_link|primary_link|secondary_link|tertiary_link)$"]"#
-
-        var clauses: [String] = []
-        var start = 0
-        repeat {
-            let end = min(start + Tuning.maxPointsPerClause, points.count)
-            let coords = points[start..<end]
-                .map { String(format: "%.6f,%.6f", $0.latitude, $0.longitude) }
-                .joined(separator: ",")
-            clauses.append("way(around:\(Tuning.aroundRadiusMeters),\(coords))\(highwayFilter);")
-            if end == points.count { break }
-            start = end - 1 // overlap one point so coverage is continuous
-        } while true
-
+        let clauses = RouteCorridor.coordinateLists(for: points)
+            .map { "way(around:\(Tuning.aroundRadiusMeters),\($0))\(highwayFilter);" }
         return "[out:json][timeout:25];(\(clauses.joined()));out tags geom;"
     }
 
@@ -469,40 +454,60 @@ final class OSMSpeedLimitService {
 
     // MARK: - Parsing
 
-    /// Convert an Overpass JSON response into speed-limit ways.
     /// Ways without a usable maxspeed fall back to highway-class defaults, marked estimated.
     nonisolated static func parseOverpassResponse(_ data: Data) throws -> [SpeedLimitWay] {
         let response = try JSONDecoder().decode(OverpassResponse.self, from: data)
+        try OverpassError.check(remark: response.remark)
+
+        let signs = response.elements.compactMap { $0.tags?["maxspeed"] }
+        let mphSigns = signs.filter { $0.lowercased().contains("mph") }.count
+        let bareSigns = signs.filter { Double($0.trimmingCharacters(in: .whitespaces)) != nil }.count
+        let usesMph = mphSigns > bareSigns
+
         return response.elements.compactMap { element in
             guard let tags = element.tags,
                   let highway = tags["highway"],
                   let geometry = element.geometry,
                   geometry.count >= 2 else { return nil }
 
-            let parsed = parseMaxspeed(tags["maxspeed"])
-            guard let limit = parsed ?? defaultSpeedMph(forHighwayClass: highway) else { return nil }
+            let both = signedLimit(tags["maxspeed"], usesMph: usesMph)
+                ?? defaultSpeedMph(forHighwayClass: highway).map { RoadLimit(mph: $0, isEstimated: true) }
+            guard let forward = signedLimit(tags["maxspeed:forward"], usesMph: usesMph) ?? both,
+                  let backward = signedLimit(tags["maxspeed:backward"], usesMph: usesMph) ?? both
+            else { return nil }
 
+            let direction = OSMTagParsing.parseOneway(
+                oneway: tags["oneway"], junction: tags["junction"], highway: highway
+            )
+            let isReversed = direction == .reverse
+            let limit = isReversed ? backward : forward
             return SpeedLimitWay(
                 wayID: element.id,
-                limitMph: limit,
-                isEstimated: parsed == nil,
-                geometry: geometry
+                limitMph: limit.mph,
+                isEstimated: limit.isEstimated,
+                geometry: isReversed ? geometry.reversed() : geometry,
+                opposite: direction == .both && backward != forward ? backward : nil,
+                isOneway: direction != .both,
+                isTunnel: ["yes", "building_passage"].contains(tags["tunnel"]?.lowercased())
             )
         }
     }
 
-    /// Parse an OSM maxspeed tag value to mph. Forwards to the shared
-    /// `OSMTagParsing` so the speed-limit service and the road-graph loader
-    /// derive identical speeds from identical tags.
+    private nonisolated static func signedLimit(_ raw: String?, usesMph: Bool) -> RoadLimit? {
+        guard let raw, let mph = parseMaxspeed(raw) else { return nil }
+        // A bare number means km/h, but among mph signs a round one is a missing unit.
+        if usesMph, let bare = Double(raw.trimmingCharacters(in: .whitespaces)),
+           bare.truncatingRemainder(dividingBy: 5) == 0 {
+            return RoadLimit(mph: bare, isEstimated: true)
+        }
+        return RoadLimit(mph: mph, isEstimated: false)
+    }
+
     nonisolated static func parseMaxspeed(_ raw: String?) -> Double? {
         OSMTagParsing.parseMaxspeed(raw)
     }
 
-    /// Typical US speed limit for an OSM highway class, used when no maxspeed tag
-    /// exists. Restricted to the classes this service queries — the shared
-    /// `OSMTagParsing.defaultSpeedMph` also covers `service`/`living_street`,
-    /// which the speed-limit query deliberately excludes, so they remain nil here
-    /// (a `service` way with no maxspeed is skipped, as before).
+    /// Typical US speed limit for the highway classes this service queries.
     nonisolated static func defaultSpeedMph(forHighwayClass highway: String) -> Double? {
         switch highway {
         case "service", "living_street":
@@ -512,7 +517,7 @@ final class OSMSpeedLimitService {
         }
     }
 
-    // MARK: - Downsampling
+    // MARK: - Geometry
 
     /// Ramer-Douglas-Peucker simplification with a hard cap on point count.
     nonisolated static func downsample(
@@ -590,53 +595,90 @@ final class OSMSpeedLimitService {
         return NavigationEngine.haversineDistance(from: point, to: projected)
     }
 
-    // MARK: - Disk Cache
-
-    /// Cache key: SHA256 of the precision-6 encoded polyline.
+    /// SHA256 of the precision-6 encoded polyline.
     nonisolated static func cacheKey(for polyline: [CLLocationCoordinate2D]) -> String {
         let encoded = PolylineEncoder.encode(polyline, precision: 6)
         return SHA256.hash(data: Data(encoded.utf8)).map { String(format: "%02x", $0) }.joined()
     }
+}
 
-    private nonisolated static func loadCachedPayload(at fileURL: URL, now: Date) -> CachedSpeedLimits? {
-        guard let data = try? Data(contentsOf: fileURL),
-              let payload = try? JSONDecoder().decode(CachedSpeedLimits.self, from: data) else { return nil }
+// MARK: - Index types
 
-        guard now.timeIntervalSince(payload.fetchedAt) < Tuning.cacheTTL else {
-            try? FileManager.default.removeItem(at: fileURL)
-            return nil
-        }
-        return payload
-    }
+private struct PieceRoads {
+    let index: RoadIndex
+    /// Meters from the start of the piece.
+    let stretches: [RouteStretch]
+}
 
-    private nonisolated static func savePayload(_ payload: CachedSpeedLimits, to fileURL: URL) {
-        let fileManager = FileManager.default
-        let directory = fileURL.deletingLastPathComponent()
-        if !fileManager.fileExists(atPath: directory.path) {
-            try? fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
-        }
-        guard let data = try? JSONEncoder().encode(payload) else { return }
-        try? data.write(to: fileURL)
+private struct RouteStretch {
+    var start: Double
+    var end: Double
+    let limit: RoadLimit
+    let isTunnel: Bool
+
+    func shifted(by offset: Double) -> RouteStretch {
+        RouteStretch(start: start + offset, end: end + offset, limit: limit, isTunnel: isTunnel)
     }
 }
 
-// MARK: - Spatial Index Types
-
-/// Speed limit retained per way after its geometry has been indexed.
-private struct WayLimit {
-    let mph: Double
-    let isEstimated: Bool
+private struct Candidate {
+    let way: IndexedWay
+    let distance: Double
+    let limit: RoadLimit
 }
 
-/// Immutable lookup structures, built off-main and installed atomically.
-private struct SpatialIndex {
-    let wayLimits: [WayLimit]
+private struct Choice {
+    let road: Candidate
+    let cost: Double
+    let previous: Int
+}
+
+private struct MapNode: Hashable {
+    let lat: Int
+    let lon: Int
+
+    init(_ point: SpeedLimitPoint) {
+        lat = Int((point.lat * 1e7).rounded())
+        lon = Int((point.lon * 1e7).rounded())
+    }
+}
+
+private struct IndexedWay {
+    let id: Int
+    let limit: RoadLimit
+    let opposite: RoadLimit?
+    let isOneway: Bool
+    let isTunnel: Bool
+    let nodes: Set<MapNode>
+
+    func posted(heading: Double?, along segment: Segment) -> RoadLimit {
+        guard let heading, let opposite,
+              OSMSpeedLimitService.signedBearingDelta(segment.bearing, heading) > 90 else { return limit }
+        return opposite
+    }
+}
+
+private struct RoadIndex {
+    let ways: [IndexedWay]
     let segments: [Segment]
     let grid: [GridCell: [Int]]
+
+    /// Segments in the cell around a point and its 8 neighbors.
+    func segments(near coordinate: CLLocationCoordinate2D) -> [Int] {
+        let row = GridCell.index(coordinate.latitude)
+        let column = GridCell.index(coordinate.longitude)
+        var found: [Int] = []
+        for lat in (row - 1)...(row + 1) {
+            for lon in (column - 1)...(column + 1) {
+                found += grid[GridCell(lat: lat, lon: lon)] ?? []
+            }
+        }
+        return found
+    }
 }
 
 private struct Segment {
-    let wayIndex: Int
+    let way: Int
     let start: CLLocationCoordinate2D
     let end: CLLocationCoordinate2D
     let bearing: Double
@@ -645,12 +687,19 @@ private struct Segment {
 private struct GridCell: Hashable {
     let lat: Int
     let lon: Int
-}
 
-// MARK: - Overpass Response
+    static func index(_ degrees: Double) -> Int {
+        Int(floor(degrees / Tuning.cellSizeDegrees))
+    }
+
+    static func range(_ a: Double, _ b: Double) -> ClosedRange<Int> {
+        index(min(a, b))...index(max(a, b))
+    }
+}
 
 private struct OverpassResponse: Decodable {
     let elements: [Element]
+    let remark: String?
 
     struct Element: Decodable {
         let id: Int
@@ -662,36 +711,27 @@ private struct OverpassResponse: Decodable {
 // MARK: - Tuning
 
 private enum Tuning {
-    /// Overpass mirrors, tried in order until one succeeds.
-    static let endpoints = [
-        "https://overpass-api.de/api/interpreter",
-        "https://overpass.kumi.systems/api/interpreter",
-        "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
-    ]
-    /// Identifying User-Agent per Overpass usage policy. Public instances
-    /// reject generic agents with 406, so keep this exact and recognizable.
-    static let userAgent = "Steddi/1.0 (steddi.io)"
-    static let downsampleToleranceMeters: Double = 25
-    static let maxQueryPoints = 250
-    static let maxPointsPerClause = 250
-    static let aroundRadiusMeters = 25
-    static let cacheTTL: TimeInterval = 30 * 24 * 3600
+    static let aroundRadiusMeters = 35
     static let cellSizeDegrees = 0.001
-    /// Bounding-box guard for grid registration: no plausible OSM way segment
-    /// spans 1000 cells (~1.1 degrees) on an axis.
     static let maxCellSpanPerSegment = 1000
+
+    static let matchStepMeters: Double = 10
+    static let matchToleranceDegrees: Double = 40
+    /// Squared meters off the road that cost as much as one junction.
+    static let matchSpread: Double = 128
+    static let junctionCost: Double = 1
+    static let jumpCost: Double = 8
+    static let bridgeMeters: Double = 40
+
+    /// Apart, so a fix that wobbles around one threshold does not switch lookups.
+    static let leaveRouteMeters: Double = 35
+    static let joinRouteMeters: Double = 20
+    static let probeAheadMeters: Double = 15
+
     static let matchRadiusMeters: Double = 30
     static let headingToleranceDegrees: Double = 50
-    /// Heading tolerance for the direction-aware (signed, full-circle) gate. Wide
-    /// enough that a turning/curving step still matches its own carriageway, but
-    /// well under 180deg so the antiparallel oncoming carriageway is rejected.
     static let directionAwareToleranceDegrees: Double = 90
     static let hysteresisMarginMeters: Double = 5
     static let hysteresisLookups = 3
-    /// Age-out threshold for a challenger that stays strictly nearest but always
-    /// inside the flicker margin. Comfortably longer than `hysteresisLookups` so
-    /// brief within-margin jitter is still ignored, but bounded so a road that
-    /// genuinely changed under a tightly-parallel geometry updates within a few
-    /// seconds of GPS fixes rather than pinning to the stale way forever.
     static let staleWayLookups = 8
 }
