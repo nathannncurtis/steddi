@@ -9,7 +9,6 @@ struct SteddiNavOverlay: View {
     let onEndNavigation: () -> Void
     var onToggleView: (Bool) -> Void = { _ in }
     var onSwitchRoute: ((UUID) -> Void)? = nil
-    var onReport: ((String, CLLocationCoordinate2D) -> Void)? = nil
     /// The heading is the one the car had when Report was opened.
     var onReportCameraHeading: ((CameraReportKind, CLLocationCoordinate2D, Double?) -> Void)? = nil
     var commute: Commute? = nil
@@ -472,7 +471,7 @@ struct SteddiNavOverlay: View {
             showReportSheet = true
         }
         .accessibilityLabel("Report")
-        .accessibilityHint("Report a hazard, police, camera, or closure here")
+        .accessibilityHint("Report a camera or speed trap here")
     }
 
     private func toggleTint(_ isOn: Bool) -> Color {
@@ -604,8 +603,6 @@ struct SteddiNavOverlay: View {
         reportSpot = nil
         if let spot {
             switch choice {
-            case .general(let label):
-                onReport?(label, spot.coordinate)
             case .camera(let kind):
                 onReportCameraHeading?(kind, spot.coordinate, spot.heading)
             }

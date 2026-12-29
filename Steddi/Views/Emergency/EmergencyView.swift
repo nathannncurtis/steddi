@@ -35,33 +35,6 @@ final class DriveEmergencyScreen {
 
     func open() { visit = Visit() }
     func close() { visit = nil }
-
-    /// What one of the two driving screens shows. Only the one in use may show or close it.
-    func shown(isHost: Bool) -> Visit? { isHost ? visit : nil }
-
-    func dismissed(isHost: Bool) {
-        if isHost { close() }
-    }
-}
-
-struct DriveEmergencySheet: ViewModifier {
-    let isHost: Bool
-
-    @Environment(DriveSession.self) private var session: DriveSession?
-    @State private var screen = DriveEmergencyScreen.shared
-
-    func body(content: Content) -> some View {
-        content
-            .sheet(item: Binding(
-                get: { screen.shown(isHost: isHost) },
-                set: { if $0 == nil { screen.dismissed(isHost: isHost) } }
-            )) { _ in
-                EmergencyView()
-            }
-            .onDisappear {
-                if session?.drive == nil { screen.close() }
-            }
-    }
 }
 
 struct EmergencyView: View {

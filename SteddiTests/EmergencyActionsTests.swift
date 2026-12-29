@@ -127,20 +127,6 @@ struct EmergencyActionsTests {
         ) == nil)
     }
 
-    @Test("Emergency stays open when the car turns off and CarPlay drops")
-    @MainActor
-    func survivesCarPlay() {
-        let screen = DriveEmergencyScreen()
-        screen.open()
-        let visit = screen.visit
-        #expect(screen.shown(isHost: true) == visit)
-        #expect(screen.shown(isHost: false) == nil)
-        screen.dismissed(isHost: false)
-        #expect(screen.shown(isHost: true) == visit)
-        screen.dismissed(isHost: true)
-        #expect(screen.visit == nil)
-    }
-
     @Test("Tapping SOS always opens a new visit, even if the last one never closed")
     @MainActor
     func opensAgain() {
