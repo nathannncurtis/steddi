@@ -21,7 +21,7 @@ jobs:
     environment: testflight
     env:
       VERSION: ${{ inputs.version }}
-      BUILD: ${{ github.run_number }}.${{ github.run_attempt }}
+      BUILD: 5.${{ github.run_number }}.${{ github.run_attempt }}
       ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
       ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
     steps:
