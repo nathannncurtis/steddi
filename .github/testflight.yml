@@ -1,0 +1,33 @@
+include:
+  - path: project.yml
+    relativePaths: false
+
+targets:
+  Steddi:
+    info:
+      properties:
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        ITSAppUsesNonExemptEncryption: false
+    settings:
+      CODE_SIGN_STYLE: Manual
+      CODE_SIGN_IDENTITY: Apple Distribution
+      PROVISIONING_PROFILE_SPECIFIER: Steddi App Store to.nathancurtis.steddi
+  SteddiWidget:
+    info:
+      properties:
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+    settings:
+      CODE_SIGN_STYLE: Manual
+      CODE_SIGN_IDENTITY: Apple Distribution
+      PROVISIONING_PROFILE_SPECIFIER: Steddi App Store to.nathancurtis.steddi.widget
+  SteddiLiveActivity:
+    info:
+      properties:
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+    settings:
+      CODE_SIGN_STYLE: Manual
+      CODE_SIGN_IDENTITY: Apple Distribution
+      PROVISIONING_PROFILE_SPECIFIER: Steddi App Store to.nathancurtis.steddi.live-activity
