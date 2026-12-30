@@ -37,6 +37,7 @@ jobs:
               - 'Steddi.xcodeproj/**'
               - 'project.yml'
               - '.github/scripts/**'
+              - '.github/testflight.yml'
               - '.github/workflows/ci.yml'
             python:
               - 'tests/**'
@@ -143,15 +144,23 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: bash .github/scripts/setup-xcodegen.sh
-      - run: xcodegen generate
+      - run: xcodegen generate --spec .github/testflight.yml --project "$PWD" --project-root "$PWD"
       - name: Release build for a device, unsigned
         run: |
           set -o pipefail
           xcodebuild build \
             -project Steddi.xcodeproj -scheme Steddi -configuration Release \
             -destination 'generic/platform=iOS' -derivedDataPath dd \
-            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_ALLOWED=NO MARKETING_VERSION=9.8 CURRENT_PROJECT_VERSION=7.6 \
             | xcbeautify --renderer github-actions
+      - name: Every part carries the version it was built with
+        run: |
+          app=dd/Build/Products/Release-iphoneos/Steddi.app
+          for plist in "$app"/Info.plist "$app"/PlugIns/*.appex/Info.plist; do
+            got="$(plutil -extract CFBundleShortVersionString raw "$plist") $(plutil -extract CFBundleVersion raw "$plist")"
+            echo "$plist $got"
+            [ "$got" = "9.8 7.6" ]
+          done
 
   ci-ok:
     needs: [changes, rules, python, app-test, app-release]
