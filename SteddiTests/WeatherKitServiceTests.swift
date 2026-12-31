@@ -281,3 +281,21 @@ struct WeatherKitDrivesThemeTests {
         #expect(engine.currentState.warmthVector == .zero)
     }
 }
+
+@Suite("Weather on the map")
+struct WeatherChipTests {
+    @Test("The temperature is a whole number in the unit of the region")
+    func temperature() throws {
+        let weather = WeatherConditionSnapshot(kind: .rain, temperatureF: 51.8)
+        let us = try #require(weather.temperatureText(locale: Locale(identifier: "en_US")))
+        let france = try #require(weather.temperatureText(locale: Locale(identifier: "fr_FR")))
+        #expect(us.hasPrefix("52"))
+        #expect(france.hasPrefix("11"))
+        #expect(WeatherConditionSnapshot(kind: .rain).temperatureText() == nil)
+    }
+
+    @Test("A guess made without a reading has nothing to show")
+    func noReading() {
+        #expect(WeatherKitService.heuristicCondition(at: Date()).symbol == nil)
+    }
+}

@@ -292,6 +292,7 @@ struct CarPlayMapControllerTests {
     @Test("The car's screen shows the speed only during a drive, and the small dashboard map never does")
     func speedometer() throws {
         #expect(makeController().speedometer == nil)
+        #expect(makeController().weather == nil)
         let engine = NavigationEngine()
         let controller = CarPlayMapController()
         controller.engine = { engine }
@@ -299,6 +300,7 @@ struct CarPlayMapControllerTests {
         controller.loadViewIfNeeded()
         let speedometer = try #require(controller.speedometer)
         #expect(speedometer.isHidden)
+        #expect(controller.weather?.isHidden == false)
         controller.startNavigation(routeCoords: [TestGrid.at(0, 0), TestGrid.at(0, 500)])
         #expect(!speedometer.isHidden)
         controller.view.frame = CGRect(x: 0, y: 0, width: 800, height: 480)

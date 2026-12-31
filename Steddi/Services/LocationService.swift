@@ -93,7 +93,7 @@ final class LocationService {
     nonisolated private static let latestFix = OSAllocatedUnfairLock<CLLocation?>(initialState: nil)
 
     init(
-        refreshWeather: @escaping @MainActor (CLLocation) -> Void = LocationService.refreshThemeWeather,
+        refreshWeather: @escaping @MainActor (CLLocation) -> Void = LocationService.fetchWeather,
         access: LocationAccess? = nil
     ) {
         self.refreshWeather = refreshWeather
@@ -303,8 +303,7 @@ final class LocationService {
         refreshWeather(newest)
     }
 
-    static func refreshThemeWeather(at location: CLLocation) {
-        guard ThemeEngine.shared.isDynamicTheming else { return }
+    static func fetchWeather(at location: CLLocation) {
         Task { await WeatherKitService.shared.refresh(at: location) }
     }
 

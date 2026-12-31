@@ -109,6 +109,7 @@ struct NavContent: Equatable {
     var hasStreet = false
     var hasBadge = false
     var hasNowPlaying = false
+    var hasWeather = false
     var ahead: NavAheadCard?
     var hasReroute = false
     var isFreeLook = false
@@ -125,6 +126,8 @@ struct NavPlan: Equatable {
     var showsStreet = false
     var showsBadge = false
     var showsNowPlaying = false
+    /// Landscape only: in portrait it sits beside the round buttons, see `fitsWeather`.
+    var showsWeather = false
     /// Height of the fullest column, the controls at their smallest.
     var used: Double = 0
 }
@@ -169,6 +172,7 @@ enum NavLayout {
         plan.showsTrip = content.hasTrip && aside.take(tripHeight(on: screen))
         plan.showsStreet = content.hasStreet && aside.take(streetHeight(on: screen))
         plan.showsBadge = content.hasBadge && aside.take(badgeHeight(on: screen))
+        plan.showsWeather = content.hasWeather && aside.take(weatherHeight(on: screen) + 8)
         plan.used = max(column.used, aside.used)
         return plan
     }
@@ -189,6 +193,12 @@ enum NavLayout {
         if height >= 5 * button + 4 * controlGap { return .column }
         let pill = isFreeLook ? pillHeight + 8 : 0
         return height >= 2 * button + controlGap + pill ? .grid : .row
+    }
+
+    /// In portrait the weather takes the corner across from the round buttons, above the Recenter button.
+    static func fitsWeather(_ shape: NavControlsShape, height: Double, isFreeLook: Bool, on screen: NavScreen) -> Bool {
+        guard shape != .row else { return false }
+        return height >= weatherHeight(on: screen) + (isFreeLook ? pillHeight + 8 : 0)
     }
 
     static func bannerHeight(_ content: NavContent, titleLines: Int, on screen: NavScreen) -> Double {
@@ -229,6 +239,7 @@ enum NavLayout {
     private static func towardHeight(on screen: NavScreen) -> Double { screen.line(.detail) + 4 }
     private static func tripHeight(on screen: NavScreen) -> Double { screen.line(.street) + 18 + gap }
     private static func streetHeight(on screen: NavScreen) -> Double { screen.line(.street) + 14 + 8 }
+    static func weatherHeight(on screen: NavScreen) -> Double { screen.line(.street) + 26 }
     private static func badgeHeight(on screen: NavScreen) -> Double { screen.line(.street) + 12 + 8 }
 
     private static func barHeight(on screen: NavScreen) -> Double {

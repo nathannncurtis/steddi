@@ -35,7 +35,7 @@ struct NavLayoutTests {
     private static func full(_ screen: NavScreen) -> NavContent {
         NavContent(
             titleLines: screen.titleLines, hasToward: true, hasNext: true, hasTrip: true,
-            hasStreet: true, hasBadge: true, hasNowPlaying: true
+            hasStreet: true, hasBadge: true, hasNowPlaying: true, hasWeather: true
         )
     }
 
@@ -64,6 +64,14 @@ struct NavLayoutTests {
             content.ahead = camera
             #expect(NavLayout.plan(content, on: screen) == plan)
         }
+    }
+
+    @Test("The weather gives way when the round buttons need its corner", arguments: NavLayoutTests.screens)
+    func weatherCorner(screen: NavScreen) {
+        let room = NavLayout.weatherHeight(on: screen)
+        #expect(!NavLayout.fitsWeather(.row, height: 1_000, isFreeLook: false, on: screen))
+        #expect(NavLayout.fitsWeather(.column, height: room, isFreeLook: false, on: screen))
+        #expect(!NavLayout.fitsWeather(.column, height: room, isFreeLook: true, on: screen))
     }
 
     @Test("The trip arrival card never covers the banner and stays on the screen", arguments: NavLayoutTests.screens)

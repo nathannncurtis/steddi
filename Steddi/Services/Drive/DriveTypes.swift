@@ -43,6 +43,16 @@ struct FetchedRoute {
         steps.prefix(2).contains { $0.instruction.lowercased().contains("u-turn") }
     }
 
+    /// Whether the route starts by sending the car back the way it came.
+    func turnsBack(from course: Double?) -> Bool {
+        if beginsWithUTurn { return true }
+        guard let course, let start = RouteGeometry.bearing(
+            atDistance: 0, polyline: polyline,
+            cumulative: RouteGeometry.cumulativeDistances(polyline), lookAheadMeters: 30
+        ) else { return false }
+        return RouteGeometry.angularDifference(course, start) > 120
+    }
+
     var adhocPlan: RoutePlan {
         RoutePlan(
             kind: .adhoc, polyline: polyline, steps: steps,
@@ -412,9 +422,12 @@ enum DriveRouteChoice {
         return Start(routes: ordered, warning: plan.validation.warning)
     }
 
-    static func forReroute(_ routes: [FetchedRoute], zones: ZoneAvoidanceService, ends: ZoneTripEnds) -> FetchedRoute? {
+    static func forReroute(
+        _ routes: [FetchedRoute], zones: ZoneAvoidanceService, ends: ZoneTripEnds, course: Double? = nil
+    ) -> FetchedRoute? {
         zones.leastCrossing(routes.map(\.zoneCandidate), ends: ends).map { routes[$0.index] }.min { a, b in
-            if a.beginsWithUTurn != b.beginsWithUTurn { return !a.beginsWithUTurn }
+            let back = (a: a.turnsBack(from: course), b: b.turnsBack(from: course))
+            if back.a != back.b { return !back.a }
             return a.expectedTravelTime < b.expectedTravelTime
         }
     }

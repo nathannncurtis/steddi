@@ -7,7 +7,8 @@ import SwiftUI
 ///   1. hero        — route draws across a dark map (reuses the nav draw-on renderer)
 ///   2. permissions — location, framed in-context; notifications deferred to first commute
 ///   3. theme       — accent + theme pick, the delight moment
-///   4. emergency   — optional emergency contact
+///   4. music       — optional Spotify connection, only in builds that offer it
+///   5. emergency   — optional emergency contact
 ///
 /// Coexists with the existing `@AppStorage("hasCompletedOnboarding")` gate and
 /// the `steddi://reset-onboarding` hook (both in PhoneSceneDelegate). Theme/accent
@@ -22,7 +23,7 @@ struct OnboardingView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(LocationService.self) private var locationService
 
-    @State private var coordinator = OnboardingCoordinator()
+    @State private var coordinator = OnboardingCoordinator(offersSpotify: SpotifyAccount.shared.isOffered)
     @State private var showDonation = false
 
     // MARK: - Autoplay (showcase reel)
@@ -227,6 +228,9 @@ struct OnboardingView: View {
                 accent: coordinator.selectedAccent,
                 onAccentLabel: coordinator.selectedAccent.contrastingGlyph
             )
+
+        case .music:
+            OnboardingMusicView(coordinator: coordinator)
 
         case .emergency:
             OnboardingEmergencyView(coordinator: coordinator)

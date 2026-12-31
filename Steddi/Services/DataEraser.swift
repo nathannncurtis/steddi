@@ -13,12 +13,14 @@ struct DataEraser {
         case savedData
         case files
         case emergencyContact
+        case spotify
 
         var description: String {
             switch self {
             case .savedData: return "some commutes, places or drives"
             case .files: return "some downloaded or cached files"
             case .emergencyContact: return "the emergency contact"
+            case .spotify: return "the Spotify connection"
             }
         }
     }
@@ -47,6 +49,7 @@ struct DataEraser {
     let defaults: UserDefaults
     let widgetDefaults: UserDefaults?
     let emergencyContact: EmergencyContactStore
+    let spotify: SpotifyAccount
     let clearLiveState: @MainActor () async -> Void
     /// Runs first, so that nothing writes behind the erase.
     var stopWork: @MainActor () async -> Void = {}
@@ -70,6 +73,7 @@ struct DataEraser {
             defaults: .standard,
             widgetDefaults: UserDefaults(suiteName: ModelStoreLocator.appGroupIdentifier),
             emergencyContact: .shared,
+            spotify: .shared,
             clearLiveState: {
                 await RoadAheadCache.shared.forget()
                 await RoadFiles.shared?.forget()
@@ -92,6 +96,7 @@ struct DataEraser {
         if !eraseSavedData() { failures.append(.savedData) }
         if !eraseFiles() { failures.append(.files) }
         if !emergencyContact.save("") { failures.append(.emergencyContact) }
+        if !spotify.disconnect() { failures.append(.spotify) }
         erasePersonalDefaults()
         await clearLiveState()
         return failures

@@ -35,6 +35,24 @@ struct NowPlayingJudge {
     }
 }
 
+/// What the driver hears, as far as iOS tells.
+struct HeardAudio {
+    struct Track {
+        var title: String
+        var artist: String
+        var artwork: UIImage?
+        /// Zero for a live station.
+        var duration: TimeInterval
+    }
+
+    var source: NowPlayingJudge.Source
+    /// Apple Music is playing, with or without a title.
+    var isMusicPlaying: Bool
+    /// The system reports sound from another app right now.
+    var isOtherAudio: Bool
+    var track: Track?
+}
+
 /// Manages Now Playing media controls for CarPlay and the phone nav UI.
 ///
 /// iOS shares titles and artwork from Apple Music only, so other apps show as "Now Playing".
@@ -53,6 +71,8 @@ final class NowPlayingService {
     private(set) var nowPlayingArtwork: UIImage?
     /// Whether audio is playing, from Apple Music or another app.
     private(set) var isPlaying: Bool = false
+    /// Length of the Apple Music track in seconds. Zero when it has none, such as a live station.
+    private(set) var nowPlayingDuration: TimeInterval = 0
 
     /// Apple Music is what the driver hears, or nothing is and it has a track ready. Only then does the bar
     /// name the track and offer Play and Pause.
@@ -69,7 +89,8 @@ final class NowPlayingService {
     @ObservationIgnored private var judge = NowPlayingJudge()
     @ObservationIgnored private var source = NowPlayingJudge.Source.none
     @ObservationIgnored private var isRegistered = false
-    @ObservationIgnored private var isObserving = false
+    @ObservationIgnored private var isMusicPlaying = false
+    @ObservationIgnored private var observers: Set<Observer> = []
     /// Default seek increment in seconds (spec: 15s). Used by long-press skip.
     @ObservationIgnored let seekIncrement: TimeInterval = 15
 
@@ -77,11 +98,17 @@ final class NowPlayingService {
 
     // MARK: - Observation lifecycle
 
+    /// The screens that follow playback. One leaving does not stop the other.
+    enum Observer {
+        case phone, car
+    }
+
     /// Begin observing playback so `isPlaying` / metadata stay current. Call
     /// when the nav UI appears.
-    func startObserving() {
-        guard !isObserving else { return }
-        isObserving = true
+    func startObserving(for observer: Observer = .phone) {
+        let isFirst = observers.isEmpty
+        observers.insert(observer)
+        guard isFirst else { return }
 
         let nc = NotificationCenter.default
         nc.addObserver(self, selector: #selector(playbackStateChanged),
@@ -93,9 +120,8 @@ final class NowPlayingService {
     }
 
     /// Stop observing. Call when the nav UI disappears.
-    func stopObserving() {
-        guard isObserving else { return }
-        isObserving = false
+    func stopObserving(for observer: Observer = .phone) {
+        guard observers.remove(observer) != nil, observers.isEmpty else { return }
         musicPlayer.endGeneratingPlaybackNotifications()
         NotificationCenter.default.removeObserver(self)
     }
@@ -106,7 +132,7 @@ final class NowPlayingService {
     func refresh() {
         let item = musicPlayer.nowPlayingItem
         let title = item?.title ?? ""
-        let isMusicPlaying = musicPlayer.playbackState == .playing
+        isMusicPlaying = musicPlayer.playbackState == .playing
         source = judge.source(
             hasTrack: !title.isEmpty, isMusicPlaying: isMusicPlaying,
             isOtherAudio: AVAudioSession.sharedInstance().isOtherAudioPlaying, now: Date()
@@ -115,11 +141,13 @@ final class NowPlayingService {
             nowPlayingTitle = title
             nowPlayingArtist = item?.artist ?? ""
             nowPlayingArtwork = item?.artwork?.image(at: CGSize(width: 72, height: 72))
+            nowPlayingDuration = item?.playbackDuration ?? 0
             isPlaying = isMusicPlaying
         } else {
             nowPlayingTitle = ""
             nowPlayingArtist = ""
             nowPlayingArtwork = nil
+            nowPlayingDuration = 0
             isPlaying = source == .otherApp
         }
     }
@@ -132,6 +160,24 @@ final class NowPlayingService {
         case .otherApp: if !isOtherAudio { refresh() }
         case .appleMusic: if isOtherAudio != isPlaying { refresh() }
         }
+    }
+
+    func heard() -> HeardAudio {
+        followOtherAudio()
+        return HeardAudio(
+            source: source, isMusicPlaying: isMusicPlaying,
+            isOtherAudio: AVAudioSession.sharedInstance().isOtherAudioPlaying,
+            track: hasReliableMetadata ? HeardAudio.Track(
+                title: nowPlayingTitle, artist: nowPlayingArtist,
+                artwork: nowPlayingArtwork, duration: nowPlayingDuration
+            ) : nil
+        )
+    }
+
+    /// Seconds into the Apple Music track. The player gives NaN while it has no position.
+    var musicPosition: TimeInterval {
+        let position = musicPlayer.currentPlaybackTime
+        return position.isFinite ? max(0, position) : 0
     }
 
     // MARK: - Remote commands

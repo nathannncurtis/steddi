@@ -14,9 +14,7 @@ struct NavFix {
 extension NavFix {
     private static let maximumArrivedAccuracy: Double = 50
 
-    /// The engine publishes neither course nor accuracy, so those come from the map's own
-    /// location when it is the same fix. After arrival the engine stops being fed and the
-    /// map's location carries the display.
+    /// After arrival the engine stops being fed and the map's location carries the display.
     @MainActor
     init?(engine: NavigationEngine, mapLocation: CLLocation?) {
         if engine.hasArrived, let mapLocation,
@@ -33,14 +31,11 @@ extension NavFix {
             return
         }
         guard let pose = engine.navPose, let raw = engine.currentCoordinate else { return nil }
-        let sameFix = mapLocation.flatMap {
-            abs($0.timestamp.timeIntervalSince(pose.fixTimestamp)) < 1.5 ? $0 : nil
-        }
         self.init(
             coordinate: raw,
-            courseDegrees: sameFix.flatMap { $0.course >= 0 ? $0.course : nil },
+            courseDegrees: engine.placedBearing ?? pose.courseDegrees,
             speedMPS: pose.speedMPS,
-            horizontalAccuracy: max(0, sameFix?.horizontalAccuracy ?? 0),
+            horizontalAccuracy: max(0, pose.horizontalAccuracy ?? 0),
             timestamp: pose.fixTimestamp,
             pose: engine.hasArrived ? nil : pose
         )
@@ -76,6 +71,7 @@ struct NavMotionModel {
     private static let missedCornerMeters: Double = 8
     private static let nearRouteMeters: Double = 15
     private static let courseAgreement: Double = 25
+    private static let turnedOffAngle: Double = 45
     private static let wrongWayAngle: Double = 120
     private static let cornerAngle: Double = 40
     private static let cornerReach: Double = 10
@@ -115,7 +111,12 @@ struct NavMotionModel {
     // MARK: - Route
 
     func isFollowing(_ coords: [CLLocationCoordinate2D]) -> Bool {
-        coords.count == route.count && zip(coords, route).allSatisfy {
+        guard coords.count == route.count else { return false }
+        // Asked on every frame, and nearly always about the very same array.
+        let isSameArray = coords.withUnsafeBufferPointer { theirs in
+            route.withUnsafeBufferPointer { $0.baseAddress == theirs.baseAddress }
+        }
+        return isSameArray || zip(coords, route).allSatisfy {
             $0.latitude == $1.latitude && $0.longitude == $1.longitude
         }
     }
@@ -162,7 +163,7 @@ struct NavMotionModel {
         if let pose = fix.pose, belongsToRoute(pose) {
             if match(pose, fix: fix, course: course), space == .route {
                 if previousSpace == .free { along.reset() }
-                alongLimit = predictionLimit(from: pose.distanceAlongRoute)
+                alongLimit = predictionLimit(from: pose.distanceAlongRoute, course: course)
                 along.push(pose, at: now, fixAge: age, maxDistance: alongLimit)
             }
         } else {
@@ -224,7 +225,12 @@ struct NavMotionModel {
                 enter(.free)
                 return true
             }
-            if distance > alongLimit, turn > 45, !heldAtCorner {
+            if let course, away > max(5, 0.75 * fix.horizontalAccuracy),
+               angleOffRoute(course, near: distance, speed: fix.speedMPS) > Self.turnedOffAngle {
+                enter(.free)
+                return true
+            }
+            if distance > alongLimit, turn > 45, distance - alongLimit <= away, !heldAtCorner {
                 heldAtCorner = true
                 return false
             }
@@ -248,9 +254,22 @@ struct NavMotionModel {
         heldAtCorner = false
     }
 
-    /// Prediction stops at the next sharp corner until a fix proves the car took it.
-    private func predictionLimit(from distance: Double) -> Double {
-        corners.first { $0 >= distance - 2 } ?? total
+    private func angleOffRoute(_ course: Double, near distance: Double, speed: Double) -> Double {
+        RouteGeometry.angleOffRoute(
+            course: course, from: distance - NavigationEngine.courseLagMeters(speed: speed), to: distance + 15,
+            polyline: route, cumulative: cumulative
+        )
+    }
+
+    /// Prediction stops at the next sharp corner until a fix proves the car took it, or its course
+    /// shows it already turning the route's way.
+    private func predictionLimit(from distance: Double, course: Double?) -> Double {
+        guard let corner = corners.first(where: { $0 >= distance - 2 }) else { return total }
+        guard let course, corner - distance < 30,
+              let into = tangent(from: corner - 15, to: corner - 5),
+              let out = tangent(from: corner + 5, to: corner + 15),
+              RouteGeometry.angleBetween(course, out) + 20 < RouteGeometry.angleBetween(into, out) else { return corner }
+        return corners.first { $0 > corner + 5 } ?? total
     }
 
     // MARK: - Frames

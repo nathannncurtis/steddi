@@ -160,6 +160,25 @@ enum RouteGeometry {
         return bearing(from: from, to: to)
     }
 
+    /// How far `course` is from every direction the route runs between the two distances: small
+    /// anywhere in a turn the route makes, large once the car has turned where the route does not.
+    static func angleOffRoute(
+        course: Double,
+        from start: Double,
+        to end: Double,
+        polyline: [CLLocationCoordinate2D],
+        cumulative: [Double]
+    ) -> Double {
+        var least = Double.infinity
+        for distance in stride(from: start, through: end, by: 5) {
+            guard let direction = bearing(
+                atDistance: distance, polyline: polyline, cumulative: cumulative, lookAheadMeters: 5
+            ) else { continue }
+            least = min(least, angularDifference(course, direction))
+        }
+        return least.isFinite ? least : 0
+    }
+
     /// Collapse out-and-back spikes (… A → B → A …) left in stitched geometry
     /// by legacy chained per-leg routing, where every plot point became a trip
     /// destination with a snap-to-address spur. Iterates until stable so
@@ -380,7 +399,9 @@ struct RouteProjector {
 
     /// A bounded match farther than this is not trusted.
     private let fullRescanThreshold: Double
+    /// The fix's accuracy: what separates two passes of the route, never two points of one pass.
     private var tieEpsilonMeters = 1.0
+    private var expectedAlong = 0.0
     private let elsewhereMarginMeters = 15.0
     private let reachSlackMeters = 50.0
     private let minimumBehindMeters = 15.0
@@ -388,6 +409,7 @@ struct RouteProjector {
     private let courseMinimumSpeedMPS = 2.5
     private let firstFixTieMeters = 15.0
     private let samePassMeters = 40.0
+    private let continuityMeters = 40.0
     /// How far past the usual reach a retraced road is searched for the pass ahead.
     private let retraceReachMeters = 600.0
 
@@ -437,6 +459,7 @@ struct RouteProjector {
         if isAnchored, let lastAlong = lastDistanceAlong {
             var dt = 1.0
             if let timestamp, let lastTimestamp { dt = max(0, timestamp.timeIntervalSince(lastTimestamp)) }
+            expectedAlong = lastAlong + (max(0, speed) + lastSpeed) / 2 * dt
             let moved = lastPoint.map { RouteGeometry.haversineDistance(from: $0, to: point) } ?? 0
             let reach = max(2 * max(speed, lastSpeed) * dt, 1.5 * moved) + reachSlackMeters
             let behind = max(minimumBehindMeters, 1.5 * moved)
@@ -478,7 +501,8 @@ struct RouteProjector {
                     result = local
                 }
             }
-        } else if lastDistanceAlong != nil {
+        } else if let lastAlong = lastDistanceAlong {
+            expectedAlong = lastAlong
             result = best(of: point, from: 0, to: totalDistance, course: usableCourse)
         } else {
             result = earliestNearBest(of: point, segmentCount: segmentCount, course: usableCourse)
@@ -552,13 +576,18 @@ struct RouteProjector {
     }
 
     private func agrees(segment i: Int, with course: Double?) -> Bool {
-        guard let course else { return true }
-        guard RouteGeometry.haversineDistance(from: polyline[i], to: polyline[i + 1]) > 0.5 else { return true }
-        let bearing = RouteGeometry.bearing(from: polyline[i], to: polyline[i + 1])
-        return RouteGeometry.angularDifference(bearing, course) <= courseToleranceDegrees
+        courseExcess(segment: i, course: course) == 0
     }
 
-    /// Best match among segments overlapping [from, to]. The course test is dropped when it would leave nothing.
+    /// Degrees past the tolerance between the course and the segment.
+    private func courseExcess(segment i: Int, course: Double?) -> Double {
+        guard let course,
+              RouteGeometry.haversineDistance(from: polyline[i], to: polyline[i + 1]) > 0.5 else { return 0 }
+        let bearing = RouteGeometry.bearing(from: polyline[i], to: polyline[i + 1])
+        return max(0, RouteGeometry.angularDifference(bearing, course) - courseToleranceDegrees)
+    }
+
+    /// Best match among segments overlapping [from, to].
     private func best(
         of point: CLLocationCoordinate2D,
         from: Double,
@@ -571,29 +600,31 @@ struct RouteProjector {
         guard upper >= lower else { return nil }
         let start = firstSegment(endingAtOrAfter: lower)
         var best: RouteProjection?
-        var bestIgnoringCourse: RouteProjection?
+        var least = Double.infinity
         var i = start
         while i < polyline.count - 1, cumulativeDistances[i] <= upper {
-            let found = candidate(of: point, segment: i, from: lower, to: upper)
-            bestIgnoringCourse = better(found, than: bestIgnoringCourse)
-            if agrees(segment: i, with: course) {
-                best = better(found, than: best)
+            let excess = courseExcess(segment: i, course: course)
+            if excess == 0 || !requiringCourse {
+                let found = candidate(of: point, segment: i, from: lower, to: upper)
+                let price = cost(of: found, courseExcess: excess)
+                if price < least {
+                    least = price
+                    best = found
+                }
             }
             i += 1
         }
-        return requiringCourse ? best : best ?? bestIgnoringCourse
+        return best
     }
 
-    private func better(_ candidate: RouteProjection, than current: RouteProjection?) -> RouteProjection {
-        guard let current else { return candidate }
-        if candidate.perpendicularDistance < current.perpendicularDistance - tieEpsilonMeters {
-            return candidate
-        }
-        if candidate.perpendicularDistance < current.perpendicularDistance + tieEpsilonMeters,
-           continuityPenalty(candidate) < continuityPenalty(current) {
-            return candidate
-        }
-        return current
+    /// Square meters. A course that lags through a turn costs a segment less than the car being
+    /// clearly on it; one that points the other way costs more than GPS error can.
+    private func cost(of candidate: RouteProjection, courseExcess: Double) -> Double {
+        let accuracy = tieEpsilonMeters * tieEpsilonMeters
+        let gap = continuityGap(candidate)
+        return candidate.perpendicularDistance * candidate.perpendicularDistance
+            + accuracy * gap / (gap + continuityMeters)
+            + 4 * accuracy * (courseExcess / 30) * (courseExcess / 30)
     }
 
     /// First fix of a route: the earliest position within a few meters of the nearest one, so a
@@ -616,11 +647,11 @@ struct RouteProjector {
             .min { $0.perpendicularDistance < $1.perpendicularDistance }
     }
 
-    /// Penalty for breaking distance-along continuity. Going backward costs more, so an
-    /// out-and-back return leg does not re-snap to the outbound leg.
-    private func continuityPenalty(_ candidate: RouteProjection) -> Double {
-        guard let lastAlong = lastDistanceAlong else { return 0 }
-        let delta = candidate.distanceAlongRoute - lastAlong
-        return delta >= 0 ? delta : -3 * delta
+    /// Meters from where the car's speed puts it. Measured from the last match instead, a moving car
+    /// would trail by the accuracy of its fixes. Going backward counts more, so an out-and-back
+    /// return leg does not re-snap to the outbound leg.
+    private func continuityGap(_ candidate: RouteProjection) -> Double {
+        let along = candidate.distanceAlongRoute
+        return abs(along - expectedAlong) + max(0, (lastDistanceAlong ?? along) - along)
     }
 }

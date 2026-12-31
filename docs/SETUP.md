@@ -6,7 +6,7 @@
 - An iOS 26 device or simulator
 - Python 3.10 or later with pytest, for the Python tests
 
-No API keys. Steddi uses MapKit, WeatherKit, the public OSRM server and public Overpass servers.
+No API keys. Steddi uses MapKit, WeatherKit, the public OSRM server and public Overpass servers. Spotify is optional and needs a client ID, see below.
 
 ## Generate the project
 
@@ -24,8 +24,17 @@ Signing is automatic. To run on a device, set `DEVELOPMENT_TEAM` in `project.yml
 
 Capabilities the app uses:
 - App Group `group.to.nathancurtis.steddi`, shared by the app, the widget and the Live Activity
-- WeatherKit. Without it the theme follows the time of day only.
+- WeatherKit. Without it the map shows no weather and the theme follows the time of day only.
 - CarPlay navigation (`com.apple.developer.carplay-maps`). Apple has to approve it. Remove it from `Steddi/Steddi.entitlements` if your account doesn't have it.
+
+## Spotify
+
+The song card in CarPlay can show what Spotify is playing. Without a client ID the app builds and runs, and nothing about Spotify appears.
+
+1. Create an app in Spotify's developer dashboard with the **Web API** and the redirect URI `steddi-spotify://callback`, exactly like that.
+2. Put its client ID in `SpotifyClientID` in `project.yml` and run `xcodegen generate`. It is not a secret. Steddi never uses the client secret, so leave that out of the repository.
+
+A new Spotify app works for its owner, who needs Premium, and up to five people added under **User Management**. Other accounts can sign in but Spotify refuses their requests, and Steddi says so when they connect.
 
 ## Build
 

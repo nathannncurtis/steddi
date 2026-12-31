@@ -20,6 +20,7 @@ Services  <----  NavigationStateManager (shared nav state)
   LiveActivityService
   ThemeEngine / DisplayModeService / WeatherKitService
   AudioDuckingService / NowPlayingService
+  SongCardService* / Spotify/ (SpotifyAccount*)
   SpeedCameraService / RoadConditionService
   CommuteNotificationService / AnalyticsService
   ZoneDrawingService / ZoneValidationEngine / TripProgression
@@ -42,7 +43,7 @@ Custom turn-by-turn engine — no navigation SDK. NavigationEngine works entirel
 - **Start** - `DriveStartRoutes` asks Apple first. With no answer in 3 seconds, or a failure, `PhoneRouteFinder` looks for a whole route in the saved roads while Apple may still answer, and the first route wins. A route from the phone is timed at the speed limits, says it has no live traffic, and goes through the same `LiveRouteCheck` as an offline reroute. With neither, `PhoneRouteGap` names the part that is missing. The phone's search is limited to 200 km, 12 seconds, 16 MB of road files and 400,000 nodes, and a start gives up on Apple after 10 seconds.
 - **RoadAheadCache** follows the route on start, reroute, route switch and trip leg, and downloads the roads along all of it. Tiles come from Steddi's road files when the build has their address, then from Overpass. Up to 200 MB stays on the phone, and the roads near the car are held in memory.
 - **Position** - each fix goes through the live road matcher once, before guidance. When the car has left the line it is drawn on the matched road if the matcher is at least 80% sure. When GPS is weak the car keeps moving along the route at its speed, drawn toward the matched road or the fix, and it stops only after 30 seconds with nothing to go on.
-- **Off route** - `RouteRoadTrack` lays the route out on its roads and `RoadDeviationDetector` decides from the road the car is on. Where the roads are not known or cannot tell, distance from the line and course decide. Beside a parallel road closer than five times the accuracy of the fix, distance does not decide, and the roads need about twice the evidence.
+- **Off route** - `RouteRoadTrack` lays the route out on its roads and `RoadDeviationDetector` decides from the road the car is on. Where the roads are not known or cannot tell, distance from the line and course decide. A car whose course has left every nearby direction of the route is reported after two seconds, unless the matched road is still the route's or a lot. Beside a parallel road closer than five times the accuracy of the fix, distance does not decide, and the roads need about twice the evidence.
 - **Reroute** - Apple is asked first. With no answer in 3 seconds, or a failure, `OfflineRerouter` finds a legal way back on the cached roads, keeping no-go zones and toll and highway choices. `LiveRouteCheck` then compares that way with live-traffic routes and gives one answer, keep or switch.
 - **Turns** - `RoadTurnBuilder` names the turns of recorded, planned, saved and custom-router routes. A saved route gets them when it is saved or downloaded, or on its first drive after its roads are on the phone. Until then it keeps its own steps, or `CustomRouteBuilder` reads corners from the bare line.
 
@@ -129,6 +130,18 @@ produced them.
 - **Music + ducking** — `NowPlayingService` (remote commands route to whatever app
   owns audio) and `AudioDuckingService` (voice and alert ducking independently
   configurable; ducks media, never pauses).
+- **Song card in CarPlay** — `SongCardService` picks the song on the car's full-screen
+  map, once a second during a drive. Apple Music comes from `NowPlayingService`. When
+  another app is heard, the card shows Spotify only if the account is connected and its
+  player reports playing on an active smartphone; any other app shows no card. The bar
+  moves by the clock, and `SpotifyPacing` decides when to ask again: when sound starts,
+  just after the song ends, every 30 seconds for skips, less often with nothing to show,
+  and never before Spotify's `Retry-After`. `SongCardLayout` puts the card between
+  CarPlay's turn card and arrival card, or leaves it out when they need the room.
+- **Spotify connection** — `SpotifySignIn` (Authorization Code with PKCE, no secret),
+  `SpotifyAccount` (tokens in the Keychain, one renewal at a time, rotated refresh
+  tokens) and `SpotifyPlayer` (the account's player). Offered only in builds with a
+  `SpotifyClientID`.
 - **Emergency, passenger/accessibility, onboarding** — `EmergencyView` (share
   location, nearby services, contact, roadside); `DisplayModeService` drives
   independent passenger and accessibility scaling/contrast; the onboarding
@@ -168,7 +181,8 @@ The reroute engine uses a percentage-based threshold evaluated against REMAINING
 | Roads, speed limits, cameras | Road files on GitHub when the build has their address; Overpass (OpenStreetMap) | Roads along every drive, custom router graph, speed-limit corridors, OSM cameras |
 | Turn-by-turn | Custom NavigationEngine | Active navigation |
 | Route generation (opt-in) | Custom road-graph router (A*) | When `steddi.useCustomRouter` is on; MapKit fallback otherwise |
-| Weather | WeatherKit | Dynamic theming, commute notifications |
+| Song on the CarPlay map (opt-in) | Spotify Web API | Driving with CarPlay while another app plays, once Spotify is connected |
+| Weather | WeatherKit | Weather on the map, dynamic theming, commute notifications |
 
 ## Extensions
 - SteddiWidget — home screen commute ETA widget (WidgetKit)

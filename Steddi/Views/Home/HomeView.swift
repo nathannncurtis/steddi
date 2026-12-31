@@ -653,6 +653,9 @@ struct HomeView: View {
                     )
                 } else {
                     topBar
+                    WeatherChip(highContrast: highContrast)
+                        .padding(.leading, 16)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 Spacer()
             }
@@ -817,6 +820,10 @@ struct HomeView: View {
             )
 
             VStack(spacing: 10) {
+                WeatherChip(highContrast: highContrast)
+                    .padding(.top, 8)
+                    .padding(.trailing, 16)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
                 Spacer(minLength: 0)
                 if showsRecenter {
                     recenterButton
