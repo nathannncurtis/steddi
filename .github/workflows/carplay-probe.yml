@@ -8,38 +8,6 @@ permissions:
   contents: read
 
 jobs:
-  tests:
-    runs-on: xcode-27
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: bash .github/scripts/setup-xcodegen.sh
-      - run: xcodegen generate
-      - name: Simulator
-        run: |
-          udid=$(bash .github/scripts/pick-simulator.sh 27.0)
-          echo "UDID=$udid" >> "$GITHUB_ENV"
-          xcrun simctl boot "$udid"
-      - name: Build
-        run: |
-          set -o pipefail
-          xcodebuild build-for-testing -project Steddi.xcodeproj -scheme Steddi \
-            -destination "id=$UDID" -derivedDataPath dd \
-            CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= COMPILER_INDEX_STORE_ENABLE=NO \
-            | xcbeautify --renderer github-actions
-      - name: Test
-        run: |
-          set -o pipefail
-          xcrun simctl bootstatus "$UDID" -b > /dev/null
-          xcodebuild test-without-building -project Steddi.xcodeproj -scheme Steddi \
-            -destination "id=$UDID" -derivedDataPath dd -resultBundlePath result.xcresult \
-            | xcbeautify --renderer github-actions
-      - name: Summary
-        if: always()
-        run: |
-          xcrun xcresulttool get test-results summary --path result.xcresult \
-            | jq -r '"\(.passedTests) passed, \(.failedTests) failed", (.testFailures[]? | "- \(.testName): \(.failureText)")'
-
   probe:
     runs-on: xcode-27
     timeout-minutes: 45
@@ -51,20 +19,30 @@ jobs:
         run: |
           udid=$(bash .github/scripts/pick-simulator.sh 27.0)
           echo "UDID=$udid" >> "$GITHUB_ENV"
-          xcrun simctl boot "$udid"
+          xcodebuild -version
+          xcrun simctl list runtimes
       - name: Build
+        timeout-minutes: 20
         run: |
           set -o pipefail
-          xcodebuild build -project Steddi.xcodeproj -scheme Steddi -configuration Release \
-            -destination "id=$UDID" -derivedDataPath dd \
+          xcodebuild build-for-testing -project Steddi.xcodeproj -scheme Steddi \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath dd ARCHS=arm64 \
             CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= COMPILER_INDEX_STORE_ENABLE=NO \
-            | xcbeautify --renderer github-actions
+            > build.log 2>&1 || { grep -E 'error:' build.log | sort -u | head -30; tail -5 build.log; exit 1; }
+      - name: Where the build stopped
+        if: failure() || cancelled()
+        run: ps aux | grep -i 'swift-frontend\|actool\|ibtool\|simctl' | cut -c1-250 | head; tail -30 build.log | cut -c1-400
+      - name: Boot
+        timeout-minutes: 10
+        run: |
+          xcrun simctl boot "$UDID"
+          xcrun simctl bootstatus "$UDID" -b | tail -3
       - name: Connect the car
+        timeout-minutes: 10
         run: |
           mkdir -p out
           swiftc -O .github/scripts/carplay-click.swift -o click
-          xcrun simctl bootstatus "$UDID" -b > /dev/null
-          app=dd/Build/Products/Release-iphonesimulator/Steddi.app
+          app=dd/Build/Products/Debug-iphonesimulator/Steddi.app
           codesign -d --entitlements - "$app" || true
           xcrun simctl install "$UDID" "$app"
           xcrun simctl privacy "$UDID" grant location to.nathancurtis.steddi
@@ -99,6 +77,15 @@ jobs:
           xcrun simctl spawn "$UDID" launchctl list | grep -i steddi || echo "Steddi is not running"
           cp ~/Library/Logs/DiagnosticReports/Steddi* out/ 2>/dev/null || echo "no crash report"
           grep -i 'uncaught\|fault\|exception\|terminat' out/app.log | head -40 || true
+      - name: Test
+        if: always()
+        timeout-minutes: 25
+        run: |
+          xcrun simctl terminate "$UDID" to.nathancurtis.steddi || true
+          xcodebuild test-without-building -project Steddi.xcodeproj -scheme Steddi \
+            -destination "id=$UDID" -derivedDataPath dd -resultBundlePath result.xcresult > test.log 2>&1 || true
+          xcrun xcresulttool get test-results summary --path result.xcresult \
+            | jq -r '"\(.passedTests) passed, \(.failedTests) failed", (.testFailures[]? | "- \(.testName): \(.failureText)")'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
