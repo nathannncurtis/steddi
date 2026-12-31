@@ -218,6 +218,8 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
                 ["Save \(NavigationAttributes.ContentState.duration(minutes: minutes))"],
                 [name.map { $0.isEmpty ? "Faster route" : "Faster route: \($0)" } ?? "Faster route"]
             )
+        case .arrived(_, let name):
+            return (["You have arrived", "Arrived"], [name])
         }
     }
 
@@ -227,6 +229,7 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
         case .nextLeg: parts = ("Continue", "End Trip", NavigationAttributes.arrivalSymbol)
         case .camera(_, _, _, let symbol): parts = ("OK", nil, symbol)
         case .fasterRoute: parts = ("Switch", "Stay", "arrow.triangle.branch")
+        case .arrived: parts = ("OK", nil, NavigationAttributes.arrivalSymbol)
         }
         let text = Self.text(for: alert)
         return CPNavigationAlert(

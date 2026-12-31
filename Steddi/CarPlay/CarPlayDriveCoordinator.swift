@@ -49,6 +49,7 @@ final class CarPlayDriveCoordinator {
     private var paused: CarPlayPause?
     private var limit: String?
     private var stops: (arrived: String, next: String?)?
+    private var arrivedName: String?
 
     private var alert: CarPlayAlert?
     private var acknowledgedCameras: Set<String> = []
@@ -243,11 +244,14 @@ final class CarPlayDriveCoordinator {
 
     private func showArrival(_ id: UUID, at name: String) {
         stage = .arrival(id)
+        arrivedName = name
         hold(.arrived(name))
         arrivalTask?.cancel()
         arrivalTask = Task { @MainActor [weak self] in
             await self?.sleep(.seconds(Self.arrivalSeconds))
             guard let self, !Task.isCancelled, self.stage == .arrival(id) else { return }
+            self.arrivedName = nil
+            self.refreshAlert()
             self.close(cancelled: false)
         }
     }
@@ -271,6 +275,7 @@ final class CarPlayDriveCoordinator {
         tripShown = nil
         paused = nil
         stops = nil
+        arrivedName = nil
         acknowledgedCameras = []
         if limit != nil {
             limit = nil
@@ -288,6 +293,9 @@ final class CarPlayDriveCoordinator {
                 noticeID: notice.id, arrivedAt: notice.arrivedStopName,
                 next: notice.nextStopName, failed: continuedNotice == notice.id
             )
+        }
+        if case .arrival(let id) = stage {
+            return arrivedName.map { .arrived(driveID: id, name: $0) }
         }
         guard case .guiding = stage, session.phase == .active, let engine = session.drive?.engine else { return nil }
         if let camera = engine.approachingCamera, camera.alertClass != .iconOnly,
@@ -328,6 +336,8 @@ final class CarPlayDriveCoordinator {
         case .fasterRoute(let routeID, _, _):
             session.switchRoute(to: routeID)
             mirror.rerouteSuggestion = nil
+        case .arrived:
+            arrivedName = nil
         }
         refresh()
     }
@@ -342,6 +352,8 @@ final class CarPlayDriveCoordinator {
             acknowledgedCameras.insert(id)
         case .fasterRoute:
             mirror.dismissRerouteSuggestion()
+        case .arrived:
+            arrivedName = nil
         }
         refresh()
     }
