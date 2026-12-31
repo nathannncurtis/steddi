@@ -96,6 +96,14 @@ struct CarPlayGuidanceTests {
         #expect(CarPlayBrowser.recent(fix, now: now.addingTimeInterval(600)) == nil)
     }
 
+    @Test("A trip can be made on this version of iOS, and it carries the destination's name")
+    @MainActor
+    func tripName() {
+        let place = CLLocationCoordinate2D(latitude: 38.8895, longitude: -77.0353)
+        #expect(CarPlayScreen.trip(to: "Work", at: place, choices: []).destination.name == "Work")
+        #expect(CarPlayScreen.trip(to: "Work", at: nil, choices: []).routeChoices.isEmpty)
+    }
+
     @Test("An estimated limit is marked, a posted one is not")
     func limits() {
         #expect(CarPlayGuidance.limitText(mph: 35, isEstimated: true, unit: .miles) == "~35 mph")
