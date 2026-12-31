@@ -56,7 +56,7 @@ final class OnboardingCoordinator {
     /// The beats this flow goes through, in order.
     let beats: [OnboardingBeat]
 
-    init(offersSpotify: Bool = SpotifyAccount.shared.isOffered) {
+    init(offersSpotify: Bool) {
         beats = OnboardingBeat.allCases.filter { $0 != .music || offersSpotify }
     }
 

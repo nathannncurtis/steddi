@@ -23,7 +23,7 @@ struct OnboardingView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(LocationService.self) private var locationService
 
-    @State private var coordinator = OnboardingCoordinator()
+    @State private var coordinator = OnboardingCoordinator(offersSpotify: SpotifyAccount.shared.isOffered)
     @State private var showDonation = false
 
     // MARK: - Autoplay (showcase reel)
