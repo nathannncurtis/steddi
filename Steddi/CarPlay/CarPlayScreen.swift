@@ -456,6 +456,8 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
 
     /// iOS 27 shows `distanceRemaining` as given and ignores `distanceRemainingToDisplay`.
     static func estimates(_ estimate: CarPlayEstimate, speed: CarPlaySpeed? = nil) -> CPTravelEstimates {
+        // The security scan still builds with Xcode 26, which does not know route details.
+        #if compiler(>=6.4)
         if #available(iOS 27.0, *), let speed {
             return CPTravelEstimates(
                 distanceRemaining: estimate.display,
@@ -464,6 +466,7 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
                 routeDetails: details(speed)
             )
         }
+        #endif
         return CPTravelEstimates(
             distanceRemaining: estimate.display,
             distanceRemainingToDisplay: estimate.display,
@@ -471,6 +474,7 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
         )
     }
 
+    #if compiler(>=6.4)
     @available(iOS 27.0, *)
     static func details(_ speed: CarPlaySpeed) -> [CPRouteDetail] {
         let now = CPRouteDetail(symbolName: "speedometer", value: speed.display)
@@ -481,6 +485,7 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
         }
         return [now]
     }
+    #endif
 
     static func maneuver(_ spec: CarPlayManeuver) -> CPManeuver {
         let item = CPManeuver()
