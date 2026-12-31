@@ -196,8 +196,13 @@ struct SpotifyAccountTests {
         let refusal = try #require(account.connectProblem)
         spotify.answers = [.init(status: 503)]
         await account.connect(browser: approve)
+        let trouble = try #require(account.connectProblem)
+        spotify.isOffline = true
+        await account.connect(browser: approve)
         let network = try #require(account.connectProblem)
-        #expect(Set([page, callback, refusal, network]).count == 4)
+        #expect(Set([page, callback, refusal, trouble, network]).count == 5)
+        #expect(!callback.contains("stolen"))
+        #expect(trouble.contains("503"))
     }
 
     @Test("Closing the page changes nothing and complains about nothing")

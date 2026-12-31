@@ -77,6 +77,8 @@ final class SpotifyAccount {
     @ObservationIgnored private var hasRead = false
     @ObservationIgnored private var hasUnsavedTokens = false
     @ObservationIgnored private var renewal: Task<String, Error>?
+    /// Spotify's last answer to a request for tokens, nil when none came.
+    @ObservationIgnored private var tokenStatus: Int?
     /// Changes with every sign-in and disconnect, so an answer to an older question is dropped.
     @ObservationIgnored private var connection = 0
 
@@ -101,6 +103,7 @@ final class SpotifyAccount {
         defer { isConnecting = false }
         let attempt = connection
         let signIn = SpotifySignIn()
+        tokenStatus = nil
         let answered: URL?
         do {
             answered = try await browser(signIn.url(clientID: clientID))
@@ -125,13 +128,16 @@ final class SpotifyAccount {
         } catch SpotifySignIn.Problem.refused {
             connectProblem = "Spotify wasn't connected."
         } catch SpotifySignIn.Problem.unexpectedCallback {
-            connectProblem = "Spotify's sign-in ended without an answer Steddi can use. Try again."
+            // Without the query, which holds the one-time code.
+            let address = callback.absoluteString.prefix { $0 != "?" && $0 != "#" }
+            connectProblem = "Spotify's sign-in ended at an address Steddi didn't expect (\(address)). Try again."
         } catch SpotifyProblem.accessLost {
             connectProblem = "Spotify turned the sign-in down. Try again."
         } catch SpotifyProblem.notAllowed {
             connectProblem = "Spotify doesn't let this account use Steddi yet."
         } catch {
-            connectProblem = "Steddi couldn't reach Spotify. Try again."
+            connectProblem = tokenStatus.map { "Spotify answered with an error (\($0)). Try again." }
+                ?? "Steddi couldn't reach Spotify. Try again."
         }
     }
 
@@ -207,6 +213,7 @@ final class SpotifyAccount {
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
         request.httpBody = Data(Self.form(fields).utf8)
         guard let (data, response) = try? await transport(request) else { throw SpotifyProblem.unavailable }
+        tokenStatus = response.statusCode
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         switch response.statusCode {
