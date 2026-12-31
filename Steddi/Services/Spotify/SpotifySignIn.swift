@@ -51,10 +51,11 @@ struct SpotifySignIn {
         return parts.url!
     }
 
-    /// The one-time code, only from the exact callback address and with this attempt's own state.
+    /// The one-time code, only from the callback address, with or without a closing slash, and with this attempt's own state.
     func code(from callback: URL) throws -> String {
         guard let parts = URLComponents(url: callback, resolvingAgainstBaseURL: false),
-              callback.absoluteString.prefix(while: { $0 != "?" && $0 != "#" }) == SpotifyApp.redirectURI,
+              [SpotifyApp.redirectURI, SpotifyApp.redirectURI + "/"]
+                .contains(String(callback.absoluteString.prefix(while: { $0 != "?" && $0 != "#" }))),
               value("state", in: parts) == state else { throw Problem.unexpectedCallback }
         if value("error", in: parts) != nil { throw Problem.refused }
         guard let code = value("code", in: parts), !code.isEmpty else { throw Problem.unexpectedCallback }
