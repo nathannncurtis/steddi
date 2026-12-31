@@ -403,7 +403,7 @@ final class NavMapFollower {
         view.annotation = annotation
         view.image = SteddiMapContainer.makePuckImage()
         view.canShowCallout = false
-        view.centerOffset = CGPoint(x: 0, y: -6)
+        view.centerOffset = .zero
         view.zPriority = .max
         return view
     }
