@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   probe:
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -42,7 +42,17 @@ jobs:
           osascript -e 'tell application "Simulator" to activate' || true
           osascript -e 'tell application "System Events" to tell process "Simulator" to get name of every menu item of menu 1 of menu bar item "I/O" of menu bar 1' || true
           osascript -e 'tell application "System Events" to tell process "Simulator" to click menu item "CarPlay" of menu 1 of menu item "External Displays" of menu 1 of menu bar item "I/O" of menu bar 1' || true
+          b=to.nathancurtis.steddi
+          xcrun simctl spawn "$UDID" defaults write $b hasCompletedOnboarding -bool true
+          xcrun simctl spawn "$UDID" defaults write com.apple.launchservices.schemeapproval "com.apple.CoreSimulator.CoreSimulatorBridge-->steddi" -string $b
+          points=$(grep -v '^#' tests/sim/national-mall.waypoints | grep .)
+          last=$(echo "$points" | tail -1)
+          xcrun simctl location "$UDID" set "$(echo "$points" | head -1)"
+          xcrun simctl launch "$UDID" $b
+          xcrun simctl openurl "$UDID" "steddi://navigate?lat=${last%,*}&lng=${last#*,}&name=Test%20Drive"
           sleep 20
+          xcrun simctl io "$UDID" screenshot out/0-phone.png || true
+          xcrun simctl location "$UDID" start --speed=8 --interval=1 $points
           screencapture -x out/1-carplay.png
           xcrun simctl io "$UDID" screenshot --display=external out/1-external.png || true
           (xcrun simctl spawn "$UDID" log stream --level debug --predicate 'process == "Steddi" OR (process == "CarPlay" AND eventMessage CONTAINS[c] "steddi")' > out/app.log 2>&1 &)
@@ -51,8 +61,8 @@ jobs:
           screencapture -x out/2-opened.png
           xcrun simctl io "$UDID" screenshot --display=external out/2-external.png || true
           xcrun simctl spawn "$UDID" launchctl list | grep -i steddi || echo "Steddi is not running"
-          xcrun simctl launch "$UDID" to.nathancurtis.steddi || true
-          sleep 12
+          sleep 60
+          xcrun simctl io "$UDID" screenshot --display=external out/3-external.png || true
           screencapture -x out/3-phone-too.png
           xcrun simctl spawn "$UDID" launchctl list | grep -i steddi || echo "Steddi is not running"
           cp ~/Library/Logs/DiagnosticReports/Steddi* out/ 2>/dev/null || echo "no crash report"
