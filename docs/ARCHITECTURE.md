@@ -20,6 +20,7 @@ Services  <----  NavigationStateManager (shared nav state)
   LiveActivityService
   ThemeEngine / DisplayModeService / WeatherKitService
   AudioDuckingService / NowPlayingService
+  SongCardService* / Spotify/ (SpotifyAccount*)
   SpeedCameraService / RoadConditionService
   CommuteNotificationService / AnalyticsService
   ZoneDrawingService / ZoneValidationEngine / TripProgression
@@ -129,6 +130,18 @@ produced them.
 - **Music + ducking** — `NowPlayingService` (remote commands route to whatever app
   owns audio) and `AudioDuckingService` (voice and alert ducking independently
   configurable; ducks media, never pauses).
+- **Song card in CarPlay** — `SongCardService` picks the song on the car's full-screen
+  map, once a second during a drive. Apple Music comes from `NowPlayingService`. When
+  another app is heard, the card shows Spotify only if the account is connected and its
+  player reports playing on an active smartphone; any other app shows no card. The bar
+  moves by the clock, and `SpotifyPacing` decides when to ask again: when sound starts,
+  just after the song ends, every 30 seconds for skips, less often with nothing to show,
+  and never before Spotify's `Retry-After`. `SongCardLayout` puts the card between
+  CarPlay's turn card and arrival card, or leaves it out when they need the room.
+- **Spotify connection** — `SpotifySignIn` (Authorization Code with PKCE, no secret),
+  `SpotifyAccount` (tokens in the Keychain, one renewal at a time, rotated refresh
+  tokens) and `SpotifyPlayer` (the account's player). Offered only in builds with a
+  `SpotifyClientID`.
 - **Emergency, passenger/accessibility, onboarding** — `EmergencyView` (share
   location, nearby services, contact, roadside); `DisplayModeService` drives
   independent passenger and accessibility scaling/contrast; the onboarding
@@ -168,6 +181,7 @@ The reroute engine uses a percentage-based threshold evaluated against REMAINING
 | Roads, speed limits, cameras | Road files on GitHub when the build has their address; Overpass (OpenStreetMap) | Roads along every drive, custom router graph, speed-limit corridors, OSM cameras |
 | Turn-by-turn | Custom NavigationEngine | Active navigation |
 | Route generation (opt-in) | Custom road-graph router (A*) | When `steddi.useCustomRouter` is on; MapKit fallback otherwise |
+| Song on the CarPlay map (opt-in) | Spotify Web API | Driving with CarPlay while another app plays, once Spotify is connected |
 | Weather | WeatherKit | Dynamic theming, commute notifications |
 
 ## Extensions

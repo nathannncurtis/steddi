@@ -24,6 +24,8 @@ targets:
         NSLocationTemporaryUsageDescriptionDictionary:
           Navigation: "Turn-by-turn directions need your precise location to know which road you are on."
         NSAppleMusicUsageDescription: "Steddi shows what is playing and lets you control it while you drive."
+        # The client ID from Spotify's developer dashboard. Not a secret. Empty hides everything about Spotify.
+        SpotifyClientID: ""
         CFBundleURLTypes:
           - CFBundleURLSchemes:
               - steddi

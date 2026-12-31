@@ -1,12 +1,12 @@
 # Steddi Privacy Policy
 
-**Effective date:** December 28, 2026
+**Effective date:** December 31, 2026
 
 ## The short version
 
 Steddi has no accounts, no ads, no analytics and no tracking, and we run no servers. Your commutes, routes and drive history are stored on your device.
 
-Navigation does need outside services. To find routes, speed limits, cameras and weather, Steddi sends locations and parts of your route to the services listed below. They get no name or account from Steddi, but like any website they see your device's IP address.
+Navigation does need outside services. To find routes, speed limits, cameras and weather, Steddi sends locations and parts of your route to the services listed below. They get no name or account from Steddi, but like any website they see your device's IP address. Spotify is the exception: if you connect it, it knows the account you signed in with.
 
 ## What Steddi stores on your device
 
@@ -16,6 +16,7 @@ Navigation does need outside services. To find routes, speed limits, cameras and
 - Road and camera reports you add. They are not sent to anyone.
 - Your settings
 - An emergency contact number if you add one, encrypted in the iPhone's Keychain
+- The keys to your Spotify account if you connect it, encrypted in the iPhone's Keychain. Steddi never sees your Spotify password.
 - Road, speed limit and camera data downloaded for your routes. Steddi keeps the roads along a whole route, not only the part you are driving, so directions work without signal. It also keeps the roads around your saved places, commute ends and trip stops, and between them, so a new trip can start without signal. Up to 200 MB of road map is kept. It is refreshed after 30 days, and older roads are still used when there is no signal.
 
 If you back up your device, this data may be part of that backup.
@@ -43,7 +44,13 @@ If you back up your device, this data may be part of that backup.
 **GitHub** (`github.com`)
 - Steddi first looks for road map files that it publishes on GitHub. Each request asks for the part of a region's file that covers the area around your route, around you if you leave it, or around and between your saved places.
 
-These requests identify the app as Steddi. They do not identify you. We do not control how long these services keep their logs.
+**Spotify** (`accounts.spotify.com`, `api.spotify.com` and `i.scdn.co`), only if you connect it
+- You sign in on Spotify's own page, and allow Steddi to see what your account is playing and on which device. Steddi can't change what plays.
+- While you drive with CarPlay and another app is playing sound, Steddi asks Spotify what your account is playing, to show the song on the map. It downloads the cover from the address Spotify gives, which is on its image server.
+- Steddi sends Spotify no location and nothing about your drive. It keeps the song only while it is on screen.
+- Spotify's privacy policy applies.
+
+Except for Spotify, these requests identify the app as Steddi. They do not identify you. We do not control how long these services keep their logs.
 
 ## When you choose to open or share something
 
@@ -59,20 +66,22 @@ These requests identify the app as Steddi. They do not identify you. We do not c
 - **Location:** for guidance, including while the screen is locked during a drive, and to record your drives. Steddi asks for access only while you use it.
 - **Precise location:** needed for turn-by-turn directions. If it is off, Steddi asks to turn it on for the drive.
 - **Notifications:** for commute alerts and the offer to save a route.
-- **Apple Music:** to show and control what is playing. This stays on your device.
+- **Apple Music:** to show and control what is playing, on the phone and in CarPlay. This stays on your device.
 
 ## What we don't do
 
-- We don't create user accounts
+- We don't create user accounts. Connecting Spotify uses the account you already have.
 - We don't use analytics, telemetry or advertising
 - We don't sell your data
 - We don't receive your location or your drives
 
 ## Deleting your data
 
-**Settings > Delete All Data** deletes your places, commutes, trips, routes, drives and what was recorded with them, no-go zones, reports, statistics, downloaded route and map data, and your emergency contact number. Your settings stay until you delete the app.
+**Settings > Delete All Data** deletes your places, commutes, trips, routes, drives and what was recorded with them, no-go zones, reports, statistics, downloaded route and map data, your emergency contact number and the Spotify connection. Your settings stay until you delete the app.
 
-Deleting the app removes everything Steddi stored on the device except the emergency contact number, because iOS can keep Keychain items after an app is deleted. To remove the number, use **Delete All Data** or **Settings > Emergency contact > Remove Contact** before you delete the app.
+**Settings > Disconnect Spotify** deletes only the Spotify connection. To also end it at Spotify, remove Steddi under Apps on your Spotify account page.
+
+Deleting the app removes everything Steddi stored on the device except the emergency contact number and the Spotify connection, because iOS can keep Keychain items after an app is deleted. To remove both, use **Delete All Data** before you delete the app. To remove one, use **Settings > Emergency contact > Remove Contact** or **Settings > Disconnect Spotify**.
 
 ## Contact
 

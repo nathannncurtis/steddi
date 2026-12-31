@@ -16,6 +16,7 @@ struct DataEraserTests {
         let defaults: UserDefaults
         let widgetDefaults: UserDefaults
         let vault = MemoryVault()
+        let spotifyVault = MemoryVault()
 
         var downloads: URL { directory.appending(path: "DownloadedRoutes") }
 
@@ -34,7 +35,11 @@ struct DataEraserTests {
             DataEraser(
                 context: container.mainContext, folders: [downloads], files: files,
                 defaults: defaults, widgetDefaults: widgetDefaults,
-                emergencyContact: EmergencyContactStore(vault: vault, defaults: defaults), clearLiveState: {}
+                emergencyContact: EmergencyContactStore(vault: vault, defaults: defaults),
+                spotify: SpotifyAccount(
+                    clientID: "made-up-id", vault: spotifyVault, transport: { _ in throw SpotifyProblem.unavailable }
+                ),
+                clearLiveState: {}
             )
         }
     }
@@ -103,6 +108,20 @@ struct DataEraserTests {
         fixture.vault.refusesChanges = true
         let failures = await fixture.eraser().eraseAll()
         #expect(failures == [.emergencyContact])
+    }
+
+    @Test("The Spotify connection goes, and one that can't be deleted is reported")
+    func deletesSpotify() async throws {
+        let fixture = try Fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.directory) }
+        fixture.spotifyVault.value = "{}"
+        fixture.spotifyVault.refusesChanges = true
+        let refused = await fixture.eraser().eraseAll()
+        #expect(refused == [.spotify])
+        fixture.spotifyVault.refusesChanges = false
+        let failures = await fixture.eraser().eraseAll()
+        #expect(failures.isEmpty)
+        #expect(fixture.spotifyVault.value == nil)
     }
 
     @Test("Downloads, the emergency contact and learned numbers go; settings stay")

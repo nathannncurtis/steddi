@@ -103,6 +103,7 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
         }
         if !added.isEmpty { navigation.add(added) }
         navigation.upcomingManeuvers = maneuvers.map(\.item)
+        updateSongCardRoom()
     }
 
     func updateManeuver(id: Int, _ estimate: CarPlayEstimate) {
@@ -143,6 +144,7 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
             maneuverTravelEstimates: Self.estimates(maneuver)
         ))
         navigation.upcomingManeuvers = items
+        updateSongCardRoom()
         updateManeuver(id: first.id, maneuver)
         updateTrip(trip)
     }
@@ -186,6 +188,7 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
         }
         let made = navigationAlert(alert)
         shownAlert = made
+        updateSongCardRoom()
         mapTemplate.present(navigationAlert: made, animated: true)
     }
 
@@ -305,9 +308,19 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
         applyButtons()
     }
 
+    /// CarPlay's alerts and pan arrows take the song card's place.
+    private func updateSongCardRoom() {
+        let room = SongCardLayout.Room(
+            isFree: mode == .guiding && !isPanning && shownAlert == nil && mapTemplate.currentNavigationAlert == nil,
+            hasFollowOnTurn: maneuvers.count > 1
+        )
+        if map.songCardRoom != room { map.songCardRoom = room }
+    }
+
     // MARK: - Buttons
 
     private func applyButtons() {
+        updateSongCardRoom()
         mapTemplate.automaticallyHidesNavigationBar = !isPanning && mode != .preview
         if isPanning {
             mapTemplate.leadingNavigationBarButtons = []
@@ -585,7 +598,7 @@ extension CarPlayScreen: CPMapTemplateDelegate {
         dismissalContext: CPNavigationAlert.DismissalContext
     ) {
         if shownAlert === navigationAlert { shownAlert = nil }
-        guard let next = waitingAlert else { return }
+        guard let next = waitingAlert else { return updateSongCardRoom() }
         waitingAlert = nil
         present(next)
     }

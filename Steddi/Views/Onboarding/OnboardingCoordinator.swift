@@ -32,7 +32,8 @@ final class OnboardingCoordinator {
         case turnByTurn  // 3 — Steddi's own turn-by-turn (showcase)
         case theme       // 4 — accent + theme pick — the delight moment
         case permissions // 5 — location, framed in-context (no skip)
-        case emergency   // 6 — optional emergency contact
+        case music       // 6 — optional Spotify connection, only in builds that offer it
+        case emergency   // 7 — optional emergency contact
 
         /// Permissions is the one beat without a top-level Skip: the user makes
         /// an explicit allow/defer choice there rather than skipping past it.
@@ -50,6 +51,13 @@ final class OnboardingCoordinator {
         /// do not. Autoplay itself is driven in the view and gated on Reduce
         /// Motion / VoiceOver — the coordinator stays a pure, timer-free model.
         var autoAdvances: Bool { self == .routeRules || self == .turnByTurn }
+    }
+
+    /// The beats this flow goes through, in order.
+    let beats: [OnboardingBeat]
+
+    init(offersSpotify: Bool = SpotifyAccount.shared.isOffered) {
+        beats = OnboardingBeat.allCases.filter { $0 != .music || offersSpotify }
     }
 
     /// The beat currently on screen.
@@ -78,8 +86,8 @@ final class OnboardingCoordinator {
 
     /// True when there is a beat after the current one.
     var hasNextBeat: Bool {
-        guard let idx = OnboardingBeat.allCases.firstIndex(of: currentBeat) else { return false }
-        return idx < OnboardingBeat.allCases.count - 1
+        guard let idx = beats.firstIndex(of: currentBeat) else { return false }
+        return idx < beats.count - 1
     }
 
     /// Move to the next beat, or signal completion when there isn't one.
@@ -87,18 +95,17 @@ final class OnboardingCoordinator {
     /// then flips `hasCompletedOnboarding`).
     @discardableResult
     func advance() -> Bool {
-        guard let idx = OnboardingBeat.allCases.firstIndex(of: currentBeat),
-              idx < OnboardingBeat.allCases.count - 1 else {
+        guard let idx = beats.firstIndex(of: currentBeat), idx < beats.count - 1 else {
             return false
         }
-        currentBeat = OnboardingBeat.allCases[idx + 1]
+        currentBeat = beats[idx + 1]
         return true
     }
 
     /// Jump straight to the final beat's *next* step — i.e. end the flow. The
     /// caller completes onboarding; this just records intent for any observers.
     func skipToCompletion() {
-        currentBeat = OnboardingBeat.allCases.last ?? .emergency
+        currentBeat = beats.last ?? .emergency
     }
 
     /// Record the contact choice from the picker. `nil` clears it (user backed
