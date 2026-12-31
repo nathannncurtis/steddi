@@ -298,7 +298,7 @@ final class NavMapFollower {
         link?.invalidate()
         isIdle = false
         let created = CADisplayLink(target: FollowerLinkProxy(self), selector: #selector(FollowerLinkProxy.tick(_:)))
-        created.preferredFrameRateRange = CAFrameRateRange(minimum: 15, maximum: 30, preferred: 30)
+        created.preferredFrameRateRange = CAFrameRateRange(minimum: 1, maximum: 2, preferred: 2)
         created.add(to: .main, forMode: .common)
         link = created
     }
@@ -308,8 +308,8 @@ final class NavMapFollower {
         guard idle != isIdle else { return }
         isIdle = idle
         link?.preferredFrameRateRange = idle
-            ? CAFrameRateRange(minimum: 4, maximum: 10, preferred: 5)
-            : CAFrameRateRange(minimum: 15, maximum: 30, preferred: 30)
+            ? CAFrameRateRange(minimum: 1, maximum: 2, preferred: 2)
+            : CAFrameRateRange(minimum: 1, maximum: 2, preferred: 2)
     }
 
     fileprivate func tick(_ link: CADisplayLink) {

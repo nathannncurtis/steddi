@@ -42,7 +42,7 @@ jobs:
           xcrun simctl boot "$UDID"
           xcrun simctl bootstatus "$UDID" -b | tail -3
       - name: Connect the car
-        timeout-minutes: 10
+        timeout-minutes: 14
         run: |
           mkdir -p out
           t() { perl -e 'alarm shift; exec @ARGV' "$@" || echo "FAILED or timed out: ${*:2:5}"; }
@@ -79,11 +79,19 @@ jobs:
           sleep 12
           shot 4
           run 40 xcrun simctl io "$UDID" screenshot out/5-phone.png
+          run 60 xcrun simctl shutdown "$UDID"
           cp app.log out/app.log
           cp ~/Library/Logs/DiagnosticReports/Steddi* out/ 2>/dev/null || echo "no crash report"
           cut -c1-420 out/app.log | tail -80
+          for i in out/2-car.png out/3-car.png out/4-car.png out/3-mac.png; do [ -f $i ] && sips -s format jpeg -s formatOptions 45 -Z 900 $i --out /tmp/i.jpg >/dev/null && echo "IMG $i $(base64 -i /tmp/i.jpg | tr -d '\n')"; done
+          true
+      - name: Stop the simulator
+        if: always()
+        timeout-minutes: 2
+        run: xcrun simctl shutdown all || true
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
+        timeout-minutes: 3
         with:
           name: carplay-probe-${{ matrix.old }}
           path: out
