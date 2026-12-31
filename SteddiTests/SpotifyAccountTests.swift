@@ -82,6 +82,8 @@ struct SpotifySignInTests {
     func code() throws {
         let url = try #require(URL(string: "steddi-spotify://callback?code=abc&state=the%20state"))
         #expect(try signIn.code(from: url) == "abc")
+        let slash = try #require(URL(string: "steddi-spotify://callback/?code=abc&state=the%20state"))
+        #expect(try signIn.code(from: slash) == "abc")
     }
 
     @Test("Any other callback is refused", arguments: [
@@ -180,6 +182,22 @@ struct SpotifyAccountTests {
         #expect(account.status == .notConnected)
         #expect(account.connectProblem != nil)
         #expect(vault.value == nil)
+    }
+
+    @Test("Each way connecting can fail says something different")
+    func problems() async throws {
+        let account = makeAccount()
+        await account.connect { _ in throw FakeSpotify.Offline() }
+        let page = try #require(account.connectProblem)
+        await account.connect { _ in URL(string: "steddi-spotify://callback?code=stolen&state=other") }
+        let callback = try #require(account.connectProblem)
+        spotify.answers = [.init(status: 400, body: "{\"error\": \"invalid_grant\"}")]
+        await account.connect(browser: approve)
+        let refusal = try #require(account.connectProblem)
+        spotify.answers = [.init(status: 503)]
+        await account.connect(browser: approve)
+        let network = try #require(account.connectProblem)
+        #expect(Set([page, callback, refusal, network]).count == 4)
     }
 
     @Test("Closing the page changes nothing and complains about nothing")

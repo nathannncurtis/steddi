@@ -101,8 +101,15 @@ final class SpotifyAccount {
         defer { isConnecting = false }
         let attempt = connection
         let signIn = SpotifySignIn()
+        let answered: URL?
         do {
-            guard let callback = try await browser(signIn.url(clientID: clientID)) else { return }
+            answered = try await browser(signIn.url(clientID: clientID))
+        } catch {
+            connectProblem = "Spotify's sign-in page didn't work (error \((error as NSError).code)). Try again."
+            return
+        }
+        guard let callback = answered else { return }
+        do {
             let code = try signIn.code(from: callback)
             let answer = try await requestTokens([
                 "grant_type": "authorization_code", "code": code, "redirect_uri": SpotifyApp.redirectURI,
@@ -117,6 +124,10 @@ final class SpotifyAccount {
             keep(makeTokens(from: answer, refresh: refresh))
         } catch SpotifySignIn.Problem.refused {
             connectProblem = "Spotify wasn't connected."
+        } catch SpotifySignIn.Problem.unexpectedCallback {
+            connectProblem = "Spotify's sign-in ended without an answer Steddi can use. Try again."
+        } catch SpotifyProblem.accessLost {
+            connectProblem = "Spotify turned the sign-in down. Try again."
         } catch SpotifyProblem.notAllowed {
             connectProblem = "Spotify doesn't let this account use Steddi yet."
         } catch {
