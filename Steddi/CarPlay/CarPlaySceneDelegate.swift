@@ -70,6 +70,8 @@ class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate {
 
         let map = CarPlayMapController()
         map.isOnScreen = { [weak scene] in scene?.activationState != .background }
+        map.showsSpeed = true
+        map.location = { [weak phoneLocation] in phoneLocation }
         window.rootViewController = map
         // UIKit loads the view at the next layout pass; loading it now draws an active route at once.
         map.loadViewIfNeeded()

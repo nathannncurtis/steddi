@@ -1,4 +1,5 @@
 import UIKit
+import SwiftUI
 import MapKit
 import CarPlay
 import CoreLocation
@@ -15,12 +16,17 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
     private let panTouch = NSObject()
     private var previewLines: [MKPolyline] = []
     private var selectedPreview = 0
+    private(set) var speedometer: UIView?
 
     var engine: @MainActor () -> NavigationEngine? = { NavigationStateManager.shared.activeEngine }
     /// The car's own day or night setting.
     lazy var carStyle: @MainActor () -> UIUserInterfaceStyle = { [weak self] in
         (self?.view.window as? CPWindow)?.templateApplicationScene?.contentStyle ?? .unspecified
     }
+
+    /// The full car screen shows the speed; the small dashboard map does not.
+    var showsSpeed = false
+    var location: @MainActor () -> LocationService? = { nil }
 
     /// False while another app fills the car's screen.
     var isOnScreen: @MainActor () -> Bool = { true }
@@ -57,6 +63,7 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
             self.onFreeLookChanged?(self.follower?.isFreeLook ?? false)
         }
         self.follower = follower
+        if showsSpeed { addSpeedometer() }
         applyMapStyle()
 
         if isInNavigation {
@@ -70,6 +77,7 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
         }
         NotificationCenter.default.addObserver(self, selector: #selector(accentColorChanged), name: .steddiAccentColorChanged, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(themeModeChanged), name: .steddiThemeModeChanged, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(themeUpdated), name: .steddiDynamicThemeUpdated, object: nil)
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -80,14 +88,49 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         mapView?.frame = view.bounds
+        mapView?.directionalLayoutMargins = Self.mapMargins(showsSpeed: showsSpeed)
+    }
+
+    /// The margins set the map's middle and the place of Apple's label, which may not be hidden. The car's
+    /// buttons are not in the safe area, so the middle moves left for them; equal room on both sides then
+    /// puts the label beside the speedometer without moving the map.
+    static func mapMargins(showsSpeed: Bool) -> NSDirectionalEdgeInsets {
+        guard showsSpeed else { return NSDirectionalEdgeInsets(top: 8, leading: 8, bottom: 8, trailing: 8) }
+        let label: CGFloat = 80
+        let buttons: CGFloat = 28
+        return NSDirectionalEdgeInsets(top: 4, leading: 8 + label, bottom: 4, trailing: 8 + label + buttons)
     }
 
     @objc private func themeModeChanged() {
         applyMapStyle()
     }
 
+    @objc private func themeUpdated() {
+        traitOverrides[ThemeRevisionTrait.self] = ThemeEngine.revision
+    }
+
     @objc private func accentColorChanged() {
         follower?.refreshColors()
+    }
+
+    private func addSpeedometer() {
+        let host = UIHostingController(rootView: CarPlaySpeedometer(
+            engine: { [weak self] in self?.engine() }, location: { [weak self] in self?.location() }
+        ))
+        host.sizingOptions = .intrinsicContentSize
+        host.safeAreaRegions = []
+        addChild(host)
+        host.view.backgroundColor = .clear
+        host.view.isUserInteractionEnabled = false
+        host.view.isHidden = !isInNavigation
+        host.view.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(host.view)
+        NSLayoutConstraint.activate([
+            host.view.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 8),
+            host.view.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -8),
+        ])
+        host.didMove(toParent: self)
+        speedometer = host.view
     }
 
     // MARK: - Day and night
@@ -113,6 +156,7 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
         clearPreview()
         isInNavigation = true
         pendingRoute = routeCoords
+        speedometer?.isHidden = false
         follower?.start(route: routeCoords)
     }
 
@@ -120,6 +164,7 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
         guard isInNavigation else { return }
         isInNavigation = false
         pendingRoute = []
+        speedometer?.isHidden = true
         follower?.stop()
     }
 

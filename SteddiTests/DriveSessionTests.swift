@@ -99,7 +99,8 @@ struct DriveSessionTests {
         h.session.housekeep()
         await h.session.timeRefreshTask?.value
         #expect(h.fetcher.calls.count == 1)
-        #expect(h.engine.etaMinutes == 20)
+        #expect(abs(h.engine.etaSeconds - 1_190) < 5)
+        #expect((19...20).contains(h.engine.etaMinutes))
 
         h.session.housekeep()
         #expect(h.fetcher.calls.count == 1)

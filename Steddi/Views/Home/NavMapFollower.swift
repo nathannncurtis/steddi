@@ -25,8 +25,12 @@ final class NavMapFollower {
     static let zoomRange: ClosedRange<Double> = 0.25...32
     static let rememberedZoomRange: ClosedRange<Double> = 0.5...3
     private static let lineWidth: CGFloat = 8
-    private static let traveledInterval: TimeInterval = 0.5
+    private static let traveledInterval: TimeInterval = 0.15
+    /// Redrawing the line takes a moment, so it is cut where the car will be by then.
+    private static let traveledLead: TimeInterval = 0.2
     private static let settledInterval: TimeInterval = 1
+    private static let lineScaleInterval: TimeInterval = 0.25
+    private static let lineScaleStep = 0.08
 
     /// The engine to follow, asked on every frame because a drive can swap it.
     var engine: @MainActor () -> NavigationEngine? = { nil }
@@ -58,6 +62,8 @@ final class NavMapFollower {
     private var traceProgress: CGFloat = 1
     private var traveled: Double = 0
     private var traveledTime: TimeInterval = 0
+    private var metersPerPoint: Double?
+    private var lineScaleTime: TimeInterval = 0
 
     private var link: CADisplayLink?
     private var isIdle = false
@@ -214,7 +220,7 @@ final class NavMapFollower {
            abs(distance - traveled) >= 1 {
             traveledTime = now
             traveled = distance
-            renderer?.traveledDistance = distance
+            renderer?.traveledDistance = distance + frame.speedMPS * Self.traveledLead
         }
 
         if freeLook.shouldResume(at: now, speedMPS: frame.speedMPS) {
@@ -242,14 +248,31 @@ final class NavMapFollower {
             lastCameraWrite = now
         }
         if let puck, let view = map.view(for: puck) {
-            view.transform = CGAffineTransform(
-                rotationAngle: (frame.headingDegrees - map.camera.heading) * .pi / 180
-            )
+            view.transform = CGAffineTransform(rotationAngle: puckAngle(for: frame))
         }
         CATransaction.commit()
+        scaleLine(at: now)
 
         publish(heading: frame.headingDegrees)
         setIdle(!freeLook.isActive && now - lastCameraWrite > Self.settledInterval)
+    }
+
+    /// The road's direction as it looks on screen. The tilted camera slants a road that is not in the middle
+    /// of the view, so the compass alone leaves the arrow crooked on it.
+    private func puckAngle(for frame: NavDisplayFrame) -> CGFloat {
+        let degrees = frame.roadDegrees ?? frame.headingDegrees
+        let ahead = RouteGeometry.offsetCoordinate(frame.coordinate, distanceMeters: 15, bearingDegrees: degrees)
+        return Self.screenAngle(
+            from: map.convert(frame.coordinate, toPointTo: map), to: map.convert(ahead, toPointTo: map)
+        ) ?? (degrees - map.camera.heading) * .pi / 180
+    }
+
+    /// Clockwise from straight up. Nil when the points are too close to tell.
+    static func screenAngle(from start: CGPoint, to end: CGPoint) -> CGFloat? {
+        let across = end.x - start.x
+        let up = start.y - end.y
+        guard across.isFinite, up.isFinite, hypot(across, up) > 2 else { return nil }
+        return atan2(across, up)
     }
 
     private func publish(heading: Double) {
@@ -321,6 +344,36 @@ final class NavMapFollower {
         renderer.animationProgress = traceProgress
     }
 
+    /// Keeps the line the same width on screen while the camera moves closer and farther.
+    private func scaleLine(at now: TimeInterval) {
+        guard renderer != nil, abs(now - lineScaleTime) >= Self.lineScaleInterval else { return }
+        lineScaleTime = now
+        var middle = CGPoint(x: map.bounds.midX, y: map.bounds.midY)
+        if !freeLook.isActive, let puck {
+            let car = map.convert(puck.coordinate, toPointTo: map)
+            if map.bounds.contains(car) { middle = car }
+        }
+        let measured = RouteGeometry.haversineDistance(
+            from: map.convert(CGPoint(x: middle.x - 50, y: middle.y), toCoordinateFrom: map),
+            to: map.convert(CGPoint(x: middle.x + 50, y: middle.y), toCoordinateFrom: map)
+        ) / 100
+        guard let next = Self.lineScale(shown: metersPerPoint, measured: measured) else { return }
+        metersPerPoint = next
+        applyLineScale()
+    }
+
+    /// The scale to draw at, or nil to keep the one shown. Small steps are not worth a redraw.
+    static func lineScale(shown: Double?, measured: Double) -> Double? {
+        guard measured.isFinite, measured > 0 else { return nil }
+        if let shown, abs(measured / shown - 1) < lineScaleStep { return nil }
+        return measured
+    }
+
+    private func applyLineScale() {
+        guard let renderer, let metersPerPoint, let latitude = routeOverlay?.coordinate.latitude else { return }
+        renderer.groundWidth = Self.lineWidth * CGFloat(metersPerPoint * MKMapPointsPerMeterAtLatitude(latitude))
+    }
+
     func lineRenderer(for overlay: MKOverlay) -> MKOverlayRenderer? {
         guard let polyline = overlay as? MKPolyline, polyline === routeOverlay else { return nil }
         let created = NavRouteRenderer(polyline: polyline)
@@ -329,6 +382,7 @@ final class NavMapFollower {
         created.animationProgress = traceProgress
         created.traveledDistance = traveled
         renderer = created
+        applyLineScale()
         return created
     }
 
@@ -349,7 +403,7 @@ final class NavMapFollower {
         view.annotation = annotation
         view.image = SteddiMapContainer.makePuckImage()
         view.canShowCallout = false
-        view.centerOffset = CGPoint(x: 0, y: -6)
+        view.centerOffset = .zero
         view.zPriority = .max
         return view
     }

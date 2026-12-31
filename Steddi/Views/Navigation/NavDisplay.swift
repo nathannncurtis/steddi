@@ -62,10 +62,10 @@ struct NavReadout {
     @MainActor
     init(engine: NavigationEngine, session: GuidanceStatus?) {
         instruction = engine.instruction
-        symbol = engine.maneuverType
+        symbol = NavigationAttributes.shownSymbol(engine.maneuverType)
         stepDistance = engine.stepDistance
         followOn = engine.followOnInstruction
-        followOnSymbol = engine.followOnManeuverSymbol
+        followOnSymbol = NavigationAttributes.shownSymbol(engine.followOnManeuverSymbol)
         followOnGap = NavDisplay.followOnGap(
             instruction: engine.instruction, followOn: engine.followOnInstruction, upcoming: engine.upcomingManeuvers
         )
@@ -84,10 +84,10 @@ struct NavReadout {
     @MainActor
     init(mirror: NavigationStateManager) {
         instruction = mirror.instruction
-        symbol = mirror.maneuverType
+        symbol = NavigationAttributes.shownSymbol(mirror.maneuverType)
         stepDistance = mirror.stepDistance
         followOn = mirror.followOnInstruction
-        followOnSymbol = mirror.followOnManeuverSymbol
+        followOnSymbol = NavigationAttributes.shownSymbol(mirror.followOnManeuverSymbol)
         hasArrived = mirror.hasArrived
         etaMinutes = mirror.etaMinutes
         distanceRemaining = mirror.distanceRemaining
@@ -222,7 +222,7 @@ enum NavDisplay {
         if readout.hasArrived {
             let place = destination ?? ""
             return NavBanner(
-                symbol: "flag.fill", headline: "You have arrived", title: place,
+                symbol: NavigationAttributes.arrivalSymbol, headline: "You have arrived", title: place,
                 spoken: spoken(["You have arrived", place])
             )
         }
@@ -447,7 +447,7 @@ enum NavDisplay {
         return maneuvers.dropFirst(bannerShowsFirst ? 1 : 0).map { maneuver in
             NavUpcomingRow(
                 id: maneuver.id,
-                symbol: maneuver.symbol,
+                symbol: NavigationAttributes.shownSymbol(maneuver.symbol),
                 distance: maneuver.id == first.id ? stepDistance : unit.formatManeuverDistance(meters: maneuver.leadDistance),
                 text: maneuver.kind == .arrive ? "Arrive at destination" : maneuver.display,
                 isArrival: maneuver.kind == .arrive
@@ -465,15 +465,20 @@ enum NavDisplay {
     }
 }
 
-/// Whether the speed readout warns. It holds steady around the limit instead of flashing.
+/// Whether the speed readout warns. It goes by the share over the limit: 10 over is ordinary on a
+/// freeway and reckless past a school. It holds steady around each step instead of flashing.
 struct SpeedWarning: Equatable {
     enum Level: Int { case none, over, wellOver }
+
+    static let overShare = 1.15
+    static let wellOverShare = 1.3
+    private static let slack = 0.04
 
     private(set) var level = Level.none
     private var limit: Double?
 
     mutating func update(speedMph: Double, limitMph: Double?, isEstimated: Bool) {
-        guard let limitMph, !isEstimated else {
+        guard let limitMph, limitMph > 0, !isEstimated else {
             self = SpeedWarning()
             return
         }
@@ -481,15 +486,10 @@ struct SpeedWarning: Equatable {
             limit = limitMph
             level = .none
         }
-        let over = speedMph - limitMph
-        switch level {
-        case .none:
-            level = over > 8 ? .wellOver : over >= 1.5 ? .over : .none
-        case .over:
-            level = over > 8 ? .wellOver : over < 0.5 ? .none : .over
-        case .wellOver:
-            level = over < 0.5 ? .none : over < 6 ? .over : .wellOver
-        }
+        let share = speedMph / limitMph
+        let over = Self.overShare - (level == .none ? 0 : Self.slack)
+        let wellOver = Self.wellOverShare - (level == .wellOver ? Self.slack : 0)
+        level = share >= wellOver ? .wellOver : share >= over ? .over : .none
     }
 }
 

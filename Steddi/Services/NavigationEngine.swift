@@ -47,6 +47,8 @@ final class NavigationEngine {
     var distanceRemaining: String = ""
     var distanceRemainingMeters: Double = 0
     var arrivalTime: String = ""
+    /// The moment behind `arrivalTime`, so every screen shows the same minute.
+    private(set) var arrivalDate: Date?
     /// The road the car is on now.
     var roadName: String = ""
     var maneuverType: String = "arrow.up"
@@ -364,6 +366,7 @@ final class NavigationEngine {
         distanceRemaining = ""
         distanceRemainingMeters = 0
         arrivalTime = ""
+        arrivalDate = nil
         roadName = ""
         maneuverType = "arrow.up"
         followOnInstruction = ""
@@ -476,7 +479,7 @@ final class NavigationEngine {
         let gap = (now ?? clock()).timeIntervalSince(received)
         guard gap > 1.5 else { return }
         etaSeconds = max(0, etaAtLastFix - gap)
-        etaMinutes = max(1, Int(ceil(etaSeconds / 60)))
+        showMinutesLeft(now: now ?? clock())
     }
 
     private func startTicking() {
@@ -574,7 +577,7 @@ final class NavigationEngine {
             // The matched position is not where the car is: hold the maneuver and let time run.
             etaAtLastFix = max(0, etaAtLastFix - dt)
             etaSeconds = etaAtLastFix
-            etaMinutes = max(1, Int(ceil(etaSeconds / 60)))
+            showMinutesLeft(now: clock())
             publishBanner()
             return
         }
@@ -950,6 +953,9 @@ final class NavigationEngine {
 
     // MARK: - Banner
 
+    /// A maneuver this close after another is shown with it.
+    nonisolated static let followOnMeters: Double = 300
+
     /// Farther than this from the next maneuver, the banner says which road to stay on.
     private func cruiseThreshold() -> Double {
         max(1200, smoothedSpeed * 90)
@@ -984,7 +990,7 @@ final class NavigationEngine {
         var followOn: Maneuver?
         if progress.targetIndex + 1 < maneuvers.count {
             let next = maneuvers[progress.targetIndex + 1]
-            if next.along - target.along <= 300 { followOn = next }
+            if next.along - target.along <= Self.followOnMeters { followOn = next }
         }
         setBanner(target.display, symbol: target.symbol, distance: distance, followOn: followOn)
     }
@@ -1057,6 +1063,7 @@ final class NavigationEngine {
         distanceRemaining = ""
         etaMinutes = 0
         arrivalTime = ""
+        arrivalDate = nil
         followOnInstruction = ""
         followOnManeuverSymbol = ""
         etaSeconds = 0
@@ -1118,8 +1125,19 @@ final class NavigationEngine {
         distanceRemaining = Self.formatDistance(remaining)
         etaSeconds = eta
         etaAtLastFix = eta
-        etaMinutes = max(1, Int(ceil(eta / 60)))
-        arrivalTime = Self.formatArrivalTime(eta, now: clock())
+        let now = clock()
+        arrivalDate = now.addingTimeInterval(eta)
+        arrivalTime = Self.formatArrivalTime(eta, now: now)
+        showMinutesLeft(now: now)
+    }
+
+    private func showMinutesLeft(now: Date) {
+        etaMinutes = Self.minutesLeft(until: arrivalDate ?? now.addingTimeInterval(etaSeconds), now: now)
+    }
+
+    /// Minutes between the two clock readings, so the time now plus the time left is the arrival shown.
+    nonisolated static func minutesLeft(until arrival: Date, now: Date) -> Int {
+        max(1, Int(floor(arrival.timeIntervalSince1970 / 60) - floor(now.timeIntervalSince1970 / 60)))
     }
 
     // MARK: - Adapters

@@ -103,6 +103,7 @@ struct GuidanceProgressReplayTests {
         engine.startNavigation(polyline: polyline, steps: steps)
         DriveReplay(polyline: polyline).drive(engine, clock: clock, speed: 29, to: 600)
         #expect(engine.instruction == "Continue on Highway 9")
+        #expect(CarPlayGuidance.maneuvers(from: engine).map(\.instructions.first) == ["Continue on Highway 9"])
         #expect(engine.followOnInstruction == "Take exit 12 toward Harbor Blvd")
         #expect(engine.roadName == "Highway 9")
         #expect(engine.currentManeuver?.kind == .exit)

@@ -196,20 +196,31 @@ struct NavInstructionTests {
 @Suite("Speed and limit display")
 struct NavSpeedTests {
 
-    @Test("Holding the limit never flickers")
-    func steadyAtLimit() {
+    @Test("The color goes by the share over the limit, not a fixed number of miles per hour", arguments: [
+        (65.0, 65.0, SpeedWarning.Level.none), (70, 65, .none), (75, 65, .over), (80, 65, .over), (85, 65, .wellOver),
+        (27, 25, .none), (30, 25, .over), (33, 25, .wellOver), (40, 25, .wellOver), (45, 40, .none), (50, 40, .over),
+    ])
+    func relative(speed: Double, limit: Double, level: SpeedWarning.Level) {
         var warning = SpeedWarning()
-        for speed in [64.6, 65.4, 65.9, 65.2, 66.1, 64.9, 66.4] {
+        warning.update(speedMph: speed, limitMph: limit, isEstimated: false)
+        #expect(warning.level == level)
+    }
+
+    @Test("Holding a speed near a step never flickers")
+    func steady() {
+        var warning = SpeedWarning()
+        warning.update(speedMph: 75, limitMph: 65, isEstimated: false)
+        for speed in [74.6, 74.1, 75.3, 73.9, 74.8] {
             warning.update(speedMph: speed, limitMph: 65, isEstimated: false)
-            #expect(warning.level == .none)
+            #expect(warning.level == .over)
         }
     }
 
-    @Test("Over the limit stays on until the car is back at it")
+    @Test("Each color stays on until the car has clearly slowed")
     func hysteresis() {
         var warning = SpeedWarning()
         let steps: [(Double, SpeedWarning.Level)] = [
-            (67, .over), (65.8, .over), (74, .wellOver), (72, .wellOver), (70, .over), (65.3, .none)
+            (76, .over), (73, .over), (86, .wellOver), (83, .wellOver), (81, .over), (71, .none)
         ]
         for (speed, level) in steps {
             warning.update(speedMph: speed, limitMph: 65, isEstimated: false)
@@ -230,8 +241,8 @@ struct NavSpeedTests {
     @Test("A new limit is judged afresh")
     func newLimit() {
         var warning = SpeedWarning()
-        warning.update(speedMph: 67, limitMph: 65, isEstimated: false)
-        warning.update(speedMph: 71, limitMph: 70, isEstimated: false)
+        warning.update(speedMph: 75, limitMph: 65, isEstimated: false)
+        warning.update(speedMph: 79, limitMph: 70, isEstimated: false)
         #expect(warning.level == .none)
     }
 

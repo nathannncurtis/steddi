@@ -22,6 +22,12 @@ enum RouteCasing {
 class RouteLineRenderer: MKPolylineRenderer {
     var casingColor: UIColor = RouteCasing.current
 
+    /// Line width in map points. MapKit's own width doubles between tile levels, so a line that
+    /// follows a moving camera is sized from the camera instead.
+    var groundWidth: CGFloat? {
+        didSet { if oldValue != groundWidth { setNeedsDisplay() } }
+    }
+
     fileprivate private(set) var coords: [CLLocationCoordinate2D] = []
     fileprivate private(set) var cumulative: [Double] = []
     private var mapPoints: [MKMapPoint] = []
@@ -50,8 +56,9 @@ class RouteLineRenderer: MKPolylineRenderer {
 
     fileprivate var lineColor: UIColor { strokeColor ?? SteddiTheme.accentUIColor }
 
-    /// The line width MapKit itself would use here, in the context's units.
+    /// `groundWidth`, or the width MapKit itself would use here, in the context's units.
     fileprivate func strokeWidth(in context: CGContext, zoomScale: MKZoomScale) -> CGFloat {
+        if let groundWidth { return groundWidth }
         context.saveGState()
         defer { context.restoreGState() }
         applyStrokeProperties(to: context, atZoomScale: zoomScale)
@@ -112,7 +119,7 @@ class RouteLineRenderer: MKPolylineRenderer {
         return path.isEmpty ? nil : path
     }
 
-    private func mapPoint(at position: Double) -> MKMapPoint {
+    fileprivate func mapPoint(at position: Double) -> MKMapPoint {
         let index = min(max(0, Int(position)), mapPoints.count - 1)
         let fraction = position - Double(index)
         guard fraction > 0, index + 1 < mapPoints.count else { return mapPoints[index] }
@@ -236,12 +243,10 @@ class RouteDrawRenderer: RouteLineRenderer {
     }
 }
 
-/// The active route. The driven part is dimmed; the road ahead is drawn as two solid edges
-/// around a translucent center, so MapKit's traffic colors show through the line.
+/// The active route: one even highlight on the road ahead, see-through enough for MapKit's traffic
+/// colors. The driven part is gone.
 final class NavRouteRenderer: RouteDrawRenderer {
-    static let traveledAlpha: CGFloat = 0.3
-    static let centerAlpha: CGFloat = 0.35
-    static let centerShare: CGFloat = 0.5
+    static let highlightAlpha: CGFloat = 0.75
 
     /// Meters driven from the start of the line. Moves on one renderer for the whole drive, so
     /// the line is never taken down and rebuilt.
@@ -253,13 +258,13 @@ final class NavRouteRenderer: RouteDrawRenderer {
     }
 
     private func rect(from start: Double, to end: Double) -> MKMapRect {
-        let low = Int(position(atDistance: start))
-        let high = min(coords.count - 1, Int(position(atDistance: end)) + 1)
-        var rect = MKMapRect.null
-        for index in low...high {
-            rect = rect.union(MKMapRect(origin: MKMapPoint(coords[index]), size: MKMapSize(width: 1, height: 1)))
+        let low = position(atDistance: start)
+        let high = position(atDistance: end)
+        let between = stride(from: low.rounded(.up), to: high, by: 1)
+        let rect = ([low, high] + between).reduce(MKMapRect.null) {
+            $0.union(MKMapRect(origin: mapPoint(at: $1), size: MKMapSize(width: 1, height: 1)))
         }
-        let margin = 50 * MKMapPointsPerMeterAtLatitude(coords[low].latitude)
+        let margin = 50 * MKMapPointsPerMeterAtLatitude(coords[Int(low)].latitude)
         return rect.insetBy(dx: -margin, dy: -margin)
     }
 
@@ -274,21 +279,16 @@ final class NavRouteRenderer: RouteDrawRenderer {
         let end = Double(coords.count - 1)
         let color = lineColor
 
-        if let driven = visiblePath(from: 0, to: split, in: mapRect, margin: casing, zoomScale: zoomScale) {
-            stroke(driven, color: color.withAlphaComponent(Self.traveledAlpha), width: width, in: context)
-        }
         guard let ahead = visiblePath(from: split, to: end, in: mapRect, margin: casing, zoomScale: zoomScale) else {
             return
         }
-        let center = width * Self.centerShare
         context.saveGState()
         context.beginTransparencyLayer(auxiliaryInfo: nil)
         stroke(ahead, color: casingColor, width: casing, in: context)
-        stroke(ahead, color: color, width: width, in: context)
         context.setBlendMode(.clear)
-        stroke(ahead, color: .black, width: center, in: context)
+        stroke(ahead, color: .black, width: width, in: context)
         context.endTransparencyLayer()
         context.restoreGState()
-        stroke(ahead, color: color.withAlphaComponent(Self.centerAlpha), width: center, in: context)
+        stroke(ahead, color: color.withAlphaComponent(Self.highlightAlpha), width: width, in: context)
     }
 }
