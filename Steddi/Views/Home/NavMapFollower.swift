@@ -27,6 +27,8 @@ final class NavMapFollower {
     private static let lineWidth: CGFloat = 8
     private static let traveledInterval: TimeInterval = 0.5
     private static let settledInterval: TimeInterval = 1
+    private static let lineScaleInterval: TimeInterval = 0.25
+    private static let lineScaleStep = 0.08
 
     /// The engine to follow, asked on every frame because a drive can swap it.
     var engine: @MainActor () -> NavigationEngine? = { nil }
@@ -58,6 +60,8 @@ final class NavMapFollower {
     private var traceProgress: CGFloat = 1
     private var traveled: Double = 0
     private var traveledTime: TimeInterval = 0
+    private var metersPerPoint: Double?
+    private var lineScaleTime: TimeInterval = 0
 
     private var link: CADisplayLink?
     private var isIdle = false
@@ -247,6 +251,7 @@ final class NavMapFollower {
             )
         }
         CATransaction.commit()
+        scaleLine(at: now)
 
         publish(heading: frame.headingDegrees)
         setIdle(!freeLook.isActive && now - lastCameraWrite > Self.settledInterval)
@@ -321,6 +326,36 @@ final class NavMapFollower {
         renderer.animationProgress = traceProgress
     }
 
+    /// Keeps the line the same width on screen while the camera moves closer and farther.
+    private func scaleLine(at now: TimeInterval) {
+        guard renderer != nil, abs(now - lineScaleTime) >= Self.lineScaleInterval else { return }
+        lineScaleTime = now
+        var middle = CGPoint(x: map.bounds.midX, y: map.bounds.midY)
+        if !freeLook.isActive, let puck {
+            let car = map.convert(puck.coordinate, toPointTo: map)
+            if map.bounds.contains(car) { middle = car }
+        }
+        let measured = RouteGeometry.haversineDistance(
+            from: map.convert(CGPoint(x: middle.x - 50, y: middle.y), toCoordinateFrom: map),
+            to: map.convert(CGPoint(x: middle.x + 50, y: middle.y), toCoordinateFrom: map)
+        ) / 100
+        guard let next = Self.lineScale(shown: metersPerPoint, measured: measured) else { return }
+        metersPerPoint = next
+        applyLineScale()
+    }
+
+    /// The scale to draw at, or nil to keep the one shown. Small steps are not worth a redraw.
+    static func lineScale(shown: Double?, measured: Double) -> Double? {
+        guard measured.isFinite, measured > 0 else { return nil }
+        if let shown, abs(measured / shown - 1) < lineScaleStep { return nil }
+        return measured
+    }
+
+    private func applyLineScale() {
+        guard let renderer, let metersPerPoint, let latitude = routeOverlay?.coordinate.latitude else { return }
+        renderer.groundWidth = Self.lineWidth * CGFloat(metersPerPoint * MKMapPointsPerMeterAtLatitude(latitude))
+    }
+
     func lineRenderer(for overlay: MKOverlay) -> MKOverlayRenderer? {
         guard let polyline = overlay as? MKPolyline, polyline === routeOverlay else { return nil }
         let created = NavRouteRenderer(polyline: polyline)
@@ -329,6 +364,7 @@ final class NavMapFollower {
         created.animationProgress = traceProgress
         created.traveledDistance = traveled
         renderer = created
+        applyLineScale()
         return created
     }
 

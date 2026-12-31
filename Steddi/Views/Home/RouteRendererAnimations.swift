@@ -22,6 +22,12 @@ enum RouteCasing {
 class RouteLineRenderer: MKPolylineRenderer {
     var casingColor: UIColor = RouteCasing.current
 
+    /// Line width in map points. MapKit's own width doubles between tile levels, so a line that
+    /// follows a moving camera is sized from the camera instead.
+    var groundWidth: CGFloat? {
+        didSet { if oldValue != groundWidth { setNeedsDisplay() } }
+    }
+
     fileprivate private(set) var coords: [CLLocationCoordinate2D] = []
     fileprivate private(set) var cumulative: [Double] = []
     private var mapPoints: [MKMapPoint] = []
@@ -50,8 +56,9 @@ class RouteLineRenderer: MKPolylineRenderer {
 
     fileprivate var lineColor: UIColor { strokeColor ?? SteddiTheme.accentUIColor }
 
-    /// The line width MapKit itself would use here, in the context's units.
+    /// `groundWidth`, or the width MapKit itself would use here, in the context's units.
     fileprivate func strokeWidth(in context: CGContext, zoomScale: MKZoomScale) -> CGFloat {
+        if let groundWidth { return groundWidth }
         context.saveGState()
         defer { context.restoreGState() }
         applyStrokeProperties(to: context, atZoomScale: zoomScale)
