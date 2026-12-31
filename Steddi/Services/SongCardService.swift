@@ -124,6 +124,9 @@ final class SongCardService {
     static let musicCheck: TimeInterval = 5
 
     private(set) var song: CardSong?
+    /// Why Spotify's song did not show on the last drive, for Settings.
+    private(set) var problem: String?
+    private(set) var roomProblem: String?
 
     @ObservationIgnored private let heard: @MainActor () -> HeardAudio
     @ObservationIgnored private let musicPosition: @MainActor () -> TimeInterval
@@ -175,6 +178,8 @@ final class SongCardService {
     func start(for screen: Screen = .car, isOnScreen: @escaping @MainActor () -> Bool) {
         screens[screen] = isOnScreen
         guard ticking == nil else { return }
+        problem = nil
+        roomProblem = nil
         observeMusic(true)
         ticking = Task { [weak self] in
             while !Task.isCancelled {
@@ -221,7 +226,14 @@ final class SongCardService {
             followSpotify(heard, at: now)
         case .otherApp, .none:
             clear()
+            if heard.source == .none, isSpotifyConnected(), problem == nil {
+                problem = "On the last drive, Steddi heard no sound from another app."
+            }
         }
+    }
+
+    func noteCarRoom(_ text: String?) {
+        if roomProblem != text { roomProblem = text }
     }
 
     private func showMusic(_ heard: HeardAudio, at now: Date) {
@@ -259,11 +271,13 @@ final class SongCardService {
                 show(playback, at: now())
             } else {
                 song = nil
+                problem = Self.problem(with: playback)
                 pacing.foundNothing(at: now())
             }
         } catch {
             guard !Task.isCancelled else { return }
             asking = nil
+            problem = Self.problem(error)
             switch error as? SpotifyProblem {
             case .wait(let seconds):
                 pacing.toldToWait(seconds, at: now())
@@ -276,7 +290,22 @@ final class SongCardService {
         }
     }
 
+    static func problem(with playback: SpotifyPlayback?) -> String {
+        guard let playback, playback.isPlaying else { return "On the last drive, Spotify said nothing was playing." }
+        return "On the last drive, Spotify said the song was playing on another device (\(playback.deviceType ?? "unknown"))."
+    }
+
+    private static func problem(_ error: Error) -> String? {
+        switch error as? SpotifyProblem {
+        case .wait: return "On the last drive, Spotify asked Steddi to wait."
+        case .notAllowed: return "On the last drive, Spotify refused to share this account's songs."
+        case .accessLost, .notConnected: return nil
+        case .unavailable, nil: return "On the last drive, Spotify didn't answer."
+        }
+    }
+
     private func show(_ playback: SpotifyPlayback, at now: Date) {
+        problem = nil
         let isSameArtwork = playback.artworkURL == artworkURL
         song = CardSong(
             source: .spotify, title: playback.title, artist: playback.artist,

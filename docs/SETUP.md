@@ -1,7 +1,7 @@
 # Setup
 
 ## What you need
-- Xcode with the iOS 26 SDK
+- Xcode with the iOS 27 SDK
 - [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`)
 - An iOS 26 device or simulator
 - Python 3.10 or later with pytest, for the Python tests

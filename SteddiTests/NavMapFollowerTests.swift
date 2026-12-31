@@ -289,13 +289,13 @@ struct CarPlayMapControllerTests {
         #expect(controller.follower?.zoom == 1)
     }
 
-    @Test("The car's screen shows the speed only during a drive, and the small dashboard map never does")
+    @Test("Before iOS 27 the car's map shows the speed, only during a drive, and the small dashboard map never does")
     func speedometer() throws {
         #expect(makeController().speedometer == nil)
         #expect(makeController().weather == nil)
-        let engine = NavigationEngine()
         let controller = CarPlayMapController()
-        controller.engine = { engine }
+        controller.engine = { nil }
+        controller.isFullScreen = true
         controller.showsSpeed = true
         controller.loadViewIfNeeded()
         let speedometer = try #require(controller.speedometer)
@@ -309,6 +309,14 @@ struct CarPlayMapControllerTests {
         #expect(controller.view.bounds.contains(speedometer.frame))
         controller.stopNavigation()
         #expect(speedometer.isHidden)
+    }
+
+    @Test("Apple's label sits in the corner by the arrival card, and the map keeps its middle")
+    func labelPlace() {
+        let onCard = CarPlayMapController.mapMargins(isFullScreen: true, showsSpeed: false)
+        let onMap = CarPlayMapController.mapMargins(isFullScreen: true, showsSpeed: true)
+        #expect(onCard.leading == 8)
+        #expect(onCard.trailing - onCard.leading == onMap.trailing - onMap.leading)
     }
 
     @Test("The Dynamic theme follows the car's day and night setting")

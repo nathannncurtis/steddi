@@ -274,21 +274,11 @@ final class NavRouteRenderer: RouteDrawRenderer {
             return
         }
         let width = strokeWidth(in: context, zoomScale: zoomScale)
-        let casing = casingWidth(for: width)
         let split = position(atDistance: traveledDistance)
         let end = Double(coords.count - 1)
-        let color = lineColor
-
-        guard let ahead = visiblePath(from: split, to: end, in: mapRect, margin: casing, zoomScale: zoomScale) else {
+        guard let ahead = visiblePath(from: split, to: end, in: mapRect, margin: width, zoomScale: zoomScale) else {
             return
         }
-        context.saveGState()
-        context.beginTransparencyLayer(auxiliaryInfo: nil)
-        stroke(ahead, color: casingColor, width: casing, in: context)
-        context.setBlendMode(.clear)
-        stroke(ahead, color: .black, width: width, in: context)
-        context.endTransparencyLayer()
-        context.restoreGState()
-        stroke(ahead, color: color.withAlphaComponent(Self.highlightAlpha), width: width, in: context)
+        stroke(ahead, color: lineColor.withAlphaComponent(Self.highlightAlpha), width: width, in: context)
     }
 }

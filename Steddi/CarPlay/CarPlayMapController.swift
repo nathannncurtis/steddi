@@ -26,8 +26,13 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
         (self?.view.window as? CPWindow)?.templateApplicationScene?.contentStyle ?? .unspecified
     }
 
-    /// The full car screen shows the speed and the weather; the small dashboard map does not.
-    var showsSpeed = false
+    /// True on the full car screen, false on the small dashboard map.
+    var isFullScreen = false
+    /// From iOS 27 the speed sits in CarPlay's arrival card instead.
+    var showsSpeed = {
+        if #available(iOS 27.0, *) { return false }
+        return true
+    }()
     var location: @MainActor () -> LocationService? = { nil }
     /// Nil on the small dashboard map, which has no song card.
     var songs: SongCardService?
@@ -71,8 +76,8 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
             self.onFreeLookChanged?(self.follower?.isFreeLook ?? false)
         }
         self.follower = follower
-        if showsSpeed {
-            addSpeedometer()
+        if isFullScreen {
+            if showsSpeed { addSpeedometer() }
             addWeather()
         }
         if let songs { songCard = CarPlaySongCardSlot(songs: songs, in: self) }
@@ -101,16 +106,22 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         mapView?.frame = view.bounds
-        mapView?.directionalLayoutMargins = Self.mapMargins(showsSpeed: showsSpeed)
+        mapView?.directionalLayoutMargins = Self.mapMargins(isFullScreen: isFullScreen, showsSpeed: showsSpeed)
         songCard?.layout(in: view, room: songCardRoom)
     }
 
-    /// The margins set the map's middle and the place of Apple's label, which may not be hidden. The car's
-    /// buttons are not in the safe area, so the middle moves left for them; equal room on both sides then
-    /// puts the label beside the speedometer without moving the map.
-    static func mapMargins(showsSpeed: Bool) -> NSDirectionalEdgeInsets {
-        guard showsSpeed else { return NSDirectionalEdgeInsets(top: 8, leading: 8, bottom: 8, trailing: 8) }
-        let label: CGFloat = 80
+    /// CarPlay's cards change the safe area when a drive starts, and the song card depends on it.
+    override func viewSafeAreaInsetsDidChange() {
+        super.viewSafeAreaInsetsDidChange()
+        view.setNeedsLayout()
+    }
+
+    /// The margins set the map's middle and the place of Apple's label, which may not be hidden: in the corner
+    /// by the arrival card, or past the speedometer when that is on the map. The car's buttons are not in the
+    /// safe area, so the middle moves left for them.
+    static func mapMargins(isFullScreen: Bool, showsSpeed: Bool) -> NSDirectionalEdgeInsets {
+        guard isFullScreen else { return NSDirectionalEdgeInsets(top: 8, leading: 8, bottom: 8, trailing: 8) }
+        let label: CGFloat = showsSpeed ? 72 : 0
         let buttons: CGFloat = 28
         return NSDirectionalEdgeInsets(top: 4, leading: 8 + label, bottom: 4, trailing: 8 + label + buttons)
     }

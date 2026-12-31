@@ -1,31 +1,24 @@
 import SwiftUI
 
-/// The phone's speedometer on the car's map.
+/// The phone's speedometer on the car's map, before iOS 27 lets the arrival card carry the speed.
 struct CarPlaySpeedometer: View {
     let engine: @MainActor () -> NavigationEngine?
     let location: @MainActor () -> LocationService?
 
-    @State private var gps = NavGPS.ok
     @State private var themeRevision = 0
 
     var body: some View {
-        Group {
-            if let engine = engine() {
-                NavSpeedometer(
-                    readout: NavReadout(engine: engine, session: nil), gps: gps, size: 60,
-                    highContrast: DisplayModeService.shared.useHighContrast
-                )
-            }
+        // The car is often connected before a drive exists, so this looks again every second and keeps its size.
+        TimelineView(.periodic(from: .now, by: 1)) { _ in
+            let engine = engine()
+            NavSpeedometer(
+                readout: engine.map { NavReadout(engine: $0, session: nil) } ?? NavReadout(),
+                gps: engine.map { NavGPS.current(engine: $0, location: location()) } ?? .waiting, size: 60,
+                highContrast: DisplayModeService.shared.useHighContrast
+            )
         }
         .environment(\.glassRevision, themeRevision)
         .onReceive(NotificationCenter.default.publisher(for: .steddiDynamicThemeUpdated)) { _ in themeRevision += 1 }
-        .task {
-            while !Task.isCancelled {
-                let state = engine().map { NavGPS.current(engine: $0, location: location()) } ?? .ok
-                if gps != state { gps = state }
-                try? await Task.sleep(for: .seconds(1))
-            }
-        }
     }
 }
 

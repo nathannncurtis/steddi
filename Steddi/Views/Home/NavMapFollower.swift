@@ -378,6 +378,7 @@ final class NavMapFollower {
         guard let polyline = overlay as? MKPolyline, polyline === routeOverlay else { return nil }
         let created = NavRouteRenderer(polyline: polyline)
         created.strokeColor = SteddiTheme.accentUIColor
+        created.casingColor = .clear
         created.lineWidth = Self.lineWidth
         created.animationProgress = traceProgress
         created.traveledDistance = traveled
@@ -391,7 +392,6 @@ final class NavMapFollower {
         if let puck { map.view(for: puck)?.image = SteddiMapContainer.makePuckImage() }
         guard let renderer else { return }
         renderer.strokeColor = SteddiTheme.accentUIColor
-        renderer.casingColor = RouteCasing.color(for: map.overrideUserInterfaceStyle)
         renderer.setNeedsDisplay()
     }
 

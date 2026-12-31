@@ -8,9 +8,11 @@ protocol CarPlaySurface: AnyObject {
     func beginTrip(to name: String, destination: CLLocationCoordinate2D?, route: [CLLocationCoordinate2D])
     func setManeuvers(_ maneuvers: [CarPlayManeuver])
     func updateManeuver(id: Int, _ estimate: CarPlayEstimate)
-    func updateTrip(_ estimate: CarPlayEstimate)
+    func updateTrip(_ estimate: CarPlayEstimate, speed: CarPlaySpeed?)
     func pause(_ reason: CarPlayPause)
-    func resume(_ maneuvers: [CarPlayManeuver], maneuver: CarPlayEstimate, trip: CarPlayEstimate)
+    func resume(
+        _ maneuvers: [CarPlayManeuver], maneuver: CarPlayEstimate, trip: CarPlayEstimate, speed: CarPlaySpeed?
+    )
     func finishTrip()
     func cancelTrip()
     func showIdle()
@@ -46,6 +48,8 @@ final class CarPlayDriveCoordinator {
     private var maneuvers: [CarPlayManeuver] = []
     private var maneuverShown: (id: Int, shown: CarPlayEstimate.Shown)?
     private var tripShown: CarPlayEstimate.Shown?
+    private var speedShown: CarPlaySpeed?
+    private var speedWarning = SpeedWarning()
     private var paused: CarPlayPause?
     private var limit: String?
     private var stops: (arrived: String, next: String?)?
@@ -186,19 +190,34 @@ final class CarPlayDriveCoordinator {
             arrival: engine.arrivalDate
         )
 
+        let problem = locationProblem()
         let reason = CarPlayGuidance.pause(
-            engine: engine.guidanceState, session: session.guidance, locationProblem: locationProblem()
+            engine: engine.guidanceState, session: session.guidance, locationProblem: problem
         )
+        speedWarning.update(
+            speedMph: engine.currentSpeedMph, limitMph: engine.speedLimitMph, isEstimated: engine.speedLimitIsEstimated
+        )
+        let speed = problem == nil ? CarPlaySpeed(
+            mph: engine.currentSpeedMph, limitMph: engine.speedLimitMph, isEstimated: engine.speedLimitIsEstimated,
+            level: speedWarning.level, unit: unit
+        ) : nil
         if reason == nil, paused != nil {
             paused = nil
             maneuvers = next
             maneuverShown = (shown.id, maneuver.shown)
             tripShown = trip.shown
-            surface?.resume(next, maneuver: maneuver, trip: trip)
+            speedShown = speed
+            surface?.resume(next, maneuver: maneuver, trip: trip, speed: speed)
             return
         }
         if reason == nil || maneuvers.isEmpty {
-            show(next, target: shown.id, maneuver: maneuver, trip: trip)
+            show(next, target: shown.id, maneuver: maneuver)
+        }
+        // The speed keeps moving while the turn card says "Rerouting".
+        if speedShown != speed || (reason == nil && tripShown != trip.shown) || tripShown == nil {
+            tripShown = trip.shown
+            speedShown = speed
+            surface?.updateTrip(trip, speed: speed)
         }
         if let reason { hold(reason) }
     }
@@ -206,8 +225,7 @@ final class CarPlayDriveCoordinator {
     private func show(
         _ next: [CarPlayManeuver],
         target: Int,
-        maneuver: CarPlayEstimate,
-        trip: CarPlayEstimate
+        maneuver: CarPlayEstimate
     ) {
         if next != maneuvers {
             maneuvers = next
@@ -217,10 +235,6 @@ final class CarPlayDriveCoordinator {
         if maneuverShown?.id != target || maneuverShown?.shown != maneuver.shown {
             maneuverShown = (target, maneuver.shown)
             surface?.updateManeuver(id: target, maneuver)
-        }
-        if tripShown != trip.shown {
-            tripShown = trip.shown
-            surface?.updateTrip(trip)
         }
     }
 
@@ -273,6 +287,8 @@ final class CarPlayDriveCoordinator {
         maneuvers = []
         maneuverShown = nil
         tripShown = nil
+        speedShown = nil
+        speedWarning = SpeedWarning()
         paused = nil
         stops = nil
         arrivedName = nil
