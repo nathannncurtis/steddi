@@ -1,5 +1,6 @@
 import UIKit
 import CarPlay
+import MapKit
 import Observation
 
 /// Steddi's card on the CarPlay Dashboard: the live map, and two shortcuts while no drive is running.
@@ -17,7 +18,8 @@ class CarPlayDashboardDelegate: UIResponder, CPTemplateApplicationDashboardScene
     private var controller: CPDashboardController?
     private var dashboardWindow: UIWindow?
     private weak var dashboardScene: CPTemplateApplicationDashboardScene?
-    private var map: CarPlayMapController?
+    private(set) var map: CarPlayMapController?
+    private var needsFreshMap = false
     private var shown: Buttons?
     private var connection = 0
 
@@ -37,14 +39,12 @@ class CarPlayDashboardDelegate: UIResponder, CPTemplateApplicationDashboardScene
         dashboardWindow = window
         dashboardScene = templateApplicationDashboardScene
 
-        let map = CarPlayMapController()
-        map.carStyle = { [weak window] in window?.traitCollection.userInterfaceStyle ?? .unspecified }
-        map.isOnScreen = { [weak templateApplicationDashboardScene] in
-            templateApplicationDashboardScene?.activationState != .background
+        needsFreshMap = !templateApplicationDashboardScene.isInForeground
+        probe("connect")
+        Task { @MainActor [weak self] in
+            while let self, self.dashboardWindow != nil { self.probe("tick"); try? await Task.sleep(for: .seconds(3)) }
         }
-        window.rootViewController = map
-        map.loadViewIfNeeded()
-        self.map = map
+        showMap(in: window)
 
         NotificationCenter.default.addObserver(
             self, selector: #selector(accentChanged), name: .steddiAccentColorChanged, object: nil
@@ -66,6 +66,39 @@ class CarPlayDashboardDelegate: UIResponder, CPTemplateApplicationDashboardScene
         controller = nil
         dashboardWindow = nil
         shown = nil
+    }
+
+    // MARK: - Map
+
+    func sceneWillEnterForeground(_ scene: UIScene) { freshenMap() }
+
+    func sceneDidBecomeActive(_ scene: UIScene) { freshenMap() }
+
+    func sceneDidEnterBackground(_ scene: UIScene) { needsFreshMap = true }
+
+    /// CarPlay connects the Dashboard before anyone looks at it, and a map made then stays an empty grid.
+    private func freshenMap() {
+        probe("freshen needsFresh=\(needsFreshMap)")
+        if UserDefaults.standard.bool(forKey: "probeOldDashboard") { return }
+        guard needsFreshMap, let dashboardWindow else { return }
+        needsFreshMap = false
+        map?.stopNavigation()
+        showMap(in: dashboardWindow)
+        refresh()
+    }
+
+    private func probe(_ what: String) {
+        let view = map?.view.subviews.compactMap { $0 as? MKMapView }.first
+        NSLog("PROBE dash \(what) scene=\(dashboardScene?.activationState.rawValue ?? -9) app=\(UIApplication.shared.applicationState.rawValue) window=\(String(describing: dashboardWindow?.frame)) hidden=\(String(describing: dashboardWindow?.isHidden)) map=\(String(describing: view?.bounds)) insets=\(String(describing: view?.safeAreaInsets)) dist=\(view?.camera.centerCoordinateDistance ?? -1) lat=\(view?.centerCoordinate.latitude ?? 0) following=\(map?.follower?.isActive ?? false) writes=\(map?.follower?.cameraWrites ?? -1)")
+    }
+
+    private func showMap(in window: UIWindow) {
+        let map = CarPlayMapController()
+        map.carStyle = { [weak window] in window?.traitCollection.userInterfaceStyle ?? .unspecified }
+        map.isOnScreen = { [weak self] in self?.dashboardScene?.activationState != .background }
+        window.rootViewController = map
+        map.loadViewIfNeeded()
+        self.map = map
     }
 
     private func observe(_ connection: Int) {
@@ -168,6 +201,10 @@ class CarPlayDashboardDelegate: UIResponder, CPTemplateApplicationDashboardScene
     private func openMainScreen(_ link: DashboardLink) {
         dashboardScene?.open(link.url, options: nil) { _ in }
     }
+}
+
+private extension UIScene {
+    var isInForeground: Bool { activationState == .foregroundActive || activationState == .foregroundInactive }
 }
 
 private enum DashboardLink: String {

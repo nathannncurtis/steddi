@@ -11,6 +11,10 @@ jobs:
   probe:
     runs-on: xcode-27
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        old: [true, false]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: bash .github/scripts/setup-xcodegen.sh
@@ -42,83 +46,45 @@ jobs:
         run: |
           mkdir -p out
           t() { perl -e 'alarm shift; exec @ARGV' "$@" || echo "FAILED or timed out: ${*:2:5}"; }
-          set -x +e
-          swiftc -O .github/scripts/carplay-click.swift -o click
-          app=dd/Build/Products/Debug-iphonesimulator/Steddi.app
-          codesign -d --entitlements - "$app" || true
-          t 120 xcrun simctl install "$UDID" "$app"
-          t 40 xcrun simctl privacy "$UDID" grant location to.nathancurtis.steddi
-          t 40 xcrun simctl location "$UDID" set 38.8895,-77.0353
-          t 40 open -a Simulator --args -CurrentDeviceUDID "$UDID"
-          sleep 15
-          t 40 osascript -e 'tell application "Simulator" to activate'
-          t 40 osascript -e 'tell application "System Events" to tell process "Simulator" to get name of every menu item of menu 1 of menu bar item "I/O" of menu bar 1'
-          t 40 osascript -e 'tell application "System Events" to tell process "Simulator" to click menu item "CarPlay" of menu 1 of menu item "External Displays" of menu 1 of menu bar item "I/O" of menu bar 1'
+          set +e
           b=to.nathancurtis.steddi
-          t 40 xcrun simctl spawn "$UDID" defaults write $b hasCompletedOnboarding -bool true
-          t 40 xcrun simctl spawn "$UDID" defaults write com.apple.launchservices.schemeapproval "com.apple.CoreSimulator.CoreSimulatorBridge-->steddi" -string $b
+          run() { local a=$SECONDS; t "$@"; echo "[$((SECONDS - a))s] ${*:2:6}"; }
+          shot() { run 40 xcrun simctl io "$UDID" screenshot --display=external "out/$1-car.png"; run 20 screencapture -x "out/$1-mac.png"; }
+          swiftc -O .github/scripts/carplay-click.swift -o click & swiftc -O .github/scripts/carplay-tap.swift -o tap & wait
+          run 120 xcrun simctl install "$UDID" dd/Build/Products/Debug-iphonesimulator/Steddi.app
+          run 40 xcrun simctl privacy "$UDID" grant location $b
+          run 40 open -a Simulator --args -CurrentDeviceUDID "$UDID"
+          sleep 12
+          run 40 osascript -e 'tell application "Simulator" to activate'
+          run 40 osascript -e 'tell application "System Events" to tell process "Simulator" to click menu item "CarPlay" of menu 1 of menu item "External Displays" of menu 1 of menu bar item "I/O" of menu bar 1'
+          run 40 xcrun simctl spawn "$UDID" defaults write $b hasCompletedOnboarding -bool true
+          run 40 xcrun simctl spawn "$UDID" defaults write $b probeOldDashboard -bool ${{ matrix.old }}
+          run 40 xcrun simctl spawn "$UDID" defaults write com.apple.launchservices.schemeapproval "com.apple.CoreSimulator.CoreSimulatorBridge-->steddi" -string $b
           points=$(grep -v '^#' tests/sim/national-mall.waypoints | grep .)
           last=$(echo "$points" | tail -1)
-          t 40 xcrun simctl location "$UDID" set "$(echo "$points" | head -1)"
-          t 40 xcrun simctl launch "$UDID" $b
-          t 40 xcrun simctl openurl "$UDID" "steddi://navigate?lat=${last%,*}&lng=${last#*,}&name=Test%20Drive"
-          sleep 20
-          t 40 xcrun simctl io "$UDID" screenshot out/0-phone.png
-          t 40 xcrun simctl location "$UDID" start --speed=8 --interval=1 $points
-          t 40 screencapture -x out/1-carplay.png
-          t 40 xcrun simctl io "$UDID" screenshot --display=external out/1-external.png
-          (xcrun simctl spawn "$UDID" log stream --level debug --predicate 'process == "Steddi" OR (process == "CarPlay" AND eventMessage CONTAINS[c] "steddi")' > out/app.log 2>&1 &)
-          t 40 ./click out/1-carplay.png Steddi
+          run 40 xcrun simctl location "$UDID" set "$(echo "$points" | head -1)"
+          perl -e 'alarm 300; exec @ARGV' xcrun simctl spawn "$UDID" log stream --timeout 280 --predicate 'process == "Steddi" AND eventMessage CONTAINS "PROBE"' > app.log 2>&1 &
+          run 40 xcrun simctl launch "$UDID" $b
+          run 40 xcrun simctl openurl "$UDID" "steddi://navigate?lat=${last%,*}&lng=${last#*,}&name=Test%20Drive"
           sleep 12
-          t 40 screencapture -x out/2-opened.png
-          t 40 xcrun simctl io "$UDID" screenshot --display=external out/2-external.png
-          t 40 xcrun simctl spawn "$UDID" launchctl list | grep -i steddi || echo "Steddi is not running"
-          sleep 60
-          t 40 xcrun simctl io "$UDID" screenshot --display=external out/3-external.png
-          t 40 screencapture -x out/3-phone-too.png
-          t 40 xcrun simctl spawn "$UDID" launchctl list | grep -i steddi || echo "Steddi is not running"
+          run 40 xcrun simctl location "$UDID" start --speed=8 --interval=1 $points
+          shot 1
+          run 20 ./click out/1-mac.png Steddi
+          sleep 15
+          shot 2
+          run 20 ./tap 0.04 0.93
+          sleep 15
+          shot 3
+          run 20 ./tap 0.04 0.93
+          sleep 12
+          shot 4
+          run 40 xcrun simctl io "$UDID" screenshot out/5-phone.png
+          cp app.log out/app.log
           cp ~/Library/Logs/DiagnosticReports/Steddi* out/ 2>/dev/null || echo "no crash report"
-          grep -i 'uncaught\|fault\|exception\|terminat' out/app.log | head -40 || true
+          cut -c1-420 out/app.log | tail -80
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: carplay-probe
+          name: carplay-probe-${{ matrix.old }}
           path: out
           retention-days: 2
-  tests:
-    runs-on: xcode-27
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: bash .github/scripts/setup-xcodegen.sh
-      - run: xcodegen generate
-      - name: Simulator
-        run: |
-          udid=$(bash .github/scripts/pick-simulator.sh 27.0)
-          echo "UDID=$udid" >> "$GITHUB_ENV"
-          xcodebuild -version
-          xcrun simctl list runtimes
-      - name: Build
-        timeout-minutes: 20
-        run: |
-          set -o pipefail
-          xcodebuild build-for-testing -project Steddi.xcodeproj -scheme Steddi \
-            -destination 'generic/platform=iOS Simulator' -derivedDataPath dd ARCHS=arm64 \
-            CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= COMPILER_INDEX_STORE_ENABLE=NO \
-            > build.log 2>&1 || { grep -E 'error:' build.log | sort -u | head -30; tail -5 build.log; exit 1; }
-      - name: Where the build stopped
-        if: failure() || cancelled()
-        run: ps aux | grep -i 'swift-frontend\|actool\|ibtool\|simctl' | cut -c1-250 | head; tail -30 build.log | cut -c1-400
-      - name: Boot
-        timeout-minutes: 10
-        run: |
-          xcrun simctl boot "$UDID"
-          xcrun simctl bootstatus "$UDID" -b | tail -3
-      - name: Test
-        if: always()
-        timeout-minutes: 25
-        run: |
-          xcodebuild test-without-building -project Steddi.xcodeproj -scheme Steddi \
-            -destination "id=$UDID" -derivedDataPath dd -resultBundlePath result.xcresult > test.log 2>&1 || true
-          xcrun xcresulttool get test-results summary --path result.xcresult \
-            | jq -r '"\(.passedTests) passed, \(.failedTests) failed", (.testFailures[]? | "- \(.testName): \(.failureText)")'

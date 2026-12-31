@@ -100,7 +100,7 @@ class SteddiMapContainer: UIViewController, UIGestureRecognizerDelegate {
             path.addLine(to: CGPoint(x: 7, y: 38))
             path.close()
             path.lineJoinStyle = .round
-            path.lineWidth = 6
+            path.lineWidth = 3
             UIColor.white.setStroke()
             path.stroke()
             SteddiTheme.accentUIColor.setFill()

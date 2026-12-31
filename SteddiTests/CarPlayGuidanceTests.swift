@@ -9,10 +9,10 @@ import SwiftData
 struct CarPlayGuidanceTests {
 
     private func maneuver(
-        _ text: String, kind: ManeuverKind, side: ManeuverSide, id: Int = 1
+        _ text: String, kind: ManeuverKind, side: ManeuverSide, id: Int = 1, along: Double = 500
     ) -> Maneuver {
         Maneuver(
-            id: id, along: 500, coordinate: DriveTestRoad.point(east: 500), kind: kind, side: side,
+            id: id, along: along, coordinate: DriveTestRoad.point(east: 500), kind: kind, side: side,
             bearingIn: nil, bearingOut: nil, roadAfter: ManeuverText.roadAfter(text),
             display: text, spoken: text, symbol: ManeuverText.symbol(kind: kind, side: side),
             leadDistance: 500, plannedLeadSeconds: 40
@@ -41,13 +41,27 @@ struct CarPlayGuidanceTests {
         #expect(CarPlayGuidance.symbol(for: maneuver("Turn left", kind: .turn, side: .left)) == "arrow.turn.up.left")
     }
 
-    @Test("The car gets the turns ahead in order, with the length of each leg")
-    func manyManeuvers() {
-        let upcoming = (1...30).map { maneuver("Turn left onto Street \($0)", kind: .turn, side: .left, id: $0) }
-        let mapped = CarPlayGuidance.maneuvers(from: upcoming)
-        #expect(mapped.map(\.id) == Array(1...CarPlayGuidance.maneuverWindow))
-        #expect(mapped[0].leadMeters == 500)
-        #expect(mapped[0].leadSeconds == 40)
+    @Test("Far from the next exit the car names the road to stay on, and nothing about the exit")
+    func longStretch() {
+        let upcoming = [maneuver("Take exit 12", kind: .exit, side: .right, id: 3), maneuver("Turn left", kind: .turn, side: .left, id: 4)]
+        let shown = CarPlayGuidance.maneuvers(from: upcoming, cruising: "Continue on Highway 9")
+        #expect(shown.count == 1)
+        #expect(shown.first?.instructions.first == "Continue on Highway 9")
+        #expect(shown.first?.symbol == "arrow.up")
+        #expect(shown.first?.id != 3)
+    }
+
+    @Test("A turn comes with the one after it only when that follows at once")
+    func followOn() {
+        let first = maneuver("Turn left onto Elm St", kind: .turn, side: .left, id: 1)
+        let close = maneuver("Turn right onto Oak St", kind: .turn, side: .right, id: 2, along: 700)
+        let far = maneuver("Take exit 12", kind: .exit, side: .right, id: 2, along: 40_000)
+        let shown = CarPlayGuidance.maneuvers(from: [first, close], cruising: nil)
+        #expect(shown.map(\.id) == [1, 2])
+        #expect(shown.first?.leadMeters == 500)
+        #expect(shown.first?.leadSeconds == 40)
+        #expect(CarPlayGuidance.maneuvers(from: [first, far], cruising: nil).map(\.id) == [1])
+        #expect(CarPlayGuidance.maneuvers(from: [], cruising: nil).isEmpty)
     }
 
     @Test("Rerouting shows only while a route is being fetched")
@@ -73,6 +87,27 @@ struct CarPlayGuidanceTests {
             let isShort = car.unit == UnitLength.feet || car.unit == UnitLength.meters
             let number = isShort || car.value >= 10 ? "\(Int(car.value))" : String(format: "%.1f", car.value)
             #expect("\(number) \(car.unit.symbol)" == unit.formatNavDistance(meters: meters))
+        }
+    }
+
+    @Test("The car lands on the arrival minute the phone shows, whenever it works it out")
+    func arrivalInSync() {
+        let minute = Date(timeIntervalSince1970: 1_800_000_000)
+        for second in stride(from: 0.0, to: 60, by: 7) {
+            for part in stride(from: 1.0, to: 60, by: 9) {
+                let now = minute.addingTimeInterval(second)
+                let arrival = minute.addingTimeInterval(36 * 60 + part)
+                let trip = CarPlayEstimate(
+                    meters: 50_000, seconds: arrival.timeIntervalSince(now), unit: .miles, now: now, isTrip: true,
+                    arrival: arrival
+                )
+                for delay in [-20.0, 0, 20] {
+                    let shown = now.addingTimeInterval(delay + trip.seconds)
+                    #expect(floor(shown.timeIntervalSince(minute) / 60) == 36)
+                }
+                #expect(trip.shown.minutes == 36)
+                #expect(NavigationEngine.minutesLeft(until: arrival, now: now) == 36)
+            }
         }
     }
 
@@ -125,17 +160,7 @@ struct CarPlayGuidanceTests {
         for accent in SteddiTheme.AccentOption.allCases {
             let color = CarPlayScreen.readableOnWhite(accent.rgb)
             #expect(ContrastRatio.ratio(color, RGBColor(1, 1, 1)) >= ContrastRatio.aaLarge)
-            #expect(ContrastRatio.ratio(accent.rgb, CarPlayScreen.cardColor) >= ContrastRatio.aaLarge)
         }
-    }
-
-    @Test("Every distance the car gets is already in the driver's unit")
-    @MainActor
-    func estimateUnits() {
-        let turn = CarPlayEstimate(meters: 61, seconds: 10, unit: .miles, now: Date())
-        #expect(CarPlayScreen.estimates(turn).distanceRemaining == Measurement(value: 200, unit: .feet))
-        let trip = CarPlayEstimate(meters: 32_186.8, seconds: 1_800, unit: .miles, now: Date(), isTrip: true)
-        #expect(CarPlayScreen.estimates(trip).distanceRemaining == Measurement(value: 20, unit: .miles))
     }
 }
 

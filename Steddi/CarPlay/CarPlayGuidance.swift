@@ -25,9 +25,15 @@ struct CarPlayEstimate: Equatable {
     }
 
     /// `isTrip` is the distance to the destination, which the phone rounds differently from the one to a turn.
-    init(meters: Double, seconds: TimeInterval, unit: MeasurementUnit, now: Date, isTrip: Bool = false) {
+    /// The car works out the arrival by itself from the seconds, at a moment of its own. Aiming for the middle
+    /// of the minute the phone shows keeps both on that minute.
+    init(
+        meters: Double, seconds: TimeInterval, unit: MeasurementUnit, now: Date, isTrip: Bool = false,
+        arrival: Date? = nil
+    ) {
         let meters = max(0, meters)
-        let seconds = max(0, seconds)
+        let middle = arrival.map { floor($0.timeIntervalSince1970 / 60) * 60 + 30 - now.timeIntervalSince1970 }
+        let seconds = max(0, middle ?? seconds)
         self.meters = meters
         self.seconds = seconds
         display = isTrip
@@ -35,7 +41,8 @@ struct CarPlayEstimate: Equatable {
             : CarPlayGuidance.displayDistance(meters: meters, unit: unit)
         shown = Shown(
             display: display,
-            minutes: Int((seconds / 60).rounded(.up)),
+            minutes: arrival.map { NavigationEngine.minutesLeft(until: $0, now: now) }
+                ?? Int((seconds / 60).rounded(.up)),
             arrivalMinute: Int((now.timeIntervalSince1970 + seconds) / 60)
         )
     }
@@ -76,20 +83,35 @@ enum CarPlayAlert: Equatable {
 
 enum CarPlayGuidance {
 
-    /// Maneuvers handed to the car at once.
-    static let maneuverWindow = 20
+    @MainActor
+    static func maneuvers(from engine: NavigationEngine) -> [CarPlayManeuver] {
+        let isCruising = engine.guidanceState == .onRoute && !engine.hasArrived && !engine.instruction.isEmpty
+            && engine.instruction != engine.currentManeuver?.display
+        return maneuvers(from: engine.upcomingManeuvers, cruising: isCruising ? engine.instruction : nil)
+    }
 
-    static func maneuvers(from upcoming: [Maneuver]) -> [CarPlayManeuver] {
-        upcoming.prefix(maneuverWindow).map {
+    /// The car shows whatever it is given, so it gets only what the phone's banner says now: the road to
+    /// stay on during a long stretch, then the turn, with the one after it only when that follows at once.
+    static func maneuvers(from upcoming: [Maneuver], cruising: String?) -> [CarPlayManeuver] {
+        guard let first = upcoming.first else { return [] }
+        if let cruising {
+            return [CarPlayManeuver(
+                id: -1 - first.id, instructions: instructions(for: cruising), symbol: "arrow.up",
+                leadMeters: first.leadDistance, leadSeconds: leadSeconds(first)
+            )]
+        }
+        let second = upcoming.dropFirst().first { $0.along - first.along <= NavigationEngine.followOnMeters }
+        return ([first] + [second].compactMap { $0 }).map {
             CarPlayManeuver(
-                id: $0.id,
-                instructions: instructions(for: $0.display),
-                symbol: symbol(for: $0),
-                leadMeters: $0.leadDistance,
-                leadSeconds: $0.plannedLeadSeconds
-                    ?? $0.leadDistance / ManeuverText.classSpeedMPS(road: nil, legMeters: $0.leadDistance)
+                id: $0.id, instructions: instructions(for: $0.display), symbol: symbol(for: $0),
+                leadMeters: $0.leadDistance, leadSeconds: leadSeconds($0)
             )
         }
+    }
+
+    private static func leadSeconds(_ maneuver: Maneuver) -> TimeInterval {
+        maneuver.plannedLeadSeconds
+            ?? maneuver.leadDistance / ManeuverText.classSpeedMPS(road: nil, legMeters: maneuver.leadDistance)
     }
 
     /// "Turn left onto Old Mill Road toward Salem", "Turn left onto Old Mill Rd", "Turn left".
@@ -124,11 +146,11 @@ enum CarPlayGuidance {
 
     /// A gentle fork drawn as a square turn reads as a different maneuver.
     static func symbol(for maneuver: Maneuver) -> String {
-        guard maneuver.kind == .bear || maneuver.kind == .fork else { return maneuver.symbol }
+        guard maneuver.kind == .bear || maneuver.kind == .fork else { return NavigationAttributes.shownSymbol(maneuver.symbol) }
         switch maneuver.side {
         case .left: return "arrow.up.left"
         case .right: return "arrow.up.right"
-        case .none: return maneuver.symbol
+        case .none: return NavigationAttributes.shownSymbol(maneuver.symbol)
         }
     }
 

@@ -94,21 +94,17 @@ struct RouteLineRendererTests {
         #expect(Self.pixel(pixels, x: 32, offset: 12).alpha == 0)
     }
 
-    @Test("Road ahead has solid edges and a see-through center; road behind is dim")
+    @Test("Road ahead is one even highlight; the arrow has eaten the road behind")
     func activeRoute() {
         let renderer = NavRouteRenderer(polyline: Self.line())
         Self.style(renderer)
         renderer.traveledDistance = 1000
         let pixels = Self.draw(renderer)
 
-        let aheadCenter = Self.pixel(pixels, x: 56, offset: 0)
-        let aheadEdge = Self.pixel(pixels, x: 56, offset: 2)
-        #expect(aheadCenter.alpha > 60 && aheadCenter.alpha < 130)
-        #expect(aheadEdge.alpha > 240 && aheadEdge.red > 240)
-
-        let behind = Self.pixel(pixels, x: 8, offset: 0)
-        #expect(behind.alpha > 50 && behind.alpha < 100)
-        #expect(Self.pixel(pixels, x: 8, offset: 4).alpha == 0)
+        let center = Self.pixel(pixels, x: 56, offset: 0)
+        #expect(center.alpha > 170 && center.alpha < 210)
+        #expect(Self.pixel(pixels, x: 56, offset: 2).alpha == center.alpha)
+        for offset in [0, 2, 4] { #expect(Self.pixel(pixels, x: 8, offset: offset).alpha == 0) }
     }
 
     @Test("A width taken from the camera is the same on every tile level", arguments: [CGFloat(0.5), 1, 2])
@@ -117,7 +113,7 @@ struct RouteLineRendererTests {
         Self.style(renderer)
         renderer.groundWidth = 16
         let pixels = Self.draw(renderer, tileZoom: tileZoom)
-        #expect(Self.pixel(pixels, x: 32, offset: 6).red > 240)
+        #expect(Self.pixel(pixels, x: 32, offset: 6).red > 170)
         #expect(Self.pixel(pixels, x: 32, offset: 9).blue > 200)
         #expect(Self.pixel(pixels, x: 32, offset: 13).alpha == 0)
     }
@@ -132,12 +128,23 @@ struct RouteLineRendererTests {
         #expect(NavMapFollower.lineScale(shown: 0.5, measured: .nan) == nil)
     }
 
-    @Test("The bright part starts at the car, with no dimmed road ahead or bright road behind")
+    @Test("The bright part starts at the car, with no road left behind it")
     func splitMovesWithCar() {
         let renderer = NavRouteRenderer(polyline: Self.line())
         Self.style(renderer)
-        #expect(Self.pixel(Self.draw(renderer), x: 8, offset: 2).alpha > 240)
+        #expect(Self.pixel(Self.draw(renderer), x: 8, offset: 2).alpha > 170)
         renderer.traveledDistance = 1500
-        #expect(Self.pixel(Self.draw(renderer), x: 56, offset: 2).alpha < 100)
+        #expect(Self.pixel(Self.draw(renderer), x: 56, offset: 2).alpha == 0)
+    }
+
+    @Test("The arrow points where the road goes on screen")
+    @MainActor
+    func arrowAngle() throws {
+        let start = CGPoint(x: 100, y: 100)
+        #expect(NavMapFollower.screenAngle(from: start, to: CGPoint(x: 100, y: 60)) == 0)
+        let right = try #require(NavMapFollower.screenAngle(from: start, to: CGPoint(x: 140, y: 60)))
+        #expect(abs(right - .pi / 4) < 0.001)
+        #expect(NavMapFollower.screenAngle(from: start, to: CGPoint(x: 101, y: 100)) == nil)
+        #expect(NavMapFollower.screenAngle(from: start, to: CGPoint(x: CGFloat.nan, y: 100)) == nil)
     }
 }
