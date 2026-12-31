@@ -168,7 +168,7 @@ The reroute engine uses a percentage-based threshold evaluated against REMAINING
 | Roads, speed limits, cameras | Road files on GitHub when the build has their address; Overpass (OpenStreetMap) | Roads along every drive, custom router graph, speed-limit corridors, OSM cameras |
 | Turn-by-turn | Custom NavigationEngine | Active navigation |
 | Route generation (opt-in) | Custom road-graph router (A*) | When `steddi.useCustomRouter` is on; MapKit fallback otherwise |
-| Weather | WeatherKit | Dynamic theming, commute notifications |
+| Weather | WeatherKit | Weather on the map, dynamic theming, commute notifications |
 
 ## Extensions
 - SteddiWidget — home screen commute ETA widget (WidgetKit)

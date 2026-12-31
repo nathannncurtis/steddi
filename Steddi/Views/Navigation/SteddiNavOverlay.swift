@@ -54,6 +54,7 @@ struct SteddiNavOverlay: View {
         var suggestion: NavigationStateManager.RerouteSuggestionSnapshot?
         var isFreeLook: Bool
         var hasNowPlaying: Bool
+        var hasWeather: Bool
         var badges: [String]
         /// A trip stop is not the end of the drive.
         var isDone: Bool
@@ -80,6 +81,7 @@ struct SteddiNavOverlay: View {
             suggestion: readout.hasArrived ? nil : navState.rerouteSuggestion,
             isFreeLook: mapState.isFreeLook,
             hasNowPlaying: showNowPlayingBar && nowPlaying.hasNowPlaying,
+            hasWeather: WeatherKitService.shared.getCachedCondition()?.symbol != nil,
             badges: RoutePreferences.resolve(commute: commute)
                 .labels(for: session?.drive?.plan, lacksLiveTraffic: session?.lacksLiveTraffic == true),
             isDone: readout.hasArrived && tripContext == nil
@@ -101,6 +103,7 @@ struct SteddiNavOverlay: View {
                 hasStreet: !moment.readout.roadName.isEmpty,
                 hasBadge: !moment.badges.isEmpty,
                 hasNowPlaying: moment.hasNowPlaying,
+                hasWeather: moment.hasWeather,
                 ahead: moment.aheadCard,
                 hasReroute: moment.suggestion != nil,
                 isFreeLook: moment.isFreeLook
@@ -202,13 +205,15 @@ struct SteddiNavOverlay: View {
             }
 
             GeometryReader { space in
-                controls(
-                    NavLayout.controls(
-                        height: Double(space.size.height), button: screen.buttonSize, isFreeLook: moment.isFreeLook
-                    ),
-                    isFreeLook: moment.isFreeLook, screen
+                let height = Double(space.size.height)
+                let shape = NavLayout.controls(
+                    height: height, button: screen.buttonSize, isFreeLook: moment.isFreeLook
                 )
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                controls(shape, isFreeLook: moment.isFreeLook, screen)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                if NavLayout.fitsWeather(shape, height: height, isFreeLook: moment.isFreeLook, on: screen) {
+                    weather(screen)
+                }
             }
             .frame(minHeight: screen.buttonSize + (moment.isFreeLook ? NavLayout.pillHeight + 8 : 0))
             .padding(.vertical, NavLayout.controlGap / 2)
@@ -252,6 +257,7 @@ struct SteddiNavOverlay: View {
                 }
                 if plan.showsTrip, let tripContext { tripLeg(tripContext, screen) }
                 if plan.showsBadge { badge(moment.badges, screen) }
+                if plan.showsWeather { weather(screen) }
                 Spacer(minLength: 0)
                 if moment.isFreeLook { recenterPill(screen).padding(.trailing, 56) }
                 if let ahead = moment.ahead, let card = moment.aheadCard { aheadCard(ahead, card, screen) }
@@ -320,6 +326,10 @@ struct SteddiNavOverlay: View {
             .mapGlassScrim(in: Capsule())
             .steddiGlass(tint: nil, interactive: false, in: Capsule(), fallbackStrokeOpacity: 0.25)
             .accessibilityLabel("On \(name)")
+    }
+
+    private func weather(_ screen: NavScreen) -> some View {
+        WeatherChip(textSize: screen.base(.street), highContrast: highContrast)
     }
 
     private func badge(_ labels: [String], _ screen: NavScreen) -> some View {

@@ -6,7 +6,7 @@ import os
 
 private let weatherLog = Logger(subsystem: "to.nathancurtis.steddi", category: "Weather")
 
-/// Fetches and caches current weather for the theming pipeline.
+/// Fetches and caches current weather for the theme and the weather on the map.
 ///
 /// Degrades gracefully on every axis: missing WeatherKit entitlement flips
 /// `isAvailable` and the service serves time-of-day heuristics instead; no
@@ -185,7 +185,9 @@ final class WeatherKitService {
         return WeatherConditionSnapshot(
             kind: WeatherKitService.kind(for: weather.condition),
             temperatureF: weather.temperature.converted(to: .fahrenheit).value,
-            fetchedAt: Date()
+            fetchedAt: Date(),
+            symbol: weather.symbolName,
+            summary: weather.condition.description
         )
     }
 

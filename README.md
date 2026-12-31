@@ -25,6 +25,7 @@ An iOS navigation app for commuters who already know their routes. You pick the 
 - Drive history, averages and trends.
 - CarPlay, a home screen widget, a Live Activity and Siri shortcuts for starting a commute and checking its time.
 - Themes that follow the sun, the weather and tunnels.
+- The weather and temperature on the map, on the phone and in CarPlay.
 
 ## Privacy
 

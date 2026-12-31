@@ -24,7 +24,7 @@ Signing is automatic. To run on a device, set `DEVELOPMENT_TEAM` in `project.yml
 
 Capabilities the app uses:
 - App Group `group.to.nathancurtis.steddi`, shared by the app, the widget and the Live Activity
-- WeatherKit. Without it the theme follows the time of day only.
+- WeatherKit. Without it the map shows no weather and the theme follows the time of day only.
 - CarPlay navigation (`com.apple.developer.carplay-maps`). Apple has to approve it. Remove it from `Steddi/Steddi.entitlements` if your account doesn't have it.
 
 ## Build

@@ -13,8 +13,20 @@ struct WeatherConditionSnapshot: Equatable {
     var kind: Kind = .unknown
     var temperatureF: Double?
     var fetchedAt: Date?
+    /// Apple's symbol and words for it, day or night.
+    var symbol: String?
+    var summary: String?
 
     static let unknown = WeatherConditionSnapshot()
+
+    /// In the unit the phone is set to, such as "52°".
+    func temperatureText(locale: Locale = .autoupdatingCurrent) -> String? {
+        guard let temperatureF else { return nil }
+        let whole = FloatingPointFormatStyle<Double>().precision(.fractionLength(0))
+        return Measurement(value: temperatureF, unit: UnitTemperature.fahrenheit).formatted(
+            .measurement(width: .narrow, usage: .weather, numberFormatStyle: whole).locale(locale)
+        )
+    }
 }
 
 struct WeatherThemeCoefficients: Equatable {
