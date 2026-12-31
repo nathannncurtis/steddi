@@ -79,14 +79,9 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
         interfaceController.popToRootTemplate(animated: false) { _, _ in }
 
         let end = destination ?? route.last
-        let trip = CPTrip(
-            origin: MKMapItem.forCurrentLocation(),
-            destination: end.map(Self.mapItem) ?? MKMapItem.forCurrentLocation(),
-            routeChoices: [CPRouteChoice(
-                summaryVariants: [name], additionalInformationVariants: [], selectionSummaryVariants: [name]
-            )]
-        )
-        trip.destinationNameVariants = [name]
+        let trip = Self.trip(to: name, at: end, choices: [CPRouteChoice(
+            summaryVariants: [name], additionalInformationVariants: [], selectionSummaryVariants: [name]
+        )])
         self.trip = trip
         maneuvers = []
         navigation = mapTemplate.startNavigationSession(for: trip)
@@ -266,13 +261,9 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
             choice.userInfo = index
             return choice
         }
-        let trip = CPTrip(
-            origin: MKMapItem.forCurrentLocation(),
-            destination: (drivePreview.context.destination ?? drivePreview.routes[0].polyline.last)
-                .map(Self.mapItem) ?? MKMapItem.forCurrentLocation(),
-            routeChoices: choices
+        let trip = Self.trip(
+            to: name, at: drivePreview.context.destination ?? drivePreview.routes[0].polyline.last, choices: choices
         )
-        trip.destinationNameVariants = [name]
         self.preview = preview
         previewTrip = trip
         mode = .preview
@@ -432,8 +423,13 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
 
     // MARK: - Making CarPlay objects
 
-    nonisolated private static func mapItem(_ coordinate: CLLocationCoordinate2D) -> MKMapItem {
-        MKMapItem(location: CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude), address: nil)
+    /// The map item carries the name: setting `destinationNameVariants` crashes on iOS 27.
+    static func trip(to name: String, at coordinate: CLLocationCoordinate2D?, choices: [CPRouteChoice]) -> CPTrip {
+        let destination = coordinate.map {
+            MKMapItem(location: CLLocation(latitude: $0.latitude, longitude: $0.longitude), address: nil)
+        } ?? MKMapItem.forCurrentLocation()
+        destination.name = name
+        return CPTrip(origin: MKMapItem.forCurrentLocation(), destination: destination, routeChoices: choices)
     }
 
     static func estimates(_ estimate: CarPlayEstimate) -> CPTravelEstimates {
