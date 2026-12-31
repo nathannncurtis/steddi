@@ -331,6 +331,16 @@ struct SongCardServiceTests {
         #expect(world.service.song == nil)
     }
 
+    @Test("The phone and the car follow the song on their own")
+    func twoScreens() {
+        world.service.start(for: .phone, isOnScreen: { false })
+        world.service.start(isOnScreen: { false })
+        world.service.stop(for: .phone)
+        #expect(world.isObserving)
+        world.service.stop()
+        #expect(!world.isObserving)
+    }
+
     @Test("The end of the drive ends it all, and an answer still on its way shows nothing")
     func driveEnds() async {
         world.playOtherApp()

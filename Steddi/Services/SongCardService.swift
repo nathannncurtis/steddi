@@ -2,7 +2,7 @@ import Foundation
 import Observation
 import UIKit
 
-/// The song on the car's map.
+/// The song on the car's map and on the phone's driving screen.
 struct CardSong: Equatable {
     enum Source {
         case appleMusic, spotify
@@ -93,7 +93,7 @@ struct SpotifyPacing {
     mutating func stop() { next = nil }
 }
 
-/// Decides which song the car's map shows: the one the driver hears, when Apple Music or Spotify plays it.
+/// Decides which song a drive shows: the one the driver hears, when Apple Music or Spotify plays it.
 @MainActor
 @Observable
 final class SongCardService {
@@ -137,6 +137,7 @@ final class SongCardService {
     @ObservationIgnored private var pacing = SpotifyPacing()
     @ObservationIgnored private var wasOtherAppHeard = false
     @ObservationIgnored private var artworkURL: URL?
+    @ObservationIgnored private var screens: [Screen: @MainActor () -> Bool] = [:]
     @ObservationIgnored private var ticking: Task<Void, Never>?
     @ObservationIgnored private(set) var asking: Task<Void, Never>?
     @ObservationIgnored private(set) var artworkLoad: Task<Void, Never>?
@@ -165,20 +166,26 @@ final class SongCardService {
 
     // MARK: - Drive
 
-    /// Follows the music until `stop`. Nothing is asked while the car shows another app.
-    func start(isOnScreen: @escaping @MainActor () -> Bool) {
+    /// The screens that show the song. One leaving does not stop the other.
+    enum Screen {
+        case phone, car
+    }
+
+    /// Follows the music until `stop`. Nothing is asked while no screen shows Steddi.
+    func start(for screen: Screen = .car, isOnScreen: @escaping @MainActor () -> Bool) {
+        screens[screen] = isOnScreen
         guard ticking == nil else { return }
         observeMusic(true)
         ticking = Task { [weak self] in
             while !Task.isCancelled {
-                if isOnScreen() { self?.tick() }
+                if let self, self.screens.values.contains(where: { $0() }) { self.tick() }
                 try? await Task.sleep(for: .seconds(1))
             }
         }
     }
 
-    func stop() {
-        guard ticking != nil else { return }
+    func stop(for screen: Screen = .car) {
+        guard screens.removeValue(forKey: screen) != nil, screens.isEmpty else { return }
         ticking?.cancel()
         ticking = nil
         observeMusic(false)

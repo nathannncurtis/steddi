@@ -28,8 +28,8 @@ struct OnboardingMusicView: View {
                     .foregroundStyle(SteddiTheme.onboardingTextPrimary)
 
                 Text(isConnected
-                     ? "The song you play shows beside the map in CarPlay."
-                     : "CarPlay can show your song beside the map. Apple Music works already. Connect Spotify here, or later in Settings.")
+                     ? "The song you play shows on the map while you drive."
+                     : "Steddi can show your song while you drive, also in CarPlay. Apple Music works already. Connect Spotify here, or later in Settings.")
                     .font(.body)
                     .foregroundStyle(SteddiTheme.onboardingTextSecondary)
                     .multilineTextAlignment(.center)
