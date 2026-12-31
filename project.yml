@@ -25,7 +25,7 @@ targets:
           Navigation: "Turn-by-turn directions need your precise location to know which road you are on."
         NSAppleMusicUsageDescription: "Steddi shows what is playing and lets you control it while you drive."
         # The client ID from Spotify's developer dashboard. Not a secret. Empty hides everything about Spotify.
-        SpotifyClientID: ""
+        SpotifyClientID: "465cad46583b41b98ab2e4040baafed9"
         CFBundleURLTypes:
           - CFBundleURLSchemes:
               - steddi

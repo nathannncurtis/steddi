@@ -46,7 +46,7 @@
 	<key>NSSupportsLiveActivities</key>
 	<true/>
 	<key>SpotifyClientID</key>
-	<string></string>
+	<string>465cad46583b41b98ab2e4040baafed9</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>CPSupportsDashboardNavigationScene</key>
