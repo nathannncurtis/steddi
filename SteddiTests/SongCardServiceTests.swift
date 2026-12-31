@@ -86,17 +86,20 @@ struct SongCardServiceTests {
 
         private(set) lazy var service = SongCardService(
             heard: { [unowned self] in
-                HeardAudio(source: source, isMusicPlaying: isMusicPlaying, isOtherAudio: isOtherAudio, track: track)
+                HeardAudio(
+                    source: self.source, isMusicPlaying: self.isMusicPlaying,
+                    isOtherAudio: self.isOtherAudio, track: self.track
+                )
             },
-            musicPosition: { [unowned self] in musicPosition },
-            isSpotifyConnected: { [unowned self] in isConnected },
+            musicPosition: { [unowned self] in self.musicPosition },
+            isSpotifyConnected: { [unowned self] in self.isConnected },
             askSpotify: { [unowned self] in
-                asked += 1
-                return try answer.get()
+                self.asked += 1
+                return try self.answer.get()
             },
-            loadArtwork: { [unowned self] _ in cover },
-            observeMusic: { [unowned self] in isObserving = $0 },
-            isWanted: { [unowned self] in isWanted },
+            loadArtwork: { [unowned self] _ in self.cover },
+            observeMusic: { [unowned self] in self.isObserving = $0 },
+            isWanted: { [unowned self] in self.isWanted },
             now: { [clock] in clock.now }
         )
 
@@ -349,13 +352,13 @@ struct SongCardLayoutTests {
     private static let followOn = SongCardLayout.Room(isFree: true, hasFollowOnTurn: true)
 
     /// Points. CarPlay draws an 800x480 screen at two pixels a point.
-    static let screens: [(size: CGSize, column: CGFloat)] = [
+    static let screens: [(CGSize, CGFloat)] = [
         (CGSize(width: 400, height: 240), 215), (CGSize(width: 480, height: 270), 235),
         (CGSize(width: 640, height: 360), 275), (CGSize(width: 640, height: 240), 275),
         (CGSize(width: 800, height: 300), 275), (CGSize(width: 800, height: 480), 275)
     ]
 
-    @Test("The card keeps clear of the turn card, the arrival card and everything right of them", arguments: screens)
+    @Test("The card keeps clear of the turn card, the arrival card and everything right of them", arguments: SongCardLayoutTests.screens)
     func clearOfCards(size: CGSize, column: CGFloat) throws {
         let bounds = CGRect(origin: .zero, size: size)
         for room in [Self.free, Self.followOn] {

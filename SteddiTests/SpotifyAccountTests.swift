@@ -40,11 +40,6 @@ final class FakeSpotify {
     }
 }
 
-final class TestClock {
-    var now = Date(timeIntervalSince1970: 1_780_000_000)
-    func advance(_ seconds: TimeInterval) { now.addTimeInterval(seconds) }
-}
-
 @Suite("Spotify sign-in")
 struct SpotifySignInTests {
     private let signIn = SpotifySignIn(verifier: "v", state: "the state")
@@ -212,7 +207,8 @@ struct SpotifyAccountTests {
         clock.advance(3590)
         spotify.answers = [FakeSpotify.tokens("access-2", refresh: "refresh-2")]
         #expect(try await account.accessToken() == "access-2")
-        let first = FakeSpotify.fields(try #require(spotify.requests.last))
+        let firstRequest = try #require(spotify.requests.last)
+        let first = FakeSpotify.fields(firstRequest)
         #expect(first == ["grant_type": "refresh_token", "refresh_token": "refresh-1", "client_id": "made-up-id"])
         #expect(vault.value?.contains("refresh-2") == true)
         #expect(vault.value?.contains("refresh-1") == false)
@@ -221,7 +217,8 @@ struct SpotifyAccountTests {
         clock.advance(3590)
         spotify.answers = [FakeSpotify.tokens("access-3", refresh: nil)]
         #expect(try await afterRelaunch.accessToken() == "access-3")
-        #expect(FakeSpotify.fields(try #require(spotify.requests.last))["refresh_token"] == "refresh-2")
+        let secondRequest = try #require(spotify.requests.last)
+        #expect(FakeSpotify.fields(secondRequest)["refresh_token"] == "refresh-2")
         #expect(vault.value?.contains("refresh-2") == true)
     }
 
