@@ -56,6 +56,7 @@ class PhoneSceneDelegate: UIResponder, UIWindowSceneDelegate {
         window.makeKeyAndVisible()
         self.window = window
         EmergencyContactStore.shared.reload()
+        SpotifyAccount.shared.reload()
 
         // Single injection point for dynamic theme propagation: every engine
         // step posts `.steddiDynamicThemeUpdated`; bumping the hosting

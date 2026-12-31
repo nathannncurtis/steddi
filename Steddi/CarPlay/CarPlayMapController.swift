@@ -29,6 +29,12 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
     /// The full car screen shows the speed and the weather; the small dashboard map does not.
     var showsSpeed = false
     var location: @MainActor () -> LocationService? = { nil }
+    /// Nil on the small dashboard map, which has no song card.
+    var songs: SongCardService?
+    private(set) var songCard: CarPlaySongCardSlot?
+    var songCardRoom = SongCardLayout.Room() {
+        didSet { songCard?.layout(in: view, room: songCardRoom) }
+    }
 
     /// False while another app fills the car's screen.
     var isOnScreen: @MainActor () -> Bool = { true }
@@ -69,9 +75,11 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
             addSpeedometer()
             addWeather()
         }
+        if let songs { songCard = CarPlaySongCardSlot(songs: songs, in: self) }
         applyMapStyle()
 
         if isInNavigation {
+            startSongs()
             follower.start(route: pendingRoute)
         } else {
             map.setUserTrackingMode(.follow, animated: false)
@@ -94,6 +102,7 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
         super.viewDidLayoutSubviews()
         mapView?.frame = view.bounds
         mapView?.directionalLayoutMargins = Self.mapMargins(showsSpeed: showsSpeed)
+        songCard?.layout(in: view, room: songCardRoom)
     }
 
     /// The margins set the map's middle and the place of Apple's label, which may not be hidden. The car's
@@ -180,6 +189,7 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
         isInNavigation = true
         pendingRoute = routeCoords
         speedometer?.isHidden = false
+        startSongs()
         follower?.start(route: routeCoords)
     }
 
@@ -188,7 +198,12 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
         isInNavigation = false
         pendingRoute = []
         speedometer?.isHidden = true
+        songCard?.stop()
         follower?.stop()
+    }
+
+    private func startSongs() {
+        songCard?.start(isOnScreen: { [weak self] in self?.isOnScreen() ?? false })
     }
 
     /// Nil until the first fix.

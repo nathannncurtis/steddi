@@ -16,7 +16,7 @@ An iOS navigation app for commuters who already know their routes. You pick the 
 - Finds a new way when you leave the route.
 - Speed limits, cameras and tunnels from OpenStreetMap.
 - Your own reports of cameras, potholes and construction. They stay on your iPhone.
-- Lowers music for directions and shows what Apple Music is playing.
+- Lowers music for directions and shows what Apple Music is playing. In CarPlay the map also shows the song from Apple Music, or from Spotify once you connect it.
 - Larger text and icons, and an accessibility mode with high contrast and shorter directions.
 - An emergency screen that calls for help, texts your location and finds services nearby.
 
@@ -29,7 +29,7 @@ An iOS navigation app for commuters who already know their routes. You pick the 
 
 ## Privacy
 
-Steddi has no accounts, ads or analytics, and no server of its own. It sends locations to Apple and to public map servers to find routes, traffic, speed limits and weather. The [privacy policy](docs/PRIVACY_POLICY.md) names each one and what it gets.
+Steddi has no accounts, ads or analytics, and no server of its own. It sends locations to Apple and to public map servers to find routes, traffic, speed limits and weather. If you connect Spotify, it asks Spotify what you are playing. The [privacy policy](docs/PRIVACY_POLICY.md) names each one and what it gets.
 
 ## How it is built
 

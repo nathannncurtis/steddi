@@ -51,6 +51,18 @@ struct SettingsView: View {
         }
     }
 
+    private static var musicFooter: String {
+        let phone = "Music and podcasts get quieter instead of pausing. Apple Music shows titles, artwork and a play button. Other apps show a plain Now Playing bar."
+        let car = SpotifyAccount.shared.isOffered
+            ? "CarPlay shows songs from Apple Music and, once connected, Spotify."
+            : "CarPlay shows songs from Apple Music."
+        return "\(phone) \(car)"
+    }
+
+    private static var erasedConnections: String {
+        SpotifyAccount.shared.isOffered ? ", emergency contact and Spotify connection" : " and emergency contact"
+    }
+
     private static var appVersion: String {
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
         let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
@@ -175,10 +187,11 @@ struct SettingsView: View {
                     Toggle("Show what's playing", isOn: $showNowPlayingBar)
                     Toggle("Lower music for directions", isOn: $voiceNavDuckingEnabled)
                     Toggle("Lower music for alerts", isOn: $alertDuckingEnabled)
+                    if SpotifyAccount.shared.isOffered { SpotifySettingsRows() }
                 } header: {
                     Text("Music & Audio")
                 } footer: {
-                    Text("Music and podcasts get quieter instead of pausing. Apple Music shows titles, artwork and a play button. Other apps show a plain Now Playing bar.")
+                    Text(Self.musicFooter)
                 }
 
                 // MARK: - Display Modes
@@ -295,7 +308,7 @@ struct SettingsView: View {
                 } footer: {
                     Text(NavigationStateManager.shared.isNavigating
                         ? "End your drive before deleting your data."
-                        : "Removes your commutes, places, routes, trips, drives, no-go zones, reports, downloads and emergency contact. Settings such as units and theme stay.")
+                        : "Removes your commutes, places, routes, trips, drives, no-go zones, reports, downloads\(Self.erasedConnections). Settings such as units and theme stay.")
                 }
             }
             .scrollEdgeEffectStyle(.soft, for: .top)
