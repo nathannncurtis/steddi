@@ -950,6 +950,9 @@ final class NavigationEngine {
 
     // MARK: - Banner
 
+    /// A maneuver this close after another is shown with it.
+    nonisolated static let followOnMeters: Double = 300
+
     /// Farther than this from the next maneuver, the banner says which road to stay on.
     private func cruiseThreshold() -> Double {
         max(1200, smoothedSpeed * 90)
@@ -984,7 +987,7 @@ final class NavigationEngine {
         var followOn: Maneuver?
         if progress.targetIndex + 1 < maneuvers.count {
             let next = maneuvers[progress.targetIndex + 1]
-            if next.along - target.along <= 300 { followOn = next }
+            if next.along - target.along <= Self.followOnMeters { followOn = next }
         }
         setBanner(target.display, symbol: target.symbol, distance: distance, followOn: followOn)
     }

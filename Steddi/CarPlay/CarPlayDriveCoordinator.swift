@@ -168,9 +168,9 @@ final class CarPlayDriveCoordinator {
             surface?.showSpeedLimit(limit)
         }
 
-        let next = CarPlayGuidance.maneuvers(from: engine.upcomingManeuvers)
+        let next = CarPlayGuidance.maneuvers(from: engine)
         // The car needs a maneuver at all times, so an empty list keeps the last one.
-        guard let target = engine.currentManeuver, !next.isEmpty else { return }
+        guard let target = engine.currentManeuver, let shown = next.first else { return }
         let toTurn = max(0, target.along - (engine.navPose?.distanceAlongRoute ?? 0))
         let maneuver = CarPlayEstimate(
             meters: toTurn,
@@ -190,13 +190,13 @@ final class CarPlayDriveCoordinator {
         if reason == nil, paused != nil {
             paused = nil
             maneuvers = next
-            maneuverShown = (target.id, maneuver.shown)
+            maneuverShown = (shown.id, maneuver.shown)
             tripShown = trip.shown
             surface?.resume(next, maneuver: maneuver, trip: trip)
             return
         }
         if reason == nil || maneuvers.isEmpty {
-            show(next, target: target.id, maneuver: maneuver, trip: trip)
+            show(next, target: shown.id, maneuver: maneuver, trip: trip)
         }
         if let reason { hold(reason) }
     }

@@ -90,8 +90,8 @@ struct CarPlayDriveCoordinatorTests {
         car.start()
 
         #expect(surface.count("begin:Work") == 1)
-        #expect(surface.maneuvers == CarPlayGuidance.maneuvers(from: h.engine.upcomingManeuvers))
-        #expect(surface.maneuvers.first?.id == h.engine.currentManeuver?.id)
+        #expect(surface.maneuvers == CarPlayGuidance.maneuvers(from: h.engine))
+        #expect(surface.maneuvers.first?.instructions.first == h.engine.instruction)
         let along = try #require(h.engine.currentManeuver?.along)
         let pose = try #require(h.engine.navPose?.distanceAlongRoute)
         #expect(surface.maneuverMeters == along - pose)
@@ -166,7 +166,7 @@ struct CarPlayDriveCoordinatorTests {
         #expect(surface.pauses.contains(.rerouting))
         #expect(surface.log.contains("resume"))
         #expect(surface.count("begin:Work") == 1)
-        #expect(surface.maneuvers == CarPlayGuidance.maneuvers(from: h.engine.upcomingManeuvers))
+        #expect(surface.maneuvers == CarPlayGuidance.maneuvers(from: h.engine))
     }
 
     @Test("Missed turn with no signal: the car settles on Off route instead of an endless Rerouting")

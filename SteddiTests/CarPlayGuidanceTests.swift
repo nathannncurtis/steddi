@@ -9,10 +9,10 @@ import SwiftData
 struct CarPlayGuidanceTests {
 
     private func maneuver(
-        _ text: String, kind: ManeuverKind, side: ManeuverSide, id: Int = 1
+        _ text: String, kind: ManeuverKind, side: ManeuverSide, id: Int = 1, along: Double = 500
     ) -> Maneuver {
         Maneuver(
-            id: id, along: 500, coordinate: DriveTestRoad.point(east: 500), kind: kind, side: side,
+            id: id, along: along, coordinate: DriveTestRoad.point(east: 500), kind: kind, side: side,
             bearingIn: nil, bearingOut: nil, roadAfter: ManeuverText.roadAfter(text),
             display: text, spoken: text, symbol: ManeuverText.symbol(kind: kind, side: side),
             leadDistance: 500, plannedLeadSeconds: 40
@@ -41,13 +41,27 @@ struct CarPlayGuidanceTests {
         #expect(CarPlayGuidance.symbol(for: maneuver("Turn left", kind: .turn, side: .left)) == "arrow.turn.up.left")
     }
 
-    @Test("The car gets the turns ahead in order, with the length of each leg")
-    func manyManeuvers() {
-        let upcoming = (1...30).map { maneuver("Turn left onto Street \($0)", kind: .turn, side: .left, id: $0) }
-        let mapped = CarPlayGuidance.maneuvers(from: upcoming)
-        #expect(mapped.map(\.id) == Array(1...CarPlayGuidance.maneuverWindow))
-        #expect(mapped[0].leadMeters == 500)
-        #expect(mapped[0].leadSeconds == 40)
+    @Test("Far from the next exit the car names the road to stay on, and nothing about the exit")
+    func longStretch() {
+        let upcoming = [maneuver("Take exit 12", kind: .exit, side: .right, id: 3), maneuver("Turn left", kind: .turn, side: .left, id: 4)]
+        let shown = CarPlayGuidance.maneuvers(from: upcoming, cruising: "Continue on Highway 9")
+        #expect(shown.count == 1)
+        #expect(shown.first?.instructions.first == "Continue on Highway 9")
+        #expect(shown.first?.symbol == "arrow.up")
+        #expect(shown.first?.id != 3)
+    }
+
+    @Test("A turn comes with the one after it only when that follows at once")
+    func followOn() {
+        let first = maneuver("Turn left onto Elm St", kind: .turn, side: .left, id: 1)
+        let close = maneuver("Turn right onto Oak St", kind: .turn, side: .right, id: 2, along: 700)
+        let far = maneuver("Take exit 12", kind: .exit, side: .right, id: 2, along: 40_000)
+        let shown = CarPlayGuidance.maneuvers(from: [first, close], cruising: nil)
+        #expect(shown.map(\.id) == [1, 2])
+        #expect(shown.first?.leadMeters == 500)
+        #expect(shown.first?.leadSeconds == 40)
+        #expect(CarPlayGuidance.maneuvers(from: [first, far], cruising: nil).map(\.id) == [1])
+        #expect(CarPlayGuidance.maneuvers(from: [], cruising: nil).isEmpty)
     }
 
     @Test("Rerouting shows only while a route is being fetched")
