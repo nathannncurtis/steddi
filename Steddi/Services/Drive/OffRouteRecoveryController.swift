@@ -35,6 +35,9 @@ final class OffRouteRecoveryController {
     static let liveAnswerSeconds: Double = 3
     static let leadSeconds: Double = 4
     static let leadMinimumSpeedMPS: Double = 5
+    /// Routes that all start by turning the car around are asked for once more from here.
+    static let farLeadSeconds: Double = 8
+    static let farLeadMinimumMeters: Double = 40
     static let failureLine = "Off route. Still looking for a way back."
 
     private let fetcher: RouteFetching
@@ -161,6 +164,13 @@ final class OffRouteRecoveryController {
     // MARK: - Saved route
 
     private func recoverOntoSavedRoute(_ input: Input) async -> Outcome {
+        await recoverOntoSavedRoute(input, from: Self.leadOrigin(event: input.event, position: input.position()))
+    }
+
+    /// - Parameter isFarther: a second look from farther ahead, which fails when it too turns the car around.
+    private func recoverOntoSavedRoute(
+        _ input: Input, from origin: CLLocationCoordinate2D, isFarther: Bool = false
+    ) async -> Outcome {
         let saved = input.plan.polyline
         guard saved.count >= 2 else { return .failed }
 
@@ -180,7 +190,6 @@ final class OffRouteRecoveryController {
         )
         guard !candidates.isEmpty else { return await direct(input, prefetched: nil) }
 
-        let origin = Self.leadOrigin(event: input.event, position: input.position())
         let fetcher = self.fetcher
         let preferences = input.preferences
         let fetched = await withTaskGroup(of: (Int, FetchedRoute)?.self) { group in
@@ -201,6 +210,14 @@ final class OffRouteRecoveryController {
 
         guard input.isLive(), input.isOffRoute() else { return .dropped }
         guard !fetched.isEmpty else { return .failed }
+        if fetched.allSatisfy({ $0.1.turnsBack(from: input.event.courseDegrees) }) {
+            if isFarther { return .failed }
+            if let farther = Self.farOrigin(event: input.event, position: input.position()) {
+                let outcome = await recoverOntoSavedRoute(input, from: farther, isFarther: true)
+                if case .failed = outcome {} else { return outcome }
+                guard input.isLive(), input.isOffRoute() else { return .dropped }
+            }
+        }
 
         let ends = ZoneTripEnds(origin: origin, destination: saved[saved.count - 1])
         let allowed = input.zones.leastCrossing(fetched.map { index, route in
@@ -249,16 +266,30 @@ final class OffRouteRecoveryController {
     // MARK: - Live route
 
     private func rerouteToDestination(_ input: Input, alternates: Bool) async -> RoutePlan? {
-        guard let destination = input.plan.destination else { return nil }
         let origin = Self.leadOrigin(event: input.event, position: input.position())
+        guard let first = await reroute(input, from: origin, alternates: alternates) else { return nil }
+        let course = input.event.courseDegrees
+        guard first.turnsBack(from: course),
+              let farther = Self.farOrigin(event: input.event, position: input.position()) else { return first.adhocPlan }
+        let second = await reroute(input, from: farther, alternates: true)
+        guard input.isLive(), input.isOffRoute() else { return nil }
+        if let second, !second.turnsBack(from: course) { return second.adhocPlan }
+        return first.adhocPlan
+    }
+
+    private func reroute(
+        _ input: Input, from origin: CLLocationCoordinate2D, alternates: Bool
+    ) async -> FetchedRoute? {
+        guard let destination = input.plan.destination else { return nil }
         let routes = (try? await fetcher.routes(
             from: origin, to: destination, preferences: input.preferences,
             alternates: alternates || !input.zones.zones.isEmpty
         )) ?? []
         guard input.isLive(), input.isOffRoute() else { return nil }
         return DriveRouteChoice.forReroute(
-            routes, zones: input.zones, ends: ZoneTripEnds(origin: origin, destination: destination)
-        )?.adhocPlan
+            routes, zones: input.zones, ends: ZoneTripEnds(origin: origin, destination: destination),
+            course: input.event.courseDegrees
+        )
     }
 
     // MARK: - Pure helpers
@@ -269,6 +300,15 @@ final class OffRouteRecoveryController {
         let base = position ?? event.coordinate
         guard event.speedMPS > leadMinimumSpeedMPS, let course = event.courseDegrees else { return base }
         return DriveGeometry.offset(base, meters: event.speedMPS * leadSeconds, bearingDegrees: course)
+    }
+
+    /// Farther along the street the car is on, nil when which way it goes is not known.
+    static func farOrigin(event: OffRouteEvent, position: CLLocationCoordinate2D?) -> CLLocationCoordinate2D? {
+        guard event.speedMPS > NavigationEngine.courseMinimumSpeedMPS, let course = event.courseDegrees else { return nil }
+        return DriveGeometry.offset(
+            position ?? event.coordinate,
+            meters: max(farLeadMinimumMeters, event.speedMPS * farLeadSeconds), bearingDegrees: course
+        )
     }
 
     /// The whole route after a way back found on the phone. Where the cached roads stop short, the

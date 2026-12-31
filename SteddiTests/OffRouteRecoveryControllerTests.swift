@@ -241,6 +241,49 @@ struct OffRouteRecoveryControllerTests {
         #expect(NavigationEngine.haversineDistance(from: slow, to: rig.event().coordinate) < 1)
     }
 
+    private var live: RoutePlan {
+        RoutePlan(kind: .adhoc, polyline: saved.polyline, steps: saved.steps, expectedTravelTime: nil, mkRoute: nil)
+    }
+
+    private func turningBack(from origin: CLLocationCoordinate2D, to target: CLLocationCoordinate2D) -> FetchedRoute {
+        var route = DriveTestRoad.fetched(from: origin, to: target, seconds: 300)
+        route.polyline = [
+            origin, RouteGeometry.offsetCoordinate(origin, distanceMeters: 200, bearingDegrees: 270), target,
+        ]
+        return route
+    }
+
+    @Test("A new route that starts by turning the car around gives way to one from farther ahead")
+    func reversingRouteIsAskedAgain() async throws {
+        let rig = Rig()
+        let event = rig.event(speed: 8)
+        rig.fetcher.respond = { origin, target in
+            let lead = NavigationEngine.haversineDistance(from: event.coordinate, to: origin)
+            return lead < 50
+                ? [self.turningBack(from: origin, to: target)]
+                : [DriveTestRoad.fetched(from: origin, to: target, seconds: 400)]
+        }
+        guard case .rerouted(let plan) = await rig.attempt(live, event: event) else {
+            Issue.record("expected a reroute")
+            return
+        }
+        #expect(rig.fetcher.calls.count == 2)
+        let first = RouteGeometry.bearing(from: plan.polyline[0], to: plan.polyline[1])
+        #expect(RouteGeometry.angularDifference(first, 90) < 30)
+    }
+
+    @Test("When every way on turns the car around, the driver still gets one, after one more look")
+    func reversingRouteIsTheLastResort() async {
+        let rig = Rig()
+        rig.fetcher.respond = { origin, target in [self.turningBack(from: origin, to: target)] }
+        guard case .rerouted(let plan) = await rig.attempt(live) else {
+            Issue.record("expected a reroute")
+            return
+        }
+        #expect(rig.fetcher.calls.count == 2)
+        #expect(plan.polyline.count == 3)
+    }
+
     @Test("Reroutes keep the toll and highway choices the drive started with")
     func preferencesCarryThrough() async {
         let rig = Rig()
