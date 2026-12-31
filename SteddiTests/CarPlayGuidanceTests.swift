@@ -90,6 +90,27 @@ struct CarPlayGuidanceTests {
         }
     }
 
+    @Test("The car lands on the arrival minute the phone shows, whenever it works it out")
+    func arrivalInSync() {
+        let minute = Date(timeIntervalSince1970: 1_800_000_000)
+        for second in stride(from: 0.0, to: 60, by: 7) {
+            for part in stride(from: 1.0, to: 60, by: 9) {
+                let now = minute.addingTimeInterval(second)
+                let arrival = minute.addingTimeInterval(36 * 60 + part)
+                let trip = CarPlayEstimate(
+                    meters: 50_000, seconds: arrival.timeIntervalSince(now), unit: .miles, now: now, isTrip: true,
+                    arrival: arrival
+                )
+                for delay in [-20.0, 0, 20] {
+                    let shown = now.addingTimeInterval(delay + trip.seconds)
+                    #expect(floor(shown.timeIntervalSince(minute) / 60) == 36)
+                }
+                #expect(trip.shown.minutes == 36)
+                #expect(NavigationEngine.minutesLeft(until: arrival, now: now) == 36)
+            }
+        }
+    }
+
     @Test("A failed start says why: trying again is offered only for a real wait")
     @MainActor
     func startFailures() {

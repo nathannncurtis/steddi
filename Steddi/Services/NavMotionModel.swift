@@ -51,6 +51,8 @@ struct NavDisplayFrame {
     let coordinate: CLLocationCoordinate2D
     let headingDegrees: Double
     let speedMPS: Double
+    /// Which way the road runs just ahead of the car; the course while off the route.
+    var roadDegrees: Double? = nil
     /// nil while the car is shown off the route.
     let distanceAlongRoute: Double?
 }
@@ -260,8 +262,14 @@ struct NavMotionModel {
             coordinate: coordinate,
             headingDegrees: heading ?? 0,
             speedMPS: anchor?.speedMPS ?? 0,
+            roadDegrees: roadDirection(),
             distanceAlongRoute: space == .route ? along.displayedDistance : nil
         )
+    }
+
+    private func roadDirection() -> Double? {
+        guard space == .route, let distance = along.displayedDistance else { return nil }
+        return tangent(from: distance, to: min(distance + Self.tangentReach * 2, max(distance, alongLimit)))
     }
 
     private mutating func position(at now: TimeInterval) -> CLLocationCoordinate2D? {

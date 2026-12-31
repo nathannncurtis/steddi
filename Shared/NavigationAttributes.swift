@@ -40,6 +40,15 @@ struct NavigationAttributes: ActivityAttributes {
     }
 }
 
+extension NavigationAttributes {
+    static let arrivalSymbol = "mappin.and.ellipse"
+
+    /// Routes mark the arrival with a flag; every screen draws it as a pin.
+    static func shownSymbol(_ symbol: String) -> String {
+        symbol == "flag.fill" ? arrivalSymbol : symbol
+    }
+}
+
 extension NavigationAttributes.ContentState {
     /// What every Live Activity layout draws. Nil fields are left out of the layout.
     struct Display: Equatable {
@@ -59,7 +68,7 @@ extension NavigationAttributes.ContentState {
     func display(isStale: Bool) -> Display {
         if phase == .arrived {
             return Display(
-                symbol: "flag.fill", headline: "You have arrived",
+                symbol: NavigationAttributes.arrivalSymbol, headline: "You have arrived",
                 detail: destinationName, compact: "Arrived"
             )
         }
@@ -82,11 +91,11 @@ extension NavigationAttributes.ContentState {
             )
         case .navigating, .arrived:
             return Display(
-                symbol: maneuverSymbol,
+                symbol: NavigationAttributes.shownSymbol(maneuverSymbol),
                 headline: stepDistance.isEmpty ? instruction : stepDistance,
                 detail: stepDistance.isEmpty ? "To \(destinationName)" : instruction,
                 compact: stepDistance.isEmpty ? (durationText ?? "") : stepDistance,
-                nextSymbol: nextManeuverSymbol.isEmpty ? nil : nextManeuverSymbol,
+                nextSymbol: nextManeuverSymbol.isEmpty ? nil : NavigationAttributes.shownSymbol(nextManeuverSymbol),
                 duration: durationText,
                 distance: distanceRemaining.isEmpty ? nil : distanceRemaining,
                 arrival: arrivalTime.isEmpty ? nil : "Arrive \(arrivalTime)",

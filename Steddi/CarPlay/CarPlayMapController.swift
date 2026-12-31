@@ -88,6 +88,17 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         mapView?.frame = view.bounds
+        mapView?.directionalLayoutMargins = Self.mapMargins(showsSpeed: showsSpeed)
+    }
+
+    /// The margins set the map's middle and the place of Apple's label, which may not be hidden. The car's
+    /// buttons are not in the safe area, so the middle moves left for them; equal room on both sides then
+    /// puts the label beside the speedometer without moving the map.
+    static func mapMargins(showsSpeed: Bool) -> NSDirectionalEdgeInsets {
+        guard showsSpeed else { return NSDirectionalEdgeInsets(top: 8, leading: 8, bottom: 8, trailing: 8) }
+        let label: CGFloat = 80
+        let buttons: CGFloat = 28
+        return NSDirectionalEdgeInsets(top: 4, leading: 8 + label, bottom: 4, trailing: 8 + label + buttons)
     }
 
     @objc private func themeModeChanged() {
@@ -115,7 +126,7 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
         host.view.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(host.view)
         NSLayoutConstraint.activate([
-            host.view.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -8),
+            host.view.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 8),
             host.view.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -8),
         ])
         host.didMove(toParent: self)

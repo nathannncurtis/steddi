@@ -62,10 +62,10 @@ struct NavReadout {
     @MainActor
     init(engine: NavigationEngine, session: GuidanceStatus?) {
         instruction = engine.instruction
-        symbol = engine.maneuverType
+        symbol = NavigationAttributes.shownSymbol(engine.maneuverType)
         stepDistance = engine.stepDistance
         followOn = engine.followOnInstruction
-        followOnSymbol = engine.followOnManeuverSymbol
+        followOnSymbol = NavigationAttributes.shownSymbol(engine.followOnManeuverSymbol)
         followOnGap = NavDisplay.followOnGap(
             instruction: engine.instruction, followOn: engine.followOnInstruction, upcoming: engine.upcomingManeuvers
         )
@@ -84,10 +84,10 @@ struct NavReadout {
     @MainActor
     init(mirror: NavigationStateManager) {
         instruction = mirror.instruction
-        symbol = mirror.maneuverType
+        symbol = NavigationAttributes.shownSymbol(mirror.maneuverType)
         stepDistance = mirror.stepDistance
         followOn = mirror.followOnInstruction
-        followOnSymbol = mirror.followOnManeuverSymbol
+        followOnSymbol = NavigationAttributes.shownSymbol(mirror.followOnManeuverSymbol)
         hasArrived = mirror.hasArrived
         etaMinutes = mirror.etaMinutes
         distanceRemaining = mirror.distanceRemaining
@@ -222,7 +222,7 @@ enum NavDisplay {
         if readout.hasArrived {
             let place = destination ?? ""
             return NavBanner(
-                symbol: "flag.fill", headline: "You have arrived", title: place,
+                symbol: NavigationAttributes.arrivalSymbol, headline: "You have arrived", title: place,
                 spoken: spoken(["You have arrived", place])
             )
         }
@@ -447,7 +447,7 @@ enum NavDisplay {
         return maneuvers.dropFirst(bannerShowsFirst ? 1 : 0).map { maneuver in
             NavUpcomingRow(
                 id: maneuver.id,
-                symbol: maneuver.symbol,
+                symbol: NavigationAttributes.shownSymbol(maneuver.symbol),
                 distance: maneuver.id == first.id ? stepDistance : unit.formatManeuverDistance(meters: maneuver.leadDistance),
                 text: maneuver.kind == .arrive ? "Arrive at destination" : maneuver.display,
                 isArrival: maneuver.kind == .arrive

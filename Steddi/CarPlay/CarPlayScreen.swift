@@ -222,7 +222,7 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
     private func navigationAlert(_ alert: CarPlayAlert) -> CPNavigationAlert {
         let parts: (accept: String, decline: String?, icon: String)
         switch alert {
-        case .nextLeg: parts = ("Continue", "End Trip", "flag.fill")
+        case .nextLeg: parts = ("Continue", "End Trip", NavigationAttributes.arrivalSymbol)
         case .camera(_, _, _, let symbol): parts = ("OK", nil, symbol)
         case .fasterRoute: parts = ("Switch", "Stay", "arrow.triangle.branch")
         }

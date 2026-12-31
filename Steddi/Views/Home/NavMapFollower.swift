@@ -25,7 +25,9 @@ final class NavMapFollower {
     static let zoomRange: ClosedRange<Double> = 0.25...32
     static let rememberedZoomRange: ClosedRange<Double> = 0.5...3
     private static let lineWidth: CGFloat = 8
-    private static let traveledInterval: TimeInterval = 0.5
+    private static let traveledInterval: TimeInterval = 0.15
+    /// Redrawing the line takes a moment, so it is cut where the car will be by then.
+    private static let traveledLead: TimeInterval = 0.2
     private static let settledInterval: TimeInterval = 1
     private static let lineScaleInterval: TimeInterval = 0.25
     private static let lineScaleStep = 0.08
@@ -218,7 +220,7 @@ final class NavMapFollower {
            abs(distance - traveled) >= 1 {
             traveledTime = now
             traveled = distance
-            renderer?.traveledDistance = distance
+            renderer?.traveledDistance = distance + frame.speedMPS * Self.traveledLead
         }
 
         if freeLook.shouldResume(at: now, speedMPS: frame.speedMPS) {
@@ -246,15 +248,31 @@ final class NavMapFollower {
             lastCameraWrite = now
         }
         if let puck, let view = map.view(for: puck) {
-            view.transform = CGAffineTransform(
-                rotationAngle: (frame.headingDegrees - map.camera.heading) * .pi / 180
-            )
+            view.transform = CGAffineTransform(rotationAngle: puckAngle(for: frame))
         }
         CATransaction.commit()
         scaleLine(at: now)
 
         publish(heading: frame.headingDegrees)
         setIdle(!freeLook.isActive && now - lastCameraWrite > Self.settledInterval)
+    }
+
+    /// The road's direction as it looks on screen. The tilted camera slants a road that is not in the middle
+    /// of the view, so the compass alone leaves the arrow crooked on it.
+    private func puckAngle(for frame: NavDisplayFrame) -> CGFloat {
+        let degrees = frame.roadDegrees ?? frame.headingDegrees
+        let ahead = RouteGeometry.offsetCoordinate(frame.coordinate, distanceMeters: 15, bearingDegrees: degrees)
+        return Self.screenAngle(
+            from: map.convert(frame.coordinate, toPointTo: map), to: map.convert(ahead, toPointTo: map)
+        ) ?? (degrees - map.camera.heading) * .pi / 180
+    }
+
+    /// Clockwise from straight up. Nil when the points are too close to tell.
+    static func screenAngle(from start: CGPoint, to end: CGPoint) -> CGFloat? {
+        let across = end.x - start.x
+        let up = start.y - end.y
+        guard across.isFinite, up.isFinite, hypot(across, up) > 2 else { return nil }
+        return atan2(across, up)
     }
 
     private func publish(heading: Double) {

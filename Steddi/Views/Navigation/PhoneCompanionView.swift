@@ -133,7 +133,7 @@ struct PhoneCompanionView: View {
         HStack(spacing: 12) {
             Image(systemName: row.symbol)
                 .font(.system(size: 18, weight: .semibold))
-                .foregroundStyle(row.isArrival ? SteddiTheme.sageText : isFirst ? SteddiTheme.accent : SteddiTheme.textSecondary)
+                .foregroundStyle(row.isArrival ? SteddiTheme.textPrimary : isFirst ? SteddiTheme.accent : SteddiTheme.textSecondary)
                 .frame(width: 36, height: 36)
                 .background(isFirst ? SteddiTheme.accentSubtle : SteddiTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 10))
             Text(row.distance)
