@@ -171,6 +171,12 @@ struct CarPlayGuidanceTests {
         #expect(CarPlayScreen.estimates(turn).distanceRemaining == Measurement(value: 200, unit: .feet))
         let trip = CarPlayEstimate(meters: 32_186.8, seconds: 1_800, unit: .miles, now: Date(), isTrip: true)
         #expect(CarPlayScreen.estimates(trip).distanceRemaining == Measurement(value: 20, unit: .miles))
+        let speed = CarPlaySpeed(mph: 62, limitMph: 65, isEstimated: false, level: .none, unit: .miles)
+        #expect(speed.display == "\(MeasurementUnit.miles.formatSpeed(mph: 62)) · limit 65")
+        if #available(iOS 27.0, *) {
+            #expect(CarPlayScreen.estimates(trip, speed: speed).routeDetails.count == 1)
+            #expect(CarPlayScreen.estimates(trip).routeDetails.isEmpty)
+        }
     }
 }
 

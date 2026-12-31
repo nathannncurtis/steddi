@@ -201,12 +201,12 @@ struct OnboardingShowpieceCard<Content: View>: View {
         .overlay(
             // A soft radial glow in the chosen accent — the backdrop quietly
             // shares the delight tint without competing with the glass card.
-            RadialGradient(
+            Rectangle().fill(RadialGradient(
                 colors: [accent.opacity(0.18), .clear],
                 center: .center,
                 startRadius: 0,
                 endRadius: 420
-            )
+            ))
             .blendMode(.plusLighter)
         )
         .scaleEffect(scale)

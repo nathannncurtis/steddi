@@ -48,6 +48,21 @@ struct CarPlayEstimate: Equatable {
     }
 }
 
+/// The speed as the arrival card shows it.
+struct CarPlaySpeed: Equatable {
+    let text: String
+    let limit: String?
+    let level: SpeedWarning.Level
+
+    init(mph: Double, limitMph: Double?, isEstimated: Bool, level: SpeedWarning.Level, unit: MeasurementUnit) {
+        text = unit.formatSpeed(mph: mph)
+        limit = limitMph.map { (isEstimated ? "~" : "") + "\(unit.speedValue(mph: $0))" }
+        self.level = level
+    }
+
+    var display: String { limit.map { "\(text) · limit \($0)" } ?? text }
+}
+
 enum CarPlayPause: Equatable {
     case rerouting
     case offRoute

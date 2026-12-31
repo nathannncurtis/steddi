@@ -133,7 +133,7 @@ produced them.
 - **Song card in CarPlay** — `SongCardService` picks the song on the car's full-screen
   map, once a second during a drive. Apple Music comes from `NowPlayingService`. When
   another app is heard, the card shows Spotify only if the account is connected and its
-  player reports playing on an active smartphone; any other app shows no card. The bar
+  player reports playing on an active phone or car; any other app shows no card. The bar
   moves by the clock, and `SpotifyPacing` decides when to ask again: when sound starts,
   just after the song ends, every 30 seconds for skips, less often with nothing to show,
   and never before Spotify's `Retry-After`. `SongCardLayout` puts the card between

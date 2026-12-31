@@ -9,6 +9,7 @@ private final class RecordingSurface: CarPlaySurface {
     private(set) var maneuvers: [CarPlayManeuver] = []
     private(set) var maneuverMeters: Double?
     private(set) var tripMeters: Double?
+    private(set) var speed: CarPlaySpeed?
     private(set) var pauses: [CarPlayPause] = []
     private(set) var alert: CarPlayAlert?
     private(set) var limit: String?
@@ -27,15 +28,18 @@ private final class RecordingSurface: CarPlaySurface {
         maneuverMeters = estimate.meters
         log.append("turn")
     }
-    func updateTrip(_ estimate: CarPlayEstimate) {
+    func updateTrip(_ estimate: CarPlayEstimate, speed: CarPlaySpeed?) {
         tripMeters = estimate.meters
+        self.speed = speed
         log.append("trip")
     }
     func pause(_ reason: CarPlayPause) {
         pauses.append(reason)
         log.append("pause")
     }
-    func resume(_ maneuvers: [CarPlayManeuver], maneuver: CarPlayEstimate, trip: CarPlayEstimate) {
+    func resume(
+        _ maneuvers: [CarPlayManeuver], maneuver: CarPlayEstimate, trip: CarPlayEstimate, speed: CarPlaySpeed?
+    ) {
         self.maneuvers = maneuvers
         log.append("resume")
     }
@@ -78,6 +82,23 @@ struct CarPlayDriveCoordinatorTests {
             session: h.session, mirror: h.mirror, surface: surface, locationProblem: locationProblem,
             unit: { .miles }, now: { clock.now }, sleep: { _ in }
         )
+    }
+
+    @Test("The arrival card gets the engine's speed, also when the car was connected before the drive")
+    func speedOnTheCard() async throws {
+        let h = DriveHarness()
+        h.useSavedCommute(lengthMeters: 10_000)
+        let car = coordinator(h)
+        car.start()
+        _ = await h.session.start(.commute(id: nil, direction: .originToDestination))
+        h.drive(from: 0, to: 500)
+        car.refresh()
+        #expect(h.engine.currentSpeedMph > 0)
+        #expect(surface.speed?.text == MeasurementUnit.miles.formatSpeed(mph: h.engine.currentSpeedMph))
+
+        h.engine.currentSpeedMph = 41
+        car.refresh()
+        #expect(surface.speed?.text == MeasurementUnit.miles.formatSpeed(mph: 41))
     }
 
     // MARK: - Connecting

@@ -32,6 +32,7 @@ struct SpotifyLogo: View {
 /// Spotify in Settings: connect, see that it is connected, and disconnect.
 struct SpotifySettingsRows: View {
     var account: SpotifyAccount = .shared
+    var songs: SongCardService = .shared
 
     @Environment(\.webAuthenticationSession) private var webAuthenticationSession
     @State private var couldNotDisconnect = false
@@ -52,6 +53,11 @@ struct SpotifySettingsRows: View {
         }
 
         if account.status == .connected {
+            ForEach([songs.problem, songs.roomProblem].compactMap { $0 }, id: \.self) { reason in
+                Text(reason)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
             Button("Disconnect Spotify", role: .destructive) {
                 couldNotDisconnect = !account.disconnect()
             }

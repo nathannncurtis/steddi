@@ -371,7 +371,7 @@ struct SpotifyPlayerTests {
         #expect(playback == SpotifyPlayback(
             title: "Long Road", artist: "The Lanes, Mile Marker",
             artworkURL: URL(string: "https://i.scdn.co/image/medium"),
-            elapsed: 61, duration: 200, isPlaying: true, isOnPhone: true
+            elapsed: 61, duration: 200, isPlaying: true, isOnPhone: true, deviceType: "Smartphone"
         ))
     }
 
@@ -391,7 +391,7 @@ struct SpotifyPlayerTests {
         #expect(playback.duration == 1800)
     }
 
-    @Test("Only an active phone counts as this phone", arguments: ["Computer", "Speaker", "TV", "Tablet", "Automobile"])
+    @Test("Only an active phone counts as this phone", arguments: ["Computer", "Speaker", "TV", "Tablet"])
     func otherDevices(type: String) throws {
         let elsewhere = try #require(try SpotifyPlayer.playback(from: Data(Self.track(device: type).utf8)))
         #expect(!elsewhere.isOnPhone)

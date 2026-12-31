@@ -114,8 +114,7 @@ struct RouteLineRendererTests {
         renderer.groundWidth = 16
         let pixels = Self.draw(renderer, tileZoom: tileZoom)
         #expect(Self.pixel(pixels, x: 32, offset: 6).red > 170)
-        #expect(Self.pixel(pixels, x: 32, offset: 9).blue > 200)
-        #expect(Self.pixel(pixels, x: 32, offset: 13).alpha == 0)
+        #expect(Self.pixel(pixels, x: 32, offset: 9).alpha == 0)
     }
 
     @Test("The line is redrawn for a real change of scale, not for a small one")

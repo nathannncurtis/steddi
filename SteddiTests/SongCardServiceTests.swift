@@ -195,6 +195,7 @@ struct SongCardServiceTests {
         await world.second()
         #expect(world.asked == 1)
         #expect(world.service.song == nil)
+        #expect(world.service.problem?.contains("another device") == true)
         world.answer = .success(playback(isPlaying: false))
         await world.seconds(6)
         #expect(world.asked == 2)
@@ -443,6 +444,7 @@ struct CarPlaySongCardTests {
     func place() throws {
         let controller = CarPlayMapController()
         controller.engine = { nil }
+        controller.isFullScreen = true
         controller.showsSpeed = true
         controller.songs = service()
         controller.additionalSafeAreaInsets = UIEdgeInsets(top: 0, left: 275, bottom: 0, right: 0)

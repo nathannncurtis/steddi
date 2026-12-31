@@ -70,7 +70,7 @@ class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate {
 
         let map = CarPlayMapController()
         map.isOnScreen = { [weak scene] in scene?.activationState != .background }
-        map.showsSpeed = true
+        map.isFullScreen = true
         map.songs = .shared
         map.location = { [weak phoneLocation] in phoneLocation }
         window.rootViewController = map

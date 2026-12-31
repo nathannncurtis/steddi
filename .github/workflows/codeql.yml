@@ -30,7 +30,7 @@ jobs:
         include:
           - { language: actions, build-mode: none, os: ubuntu-latest }
           - { language: python, build-mode: none, os: ubuntu-latest }
-          - { language: swift, build-mode: manual, os: macos-26 }
+          - { language: swift, build-mode: manual, os: xcode-27 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - if: matrix.language == 'swift'

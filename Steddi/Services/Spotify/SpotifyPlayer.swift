@@ -9,6 +9,7 @@ struct SpotifyPlayback: Equatable {
     var duration: TimeInterval
     var isPlaying: Bool
     var isOnPhone: Bool
+    var deviceType: String?
 }
 
 /// Reads the account's player.
@@ -101,7 +102,10 @@ struct SpotifyPlayer {
             elapsed: (answer.progressMs ?? 0) / 1000,
             duration: item.durationMs / 1000,
             isPlaying: answer.isPlaying,
-            isOnPhone: answer.device.map { $0.isActive && $0.type.lowercased() == "smartphone" } ?? false
+            isOnPhone: answer.device.map {
+                $0.isActive && ["smartphone", "automobile"].contains($0.type.lowercased())
+            } ?? false,
+            deviceType: answer.device?.type
         )
     }
 

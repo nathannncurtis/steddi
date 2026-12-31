@@ -111,9 +111,9 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
         navigation?.updateEstimates(Self.estimates(estimate), for: item)
     }
 
-    func updateTrip(_ estimate: CarPlayEstimate) {
+    func updateTrip(_ estimate: CarPlayEstimate, speed: CarPlaySpeed?) {
         guard let trip else { return }
-        mapTemplate.update(Self.estimates(estimate), for: trip, with: .green)
+        mapTemplate.update(Self.estimates(estimate, speed: speed), for: trip, with: .green)
     }
 
     func pause(_ reason: CarPlayPause) {
@@ -128,7 +128,9 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
         }
     }
 
-    func resume(_ next: [CarPlayManeuver], maneuver: CarPlayEstimate, trip: CarPlayEstimate) {
+    func resume(
+        _ next: [CarPlayManeuver], maneuver: CarPlayEstimate, trip: CarPlayEstimate, speed: CarPlaySpeed?
+    ) {
         guard let navigation, let first = next.first else { return }
         maneuvers = next.map { ($0, Self.maneuver($0)) }
         let items = maneuvers.map(\.item)
@@ -140,13 +142,13 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
             laneGuidances: [],
             currentManeuvers: Array(items.prefix(1)),
             currentLaneGuidance: lanes,
-            trip: Self.estimates(trip),
+            trip: Self.estimates(trip, speed: speed),
             maneuverTravelEstimates: Self.estimates(maneuver)
         ))
         navigation.upcomingManeuvers = items
         updateSongCardRoom()
         updateManeuver(id: first.id, maneuver)
-        updateTrip(trip)
+        updateTrip(trip, speed: speed)
     }
 
     func finishTrip() {
@@ -453,12 +455,31 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
     }
 
     /// iOS 27 shows `distanceRemaining` as given and ignores `distanceRemainingToDisplay`.
-    static func estimates(_ estimate: CarPlayEstimate) -> CPTravelEstimates {
-        CPTravelEstimates(
+    static func estimates(_ estimate: CarPlayEstimate, speed: CarPlaySpeed? = nil) -> CPTravelEstimates {
+        if #available(iOS 27.0, *), let speed {
+            return CPTravelEstimates(
+                distanceRemaining: estimate.display,
+                distanceRemainingToDisplay: estimate.display,
+                timeRemaining: estimate.seconds,
+                routeDetails: details(speed)
+            )
+        }
+        return CPTravelEstimates(
             distanceRemaining: estimate.display,
             distanceRemainingToDisplay: estimate.display,
             timeRemaining: estimate.seconds
         )
+    }
+
+    @available(iOS 27.0, *)
+    static func details(_ speed: CarPlaySpeed) -> [CPRouteDetail] {
+        let now = CPRouteDetail(symbolName: "speedometer", value: speed.display)
+        switch speed.level {
+        case .none: break
+        case .over: now.symbolTintColor = .systemOrange
+        case .wellOver: now.symbolTintColor = .systemRed
+        }
+        return [now]
     }
 
     static func maneuver(_ spec: CarPlayManeuver) -> CPManeuver {
