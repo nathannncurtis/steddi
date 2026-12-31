@@ -385,3 +385,193 @@ struct EnginePositionTrackingTests {
         engine.stopNavigation()
     }
 }
+
+/// The car as drawn against the car as driven: one fix a second with a course that lags by a
+/// second, through the engine, delivered 0.3 s late and drawn at 30 frames a second.
+@Suite("Shown car against the true one")
+@MainActor
+struct ShownPositionTests {
+
+    private struct Sample {
+        let time: TimeInterval
+        let along: Double
+        let error: Double
+        let turn: Double
+    }
+
+    private struct Drive {
+        var samples: [Sample] = []
+        var report: (time: TimeInterval, event: OffRouteEvent)?
+
+        func time(reaching along: Double) -> TimeInterval {
+            samples.first { $0.along >= along }?.time ?? .infinity
+        }
+    }
+
+    private struct Moment {
+        let along: Double
+        let speed: Double
+        let course: Double
+    }
+
+    private static let turnEnd = 200 + 8 * Double.pi / 2
+
+    /// 200 m north, then a turn of 8 m radius onto a cross street.
+    private static func turned(_ degrees: Double) -> [CLLocationCoordinate2D] {
+        let start = TestGeometry.path(legs: [(0, 200)], spacing: 10)
+        let arc = TestGeometry.arc(from: start[start.count - 1], bearing: 0, radius: 8, degrees: degrees, points: 6)
+        let street = TestGeometry.path(from: arc[arc.count - 1], legs: [(degrees, 250)], spacing: 10).dropFirst()
+        return start + arc + street
+    }
+
+    private static func sCurve() -> [CLLocationCoordinate2D] {
+        let start = TestGeometry.path(legs: [(0, 150)], spacing: 10)
+        let right = TestGeometry.arc(from: start[start.count - 1], bearing: 0, radius: 30, degrees: 80, points: 10)
+        let left = TestGeometry.arc(from: right[right.count - 1], bearing: 80, radius: 30, degrees: -80, points: 10)
+        let end = TestGeometry.path(from: left[left.count - 1], legs: [(0, 150)], spacing: 10).dropFirst()
+        return start + right + left + end
+    }
+
+    /// Slows to `slow` for the turn at 200 m.
+    private static func slowing(_ speed: Double, to slow: Double) -> (Double) -> Double {
+        let end = turnEnd
+        return { along in
+            let away = max(0, 200 - along, along - end)
+            return min(speed, (slow * slow + 5 * away).squareRoot())
+        }
+    }
+
+    private static func bearing(of line: DriveReplay, at along: Double) -> Double {
+        RouteGeometry.bearing(from: line.coordinate(at: max(0, along - 1)), to: line.coordinate(at: along + 1))
+    }
+
+    private func run(
+        _ truth: [CLLocationCoordinate2D],
+        route: [CLLocationCoordinate2D],
+        accuracy: Double,
+        phase: TimeInterval = 0,
+        speedAt: (Double) -> Double
+    ) -> Drive {
+        let line = DriveReplay(polyline: truth)
+        let base = line.startTime
+        var log: [Moment] = []
+        var along = 0.0
+        var course = Self.bearing(of: line, at: 0)
+        while along < line.totalDistance - 1 {
+            let speed = speedAt(along)
+            course = RouteGeometry.smoothBearing(current: course, target: Self.bearing(of: line, at: along), factor: 0.01)
+            log.append(Moment(along: along, speed: speed, course: course))
+            along += speed * 0.01
+        }
+
+        let (engine, _, clock) = DriveReplay.makeEngine()
+        engine.startNavigation(polyline: route, steps: [])
+        var result = Drive()
+        var delivered = 0.0
+        engine.onOffRoute = { event in
+            if result.report == nil { result.report = (delivered, event) }
+        }
+        var model = NavMotionModel()
+        model.setRoute(route, at: 0)
+        var nextFix = phase
+        for frame in 0..<(log.count * 3 / 10) {
+            let now = Double(frame) / 30
+            if nextFix + 0.3 <= now {
+                let moment = log[min(log.count - 1, Int(nextFix * 100))]
+                clock.now = base.addingTimeInterval(now)
+                delivered = now
+                engine.updateLocation(DriveReplay.fix(
+                    line.coordinate(at: moment.along), speed: moment.speed, course: moment.course,
+                    time: base.addingTimeInterval(nextFix), accuracy: accuracy
+                ))
+                if let fix = NavFix(engine: engine, mapLocation: nil) {
+                    model.push(fix, at: now, wallClock: clock.now)
+                }
+                nextFix += 1
+            }
+            guard let shown = model.frame(at: now) else { continue }
+            let moment = log[min(log.count - 1, Int(now * 100))]
+            result.samples.append(Sample(
+                time: now,
+                along: moment.along,
+                error: RouteGeometry.haversineDistance(from: shown.coordinate, to: line.coordinate(at: moment.along)),
+                turn: RouteGeometry.angularDifference(shown.headingDegrees, Self.bearing(of: line, at: moment.along))
+            ))
+        }
+        engine.stopNavigation()
+        return result
+    }
+
+    @Test("On a closely drawn line the match is where the car is, whatever the fix's accuracy", arguments: [5.0, 15.0, 25.0])
+    func matchDoesNotTrail(accuracy: Double) throws {
+        let polyline = TestGeometry.path(legs: [(0, 600)], spacing: 10)
+        var projector = RouteProjector(polyline: polyline)
+        let replay = DriveReplay(polyline: polyline)
+        for second in 0..<80 {
+            let along = Double(second) * 5.5
+            let fix = replay.fix(at: along, speed: 5.5, time: replay.startTime.addingTimeInterval(Double(second)))
+            let match = projector.project(
+                fix.coordinate, course: fix.course, speed: 5.5, timestamp: fix.timestamp, accuracy: accuracy
+            )
+            let matched = try #require(match).distanceAlongRoute
+            #expect(abs(matched - along) < 1)
+        }
+    }
+
+    @Test("A second after a turn the car and its arrow are on the new street", arguments: [5.0, 8.0], [10.0, 15.0])
+    func turnOnRoute(speed: Double, accuracy: Double) {
+        let route = Self.turned(90)
+        for phase in [0.0, 0.25, 0.5, 0.75] {
+            let drive = run(route, route: route, accuracy: accuracy, phase: phase, speedAt: Self.slowing(speed, to: 4))
+            let settled = drive.time(reaching: Self.turnEnd) + 1
+            let after = drive.samples.filter { $0.time >= settled && $0.along < 360 }
+            #expect(after.count > 100)
+            #expect((after.map(\.error).max() ?? .infinity) < 5)
+            #expect((after.map(\.turn).max() ?? .infinity) < 15)
+            #expect(drive.report == nil)
+        }
+    }
+
+    @Test("Through an S curve at 11 mph the car stays with the road", arguments: [10.0, 15.0])
+    func sCurveOnRoute(accuracy: Double) {
+        let route = Self.sCurve()
+        let drive = run(route, route: route, accuracy: accuracy) { _ in 5 }
+        let curve = drive.samples.filter { (150...240).contains($0.along) }
+        #expect(curve.count > 100)
+        #expect((curve.map(\.error).max() ?? .infinity) < 5)
+        #expect((curve.map(\.turn).max() ?? .infinity) < 15)
+        #expect(drive.report == nil)
+    }
+
+    @Test("A turn the route does not make shows the real street and is reported within five seconds", arguments: [5.0, 8.0])
+    func turnOffRoute(speed: Double) throws {
+        let route = TestGeometry.path(legs: [(0, 800)])
+        for phase in [0.0, 0.25, 0.5, 0.75] {
+            let drive = run(
+                Self.turned(-90), route: route, accuracy: 5, phase: phase, speedAt: Self.slowing(speed, to: 4)
+            )
+            let turned = drive.time(reaching: Self.turnEnd)
+            let after = drive.samples.filter { $0.time >= turned + 3 && $0.time <= turned + 10 }
+            #expect(after.count > 100)
+            #expect((after.map(\.error).max() ?? .infinity) < 5)
+            #expect((after.map(\.turn).max() ?? .infinity) < 15)
+            let report = try #require(drive.report)
+            #expect(report.time - turned < 5)
+            let course = try #require(report.event.courseDegrees)
+            #expect(RouteGeometry.angularDifference(course, 270) < 25)
+        }
+    }
+
+    @Test("The drawn car gets the engine's course and accuracy without the map's own location")
+    func fixCarriesTheCourse() throws {
+        let polyline = TestGeometry.path(legs: [(0, 600)])
+        let (engine, _, clock) = DriveReplay.makeEngine()
+        engine.startNavigation(polyline: polyline, steps: [])
+        DriveReplay.feed(DriveReplay(polyline: polyline).fixes(speed: 8, to: 80), to: engine, clock: clock)
+        let fix = try #require(NavFix(engine: engine, mapLocation: nil))
+        let course = try #require(fix.courseDegrees)
+        #expect(RouteGeometry.angularDifference(course, 0) < 1)
+        #expect(fix.horizontalAccuracy == 5)
+        engine.stopNavigation()
+    }
+}
