@@ -8,6 +8,38 @@ permissions:
   contents: read
 
 jobs:
+  tests:
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: bash .github/scripts/setup-xcodegen.sh
+      - run: xcodegen generate
+      - name: Simulator
+        run: |
+          udid=$(bash .github/scripts/pick-simulator.sh 27.0)
+          echo "UDID=$udid" >> "$GITHUB_ENV"
+          xcrun simctl boot "$udid"
+      - name: Build
+        run: |
+          set -o pipefail
+          xcodebuild build-for-testing -project Steddi.xcodeproj -scheme Steddi \
+            -destination "id=$UDID" -derivedDataPath dd \
+            CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= COMPILER_INDEX_STORE_ENABLE=NO \
+            | xcbeautify --renderer github-actions
+      - name: Test
+        run: |
+          set -o pipefail
+          xcrun simctl bootstatus "$UDID" -b > /dev/null
+          xcodebuild test-without-building -project Steddi.xcodeproj -scheme Steddi \
+            -destination "id=$UDID" -derivedDataPath dd -resultBundlePath result.xcresult \
+            | xcbeautify --renderer github-actions
+      - name: Summary
+        if: always()
+        run: |
+          xcrun xcresulttool get test-results summary --path result.xcresult \
+            | jq -r '"\(.passedTests) passed, \(.failedTests) failed", (.testFailures[]? | "- \(.testName): \(.failureText)")'
+
   probe:
     runs-on: xcode-27
     timeout-minutes: 45
@@ -17,7 +49,7 @@ jobs:
       - run: xcodegen generate
       - name: Simulator
         run: |
-          udid=$(bash .github/scripts/pick-simulator.sh)
+          udid=$(bash .github/scripts/pick-simulator.sh 27.0)
           echo "UDID=$udid" >> "$GITHUB_ENV"
           xcrun simctl boot "$udid"
       - name: Build
