@@ -160,7 +160,17 @@ struct CarPlayGuidanceTests {
         for accent in SteddiTheme.AccentOption.allCases {
             let color = CarPlayScreen.readableOnWhite(accent.rgb)
             #expect(ContrastRatio.ratio(color, RGBColor(1, 1, 1)) >= ContrastRatio.aaLarge)
+            #expect(ContrastRatio.ratio(accent.rgb, CarPlayScreen.cardColor) >= ContrastRatio.aaLarge)
         }
+    }
+
+    @Test("Every distance the car gets is already in the driver's unit")
+    @MainActor
+    func estimateUnits() {
+        let turn = CarPlayEstimate(meters: 61, seconds: 10, unit: .miles, now: Date())
+        #expect(CarPlayScreen.estimates(turn).distanceRemaining == Measurement(value: 200, unit: .feet))
+        let trip = CarPlayEstimate(meters: 32_186.8, seconds: 1_800, unit: .miles, now: Date(), isTrip: true)
+        #expect(CarPlayScreen.estimates(trip).distanceRemaining == Measurement(value: 20, unit: .miles))
     }
 }
 

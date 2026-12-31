@@ -42,6 +42,7 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
         super.init()
         mapTemplate.automaticallyHidesNavigationBar = true
         mapTemplate.hidesButtonsWithNavigationBar = false
+        mapTemplate.guidanceBackgroundColor = Self.cardColor.uiColor
         mapTemplate.mapDelegate = self
         map.onFreeLookChanged = { [weak self] isFreeLook in
             guard let self, !isFreeLook, self.isPanning else { return }
@@ -116,12 +117,13 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
 
     func pause(_ reason: CarPlayPause) {
         let text = reason.text
+        let color = Self.cardColor.uiColor
         switch reason {
-        case .rerouting: navigation?.pauseTrip(for: .rerouting, description: text)
-        case .offRoute: navigation?.pauseTrip(for: .proceedToRoute, description: text)
-        case .arrived: navigation?.pauseTrip(for: .arrived, description: text)
-        case .loadingLeg: navigation?.pauseTrip(for: .loading, description: text)
-        case .noPosition: navigation?.pauseTrip(for: .locating, description: text)
+        case .rerouting: navigation?.pauseTrip(for: .rerouting, description: text, turnCardColor: color)
+        case .offRoute: navigation?.pauseTrip(for: .proceedToRoute, description: text, turnCardColor: color)
+        case .arrived: navigation?.pauseTrip(for: .arrived, description: text, turnCardColor: color)
+        case .loadingLeg: navigation?.pauseTrip(for: .loading, description: text, turnCardColor: color)
+        case .noPosition: navigation?.pauseTrip(for: .locating, description: text, turnCardColor: color)
         }
     }
 
@@ -285,7 +287,7 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
         let estimate = CarPlayEstimate(meters: route.distance, seconds: 0, unit: .current, now: Date(), isTrip: true)
         // Below zero the car shows "--", which is what a time still loading should look like.
         mapTemplate.updateEstimates(CPTravelEstimates(
-            distanceRemaining: Measurement(value: route.distance, unit: UnitLength.meters),
+            distanceRemaining: estimate.display,
             distanceRemainingToDisplay: estimate.display,
             timeRemaining: preview.seconds(for: preview.selectedIndex) ?? -1
         ), for: previewTrip)
@@ -385,7 +387,7 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
     @objc nonisolated private func accentChanged() {
         Task { @MainActor [weak self] in
             guard let self, !self.maneuvers.isEmpty else { return }
-            for (spec, item) in self.maneuvers { item.symbolImage = Self.glyph(spec.symbol, size: 28) }
+            for (spec, item) in self.maneuvers { Self.setSymbol(spec.symbol, on: item) }
             self.navigation?.upcomingManeuvers = self.maneuvers.map(\.item)
         }
     }
@@ -423,6 +425,8 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
 
     // MARK: - Making CarPlay objects
 
+    static let cardColor = ThemePalette.dark.surfaceSecondary
+
     /// The map item carries the name: setting `destinationNameVariants` crashes on iOS 27.
     static func trip(to name: String, at coordinate: CLLocationCoordinate2D?, choices: [CPRouteChoice]) -> CPTrip {
         let destination = coordinate.map {
@@ -432,9 +436,10 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
         return CPTrip(origin: MKMapItem.forCurrentLocation(), destination: destination, routeChoices: choices)
     }
 
+    /// iOS 27 shows `distanceRemaining` as given and ignores `distanceRemainingToDisplay`.
     static func estimates(_ estimate: CarPlayEstimate) -> CPTravelEstimates {
         CPTravelEstimates(
-            distanceRemaining: Measurement(value: estimate.meters, unit: UnitLength.meters),
+            distanceRemaining: estimate.display,
             distanceRemainingToDisplay: estimate.display,
             timeRemaining: estimate.seconds
         )
@@ -443,22 +448,33 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
     static func maneuver(_ spec: CarPlayManeuver) -> CPManeuver {
         let item = CPManeuver()
         item.instructionVariants = spec.instructions
-        item.symbolImage = glyph(spec.symbol, size: 28)
+        setSymbol(spec.symbol, on: item)
         item.initialTravelEstimates = estimates(CarPlayEstimate(
             meters: spec.leadMeters, seconds: spec.leadSeconds, unit: .current, now: Date()
         ))
         return item
     }
 
-    /// The accent on dark cards, and a darker cut of it that stays readable on light ones.
-    static func glyph(_ name: String, size: CGFloat) -> UIImage? {
+    /// The turn card is dark day and night; the dashboard and notifications follow the car.
+    private static func setSymbol(_ name: String, on item: CPManeuver) {
+        item.symbolImage = tinted(name, size: 28, color: SteddiTheme.currentAccentOption.rgb)
+        item.dashboardSymbolImage = glyph(name, size: 28)
+        item.notificationSymbolImage = glyph(name, size: 28)
+    }
+
+    private static func tinted(_ name: String, size: CGFloat, color: RGBColor) -> UIImage? {
         let configuration = UIImage.SymbolConfiguration(pointSize: size, weight: .bold)
         guard let symbol = UIImage(systemName: name, withConfiguration: configuration) else { return nil }
+        let tinted = symbol.withTintColor(color.uiColor, renderingMode: .alwaysOriginal)
+        return UIGraphicsImageRenderer(size: symbol.size).image { _ in tinted.draw(at: .zero) }
+    }
+
+    /// The accent on dark cards, and a darker cut of it that stays readable on light ones.
+    static func glyph(_ name: String, size: CGFloat) -> UIImage? {
         let accent = SteddiTheme.currentAccentOption.rgb
         let asset = UIImageAsset()
         for (style, color) in [(UIUserInterfaceStyle.light, readableOnWhite(accent)), (.dark, accent)] {
-            let tinted = symbol.withTintColor(color.uiColor, renderingMode: .alwaysOriginal)
-            let drawn = UIGraphicsImageRenderer(size: symbol.size).image { _ in tinted.draw(at: .zero) }
+            guard let drawn = tinted(name, size: size, color: color) else { return nil }
             asset.register(drawn, with: UITraitCollection(userInterfaceStyle: style))
         }
         return asset.image(with: UITraitCollection(userInterfaceStyle: .dark))
