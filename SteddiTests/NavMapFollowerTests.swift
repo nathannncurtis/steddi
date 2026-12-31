@@ -245,6 +245,16 @@ struct CarPlayMapControllerTests {
         #expect(map.overlays.count == 1)
     }
 
+    @Test("Outside a drive the car is still the arrow, not Apple's dot")
+    func arrowOutsideDrive() throws {
+        let controller = makeController()
+        let map = try mapView(in: controller)
+        let view = try #require(controller.mapView(map, viewFor: map.userLocation))
+        #expect(!(view is MKUserLocationView))
+        #expect(view.image != nil)
+        #expect(!view.isHidden)
+    }
+
     @Test("Dragging moves the map, and recentering follows the car again")
     func dragAndRecenter() throws {
         let controller = makeController()

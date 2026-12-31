@@ -13,6 +13,7 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
     private var isInNavigation = false
     private var pendingRoute: [CLLocationCoordinate2D] = []
     private var hasReceivedLocation = false
+    private var course: Double = 0
     private let panTouch = NSObject()
     private var previewLines: [MKPolyline] = []
     private var selectedPreview = 0
@@ -111,6 +112,7 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
 
     @objc private func accentColorChanged() {
         follower?.refreshColors()
+        if let mapView { mapView.view(for: mapView.userLocation)?.image = SteddiMapContainer.makePuckImage() }
     }
 
     private func addSpeedometer() {
@@ -294,7 +296,26 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
     // MARK: - MKMapViewDelegate
 
     func mapView(_ mapView: MKMapView, viewFor annotation: MKAnnotation) -> MKAnnotationView? {
-        follower?.puckView(for: annotation)
+        guard annotation is MKUserLocation else { return follower?.puckView(for: annotation) }
+        let identifier = "SteddiPuck"
+        let view = mapView.dequeueReusableAnnotationView(withIdentifier: identifier)
+            ?? MKAnnotationView(annotation: annotation, reuseIdentifier: identifier)
+        view.annotation = annotation
+        view.image = SteddiMapContainer.makePuckImage()
+        view.canShowCallout = false
+        view.isHidden = follower?.isActive ?? false
+        turn(view, on: mapView)
+        return view
+    }
+
+    func mapViewDidChangeVisibleRegion(_ mapView: MKMapView) {
+        guard !isInNavigation, let view = mapView.view(for: mapView.userLocation) else { return }
+        turn(view, on: mapView)
+    }
+
+    /// The arrow outside a drive points the way the car last moved.
+    private func turn(_ view: MKAnnotationView, on mapView: MKMapView) {
+        view.transform = CGAffineTransform(rotationAngle: (course - mapView.camera.heading) * .pi / 180)
     }
 
     func mapView(_ mapView: MKMapView, didAdd views: [MKAnnotationView]) {
@@ -308,6 +329,10 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
     }
 
     func mapView(_ mapView: MKMapView, didUpdate userLocation: MKUserLocation) {
+        if let location = userLocation.location, location.course >= 0, location.speed > 1 {
+            course = location.course
+            if !isInNavigation, let view = mapView.view(for: userLocation) { turn(view, on: mapView) }
+        }
         guard !hasReceivedLocation, !isInNavigation, previewLines.isEmpty else { return }
         hasReceivedLocation = true
         if let coordinate = userLocation.location?.coordinate, CLLocationCoordinate2DIsValid(coordinate) {
