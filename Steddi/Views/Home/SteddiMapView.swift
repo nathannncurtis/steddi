@@ -90,52 +90,21 @@ class SteddiMapContainer: UIViewController, UIGestureRecognizerDelegate {
 
     var onLongPress: ((CLLocationCoordinate2D) -> Void)?
 
-    /// Creates a soft-cornered triangle pointing up in lavender.
+    /// The car's position: an arrow with a notched tail, pointing up.
     static func makePuckImage() -> UIImage {
-        let size = CGSize(width: 44, height: 44)
-        let renderer = UIGraphicsImageRenderer(size: size)
-        return renderer.image { ctx in
-            let lavender = SteddiTheme.accentUIColor
-
-            // Rounded triangle pointing up
+        UIGraphicsImageRenderer(size: CGSize(width: 44, height: 44)).image { _ in
             let path = UIBezierPath()
-            let inset: CGFloat = 4
-            let w = size.width - inset * 2
-            let h = size.height - inset * 2
-            let cornerRadius: CGFloat = 6
-
-            // Three points: top center, bottom left, bottom right
-            let top = CGPoint(x: size.width / 2, y: inset)
-            let bottomLeft = CGPoint(x: inset, y: inset + h)
-            let bottomRight = CGPoint(x: inset + w, y: inset + h)
-
-            // Draw with rounded corners
-            path.move(to: CGPoint(
-                x: (top.x + bottomLeft.x) / 2 + cornerRadius * 0.5,
-                y: (top.y + bottomLeft.y) / 2 - cornerRadius * 0.3
-            ))
-            path.addQuadCurve(to: CGPoint(
-                x: (top.x + bottomRight.x) / 2 - cornerRadius * 0.5,
-                y: (top.y + bottomRight.y) / 2 - cornerRadius * 0.3
-            ), controlPoint: top)
-            path.addQuadCurve(to: CGPoint(
-                x: (bottomRight.x + bottomLeft.x) / 2 + cornerRadius * 0.3,
-                y: bottomRight.y - cornerRadius * 0.2
-            ), controlPoint: bottomRight)
-            path.addQuadCurve(to: CGPoint(
-                x: (top.x + bottomLeft.x) / 2 + cornerRadius * 0.5,
-                y: (top.y + bottomLeft.y) / 2 - cornerRadius * 0.3
-            ), controlPoint: bottomLeft)
+            path.move(to: CGPoint(x: 22, y: 5))
+            path.addLine(to: CGPoint(x: 37, y: 38))
+            path.addLine(to: CGPoint(x: 22, y: 30))
+            path.addLine(to: CGPoint(x: 7, y: 38))
             path.close()
-
-            // Fill with lavender
-            lavender.setFill()
-            path.fill()
-
-            // White border
+            path.lineJoinStyle = .round
+            path.lineWidth = 6
             UIColor.white.setStroke()
-            path.lineWidth = 2.5
             path.stroke()
+            SteddiTheme.accentUIColor.setFill()
+            path.fill()
         }
     }
 
