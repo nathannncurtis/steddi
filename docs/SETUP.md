@@ -29,7 +29,7 @@ Capabilities the app uses:
 
 ## Spotify
 
-The song card in CarPlay can show what Spotify is playing. Without a client ID the app builds and runs, and nothing about Spotify appears.
+The driving screen and the song card in CarPlay can show what Spotify is playing. Without a client ID the app builds and runs, and nothing about Spotify appears.
 
 1. Create an app in Spotify's developer dashboard with the **Web API** and the redirect URI `steddi-spotify://callback`, exactly like that.
 2. Put its client ID in `SpotifyClientID` in `project.yml` and run `xcodegen generate`. It is not a secret. Steddi never uses the client secret, so leave that out of the repository.

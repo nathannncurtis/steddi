@@ -142,9 +142,13 @@ struct SteddiNavOverlay: View {
         .onAppear {
             VoiceGuidanceService.shared.enabled = isVoiceOn
             nowPlaying.startObserving()
+            SongCardService.shared.start(for: .phone) { UIApplication.shared.applicationState == .active }
             withAnimation(TransitionKit.floatingButtonEntrance) { floatingButtonsAppeared = true }
         }
-        .onDisappear { nowPlaying.stopObserving() }
+        .onDisappear {
+            nowPlaying.stopObserving()
+            SongCardService.shared.stop(for: .phone)
+        }
         .onChange(of: mapState.headingDegrees ?? engine.headingDegrees, initial: true) { _, degrees in
             guard let degrees else { return }
             compassSector = NavDisplay.compassSector(current: compassSector, degrees: degrees)

@@ -16,6 +16,9 @@ struct DataCreditsView: View {
             }
             credit("Weather") {
                 weatherMark
+                if let error = WeatherKitService.shared.lastError as NSError? {
+                    Text("Apple Weather didn't answer (\(error.domain) \(error.code)).")
+                }
                 Link("Weather data sources", destination: weather?.legalPageURL ?? Self.weatherSourcesURL)
             }
         }

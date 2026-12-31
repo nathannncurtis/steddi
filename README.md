@@ -16,7 +16,7 @@ An iOS navigation app for commuters who already know their routes. You pick the 
 - Finds a new way when you leave the route.
 - Speed limits, cameras and tunnels from OpenStreetMap.
 - Your own reports of cameras, potholes and construction. They stay on your iPhone.
-- Lowers music for directions and shows what Apple Music is playing. In CarPlay the map also shows the song from Apple Music, or from Spotify once you connect it.
+- Lowers music for directions and shows the song from Apple Music, or from Spotify once you connect it, on the phone and in CarPlay.
 - Larger text and icons, and an accessibility mode with high contrast and shorter directions.
 - An emergency screen that calls for help, texts your location and finds services nearby.
 

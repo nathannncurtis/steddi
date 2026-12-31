@@ -2,6 +2,7 @@ import SwiftUI
 
 struct NowPlayingMiniBar: View {
     var service: NowPlayingService = .shared
+    var songs: SongCardService = .shared
 
     var compact: Bool = false
 
@@ -9,6 +10,14 @@ struct NowPlayingMiniBar: View {
     var highContrast: Bool = false
 
     @State private var isSeeking = false
+
+    /// Apple Music names its own song. Another app's is known only when it is Spotify.
+    private var spotifySong: CardSong? {
+        guard !service.hasReliableMetadata, let song = songs.song, song.source == .spotify else { return nil }
+        return song
+    }
+    private var title: String? { service.hasReliableMetadata ? service.nowPlayingTitle : spotifySong?.title }
+    private var artist: String { service.hasReliableMetadata ? service.nowPlayingArtist : spotifySong?.artist ?? "" }
 
     private var artSize: CGFloat { compact ? 30 : 36 }
     private var height: CGFloat { compact ? 44 : 52 }
@@ -23,6 +32,8 @@ struct NowPlayingMiniBar: View {
             Spacer(minLength: 6)
             // Only Apple Music can be controlled; with another app playing, Play would start it on top.
             if service.hasReliableMetadata { playPauseButton }
+            // Spotify asks for its mark beside its song names.
+            if spotifySong != nil { SpotifyLogo(height: 21) }
         }
         .padding(.horizontal, compact ? 10 : 12)
         .frame(height: height)
@@ -37,7 +48,7 @@ struct NowPlayingMiniBar: View {
     // MARK: - Artwork
 
     @ViewBuilder private var artwork: some View {
-        if let image = service.nowPlayingArtwork {
+        if let image = service.nowPlayingArtwork ?? spotifySong?.artwork {
             Image(uiImage: image)
                 .resizable()
                 .scaledToFill()
@@ -59,13 +70,13 @@ struct NowPlayingMiniBar: View {
 
     @ViewBuilder private var labels: some View {
         VStack(alignment: .leading, spacing: 1) {
-            if service.hasReliableMetadata {
-                Text(service.nowPlayingTitle)
+            if let title {
+                Text(title)
                     .font(SteddiTheme.body((compact ? 13 : 14) * textScale, highContrast: highContrast).weight(.semibold))
                     .foregroundStyle(SteddiTheme.textPrimary)
                     .lineLimit(1)
-                if !service.nowPlayingArtist.isEmpty {
-                    Text(service.nowPlayingArtist)
+                if !artist.isEmpty {
+                    Text(artist)
                         .font(SteddiTheme.body((compact ? 11 : 12) * textScale, highContrast: highContrast))
                         .foregroundStyle(SteddiTheme.textSecondary(highContrast: highContrast))
                         .lineLimit(1)
@@ -118,9 +129,7 @@ struct NowPlayingMiniBar: View {
     }
 
     private var accessibilityText: String {
-        if service.hasReliableMetadata {
-            return "Now playing: \(service.nowPlayingTitle), \(service.nowPlayingArtist)"
-        }
+        if let title { return "Now playing: \(title), \(artist)" }
         return "Now playing"
     }
 }

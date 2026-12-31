@@ -181,7 +181,7 @@ The reroute engine uses a percentage-based threshold evaluated against REMAINING
 | Roads, speed limits, cameras | Road files on GitHub when the build has their address; Overpass (OpenStreetMap) | Roads along every drive, custom router graph, speed-limit corridors, OSM cameras |
 | Turn-by-turn | Custom NavigationEngine | Active navigation |
 | Route generation (opt-in) | Custom road-graph router (A*) | When `steddi.useCustomRouter` is on; MapKit fallback otherwise |
-| Song on the CarPlay map (opt-in) | Spotify Web API | Driving with CarPlay while another app plays, once Spotify is connected |
+| Song on the driving screen and the CarPlay map (opt-in) | Spotify Web API | Driving while another app plays, once Spotify is connected |
 | Weather | WeatherKit | Weather on the map, dynamic theming, commute notifications |
 
 ## Extensions

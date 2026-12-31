@@ -46,7 +46,7 @@ If you back up your device, this data may be part of that backup.
 
 **Spotify** (`accounts.spotify.com`, `api.spotify.com` and `i.scdn.co`), only if you connect it
 - You sign in on Spotify's own page, and allow Steddi to see what your account is playing and on which device. Steddi can't change what plays.
-- While you drive with CarPlay and another app is playing sound, Steddi asks Spotify what your account is playing, to show the song on the map. It downloads the cover from the address Spotify gives, which is on its image server.
+- While you drive and another app is playing sound, Steddi asks Spotify what your account is playing, to show the song on the map. It downloads the cover from the address Spotify gives, which is on its image server.
 - Steddi sends Spotify no location and nothing about your drive. It keeps the song only while it is on screen.
 - Spotify's privacy policy applies.
 
