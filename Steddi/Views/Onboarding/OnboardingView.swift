@@ -461,10 +461,6 @@ struct OnboardingView: View {
         // Route the theme mode through the engine: it persists, syncs the legacy
         // "themeMode" shadow for map surfaces, and posts .steddiThemeModeChanged.
         ThemeEngine.shared.baseMode = coordinator.selectedTheme
-
-        if let phone = coordinator.emergencyContact {
-            EmergencyContactStore.shared.save(phone)
-        }
     }
 
     /// After the donation sheet dismisses, play the fall-into-Home settle (the

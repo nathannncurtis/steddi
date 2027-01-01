@@ -15,7 +15,7 @@ Navigation does need outside services. To find routes, speed limits, cameras and
 - How the phone turned and when the car stopped on each of those drives, and GPS positions too rough for the trace. Steddi uses them on your phone to fill in roads where GPS was lost, and never sends them. They are deleted with the drive or with Delete All Data. Otherwise, a later drive's save deletes them once they are 60 days old or 60 newer drives have been kept.
 - Road and camera reports you add. They are not sent to anyone.
 - Your settings
-- An emergency contact number if you add one, encrypted in the iPhone's Keychain
+- An emergency contact if you add one (the number, and the name and kind of number when you pick it from Contacts), encrypted in the iPhone's Keychain
 - The keys to your Spotify account if you connect it, encrypted in the iPhone's Keychain. Steddi never sees your Spotify password.
 - Road, speed limit and camera data downloaded for your routes. Steddi keeps the roads along a whole route, not only the part you are driving, so directions work without signal. It also keeps the roads around your saved places, commute ends and trip stops, and between them, so a new trip can start without signal. Up to 200 MB of road map is kept. It is refreshed after 30 days, and older roads are still used when there is no signal.
 
@@ -77,11 +77,11 @@ Except for Spotify, these requests identify the app as Steddi. They do not ident
 
 ## Deleting your data
 
-**Settings > Delete All Data** deletes your places, commutes, trips, routes, drives and what was recorded with them, no-go zones, reports, statistics, downloaded route and map data, your emergency contact number and the Spotify connection. Your settings stay until you delete the app.
+**Settings > Delete All Data** deletes your places, commutes, trips, routes, drives and what was recorded with them, no-go zones, reports, statistics, downloaded route and map data, your emergency contact and the Spotify connection. Your settings stay until you delete the app.
 
 **Settings > Disconnect Spotify** deletes only the Spotify connection. To also end it at Spotify, remove Steddi under Apps on your Spotify account page.
 
-Deleting the app removes everything Steddi stored on the device except the emergency contact number and the Spotify connection, because iOS can keep Keychain items after an app is deleted. To remove both, use **Delete All Data** before you delete the app. To remove one, use **Settings > Emergency contact > Remove Contact** or **Settings > Disconnect Spotify**.
+Deleting the app removes everything Steddi stored on the device except the emergency contact and the Spotify connection, because iOS can keep Keychain items after an app is deleted. To remove both, use **Delete All Data** before you delete the app. To remove one, use **Settings > Emergency contact > Remove Contact** or **Settings > Disconnect Spotify**.
 
 ## Contact
 

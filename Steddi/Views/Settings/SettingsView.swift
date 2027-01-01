@@ -27,7 +27,7 @@ struct SettingsView: View {
     @State private var showDeleteAllConfirmation = false
     @State private var isErasing = false
     @State private var eraseResult: EraseResult?
-    private var emergencyContact: String { EmergencyContactStore.shared.phone }
+    private var emergencyContact: EmergencyContact { EmergencyContactStore.shared.contact }
 
     private enum EraseResult {
         case done
@@ -229,7 +229,12 @@ struct SettingsView: View {
                     NavigationLink {
                         EmergencyContactView()
                     } label: {
-                        LabeledContent("Emergency contact", value: emergencyContact.isEmpty ? "Not set" : emergencyContact)
+                        LabeledContent("Emergency contact") {
+                            VStack(alignment: .trailing, spacing: 2) {
+                                Text(emergencyContact.phone.isEmpty ? "Not set" : emergencyContact.name ?? emergencyContact.phone)
+                                if let detail = emergencyContact.detail { Text(detail).font(.footnote) }
+                            }
+                        }
                     }
                     EmergencyButton()
                 } header: {

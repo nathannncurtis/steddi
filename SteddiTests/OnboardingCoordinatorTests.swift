@@ -111,28 +111,6 @@ struct OnboardingCoordinatorTests {
         #expect(OnboardingCoordinator.OnboardingBeat.emergency.primaryLabel == "Get Started")
     }
 
-    // MARK: - Emergency contact
-
-    @Test("Setting a contact stores the trimmed number")
-    func setContactStores() {
-        let c = OnboardingCoordinator(offersSpotify: true)
-        #expect(c.emergencyContact == nil)
-        c.setEmergencyContact("  555-1234  ")
-        #expect(c.emergencyContact == "555-1234")
-    }
-
-    @Test("Setting an empty or whitespace contact clears it")
-    func setEmptyContactClears() {
-        let c = OnboardingCoordinator(offersSpotify: true)
-        c.setEmergencyContact("555-1234")
-        #expect(c.emergencyContact == "555-1234")
-        c.setEmergencyContact("   ")
-        #expect(c.emergencyContact == nil)
-        c.setEmergencyContact("555-1234")
-        c.setEmergencyContact(nil)
-        #expect(c.emergencyContact == nil)
-    }
-
     // MARK: - Selection defaults
 
     @Test("Theme defaults to a sane mode and accent")
@@ -173,34 +151,5 @@ struct OnboardingCoordinatorTests {
         c.skipToCompletion()
         c.skipToCompletion()
         #expect(c.currentBeat == .emergency)
-    }
-
-    @Test("Contact trimming preserves internal whitespace")
-    func contactPreservesInternalWhitespace() {
-        let c = OnboardingCoordinator(offersSpotify: true)
-        c.setEmergencyContact("  +1 (555) 867 5309  ")
-        // Only the leading/trailing whitespace is stripped; the number's own
-        // spacing survives so it round-trips to the dialer untouched.
-        #expect(c.emergencyContact == "+1 (555) 867 5309")
-    }
-
-    @Test("Tab/newline-only contact input clears")
-    func contactTabNewlineClears() {
-        let c = OnboardingCoordinator(offersSpotify: true)
-        c.setEmergencyContact("555-1234")
-        c.setEmergencyContact("\t\n  \n")
-        #expect(c.emergencyContact == nil)
-    }
-
-    @Test("Re-clearing after a valid value still clears")
-    func contactReClearAfterValid() {
-        let c = OnboardingCoordinator(offersSpotify: true)
-        c.setEmergencyContact("555-1234")
-        #expect(c.emergencyContact == "555-1234")
-        c.setEmergencyContact("")
-        #expect(c.emergencyContact == nil)
-        // And a fresh valid value sets cleanly after the clear.
-        c.setEmergencyContact("555-9999")
-        #expect(c.emergencyContact == "555-9999")
     }
 }

@@ -7,9 +7,20 @@ struct OnboardingEmergencyView: View {
     @Bindable var coordinator: OnboardingCoordinator
 
     @State private var showPicker = false
-    @State private var savedCheckVisible = false
+    @State private var savedCheckVisible = true
 
-    private var hasContact: Bool { coordinator.emergencyContact != nil }
+    private let contactStore = EmergencyContactStore.shared
+    private var hasContact: Bool { !contactStore.phone.isEmpty }
+
+    private var message: String {
+        guard hasContact else {
+            return "Pick someone to call or text your location to if something goes wrong. You can also add them later in Settings."
+        }
+        if contactStore.hasUnsavedChange {
+            return "Steddi couldn't save this yet. It tries again the next time you open the app."
+        }
+        return "The Emergency screen can call them, or open a text with your location for you to send."
+    }
 
     /// Frost-legible hue for the 64pt focal icon. Like the showcase beats, the
     /// raw mid-tone accent is lifted to a uniform 5.7:1 on the card's dark scrim
@@ -24,10 +35,11 @@ struct OnboardingEmergencyView: View {
     var body: some View {
         card
         .sheet(isPresented: $showPicker) {
-            OnboardingContactPicker { phone in
+            OnboardingContactPicker { contact in
                 showPicker = false
-                guard let phone else { return }
-                coordinator.setEmergencyContact(phone)
+                guard let contact else { return }
+                savedCheckVisible = false
+                contactStore.save(contact)
                 HapticService.shared.fire(.arrival)
                 withAnimation(SteddiMotion.resolve(TransitionKit.spring(TransitionKit.springArrival))) {
                     savedCheckVisible = true
@@ -46,7 +58,7 @@ struct OnboardingEmergencyView: View {
                 .accessibilityHidden(true)
 
             VStack(spacing: 10) {
-                Text(hasContact ? "Contact saved" : "In case of emergency")
+                Text(hasContact ? contactStore.contact.name ?? contactStore.phone : "In case of emergency")
                     .font(.title2.weight(.bold))
                     .multilineTextAlignment(.center)
                     // Fixed light-on-dark: this card floats on the dark
@@ -54,9 +66,13 @@ struct OnboardingEmergencyView: View {
                     // near-black in Light and vanish here).
                     .foregroundStyle(SteddiTheme.onboardingTextPrimary)
 
-                Text(hasContact
-                     ? "The Emergency screen can call them or text them your location in one tap."
-                     : "Pick someone to call or text your location to if something goes wrong. You can also add them later in Settings.")
+                if let detail = contactStore.contact.detail {
+                    Text(detail)
+                        .font(.subheadline)
+                        .foregroundStyle(SteddiTheme.onboardingTextSecondary)
+                }
+
+                Text(message)
                     .font(.body)
                     .foregroundStyle(SteddiTheme.onboardingTextSecondary)
                     .multilineTextAlignment(.center)
@@ -104,8 +120,7 @@ struct OnboardingEmergencyView: View {
             } else {
                 Button {
                     HapticService.shared.fire(.uiToggle)
-                    coordinator.setEmergencyContact(nil)
-                    savedCheckVisible = false
+                    showPicker = true
                 } label: {
                     Text("Choose a different contact")
                         .font(.subheadline)

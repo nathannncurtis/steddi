@@ -74,10 +74,6 @@ final class OnboardingCoordinator {
     /// In-progress theme-mode pick. Applied through the engine on completion.
     var selectedTheme: ThemeModeEx = ThemeModeEx.current()
 
-    /// Phone number of a chosen emergency contact, if any. Mirrors the value
-    /// `EmergencyContactStore` keeps.
-    var emergencyContact: String?
-
     /// True while a beat transition is in flight, so the footer can disable its
     /// buttons and avoid double-advances during the animation window.
     var isTransitioning: Bool = false
@@ -106,12 +102,5 @@ final class OnboardingCoordinator {
     /// caller completes onboarding; this just records intent for any observers.
     func skipToCompletion() {
         currentBeat = beats.last ?? .emergency
-    }
-
-    /// Record the contact choice from the picker. `nil` clears it (user backed
-    /// out of the picker without choosing).
-    func setEmergencyContact(_ phone: String?) {
-        let trimmed = phone?.trimmingCharacters(in: .whitespacesAndNewlines)
-        emergencyContact = (trimmed?.isEmpty == false) ? trimmed : nil
     }
 }
