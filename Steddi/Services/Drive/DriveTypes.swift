@@ -115,6 +115,8 @@ struct ActiveDrive {
     var underWayAt: Date?
     /// What this commute direction usually takes; nil until enough days are known.
     var usualSeconds: TimeInterval?
+    /// The voice was muted on an earlier drive, and this one says so as it starts.
+    var remindsVoiceIsOff = false
 }
 
 typealias GuidanceStatus = GuidanceState
@@ -408,6 +410,8 @@ struct DriveEffects {
     var reportCamera: (CameraReportKind, CLLocationCoordinate2D, Double?) -> String?
     var now: () -> Date
     var sleep: (Duration) async -> Void
+    /// Whether to show that the voice is still off. The value passed in is true for a saved commute.
+    var remindsVoiceIsOff: (Bool) -> Bool = { _ in false }
 }
 
 /// The one place a route is picked from fetched candidates, for a fresh start

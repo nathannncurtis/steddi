@@ -95,6 +95,9 @@ final class VoiceGuidanceService: GuidanceSpeaking {
     static let shared = VoiceGuidanceService()
 
     static let enabledKey = "steddi.voiceGuidanceEnabled"
+    /// How often the mute from a drive was brought up; missing when the voice was not muted on a drive.
+    static let offRemindersKey = "steddi.voiceOffReminders"
+    static let maxOffReminders = 3
     static let voiceKey = "steddi.voiceIdentifier"
     /// The session stays open this long after a prompt so a follow-up does not reopen a Bluetooth link.
     static let lingerSeconds = 2.0
@@ -191,8 +194,27 @@ final class VoiceGuidanceService: GuidanceSpeaking {
         get { defaults.object(forKey: Self.enabledKey) as? Bool ?? true }
         set {
             defaults.set(newValue, forKey: Self.enabledKey)
+            if newValue {
+                defaults.removeObject(forKey: Self.offRemindersKey)
+            } else {
+                defaults.set(0, forKey: Self.offRemindersKey)
+            }
             enabledChanged()
         }
+    }
+
+    /// Settings is where the voice is turned off on purpose, so no drive brings it up again.
+    func setInSettings(_ isOn: Bool) {
+        enabled = isOn
+        defaults.removeObject(forKey: Self.offRemindersKey)
+    }
+
+    /// Asked once as a drive starts. True when the driver should see that the voice was muted on an earlier drive.
+    func remindsVoiceIsOff(onSavedCommute: Bool) -> Bool {
+        guard !enabled, let shown = defaults.object(forKey: Self.offRemindersKey) as? Int,
+              shown < Self.maxOffReminders, shown == 0 || !onSavedCommute else { return false }
+        defaults.set(shown + 1, forKey: Self.offRemindersKey)
+        return true
     }
 
     var voiceOption: VoiceOption {

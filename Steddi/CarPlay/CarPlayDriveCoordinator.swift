@@ -6,6 +6,7 @@ import Observation
 @MainActor
 protocol CarPlaySurface: AnyObject {
     func beginTrip(to name: String, destination: CLLocationCoordinate2D?, route: [CLLocationCoordinate2D])
+    func holdBar()
     func setManeuvers(_ maneuvers: [CarPlayManeuver])
     func updateManeuver(id: Int, _ estimate: CarPlayEstimate)
     func updateTrip(_ estimate: CarPlayEstimate, speed: CarPlaySpeed?)
@@ -162,6 +163,7 @@ final class CarPlayDriveCoordinator {
                 destination: drive.context.destination ?? drive.plan.destination,
                 route: drive.plan.polyline
             )
+            if drive.remindsVoiceIsOff, !drive.engine.isUnderWay { surface?.holdBar() }
         }
 
         let unit = self.unit()

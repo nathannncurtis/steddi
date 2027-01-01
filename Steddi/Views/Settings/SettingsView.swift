@@ -157,7 +157,10 @@ struct SettingsView: View {
                         Label("Routing Defaults", systemImage: "arrow.triangle.branch")
                     }
 
-                    Toggle("Voice guidance", isOn: $voiceGuidanceEnabled)
+                    Toggle("Voice guidance", isOn: Binding(
+                        get: { voiceGuidanceEnabled },
+                        set: { VoiceGuidanceService.shared.setInSettings($0) }
+                    ))
 
                     if voiceGuidanceEnabled {
                         VoicePicker()

@@ -38,6 +38,7 @@ struct SteddiNavOverlay: View {
     @State private var reportSpot: ReportSpot?
     @State private var toast: NavToast?
     @State private var toastCount = 0
+    private static let driveStartSeconds = 10.0
     @State private var hiddenCameras: Set<String> = []
     @State private var floatingButtonsAppeared = false
 
@@ -143,6 +144,10 @@ struct SteddiNavOverlay: View {
             nowPlaying.startObserving()
             SongCardService.shared.start(for: .phone) { UIApplication.shared.applicationState == .active }
             withAnimation(TransitionKit.floatingButtonEntrance) { floatingButtonsAppeared = true }
+            if let drive = session?.drive, drive.remindsVoiceIsOff, !isVoiceOn,
+               Date().timeIntervalSince(drive.startedAt) < Self.driveStartSeconds {
+                show(.voiceStillOff(id: nextToastID()))
+            }
         }
         .onDisappear {
             nowPlaying.stopObserving()
@@ -159,7 +164,7 @@ struct SteddiNavOverlay: View {
         .task { await watchOtherAudio() }
         .task(id: toast) {
             guard let toast else { return }
-            try? await Task.sleep(for: .seconds(toast.isFailure ? 4 : 2))
+            try? await Task.sleep(for: .seconds(toast.seconds))
             guard !Task.isCancelled else { return }
             withAnimation(TransitionKit.quickFade) { self.toast = nil }
         }
@@ -636,7 +641,7 @@ struct SteddiNavOverlay: View {
     @ViewBuilder
     private func toastView(_ screen: NavScreen) -> some View {
         if let toast {
-            Label(toast.text, systemImage: toast.isFailure ? "location.slash.fill" : "checkmark.circle.fill")
+            Label(toast.text, systemImage: toast.symbol)
                 .font(SteddiTheme.body(screen.base(.card), highContrast: highContrast).weight(.medium))
                 .foregroundStyle(SteddiTheme.textPrimary)
                 .legibleOverMap()

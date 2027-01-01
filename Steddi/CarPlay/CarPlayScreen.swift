@@ -33,6 +33,8 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
     private var previewTrip: CPTrip?
 
     private var isPanning = false
+    private static let barSeconds = 8
+    private var barTask: Task<Void, Never>?
     private var holdTask: Task<Void, Never>?
     private var pinchScale: CGFloat = 1
 
@@ -88,6 +90,18 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
         navigation = mapTemplate.startNavigationSession(for: trip)
         map.startNavigation(routeCoords: route)
         mode = .guiding
+        applyButtons()
+    }
+
+    /// Keeps the buttons in view for a moment, so the crossed-out speaker is seen.
+    func holdBar() {
+        barTask?.cancel()
+        barTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(Self.barSeconds))
+            guard !Task.isCancelled else { return }
+            self?.barTask = nil
+            self?.applyButtons()
+        }
         applyButtons()
     }
 
@@ -162,6 +176,8 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
     }
 
     private func forgetTrip() {
+        barTask?.cancel()
+        barTask = nil
         navigation = nil
         trip = nil
         maneuvers = []
@@ -326,7 +342,7 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
 
     private func applyButtons() {
         updateSongCardRoom()
-        mapTemplate.automaticallyHidesNavigationBar = !isPanning && mode != .preview
+        mapTemplate.automaticallyHidesNavigationBar = !isPanning && mode != .preview && barTask == nil
         if isPanning {
             mapTemplate.leadingNavigationBarButtons = []
             mapTemplate.trailingNavigationBarButtons = [CPBarButton(title: "Done") { [weak self] _ in

@@ -318,6 +318,8 @@ final class DriveHarness {
     private(set) var usualDelta: Int?
     private(set) var routeSavePrompts: [UUID] = []
     private(set) var cancelledPrompts = 0
+    var voiceIsStillOff = false
+    private(set) var remindersAskedFor: [Bool] = []
     private(set) var reportedCameras: [(kind: CameraReportKind, heading: Double?)] = []
 
     private(set) var session: DriveSession!
@@ -364,6 +366,10 @@ final class DriveHarness {
                 now: { clock.now },
                 sleep: { duration in
                     clock.advance(Double(duration.components.seconds) + Double(duration.components.attoseconds) / 1e18)
+                },
+                remindsVoiceIsOff: { [unowned self] isSavedCommute in
+                    self.remindersAskedFor.append(isSavedCommute)
+                    return self.voiceIsStillOff
                 }
             ),
             mirror: mirror,

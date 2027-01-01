@@ -378,6 +378,7 @@ final class DriveSession {
             store.logCommuteStart(commuteID: commuteID, direction: direction)
         }
         install(plan: plan, context: context, id: UUID(), startedAt: effects.now())
+        drive?.remindsVoiceIsOff = effects.remindsVoiceIsOff(context.commuteID != nil)
     }
 
     private func install(plan: RoutePlan, context: DriveContext, id: UUID, startedAt: Date) {

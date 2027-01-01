@@ -571,6 +571,14 @@ struct NavToast: Equatable {
     let id: Int
     let text: String
     let isFailure: Bool
+    var note: String?
+
+    var symbol: String { note ?? (isFailure ? "location.slash.fill" : "checkmark.circle.fill") }
+    var seconds: Double { isFailure || note != nil ? 4 : 2 }
+
+    static func voiceStillOff(id: Int) -> NavToast {
+        NavToast(id: id, text: "Voice is still off", isFailure: false, note: "speaker.slash.fill")
+    }
 
     static func reported(_ label: String, hasSpot: Bool, id: Int) -> NavToast {
         NavToast(id: id, text: hasSpot ? "\(label) reported" : "No GPS position, not saved", isFailure: !hasSpot)

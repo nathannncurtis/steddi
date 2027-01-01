@@ -632,6 +632,31 @@ struct VoiceGuidanceSessionTests {
         #expect(rig.lost.nextTurnWanted.count == 1)
     }
 
+    @Test("Voice muted on a drive: the next drive says so, then only unfamiliar drives, three times in all")
+    func mutedOnAnEarlierDrive() {
+        let rig = VoiceRig()
+        #expect(!rig.service.remindsVoiceIsOff(onSavedCommute: false))
+        rig.service.enabled = false
+        #expect(rig.service.remindsVoiceIsOff(onSavedCommute: true))
+        #expect(!rig.service.remindsVoiceIsOff(onSavedCommute: true))
+        #expect(rig.service.remindsVoiceIsOff(onSavedCommute: false))
+        #expect(rig.service.remindsVoiceIsOff(onSavedCommute: false))
+        #expect(!rig.service.remindsVoiceIsOff(onSavedCommute: false))
+
+        rig.service.enabled = true
+        #expect(!rig.service.remindsVoiceIsOff(onSavedCommute: false))
+        rig.service.enabled = false
+        #expect(rig.service.remindsVoiceIsOff(onSavedCommute: true))
+    }
+
+    @Test("Voice turned off in Settings: no drive brings it up")
+    func turnedOffInSettings() {
+        let rig = VoiceRig()
+        rig.service.setInSettings(false)
+        #expect(!rig.service.enabled)
+        #expect(!rig.service.remindsVoiceIsOff(onSavedCommute: false))
+    }
+
     @Test("Music comes back right after the last word")
     func mediaReturnsQuickly() {
         let rig = VoiceRig()

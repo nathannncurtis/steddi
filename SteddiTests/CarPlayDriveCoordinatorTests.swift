@@ -20,6 +20,7 @@ private final class RecordingSurface: CarPlaySurface {
     func beginTrip(to name: String, destination: CLLocationCoordinate2D?, route: [CLLocationCoordinate2D]) {
         log.append("begin:\(name)")
     }
+    func holdBar() { log.append("holdBar") }
     func setManeuvers(_ maneuvers: [CarPlayManeuver]) {
         self.maneuvers = maneuvers
         log.append("maneuvers")
@@ -102,6 +103,25 @@ struct CarPlayDriveCoordinatorTests {
     }
 
     // MARK: - Connecting
+
+    @Test("Voice muted on an earlier drive: the bar with the speaker stays up as the next one starts")
+    func voiceIsStillOff() async {
+        let h = DriveHarness()
+        h.useSavedCommute(lengthMeters: 10_000)
+        let car = coordinator(h)
+        car.start()
+        _ = await h.session.start(.commute(id: nil, direction: .originToDestination))
+        car.refresh()
+        #expect(surface.count("holdBar") == 0)
+        h.session.end(.userEnded)
+
+        h.voiceIsStillOff = true
+        _ = await h.session.start(.commute(id: nil, direction: .originToDestination))
+        car.refresh()
+        car.refresh()
+        #expect(surface.count("holdBar") == 1)
+        #expect(h.remindersAskedFor == [true, true])
+    }
 
     @Test("Plugged in mid-drive: the turn ahead and the distance to it show at once")
     func connectMidDrive() async throws {
