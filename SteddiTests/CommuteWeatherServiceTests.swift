@@ -64,7 +64,7 @@ struct WeatherBudgetTests {
 
         let service = CommuteWeatherService(defaults: defaults, now: { date(year: 2026, month: 6) })
         #expect(!service.hasBudget)
-        let condition = await service.condition(for: CLLocationCoordinate2D(latitude: 34, longitude: -118))
+        let condition = await service.condition(for: CLLocationCoordinate2D(latitude: 34, longitude: -118), until: .distantFuture)
         #expect(condition == .unavailable)
         // Budget never goes negative.
         #expect(service.budgetRemaining == 0)
@@ -113,47 +113,52 @@ struct WeatherWorstConditionTests {
             (at(now, plus: 1), clear),
             (at(now, plus: 2), clear),
         ]
-        let result = CommuteWeatherService.worstCondition(current: clear, hourly: hourly, now: now)
+        let result = CommuteWeatherService.worstCondition(
+            current: clear, hourly: hourly, now: now, until: at(now, plus: 3)
+        )
         #expect(result.severity == .clear)
         #expect(result.summary.isEmpty)
     }
 
-    @Test("A future harsh hour inside the 12h window IS reflected")
+    @Test("Rain during the drive counts")
     func futureHarshReflected() {
         let now = Date()
         let hourly: [(date: Date, severity: (severity: Steddi.WeatherSeverity, summary: String))] = [
             (at(now, plus: -2), heavyRain),   // past — ignored
             (at(now, plus: 3), heavyRain),    // future — counts
         ]
-        let result = CommuteWeatherService.worstCondition(current: clear, hourly: hourly, now: now)
+        let result = CommuteWeatherService.worstCondition(
+            current: clear, hourly: hourly, now: now, until: at(now, plus: 4)
+        )
         #expect(result.severity == .harsh)
         #expect(result.summary == "Heavy rain")
     }
 
-    @Test("Hours beyond the 12h horizon are excluded")
-    func beyondHorizonExcluded() {
+    @Test("At 7 AM, rain at 5 PM says nothing about the drive to work")
+    func afterTheDriveExcluded() {
         let now = Date()
         let hourly: [(date: Date, severity: (severity: Steddi.WeatherSeverity, summary: String))] = [
-            (at(now, plus: 13), heavyRain),   // outside [now, now+12h]
-            (at(now, plus: 4), steadyRain),   // inside
+            (at(now, plus: 0.5), steadyRain),
+            (at(now, plus: 10), heavyRain),
         ]
-        let result = CommuteWeatherService.worstCondition(current: clear, hourly: hourly, now: now)
+        let result = CommuteWeatherService.worstCondition(
+            current: clear, hourly: hourly, now: now, until: at(now, plus: 1)
+        )
         #expect(result.severity == .moderate)
         #expect(result.summary == "Steady rain")
     }
 
-    @Test("The exact now boundary is included; just before it is not")
-    func nowBoundaryInclusive() {
+    @Test("The hour under way counts; one that is over does not")
+    func currentHour() {
         let now = Date()
-        let justBefore: [(date: Date, severity: (severity: Steddi.WeatherSeverity, summary: String))] = [
-            (at(now, plus: -0.01), heavyRain)
-        ]
-        #expect(CommuteWeatherService.worstCondition(current: clear, hourly: justBefore, now: now).severity == .clear)
-
-        let exactlyNow: [(date: Date, severity: (severity: Steddi.WeatherSeverity, summary: String))] = [
-            (now, heavyRain)
-        ]
-        #expect(CommuteWeatherService.worstCondition(current: clear, hourly: exactlyNow, now: now).severity == .harsh)
+        func worst(hourStarting hours: Double) -> Steddi.WeatherSeverity {
+            CommuteWeatherService.worstCondition(
+                current: clear, hourly: [(at(now, plus: hours), heavyRain)], now: now, until: at(now, plus: 1)
+            ).severity
+        }
+        #expect(worst(hourStarting: -1) == .clear)
+        #expect(worst(hourStarting: -0.5) == .harsh)
+        #expect(worst(hourStarting: 0) == .harsh)
     }
 
     @Test("Current condition stands when no future hour is worse")
@@ -163,7 +168,9 @@ struct WeatherWorstConditionTests {
             (at(now, plus: 1), clear),
             (at(now, plus: 2), steadyRain),
         ]
-        let result = CommuteWeatherService.worstCondition(current: heavyRain, hourly: hourly, now: now)
+        let result = CommuteWeatherService.worstCondition(
+            current: heavyRain, hourly: hourly, now: now, until: at(now, plus: 3)
+        )
         #expect(result.severity == .harsh)
         #expect(result.summary == "Heavy rain")
     }
@@ -174,6 +181,14 @@ struct WeatherWorstConditionTests {
 #if canImport(WeatherKit)
 @Suite("CommuteWeatherService severity mapping")
 struct WeatherSeverityTests {
+
+    @Test("A light breeze is no weather to warn about")
+    func breeze() {
+        let result = CommuteWeatherService.severity(
+            precipMmPerHour: 0, temperatureC: 20, visibilityMeters: 12_000, windKmh: 22, condition: .breezy
+        )
+        #expect(result.severity == .clear)
+    }
 
     @Test("Snow is always harsh")
     func snowHarsh() {

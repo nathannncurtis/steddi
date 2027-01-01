@@ -299,6 +299,7 @@ final class LocationService {
         }
 
         LastKnownLocation.update(newest.coordinate)
+        StoredPosition.save(newest.coordinate, at: newest.timestamp)
         Self.latestFix.withLock { $0 = newest }
         refreshWeather(newest)
     }

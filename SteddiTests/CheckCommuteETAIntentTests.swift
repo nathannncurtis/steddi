@@ -282,16 +282,45 @@ struct CheckCommuteETAReplyTests {
 
     @Test("Says when traffic is worse than usual, and only when it matters")
     func comparison() {
-        func reply(typical: TimeInterval?) -> String {
+        func reply(usual: TimeInterval?) -> String {
             CheckCommuteETAIntent.etaReply(
-                destination: "Office", seconds: 35 * 60, typicalSeconds: typical, arrivalTime: "8:42 AM"
+                destination: "Office", seconds: 35 * 60, usualSeconds: usual, arrivalTime: "8:42 AM"
             )
         }
-        #expect(reply(typical: 25 * 60).contains("35 minutes right now, 10 minutes longer than usual."))
-        #expect(!reply(typical: 33 * 60).contains("usual"))
-        #expect(!reply(typical: nil).contains("usual"))
+        #expect(reply(usual: 25 * 60).contains("35 minutes right now, 10 minutes longer than usual."))
+        #expect(!reply(usual: 33 * 60).contains("usual"))
+        #expect(!reply(usual: nil).contains("usual"))
         #expect(CheckCommuteETAIntent.spokenDuration(minutes: 1) == "1 minute")
         #expect(CheckCommuteETAIntent.spokenDuration(minutes: 61) == "1 hour 1 minute")
+    }
+
+    @Test("Siri compares with traffic on earlier days, and never calls the saved time usual")
+    func usualComesFromEarlierDays() throws {
+        let (container, commute) = try makeScheduledCommute()
+        defer { withExtendedLifetime(container) {} }
+        let snapshot = try #require(CommuteETASnapshot(commute: commute))
+        let baseline = CommuteETABaseline(
+            defaults: try #require(UserDefaults(suiteName: "siri.\(UUID().uuidString)"))
+        )
+        let now = try date(day: 8, hour: 8)
+        func usual() -> TimeInterval? {
+            snapshot.usualSeconds(for: .originToDestination, now: now, baseline: baseline)
+        }
+        #expect(usual() == nil)
+        let ends = snapshot.endpoints(for: .originToDestination)
+        for day in 1...3 {
+            baseline.record(
+                seconds: 2100, commuteId: commute.id, direction: .originToDestination,
+                route: snapshot.toDestinationRouteID, from: ends.startCoordinate, to: ends.destinationCoordinate,
+                now: now.addingTimeInterval(-86_400 * Double(day))
+            )
+        }
+        #expect(usual() == 2100)
+
+        let offline = CheckCommuteETAIntent.offlineReply(
+            destination: "Work", usualSeconds: nil, savedSeconds: 1200
+        )
+        #expect(offline == "I couldn't get live traffic. Your saved route to Work takes about 20 minutes.")
     }
 
     @Test("Asked hours after arriving with the phone locked, Siri no longer talks about that drive")
@@ -316,7 +345,7 @@ struct CheckCommuteETAReplyTests {
     @Test("With location off, the answer names where the drive is counted from and says what to turn on")
     func withoutLocation() {
         let reply = CheckCommuteETAIntent.etaReply(
-            destination: "Office", start: "Home", seconds: 24.2 * 60, typicalSeconds: nil,
+            destination: "Office", start: "Home", seconds: 24.2 * 60, usualSeconds: nil,
             arrivalTime: "8:42 AM", problem: .off
         )
         #expect(reply == "Your drive from Home to Office is about 25 minutes right now. "

@@ -239,13 +239,26 @@ struct SwiftDataDriveStoreTests {
         }
     }
 
-    @Test("Starting a commute is logged for learning")
-    func commuteStartIsLogged() throws {
+    @Test("A departure is logged at its start, and a coffee stop on the way is not a second one")
+    func departureIsLogged() throws {
         let container = try makeContainer()
         let commute = try makeCommute(in: container, savedOutbound: false)
         let store = makeStore(container)
-        store.logCommuteStart(commuteID: commute.id, direction: .destinationToOrigin)
-        let trips = try container.mainContext.fetch(FetchDescriptor<CommuteTrip>())
-        #expect(trips.count == 1)
+        func leave(_ direction: CommuteDirection, after hours: Double) {
+            store.logDeparture(
+                commuteID: commute.id, direction: direction, startedAt: now.addingTimeInterval(hours * 3600)
+            )
+        }
+        func starts() throws -> [Date] {
+            try container.mainContext.fetch(
+                FetchDescriptor<CommuteTrip>(sortBy: [SortDescriptor(\.timestamp)])
+            ).map(\.timestamp)
+        }
+        leave(.originToDestination, after: 0)
+        leave(.originToDestination, after: 0.3)
+        #expect(try starts() == [now])
+        leave(.destinationToOrigin, after: 1)
+        leave(.originToDestination, after: 3.5)
+        #expect(try starts().count == 3)
     }
 }

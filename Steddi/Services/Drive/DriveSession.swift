@@ -38,6 +38,8 @@ final class DriveSession {
     static let turnLookupSeconds: TimeInterval = 10
     /// New turns are not swapped in this close to the next one.
     static let turnSwapMeters: Double = 400
+    /// Before this the driver may still turn back, so it is not a departure yet.
+    static let departureMeters: Double = 500
 
     private(set) var phase: DrivePhase = .idle
     private(set) var drive: ActiveDrive?
@@ -96,6 +98,7 @@ final class DriveSession {
     @ObservationIgnored private var lastFixSeenAt: Date?
     @ObservationIgnored private var arrivedAt: Date?
     @ObservationIgnored private var arrivedCoordinate: CLLocationCoordinate2D?
+    @ObservationIgnored private var hasDeparted = false
     @ObservationIgnored private var routingToken: UUID?
     @ObservationIgnored private var housekeepingTask: Task<Void, Never>?
     @ObservationIgnored private(set) var autoAdvanceTask: Task<Void, Never>?
@@ -362,9 +365,7 @@ final class DriveSession {
 
     private func beginFresh(_ plan: RoutePlan, _ context: DriveContext) {
         recovery.reset(keepingBudget: false)
-        if let commuteID = context.commuteID, let direction = context.direction {
-            store.logCommuteStart(commuteID: commuteID, direction: direction)
-        }
+        if let commuteID = context.commuteID { effects.clearCommuteAlerts(commuteID) }
         install(plan: plan, context: context, id: UUID(), startedAt: effects.now())
     }
 
@@ -390,6 +391,7 @@ final class DriveSession {
         feedFloor = effects.now().addingTimeInterval(-5)
         lastTouchAt = nil
         arrivedAt = nil
+        hasDeparted = false
 
         observe()
         activity.start(
@@ -491,6 +493,7 @@ final class DriveSession {
         case .active:
             engine.updateLocation(fix, road: roads.read(fix))
             recorder.append(fix)
+            noteDeparture(at: fix)
             if engine.hasArrived {
                 handleArrival(on: fix)
             } else {
@@ -512,6 +515,14 @@ final class DriveSession {
         case .idle, .routing:
             break
         }
+    }
+
+    private func noteDeparture(at fix: CLLocation) {
+        guard !hasDeparted, let drive, let commuteID = drive.context.commuteID, let direction = drive.context.direction,
+              fix.horizontalAccuracy <= Self.weakFixAccuracy, let start = recorder.points.first?.coordinate,
+              DriveGeometry.meters(start, fix.coordinate) >= Self.departureMeters else { return }
+        hasDeparted = true
+        store.logDeparture(commuteID: commuteID, direction: direction, startedAt: drive.startedAt)
     }
 
     private func touchArchive() {
@@ -795,6 +806,11 @@ final class DriveSession {
         effects.keepScreenAwake(false)
         recorder.markArrived(at: fix.timestamp)
         saveDriveIfNeeded(completed: true)
+        if let commuteID = drive.context.commuteID, let direction = drive.context.direction {
+            mirror.syncFromEngine(drive.engine)
+            mirror.hasArrived = true
+            effects.showWayBack(commuteID, direction)
+        }
     }
 
     private func endIfLeftDestination(_ fix: CLLocation) {

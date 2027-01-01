@@ -47,9 +47,16 @@ struct LearnedDepartureTests {
         }
     }
 
-    private func learned(_ trips: [Date], on day: Date) throws -> [Int] {
+    private func learned(
+        _ trips: [Date], on day: Date, hours: ClosedRange<Int>? = nil, days: String = "2,3,4,5,6",
+        changedAt: Date? = nil
+    ) throws -> [Int] {
         let context = ModelContext(try inMemoryContainer())
         let commute = Commute(name: "Work")
+        commute.scheduleToDestDays = hours == nil ? nil : days
+        commute.scheduleToDestStartHour = hours?.lowerBound
+        commute.scheduleToDestEndHour = hours?.upperBound
+        commute.scheduleChangedAt = changedAt
         context.insert(commute)
         trips.forEach { logTrip(commute, .originToDestination, at: $0, in: context) }
         return CommuteNotificationService.learnedDepartureMinutes(
@@ -72,6 +79,39 @@ struct LearnedDepartureTests {
     func spansTheHour() throws {
         let trips = try mondays(3, hour: 7, minute: 55) + mondays(3, hour: 8, minute: 5)
         #expect(try learned(trips, on: at(hour: 7)).count == 1)
+    }
+
+    @Test("Drives from before the last six weeks are forgotten")
+    func forgetsOldDrives() throws {
+        let old = try mondays(12, hour: 7).suffix(6)
+        #expect(try learned(Array(old), on: at(hour: 7)).isEmpty)
+    }
+
+    @Test("After a move to the late shift, the old leaving time is dropped at once")
+    func changedHours() throws {
+        let trips = try mondays(6, hour: 7)
+        let changed = try at(day: 7, hour: 12)
+        #expect(try learned(trips, on: at(hour: 7), hours: 13...15, changedAt: changed).isEmpty)
+        #expect(try learned(trips, on: at(hour: 7), hours: 8...10, changedAt: changed) == [7 * 60])
+        #expect(try learned(trips, on: at(hour: 7), hours: 13...15) == [7 * 60])
+    }
+
+    @Test("Five drives since the change count, wherever they fall")
+    func newHabitWins() throws {
+        let week = try (1...5).map { try at(day: $0, hour: 11) }
+        let changed = try at(day: 1, hour: 0)
+        #expect(try learned(week, on: at(hour: 7), hours: 6...10, changedAt: changed) == [11 * 60])
+    }
+
+    @Test("A day turned off has no leaving time until it has been driven five times since")
+    func dayTurnedOff() throws {
+        let fridays = try mondays(6, hour: 7).map { $0.addingTimeInterval(-3 * 86_400) }
+        let friday = try at(day: 12, hour: 7)
+        func learnedFriday(changedAt: Date) throws -> [Int] {
+            try learned(fridays, on: friday, hours: 6...10, days: "2,3,4,5", changedAt: changedAt)
+        }
+        #expect(try learnedFriday(changedAt: at(day: 7, hour: 12)).isEmpty)
+        #expect(try learnedFriday(changedAt: .distantPast) == [7 * 60])
     }
 
     @Test("One late start doesn't become a departure time")
@@ -209,9 +249,9 @@ struct ServiceAlertTests {
         location: CLLocationCoordinate2D? = nil,
         isNavigating: Bool = false,
         onSavedRoads: Bool = true,
-        requests: ETARequests = ETARequests()
+        requests: ETARequests = ETARequests(),
+        defaults: UserDefaults = freshDefaults()
     ) -> CommuteNotificationService {
-        let defaults = freshDefaults()
         return CommuteNotificationService(
             modelContainer: container,
             notificationCenter: CommuteNotificationCenter(defaults: defaults),
@@ -219,11 +259,12 @@ struct ServiceAlertTests {
                 await requests.add(start)
                 return RouteETA(duration: etaMinutes * 60, isPathAware: onSavedRoads)
             },
-            fetchWeather: { _ in .clear },
+            fetchWeather: { _, _ in .clear },
             locationProvider: { location },
             defaults: defaults,
             isNavigating: { isNavigating },
-            idleETASink: { _, _, _ in }
+            closeFinishedDrive: {},
+            idleETASink: { _ in }
         )
     }
 
@@ -243,7 +284,113 @@ struct ServiceAlertTests {
 
         let alerts = await service(container).alerts(now: try minutesPast(25, hour: 7))
         #expect(alerts.map(\.direction) == [.originToDestination])
-        #expect(alerts.first?.title == "Leave 20 minutes early?")
+        #expect(alerts.first?.title == "Heavy traffic to Office")
+    }
+
+    @Test("After three ordinary mornings the alert knows what usual is, and so does the drive that follows")
+    @MainActor
+    func learnsUsualTraffic() async throws {
+        let container = try inMemoryContainer()
+        try scheduled(container)
+        let commute = try #require(try container.mainContext.fetch(FetchDescriptor<Commute>()).first)
+        let defaults = freshDefaults()
+        for day in 3...5 {
+            let quiet = await service(container, etaMinutes: 28, defaults: defaults).alerts(now: try at(day: day, hour: 7))
+            #expect(quiet.isEmpty)
+        }
+        let same = await service(container, etaMinutes: 28, defaults: defaults).alerts(now: try at(hour: 7))
+        #expect(same.isEmpty)
+        let slow = await service(container, etaMinutes: 39, defaults: defaults).alerts(now: try at(hour: 7))
+        #expect(slow.first?.title == "11 min slower to Office right now")
+
+        let store = SwiftDataDriveStore(
+            container: container,
+            offline: OfflineCacheService(directory: temporaryDirectory(), turnFinder: { _ in nil }),
+            baseline: CommuteETABaseline(defaults: defaults), departureLog: DepartureLog(defaults: defaults)
+        )
+        let usual = store.usualSeconds(
+            commuteID: commute.id, direction: .originToDestination,
+            routeID: commute.preferredRoute(for: .originToDestination)?.id, startingAt: home, now: try at(hour: 7)
+        )
+        #expect(usual == 28.0 * 60)
+    }
+
+    @Test("Once the driver has left for work, no more alerts about leaving")
+    func finishedDeparture() async throws {
+        let container = try inMemoryContainer()
+        try scheduled(container)
+        let id = try #require(try ModelContext(container).fetch(FetchDescriptor<Commute>()).first?.id)
+        let defaults = freshDefaults()
+        let service = self.service(container, defaults: defaults)
+        DepartureLog(defaults: defaults).departed(commuteId: id, direction: .originToDestination, at: try at(hour: 7))
+        let alerts = await service.alerts(now: try at(hour: 8))
+        #expect(alerts.isEmpty)
+        let nextMorning = try minutesPast(15, hour: 6, day: 9)
+        #expect(service.nextCheckDate(now: try at(hour: 8)) == nextMorning)
+    }
+
+    @Test("The same news comes once, a jam that grows speaks up again, and one that clears takes the alert away")
+    func followsUp() async throws {
+        let container = try inMemoryContainer()
+        try scheduled(container)
+        let defaults = freshDefaults()
+        func check(_ minutes: Double, at minute: Int) async throws -> CommuteNotificationService.CommuteAlert? {
+            let alert = await service(container, etaMinutes: minutes, defaults: defaults)
+                .alerts(now: try minutesPast(minute, hour: 7)).first
+            if let alert, alert.delivery != .remove {
+                CommuteAlertHistory(defaults: defaults).save(
+                    alert.told, commuteId: alert.commuteId, direction: alert.direction
+                )
+            }
+            return alert
+        }
+        #expect(try await check(40, at: 0)?.delivery == .sound)
+        #expect(try await check(42, at: 15)?.delivery == .quiet)
+        #expect(try await check(51, at: 30)?.delivery == .sound)
+        #expect(try await check(20, at: 45)?.delivery == .remove)
+    }
+
+    @Test("On a trip far from both ends nothing is sent, until two days have passed without a position")
+    func onATrip() async throws {
+        let container = try inMemoryContainer()
+        try scheduled(container)
+        let defaults = freshDefaults()
+        let now = try at(hour: 7)
+        func count(hoursAgo: Double, latitude: Double) async -> Int {
+            defaults.removeObject(forKey: StoredPosition.key)
+            StoredPosition.save(
+                CLLocationCoordinate2D(latitude: latitude, longitude: -100.0),
+                at: now.addingTimeInterval(-hoursAgo * 3600), in: defaults
+            )
+            return await service(container, defaults: defaults).alerts(now: now).count
+        }
+        #expect(await count(hoursAgo: 40, latitude: 42.0) == 0)
+        #expect(await count(hoursAgo: 49, latitude: 42.0) == 1)
+        #expect(await count(hoursAgo: 40, latitude: 40.3) == 1)
+    }
+
+    @Test("Weather is asked for up to when the driver would arrive, and no further")
+    func weatherWindow() async throws {
+        actor Asked {
+            private(set) var until: Date?
+            func note(_ date: Date) { until = date }
+        }
+        let container = try inMemoryContainer()
+        try scheduled(container)
+        let asked = Asked()
+        let defaults = freshDefaults()
+        let service = CommuteNotificationService(
+            modelContainer: container, notificationCenter: CommuteNotificationCenter(defaults: defaults),
+            fetchETA: { _, _, _ in RouteETA(duration: 30 * 60, isPathAware: true) },
+            fetchWeather: { _, until in
+                await asked.note(until)
+                return .clear
+            },
+            defaults: defaults, isNavigating: { false }, closeFinishedDrive: {}, idleETASink: { _ in }
+        )
+        _ = await service.alerts(now: try at(hour: 7))
+        let arrival = try minutesPast(30, hour: 9)
+        #expect(await asked.until == arrival)
     }
 
     @Test("An afternoon alert is about the drive home")
@@ -260,7 +407,7 @@ struct ServiceAlertTests {
         let requests = ETARequests()
         let alerts = await service(container, requests: requests).alerts(now: try minutesPast(30, hour: 16))
         #expect(alerts.map(\.direction) == [.destinationToOrigin])
-        #expect(alerts.first?.body.contains("Home") == true)
+        #expect(alerts.first?.title.contains("Home") == true)
         let starts = await requests.starts.map(\.latitude)
         #expect(starts == [office.latitude])
     }
@@ -367,27 +514,6 @@ struct ServiceSettingsTests {
     }
 }
 
-// MARK: - Title Copy
-
-@Suite("CommuteNotificationService title copy")
-struct ServiceTitleTests {
-
-    @Test("Leave-early title says how much earlier to go")
-    func leaveEarlyTitle() {
-        #expect(CommuteNotificationService.title(for: .leaveEarly, minutesEarly: 20) == "Leave 20 minutes early?")
-    }
-
-    @Test("Combined title also prompts to leave early")
-    func combinedTitle() {
-        #expect(CommuteNotificationService.title(for: .combinedDelay, minutesEarly: 30).contains("30 minutes"))
-    }
-
-    @Test("Weather-only title is a heads up")
-    func weatherTitle() {
-        #expect(CommuteNotificationService.title(for: .harshWeather, minutesEarly: nil) == "Heads up before you head out")
-    }
-}
-
 // MARK: - End-to-End Pass (guarded against double-notify)
 
 @Suite("CommuteNotificationService notification pass")
@@ -407,10 +533,76 @@ struct ServicePassTests {
 
         let defaults = freshDefaults()
         defaults.set(false, forKey: CommuteNotificationService.globalEnabledKey)
-        let service = CommuteNotificationService(modelContainer: container, defaults: defaults)
+        let order = PassOrder()
+        let service = CommuteNotificationService(
+            modelContainer: container, defaults: defaults,
+            isNavigating: {
+                order.steps.append("check")
+                return false
+            },
+            closeFinishedDrive: { order.steps.append("close") },
+            idleETASink: { _ in }
+        )
 
         // Should return without throwing or scheduling anything.
         await service.runNotificationPass(now: try at(hour: 6))
+        // A drive that has arrived is closed before anything asks whether one is under way.
+        #expect(await order.steps == ["close", "check"])
+    }
+
+    @MainActor
+    private final class PassOrder {
+        nonisolated init() {}
+        var steps: [String] = []
+    }
+
+    @Test("With alerts off, the background check still updates the widget")
+    @MainActor
+    func widgetWithAlertsOff() async throws {
+        final class Shown: @unchecked Sendable { var etas: [IdleCommuteETA?] = [] }
+        let container = try inMemoryContainer()
+        let context = ModelContext(container)
+        let commute = Commute(
+            name: "Work", origin: PinnedLocation(name: "Home", latitude: 40.0, longitude: -100.0),
+            destination: PinnedLocation(name: "Office", latitude: 40.2, longitude: -100.0)
+        )
+        commute.notificationsEnabled = false
+        commute.scheduleToDestStartHour = 7
+        commute.scheduleToDestEndHour = 10
+        commute.scheduleToOriginStartHour = 16
+        commute.scheduleToOriginEndHour = 18
+        context.insert(commute)
+        try context.save()
+        let defaults = freshDefaults()
+        defaults.set(false, forKey: CommuteNotificationService.globalEnabledKey)
+        let shown = Shown()
+        let service = CommuteNotificationService(
+            modelContainer: container,
+            fetchETA: { _, _, _ in RouteETA(duration: 24 * 60, isPathAware: false) },
+            defaults: defaults, isNavigating: { false }, closeFinishedDrive: {},
+            idleETASink: { shown.etas.append($0) }
+        )
+        let six = try at(hour: 6)
+        #expect(service.nextCheckDate(now: try at(hour: 3)) == six.addingTimeInterval(15 * 60))
+        await service.runNotificationPass(now: six)
+        let eta = try #require(shown.etas.last ?? nil)
+        #expect(eta.etaMinutes == 24 && eta.isLive)
+        let ten = try at(hour: 10)
+        #expect(eta.leaving == DateInterval(start: six, end: ten))
+
+        DepartureLog(defaults: defaults).departed(
+            commuteId: commute.id, direction: .originToDestination, at: try at(hour: 7)
+        )
+        await service.refreshIdleCommuteETA(now: try at(hour: 8))
+        #expect(shown.etas.last??.destinationName == "Home")
+
+        await service.showWayBack(commuteId: commute.id, after: .originToDestination, now: try at(hour: 8))
+        #expect(shown.etas.last??.destinationName == "Home")
+
+        commute.isActive = false
+        try context.save()
+        await service.refreshIdleCommuteETA(now: try at(hour: 8))
+        #expect(shown.etas.last == .some(nil))
     }
 
     @Test("Pass over an inactive commute is a no-op")
@@ -424,7 +616,8 @@ struct ServicePassTests {
 
         let defaults = freshDefaults()
         let service = CommuteNotificationService(
-            modelContainer: container, defaults: defaults, isNavigating: { false }, idleETASink: { _, _, _ in }
+            modelContainer: container, defaults: defaults, isNavigating: { false }, closeFinishedDrive: {},
+            idleETASink: { _ in }
         )
         await service.runNotificationPass(now: try at(hour: 6))
     }
@@ -572,7 +765,7 @@ struct ServiceIdleETAExtractionTests {
             fetchETA: { _, _, _ in throw URLError(.notConnectedToInternet) },
             defaults: freshDefaults(),
             isNavigating: { false },
-            idleETASink: { _, _, _ in }
+            idleETASink: { _ in }
         )
     }
 
@@ -681,9 +874,9 @@ struct ServiceIdleETAExtractionTests {
             fetchETA: { _, _, _ in throw URLError(.notConnectedToInternet) },
             defaults: defaults,
             isNavigating: { false },
-            idleETASink: { name, _, minutes in
-                capture.commuteName = name
-                capture.minutes = minutes
+            idleETASink: {
+                capture.commuteName = $0?.commuteName
+                capture.minutes = $0?.etaMinutes
             }
         )
         #expect(!svc.globallyEnabled)
@@ -723,9 +916,9 @@ struct ServiceIdleETAExtractionTests {
             fetchETA: { _, _, _ in throw URLError(.notConnectedToInternet) },
             defaults: freshDefaults(),
             isNavigating: { false },
-            idleETASink: { name, _, minutes in
-                capture.commuteName = name
-                capture.minutes = minutes
+            idleETASink: {
+                capture.commuteName = $0?.commuteName
+                capture.minutes = $0?.etaMinutes
             }
         )
 
@@ -791,9 +984,9 @@ struct ServiceIdleETAExtractionTests {
             fetchETA: { _, _, _ in throw URLError(.notConnectedToInternet) },
             defaults: freshDefaults(),
             isNavigating: { false },
-            idleETASink: { _, dest, minutes in
-                capture.destinationName = dest
-                capture.minutes = minutes
+            idleETASink: {
+                capture.destinationName = $0?.destinationName
+                capture.minutes = $0?.etaMinutes
             }
         )
 
@@ -837,7 +1030,9 @@ struct ServiceUnscheduledIdleETATests {
             locationProvider: { position },
             defaults: freshDefaults(),
             isNavigating: { false },
-            idleETASink: { name, destination, minutes in shown.values = [name, destination, "\(minutes)"] }
+            idleETASink: { eta in
+                shown.values = eta.map { [$0.commuteName, $0.destinationName, "\($0.etaMinutes)"] } ?? []
+            }
         )
         await service.refreshIdleCommuteETA(now: try at(hour: 7))
         return shown.values

@@ -151,11 +151,33 @@ struct CommuteETAWidgetStalenessTests {
 struct CommuteETAWidgetWordingTests {
     private let now = Date(timeIntervalSince1970: 1_750_000_000)
 
-    private func entry(minutes: Int? = 25, isNavigating: Bool = false, age: TimeInterval = 60) -> CommuteETAEntry {
+    private func entry(
+        minutes: Int? = 25, isNavigating: Bool = false, age: TimeInterval = 60, isSavedTime: Bool = false,
+        leavesIn: TimeInterval? = 0
+    ) -> CommuteETAEntry {
         CommuteETAEntry(
             date: now, commuteName: "Work", etaMinutes: minutes, destinationName: "Office",
-            isNavigating: isNavigating, etaUpdatedAt: now.addingTimeInterval(-age)
+            isNavigating: isNavigating, etaUpdatedAt: now.addingTimeInterval(-age), isSavedTime: isSavedTime,
+            leaving: leavesIn.map { DateInterval(start: now.addingTimeInterval($0), duration: 2 * 3600) }
         )
+    }
+
+    @Test("Hours before the driver leaves, the widget says when it checked and not to leave now")
+    func leaveNowOnlyNearTheDeparture() {
+        #expect(entry(leavesIn: 3600).arrivalDate == nil)
+        #expect(entry(leavesIn: 3600).checkedDate == now.addingTimeInterval(-60))
+        #expect(entry(leavesIn: nil).arrivalDate == nil)
+        #expect(entry(leavesIn: 0).checkedDate == nil)
+        let turns = entry(leavesIn: 420).timeline(until: now.addingTimeInterval(15 * 60))
+        #expect(turns.first { $0.arrivalDate != nil }?.date == now.addingTimeInterval(420))
+    }
+
+    @Test("With no traffic answer, the saved time is not passed off as live")
+    func savedTime() {
+        let saved = entry(minutes: 24, isSavedTime: true)
+        #expect(saved.durationText == "about 24 min")
+        #expect(saved.arrivalDate == nil)
+        #expect(saved.checkedDate == nil)
     }
 
     @Test("What was left of a killed drive is not shown as the next commute")

@@ -27,10 +27,13 @@ struct DataEraser {
 
     static let personalKeys = [
         "steddi.commuteNotificationLastSchedule",
-        PendingRouteSaveStore.key
+        PendingRouteSaveStore.key,
+        StoredPosition.key
     ]
     static let personalKeyPrefixes = [
-        CommuteNotificationCenter.cooldownKeyPrefix,
+        "steddi.lastCommuteNotificationTime.",
+        CommuteAlertHistory.keyPrefix,
+        DepartureLog.keyPrefix,
         CommuteETABaseline.keyPrefix,
         "steddi.learnedWeights."
     ]
@@ -39,7 +42,10 @@ struct DataEraser {
         NavigationStateManager.kDestinationName,
         NavigationStateManager.kIsNavigating,
         NavigationStateManager.kETAMinutes,
-        NavigationStateManager.kETAUpdatedAt
+        NavigationStateManager.kETAUpdatedAt,
+        NavigationStateManager.kETAIsSaved,
+        NavigationStateManager.kLeavingFrom,
+        NavigationStateManager.kLeavingUntil
     ]
 
     let context: ModelContext

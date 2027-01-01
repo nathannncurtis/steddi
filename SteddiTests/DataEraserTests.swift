@@ -135,7 +135,9 @@ struct DataEraserTests {
         try Data("old".utf8).write(to: oldStore)
 
         let personal = [
-            CommuteNotificationCenter.cooldownKey(commuteId: commute.id),
+            CommuteAlertHistory.key(commuteId: commute.id, direction: .originToDestination),
+            DepartureLog.key(commuteId: commute.id, direction: .originToDestination),
+            StoredPosition.key,
             CommuteETABaseline.key(commuteId: commute.id, direction: .originToDestination),
             PendingRouteSaveStore.key
         ]
@@ -330,6 +332,10 @@ struct CommuteEditingTests {
         #expect(text(.notDetermined).contains("until you allow notifications"))
         #expect(text(.denied).contains("iOS Settings"))
         #expect(text(.authorized).contains("tells you how much earlier to go"))
+        #expect(CommuteEditing.alertsFooter(
+            alertsOn: true, onInSettings: true, permission: .authorized, knowsDeparture: true,
+            canCheckInBackground: false
+        ).contains("Background App Refresh is off"))
     }
 
     @Test("Schedule days round-trip, and no days stays no days")

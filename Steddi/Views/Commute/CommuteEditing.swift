@@ -163,7 +163,8 @@ enum CommuteEditing {
     }
 
     static func alertsFooter(
-        alertsOn: Bool, onInSettings: Bool, permission: UNAuthorizationStatus?, knowsDeparture: Bool
+        alertsOn: Bool, onInSettings: Bool, permission: UNAuthorizationStatus?, knowsDeparture: Bool,
+        canCheckInBackground: Bool = true
     ) -> String {
         if !alertsOn { return "Steddi won't tell you when this commute is slower than usual." }
         if !onInSettings { return "Commute alerts are off in Settings, so this commute gets none." }
@@ -172,6 +173,9 @@ enum CommuteEditing {
         }
         if permission == .notDetermined {
             return "No alerts can arrive until you allow notifications."
+        }
+        if !canCheckInBackground {
+            return "Background App Refresh is off for Steddi in iOS Settings, so no checks can run."
         }
         if !knowsDeparture {
             return "Alerts start once Steddi knows when you leave. Set a schedule above, or drive this commute about five times."

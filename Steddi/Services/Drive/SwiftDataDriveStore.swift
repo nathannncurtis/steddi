@@ -10,15 +10,18 @@ final class SwiftDataDriveStore: DriveDataStore {
     private let context: ModelContext
     private let offline: OfflineCacheService
     private let baseline: CommuteETABaseline
+    private let departureLog: DepartureLog
 
     init(
         container: ModelContainer,
         offline: OfflineCacheService,
-        baseline: CommuteETABaseline = CommuteETABaseline()
+        baseline: CommuteETABaseline = CommuteETABaseline(),
+        departureLog: DepartureLog = DepartureLog()
     ) {
         context = container.mainContext
         self.offline = offline
         self.baseline = baseline
+        self.departureLog = departureLog
     }
 
     // MARK: - Commutes
@@ -91,9 +94,15 @@ final class SwiftDataDriveStore: DriveDataStore {
         )
     }
 
-    func logCommuteStart(commuteID: UUID, direction: CommuteDirection) {
+    func logDeparture(commuteID: UUID, direction: CommuteDirection, startedAt start: Date) {
         guard let commute = commute(id: commuteID) else { return }
-        context.insert(CommuteTrip(commute: commute, direction: direction))
+        departureLog.departed(commuteId: commuteID, direction: direction, at: start)
+        let isKnown = (commute.trips ?? []).contains {
+            $0.direction == direction
+                && abs($0.timestamp.timeIntervalSince(start)) < DepartureLog.sameDepartureSeconds
+        }
+        guard !isKnown else { return }
+        context.insert(CommuteTrip(commute: commute, direction: direction, startedAt: start))
         try? context.save()
     }
 

@@ -215,6 +215,11 @@ extension DriveEffects {
                 )
             },
             cancelRouteSavePrompt: { ArrivalNotificationService.shared.cancelPending() },
+            clearCommuteAlerts: { CommuteNotificationCenter.shared.clearAlerts(commuteId: $0) },
+            showWayBack: { commuteID, direction in
+                let service = (UIApplication.shared.delegate as? AppDelegate)?.commuteNotificationService
+                Task { await service?.showWayBack(commuteId: commuteID, after: direction) }
+            },
             reportCamera: { kind, coordinate, heading in
                 SpeedCameraService.shared
                     .reportCamera(kind: kind, coordinate: coordinate, heading: heading)

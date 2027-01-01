@@ -116,7 +116,7 @@ struct OfflineStartTests {
         await h.session.pendingStartTask?.value
         #expect(h.session.phase == .active)
         #expect(h.session.lacksLiveTraffic)
-        #expect(h.store.loggedStarts == 1)
+        #expect(h.clearedAlerts.count == 1)
     }
 
     @Test("A commute that asks for a preview drives off at once, as there is only one route to show")

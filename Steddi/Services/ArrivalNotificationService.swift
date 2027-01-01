@@ -79,7 +79,7 @@ final class ArrivalNotificationService {
     /// read-modify-write is unsafe.
     var category: UNNotificationCategory {
         let saveAction = UNNotificationAction(identifier: "SAVE", title: "Save Route", options: .foreground)
-        let dismissAction = UNNotificationAction(identifier: "DISMISS", title: "Not Now", options: .destructive)
+        let dismissAction = UNNotificationAction(identifier: "DISMISS", title: "Not Now", options: [])
         return UNNotificationCategory(
             identifier: Self.categoryIdentifier,
             actions: [saveAction, dismissAction],
@@ -142,7 +142,19 @@ class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
         _ center: UNUserNotificationCenter,
         willPresent notification: UNNotification
     ) async -> UNNotificationPresentationOptions {
-        [.banner, .sound]
+        let isDriving = await MainActor.run { NavigationStateManager.shared.isNavigating }
+        return Self.presentation(
+            identifier: notification.request.identifier, isDriving: isDriving,
+            isQuiet: notification.request.content.sound == nil
+        )
+    }
+
+    /// Advice about leaving is no use to someone who has left.
+    static func presentation(
+        identifier: String, isDriving: Bool, isQuiet: Bool
+    ) -> UNNotificationPresentationOptions {
+        if isDriving, identifier.hasPrefix(CommuteNotificationCenter.identifierPrefix) { return [] }
+        return isQuiet ? [.list] : [.banner, .sound]
     }
 
     // Handle notification tap
@@ -167,60 +179,29 @@ class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
         }
     }
 
-    /// Route a COMMUTE_ALERT response: "Start Commute" (or tapping the body)
-    /// kicks off navigation via the shared start mechanism; "Remind Me Later"
-    /// reschedules the same alert; "Dismiss" does nothing.
+    /// Only the button starts the drive. A tap on the alert itself opens the app, as it does for any alert.
     private func handleCommuteAlert(response: UNNotificationResponse) async {
-        let content = response.notification.request.content
-        let info = content.userInfo
+        await Self.answerCommuteAlert(
+            action: response.actionIdentifier, info: response.notification.request.content.userInfo,
+            starts: .shared, alerts: .shared
+        )
+    }
 
-        switch response.actionIdentifier {
-        case CommuteNotificationCenter.startActionIdentifier,
-             UNNotificationDefaultActionIdentifier:
-            await startCommute(from: info)
-
+    static func answerCommuteAlert(
+        action: String, info: [AnyHashable: Any], starts: PendingCommuteStartStore, alerts: CommuteNotificationCenter
+    ) async {
+        guard let commuteId = (info["commuteId"] as? String).flatMap(UUID.init(uuidString:)) else { return }
+        let direction = (info["direction"] as? String).flatMap(CommuteDirection.init(rawValue:))
+        switch action {
+        case CommuteNotificationCenter.startActionIdentifier:
+            // Kept in the store so the request survives a cold launch.
+            await MainActor.run { starts.request(.specific(commuteId: commuteId, direction: direction)) }
         case CommuteNotificationCenter.snoozeActionIdentifier:
-            await rescheduleCommuteAlert(content: content, info: info)
-
+            if let direction { await alerts.remindLater(commuteId: commuteId, direction: direction) }
+        case CommuteNotificationCenter.dismissActionIdentifier:
+            if let direction { alerts.history.dismissed(commuteId: commuteId, direction: direction) }
         default:
-            // DISMISS / dismiss-from-banner — nothing to do.
             break
         }
-    }
-
-    /// Hand off to the durable start store so the request survives a cold launch
-    /// (the .foreground action may relaunch the app before HomeView attaches).
-    private func startCommute(from info: [AnyHashable: Any]) async {
-        guard let commuteIdStr = info["commuteId"] as? String,
-              let commuteId = UUID(uuidString: commuteIdStr) else { return }
-        let direction = (info["direction"] as? String).flatMap(CommuteDirection.init(rawValue:))
-        await MainActor.run {
-            PendingCommuteStartStore.shared.request(
-                .specific(commuteId: commuteId, direction: direction)
-            )
-        }
-    }
-
-    /// Re-arm the commute alert ~15 minutes out, preserving its content and
-    /// deep link. Cancels the spent request first so the stable per-commute id
-    /// can be reused (and so the dedupe check sees a clear slot).
-    private func rescheduleCommuteAlert(content: UNNotificationContent, info: [AnyHashable: Any]) async {
-        guard let commuteIdStr = info["commuteId"] as? String,
-              let commuteId = UUID(uuidString: commuteIdStr),
-              let directionStr = info["direction"] as? String,
-              let direction = CommuteDirection(rawValue: directionStr),
-              let deepLinkStr = info["deepLink"] as? String,
-              let deepLink = URL(string: deepLinkStr) else { return }
-
-        let center = CommuteNotificationCenter.shared
-        center.cancelAlert(commuteId: commuteId, direction: direction)
-        await center.scheduleAlert(
-            commuteId: commuteId,
-            direction: direction,
-            title: content.title,
-            body: content.body,
-            deepLink: deepLink,
-            fireAfter: CommuteNotificationCenter.snoozeSeconds
-        )
     }
 }

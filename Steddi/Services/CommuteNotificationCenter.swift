@@ -6,8 +6,7 @@ private let notifLog = Logger(subsystem: "to.nathancurtis.steddi", category: "Co
 
 /// Thin wrapper over `UNUserNotificationCenter` for the smart-commute alerts.
 /// Owns: the COMMUTE_ALERT category + actions, per-commute notification IDs,
-/// dedupe against pending requests, cooldown timestamp bookkeeping, and the
-/// "Start Commute" deep-link routing through the existing steddi:// scheme.
+/// replacing an alert that is already out, and "Remind Me Later".
 ///
 /// Deliberately separate from `ArrivalNotificationService` (which owns the
 /// SAVE_ROUTE category) so the two don't fight over the singleton delegate.
@@ -24,14 +23,13 @@ final class CommuteNotificationCenter {
     /// window never spawns duplicates and we can target removal.
     static let identifierPrefix = "steddi.commute-alert."
 
-    /// Cooldown key prefix mirrors the spec's `steddi.lastCommuteNotificationTime.<id>`.
-    static let cooldownKeyPrefix = "steddi.lastCommuteNotificationTime."
-
-    /// How long "Remind Me Later" snoozes.
+    /// "Remind Me Later" comes back after this, or this long before the driver has to leave.
     static let snoozeSeconds: TimeInterval = 15 * 60
+    static let remindBeforeSeconds: TimeInterval = 5 * 60
 
     private let center: UNUserNotificationCenter
     private let defaults: UserDefaults
+    let history: CommuteAlertHistory
 
     init(
         center: UNUserNotificationCenter = .current(),
@@ -39,6 +37,7 @@ final class CommuteNotificationCenter {
     ) {
         self.center = center
         self.defaults = defaults
+        history = CommuteAlertHistory(defaults: defaults)
     }
 
     // MARK: - Identifiers
@@ -46,10 +45,6 @@ final class CommuteNotificationCenter {
     /// Stable notification id for a commute+direction.
     static func identifier(commuteId: UUID, direction: CommuteDirection) -> String {
         "\(identifierPrefix)\(commuteId.uuidString).\(direction.rawValue)"
-    }
-
-    static func cooldownKey(commuteId: UUID) -> String {
-        "\(cooldownKeyPrefix)\(commuteId.uuidString)"
     }
 
     // MARK: - Category Registration
@@ -101,7 +96,7 @@ final class CommuteNotificationCenter {
         let dismiss = UNNotificationAction(
             identifier: Self.dismissActionIdentifier,
             title: "Dismiss",
-            options: [.destructive]
+            options: []
         )
         return UNNotificationCategory(
             identifier: Self.categoryIdentifier,
@@ -111,81 +106,110 @@ final class CommuteNotificationCenter {
         )
     }
 
-    // MARK: - Cooldown Bookkeeping
+    // MARK: - Sending
 
-    /// When the given commute last fired an alert, nil if never.
-    func lastNotificationTime(commuteId: UUID) -> Date? {
-        let key = Self.cooldownKey(commuteId: commuteId)
-        let t = defaults.double(forKey: key)
-        return t > 0 ? Date(timeIntervalSince1970: t) : nil
-    }
-
-    /// Record that we just notified this commute (for the engine's cooldown).
-    func recordNotification(commuteId: UUID, at date: Date = Date()) {
-        defaults.set(date.timeIntervalSince1970, forKey: Self.cooldownKey(commuteId: commuteId))
-    }
-
-    // MARK: - Scheduling
-
-    /// Schedule (or replace) a commute alert. Dedupes against pending requests
-    /// — UNUserNotificationCenter is the source of truth — so a re-run within
-    /// the same window won't double-notify. Delivers `leadMinutes` before the
-    /// expected departure (or immediately if departure already passed minus
-    /// lead, since background passes run close to the window).
-    ///
-    /// Returns true if a request was added.
+    /// Sends, quietly replaces or removes the alert for one departure. False when nothing was done:
+    /// an alert the driver cleared is not put back without news.
     @discardableResult
-    func scheduleAlert(
-        commuteId: UUID,
-        direction: CommuteDirection,
-        title: String,
-        body: String,
-        deepLink: URL,
-        fireAfter seconds: TimeInterval
-    ) async -> Bool {
-        let identifier = Self.identifier(commuteId: commuteId, direction: direction)
-
-        // Dedupe: if an alert for this commute+direction is already pending,
-        // leave it. The window is already covered.
-        let pending = await center.pendingNotificationRequests()
-        if pending.contains(where: { $0.identifier == identifier }) {
-            notifLog.debug("commute alert already pending for \(identifier, privacy: .public); skipping")
-            return false
+    func deliver(_ alert: CommuteNotificationService.CommuteAlert, now: Date = Date()) async -> Bool {
+        let identifier = Self.identifier(commuteId: alert.commuteId, direction: alert.direction)
+        var remindAt: Date?
+        switch alert.delivery {
+        case .remove:
+            clear([identifier])
+            return true
+        case .quiet:
+            let isWaiting = await center.pendingNotificationRequests().contains { $0.identifier == identifier }
+            if isWaiting {
+                remindAt = alert.told.remindAt
+            } else {
+                let isShown = await center.deliveredNotifications().contains { $0.request.identifier == identifier }
+                guard isShown else { return false }
+            }
+        case .sound:
+            break
         }
+        var told = alert.told
+        told.remindAt = remindAt
+        let isFirst = alert.delivery == .sound && told.sounds == 1
+        let text = isFirst ? told.words.text(at: now) : Self.updatedText(of: told, at: remindAt ?? now)
+        clear([identifier])
+        let isSent = await add(
+            identifier, commuteId: alert.commuteId, direction: alert.direction, title: text.title, body: text.body,
+            isQuiet: alert.delivery == .quiet && remindAt == nil, after: remindAt.map { $0.timeIntervalSince(now) }
+        )
+        if isSent { history.save(told, commuteId: alert.commuteId, direction: alert.direction) }
+        return isSent
+    }
 
+    /// Brings the alert back in time to leave, in the words that will be true then.
+    func remindLater(commuteId: UUID, direction: CommuteDirection, now: Date = Date()) async {
+        guard var told = history.latest(commuteId: commuteId, direction: direction),
+              let remindAt = Self.reminderDate(
+                  leaveBy: told.words.leaveBy, departsBy: told.departsBy, now: now
+              ) else { return }
+        told.remindAt = remindAt
+        let text = Self.updatedText(of: told, at: remindAt)
+        let identifier = Self.identifier(commuteId: commuteId, direction: direction)
+        clear([identifier])
+        let isSent = await add(
+            identifier, commuteId: commuteId, direction: direction,
+            title: text.title, body: text.body, isQuiet: false, after: remindAt.timeIntervalSince(now)
+        )
+        if isSent { history.save(told, commuteId: commuteId, direction: direction) }
+    }
+
+    /// Nil when it would come after the driver has usually left.
+    static func reminderDate(leaveBy: Date?, departsBy: Date, now: Date) -> Date? {
+        var wait = snoozeSeconds
+        if let left = leaveBy?.timeIntervalSince(now) {
+            wait = left > 2 * remindBeforeSeconds ? min(snoozeSeconds, left - remindBeforeSeconds) : remindBeforeSeconds
+        }
+        let date = now.addingTimeInterval(wait)
+        return date <= departsBy ? date : nil
+    }
+
+    /// An alert that is not the first says how old its numbers are.
+    static func updatedText(of told: CommuteAlertHistory.Told, at date: Date) -> (title: String, body: String) {
+        let text = told.words.text(at: date)
+        let checked = told.checkedAt.formatted(date: .omitted, time: .shortened)
+        return (text.title, "\(text.body) Checked at \(checked).")
+    }
+
+    private func add(
+        _ identifier: String, commuteId: UUID, direction: CommuteDirection,
+        title: String, body: String, isQuiet: Bool, after seconds: TimeInterval?
+    ) async -> Bool {
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
-        content.sound = .default
+        content.sound = isQuiet ? nil : .default
+        content.interruptionLevel = isQuiet ? .passive : .active
         content.categoryIdentifier = Self.categoryIdentifier
         content.userInfo = [
             "commuteId": commuteId.uuidString,
-            "direction": direction.rawValue,
-            "deepLink": deepLink.absoluteString
+            "direction": direction.rawValue
         ]
-
-        // UNTimeIntervalNotificationTrigger requires a strictly positive
-        // interval; clamp tiny/negative leads to "fire now-ish".
-        let interval = max(1, seconds)
-        let trigger = UNTimeIntervalNotificationTrigger(timeInterval: interval, repeats: false)
-
-        let request = UNNotificationRequest(identifier: identifier, content: content, trigger: trigger)
+        let trigger = seconds.map { UNTimeIntervalNotificationTrigger(timeInterval: max(1, $0), repeats: false) }
         do {
-            try await center.add(request)
-            recordNotification(commuteId: commuteId)
-            notifLog.info("scheduled commute alert \(identifier, privacy: .public) in \(Int(interval))s")
+            try await center.add(UNNotificationRequest(identifier: identifier, content: content, trigger: trigger))
             return true
         } catch {
-            notifLog.error("failed to schedule commute alert: \(error.localizedDescription, privacy: .public)")
+            notifLog.error("failed to send commute alert: \(error.localizedDescription, privacy: .public)")
             return false
         }
     }
 
-    /// Cancel a specific commute+direction alert.
-    func cancelAlert(commuteId: UUID, direction: CommuteDirection) {
-        center.removePendingNotificationRequests(
-            withIdentifiers: [Self.identifier(commuteId: commuteId, direction: direction)]
-        )
+    private func clear(_ identifiers: [String]) {
+        center.removePendingNotificationRequests(withIdentifiers: identifiers)
+        center.removeDeliveredNotifications(withIdentifiers: identifiers)
+    }
+
+    /// The driver is on the way, so nothing about leaving is waiting or showing any more.
+    func clearAlerts(commuteId: UUID) {
+        clear([CommuteDirection.originToDestination, .destinationToOrigin].map {
+            Self.identifier(commuteId: commuteId, direction: $0)
+        })
     }
 
     /// Cancel waiting commute alerts and clear the ones already on the lock screen.
@@ -201,27 +225,9 @@ final class CommuteNotificationCenter {
 
     /// Drop everything kept outside the store for a commute that is being deleted.
     func forget(commuteId: UUID) {
-        let ids = [CommuteDirection.originToDestination, .destinationToOrigin].map {
-            Self.identifier(commuteId: commuteId, direction: $0)
-        }
-        center.removePendingNotificationRequests(withIdentifiers: ids)
-        center.removeDeliveredNotifications(withIdentifiers: ids)
-        defaults.removeObject(forKey: Self.cooldownKey(commuteId: commuteId))
+        clearAlerts(commuteId: commuteId)
+        history.forget(commuteId: commuteId)
+        DepartureLog(defaults: defaults).forget(commuteId: commuteId)
         CommuteETABaseline(defaults: defaults).forget(commuteId: commuteId)
-    }
-
-    // MARK: - Deep Link
-
-    /// The Start-Commute deep link, reusing the existing steddi:// scheme.
-    static func startCommuteDeepLink(commuteId: UUID, direction: CommuteDirection) -> URL {
-        var components = URLComponents()
-        components.scheme = "steddi"
-        components.host = "navigate"
-        components.queryItems = [
-            URLQueryItem(name: "commuteId", value: commuteId.uuidString),
-            URLQueryItem(name: "direction", value: direction.rawValue)
-        ]
-        // Safe: fixed scheme/host with URL-encoded query items.
-        return components.url!
     }
 }

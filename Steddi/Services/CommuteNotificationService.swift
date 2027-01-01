@@ -8,6 +8,17 @@ import os
 
 private let serviceLog = Logger(subsystem: "to.nathancurtis.steddi", category: "CommuteNotificationService")
 
+/// What the widget shows between drives.
+struct IdleCommuteETA: Equatable, Sendable {
+    let commuteName: String
+    let destinationName: String
+    let etaMinutes: Int
+    /// False when traffic gave no answer and this is the saved route's own time.
+    let isLive: Bool
+    /// When "leave now" is worth saying; nil when nobody knows when the driver leaves.
+    let leaving: DateInterval?
+}
+
 /// On-device commute alerts and the idle ETA widget: works out when each commute
 /// is usually driven, checks traffic and weather shortly before, and alerts when
 /// `CommuteNotificationDecisionEngine` says it is worth it.
@@ -17,7 +28,7 @@ final class CommuteNotificationService {
     typealias ETAFetch = (
         _ start: CLLocationCoordinate2D, _ end: CLLocationCoordinate2D, _ savedLine: String?
     ) async throws -> RouteETA
-    typealias WeatherFetch = (CLLocationCoordinate2D) async -> WeatherCondition
+    typealias WeatherFetch = (_ place: CLLocationCoordinate2D, _ until: Date) async -> WeatherCondition
 
     /// Must also be in Info.plist BGTaskSchedulerPermittedIdentifiers.
     static let backgroundTaskIdentifier = "to.nathancurtis.steddi.commutecheck"
@@ -28,9 +39,17 @@ final class CommuteNotificationService {
     static let learnedConfidenceMinTrips = 5
     /// Departures further apart than this are separate habits.
     static let learnedClusterGapMinutes = 90
+    static let learnedHistoryDays = 42
+    /// After a schedule change, older drives count only this close to the chosen hours.
+    static let learnedNearScheduleMinutes = 60
     static let recheckSeconds: TimeInterval = 15 * 60
     /// Further than this from the start of a commute, the driver isn't about to drive it.
     static let nearStartMeters: CLLocationDistance = 2_000
+    /// Further than this from both ends, the driver is away.
+    static let awayMeters: CLLocationDistance = 50_000
+    static let awayPositionMaxAge: TimeInterval = 48 * 60 * 60
+    /// "Leave now" shows this long before a departure, and this long after one that has an exact time.
+    static let leavingSeconds: TimeInterval = 60 * 60
 
     // MARK: Dependencies
 
@@ -42,8 +61,11 @@ final class CommuteNotificationService {
     private let locationProvider: @Sendable () -> CLLocationCoordinate2D?
     private let defaults: UserDefaults
     private let baseline: CommuteETABaseline
+    private let departureLog: DepartureLog
     private let isNavigating: @MainActor @Sendable () -> Bool
-    private let idleETASink: @MainActor @Sendable (_ commuteName: String, _ destinationName: String, _ etaMinutes: Int) -> Void
+    private let closeFinishedDrive: @MainActor @Sendable () -> Void
+    /// Nil clears the widget: there is no commute left to show.
+    private let idleETASink: @MainActor @Sendable (IdleCommuteETA?) -> Void
     @ObservationIgnored private var backgroundObserver: NSObjectProtocol?
 
     // MARK: Observable State
@@ -60,10 +82,9 @@ final class CommuteNotificationService {
         isNavigating: @escaping @MainActor @Sendable () -> Bool = {
             NavigationStateManager.shared.isNavigating
         },
-        idleETASink: @escaping @MainActor @Sendable (String, String, Int) -> Void = {
-            NavigationStateManager.shared.updateIdleCommuteETA(
-                commuteName: $0, destinationName: $1, etaMinutes: $2
-            )
+        closeFinishedDrive: @escaping @MainActor @Sendable () -> Void = { DriveSession.shared?.housekeep() },
+        idleETASink: @escaping @MainActor @Sendable (IdleCommuteETA?) -> Void = {
+            NavigationStateManager.shared.updateIdleCommuteETA($0)
         }
     ) {
         self.modelContainer = modelContainer
@@ -78,12 +99,14 @@ final class CommuteNotificationService {
             self.fetchWeather = fetchWeather
         } else {
             let weather = CommuteWeatherService()
-            self.fetchWeather = { await weather.condition(for: $0) }
+            self.fetchWeather = { await weather.condition(for: $0, until: $1) }
         }
         self.locationProvider = locationProvider
         self.defaults = defaults
         self.baseline = CommuteETABaseline(defaults: defaults)
+        self.departureLog = DepartureLog(defaults: defaults)
         self.isNavigating = isNavigating
+        self.closeFinishedDrive = closeFinishedDrive
         self.idleETASink = idleETASink
     }
 
@@ -174,11 +197,17 @@ final class CommuteNotificationService {
             }
         }
         await refreshAuthorizationStatus()
-        if authorizationStatus == .authorized { scheduleBackgroundRefresh() }
+        scheduleBackgroundRefresh()
+    }
+
+    /// A commute was added, edited, paused or deleted.
+    func commutesChanged() {
+        scheduleBackgroundRefresh()
+        Task { await refreshIdleCommuteETA() }
     }
 
     func scheduleBackgroundRefresh() {
-        guard globallyEnabled, let wake = nextCheckDate(now: Date()) else {
+        guard let wake = nextCheckDate(now: Date()) else {
             BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.backgroundTaskIdentifier)
             return
         }
@@ -266,7 +295,8 @@ final class CommuteNotificationService {
         )
     }
 
-    private func activeCommutes(in context: ModelContext) -> (commutes: [Commute], trips: [CommuteTrip]) {
+    /// Nil when the store can't be read.
+    private func activeCommutes(in context: ModelContext) -> (commutes: [Commute], trips: [CommuteTrip])? {
         do {
             let commutes = try context.fetch(
                 FetchDescriptor<Commute>(predicate: #Predicate { $0.isActive })
@@ -274,7 +304,7 @@ final class CommuteNotificationService {
             return (commutes, try context.fetch(FetchDescriptor<CommuteTrip>()))
         } catch {
             serviceLog.error("failed to fetch commutes: \(error.localizedDescription, privacy: .public)")
-            return ([], [])
+            return nil
         }
     }
 
@@ -283,26 +313,20 @@ final class CommuteNotificationService {
     struct CommuteAlert: Equatable, Sendable {
         let commuteId: UUID
         let direction: CommuteDirection
-        let title: String
-        let body: String
+        let delivery: CommuteAlertHistory.Delivery
+        let told: CommuteAlertHistory.Told
+
+        var title: String { told.words.text(at: told.checkedAt).title }
+        var body: String { told.words.text(at: told.checkedAt).body }
     }
 
     func runNotificationPass(now: Date = Date()) async {
-        guard globallyEnabled else { return }
+        await closeFinishedDrive()
         await refreshIdleCommuteETA(now: now)
         for alert in await alerts(now: now) {
             // An expired background task has already been reported as finished.
             if Task.isCancelled { return }
-            await notificationCenter.scheduleAlert(
-                commuteId: alert.commuteId,
-                direction: alert.direction,
-                title: alert.title,
-                body: alert.body,
-                deepLink: CommuteNotificationCenter.startCommuteDeepLink(
-                    commuteId: alert.commuteId, direction: alert.direction
-                ),
-                fireAfter: 1
-            )
+            await notificationCenter.deliver(alert, now: now)
         }
     }
 
@@ -311,13 +335,13 @@ final class CommuteNotificationService {
         guard globallyEnabled, await !isNavigating() else { return [] }
 
         let context = ModelContext(modelContainer)
-        let (commutes, trips) = activeCommutes(in: context)
+        guard let (commutes, trips) = activeCommutes(in: context) else { return [] }
         var candidates: [DirectionSnapshot] = []
         for commute in commutes where commute.notificationsEnabled {
             for direction in Self.directions {
                 let departures = Self.departureWindows(
                     commute: commute, trips: trips, direction: direction, around: now, dayOffsets: -1...1
-                )
+                ).filter { !departureLog.isFinished($0, commuteId: commute.id, direction: direction) }
                 let approaching = CommuteNotificationDecisionEngine.approachingDeparture(
                     now: now, departures: departures, leadMinutes: commute.notificationLeadMinutes
                 )
@@ -327,9 +351,10 @@ final class CommuteNotificationService {
         }
 
         var alerts: [CommuteAlert] = []
-        for candidate in candidates where !alerts.contains(where: { $0.commuteId == candidate.commuteId }) {
+        for candidate in candidates
+        where !alerts.contains(where: { $0.commuteId == candidate.commuteId && $0.delivery != .remove }) {
             if Task.isCancelled { return [] }
-            guard isNearStart(of: candidate) else { continue }
+            guard isNearStart(of: candidate), !isAway(from: candidate, now: now) else { continue }
             if let alert = await alert(for: candidate, now: now) { alerts.append(alert) }
         }
         return Task.isCancelled ? [] : alerts
@@ -341,16 +366,30 @@ final class CommuteNotificationService {
             .distance(from: CLLocation(latitude: start.latitude, longitude: start.longitude)) <= Self.nearStartMeters
     }
 
+    /// The last position survives the app, so a check on a trip far from home knows about it.
+    private func isAway(from snapshot: DirectionSnapshot, now: Date) -> Bool {
+        guard let last = StoredPosition.load(from: defaults),
+              now.timeIntervalSince(last.at) < Self.awayPositionMaxAge,
+              let start = snapshot.start, let end = snapshot.end else { return false }
+        let here = CLLocation(latitude: last.coordinate.latitude, longitude: last.coordinate.longitude)
+        return [start, end].allSatisfy {
+            here.distance(from: CLLocation(latitude: $0.latitude, longitude: $0.longitude)) > Self.awayMeters
+        }
+    }
+
     private func alert(for snapshot: DirectionSnapshot, now: Date) async -> CommuteAlert? {
+        guard let departure = CommuteNotificationDecisionEngine.approachingDeparture(
+            now: now, departures: snapshot.departures, leadMinutes: snapshot.leadMinutes
+        ) else { return nil }
         // Apple's best time to the same place says nothing about the saved route's usual time.
         let answer = await currentETA(for: snapshot)
         let current = answer.flatMap { $0.isPathAware || snapshot.savedRoute == nil ? $0.duration : nil }
-        var usual = snapshot.typicalDurationSeconds
+        var usual: TimeInterval?
         if let start = snapshot.start, let end = snapshot.end {
             usual = baseline.usualSeconds(
                 commuteId: snapshot.commuteId, direction: snapshot.direction, route: snapshot.savedRoute?.id,
                 from: start, to: end, now: now
-            ) ?? usual
+            )
             if let current {
                 baseline.record(
                     seconds: current, commuteId: snapshot.commuteId, direction: snapshot.direction,
@@ -360,7 +399,13 @@ final class CommuteNotificationService {
         }
 
         var weather = WeatherCondition.unavailable
-        if let end = snapshot.end { weather = await fetchWeather(end) }
+        if let end = snapshot.end {
+            let driveSeconds = answer?.duration ?? snapshot.typicalDurationSeconds ?? 0
+            weather = await fetchWeather(end, max(departure.closes, now).addingTimeInterval(driveSeconds))
+        }
+        let earlier = notificationCenter.history.told(
+            commuteId: snapshot.commuteId, direction: snapshot.direction, departure: departure
+        )
 
         let decision = CommuteNotificationDecisionEngine.evaluate(.init(
             notificationsEnabled: snapshot.notificationsEnabled,
@@ -370,10 +415,11 @@ final class CommuteNotificationService {
             quietHoursEnd: snapshot.quietHoursEnd,
             departures: snapshot.departures,
             currentETA: current,
-            typicalDuration: usual,
+            typicalDuration: usual ?? snapshot.typicalDurationSeconds,
+            basis: usual == nil ? .saved : .usual,
             weather: weather,
             weatherSensitivity: weatherSensitivity,
-            lastNotificationTime: notificationCenter.lastNotificationTime(commuteId: snapshot.commuteId),
+            earlier: earlier.map { $0.isAboutTraffic ? .traffic : .weather },
             now: now,
             destinationName: snapshot.destinationName
         ))
@@ -382,12 +428,30 @@ final class CommuteNotificationService {
         case .skip(let reason):
             serviceLog.debug("skip \(snapshot.name, privacy: .private): \(reason, privacy: .public)")
             return nil
-        case .notify(let message, let actionType, let minutesEarly):
+        case .eased:
+            return earlier.map {
+                CommuteAlert(
+                    commuteId: snapshot.commuteId, direction: snapshot.direction, delivery: .remove, told: $0
+                )
+            }
+        case .notify(let advice):
+            guard let delivery = CommuteAlertHistory.delivery(delayMinutes: advice.delayMinutes, after: earlier)
+            else { return nil }
+            let isLoud = delivery == .sound
             return CommuteAlert(
                 commuteId: snapshot.commuteId,
                 direction: snapshot.direction,
-                title: Self.title(for: actionType, minutesEarly: minutesEarly),
-                body: message
+                delivery: delivery,
+                told: CommuteAlertHistory.Told(
+                    departure: departure.opens,
+                    departsBy: departure.closes,
+                    words: advice.words,
+                    checkedAt: now,
+                    isAboutTraffic: advice.actionType != .harshWeather,
+                    delayMinutes: advice.delayMinutes,
+                    loudDelayMinutes: isLoud ? advice.delayMinutes : earlier?.loudDelayMinutes ?? 0,
+                    sounds: (earlier?.sounds ?? 0) + (isLoud ? 1 : 0)
+                )
             )
         }
     }
@@ -409,22 +473,58 @@ final class CommuteNotificationService {
     /// settings because the widget is a separate feature.
     func refreshIdleCommuteETA(now: Date = Date()) async {
         if await isNavigating() { return }
-        guard let snapshot = nextCommuteSnapshot(now: now) else { return }
-        let seconds = await currentETA(for: snapshot)?.duration ?? snapshot.typicalDurationSeconds
-        guard let seconds, seconds > 0 else { return }
-        let minutes = NavigationAttributes.ContentState.minutes(seconds: seconds)
-        await idleETASink(snapshot.name, snapshot.destinationName, minutes)
+        let context = ModelContext(modelContainer)
+        guard let (commutes, trips) = activeCommutes(in: context) else { return }
+        guard let snapshot = nextCommuteSnapshot(
+            commutes: commutes.filter { !$0.needsPlace }, trips: trips, now: now
+        ) else {
+            await idleETASink(nil)
+            return
+        }
+        await showIdleETA(for: snapshot)
     }
 
-    private func nextCommuteSnapshot(now: Date) -> DirectionSnapshot? {
+    /// The driver just got there, so the widget turns to the drive back.
+    func showWayBack(commuteId: UUID, after direction: CommuteDirection, now: Date = Date()) async {
         let context = ModelContext(modelContainer)
-        let (commutes, trips) = activeCommutes(in: context)
+        guard let (commutes, trips) = activeCommutes(in: context),
+              let commute = commutes.first(where: { $0.id == commuteId }), !commute.needsPlace else { return }
+        let next = Self.departureWindows(
+            commute: commute, trips: trips, direction: direction.opposite, around: now, dayOffsets: -1...7
+        ).first { $0.closes > now }
+        await showIdleETA(for: snapshot(
+            of: commute, direction: direction.opposite, departures: next.map { [$0] } ?? []
+        ))
+    }
+
+    private func showIdleETA(for snapshot: DirectionSnapshot) async {
+        let answer = await currentETA(for: snapshot)
+        let seconds = answer?.duration ?? snapshot.typicalDurationSeconds
+        guard let seconds, seconds > 0 else { return }
+        await idleETASink(IdleCommuteETA(
+            commuteName: snapshot.name,
+            destinationName: snapshot.destinationName,
+            etaMinutes: NavigationAttributes.ContentState.minutes(seconds: seconds),
+            isLive: answer != nil,
+            leaving: snapshot.departures.first.map {
+                DateInterval(
+                    start: $0.opens.addingTimeInterval(-Self.leavingSeconds),
+                    end: $0.closes.addingTimeInterval(Self.lateSeconds(for: $0))
+                )
+            }
+        ))
+    }
+
+    private static func lateSeconds(for window: DepartureWindow) -> TimeInterval {
+        window.isExact ? leavingSeconds : 0
+    }
+
+    private func nextCommuteSnapshot(commutes: [Commute], trips: [CommuteTrip], now: Date) -> DirectionSnapshot? {
         if let next = nextDeparture(commutes: commutes, trips: trips, now: now) {
             return snapshot(of: next.commute, direction: next.direction, departures: [next.window])
         }
         // No schedule and no habit yet: the oldest commute, from the end the phone is nearer to.
-        guard let commute = commutes.filter({ !$0.needsPlace }).min(by: { $0.createdAt < $1.createdAt })
-        else { return nil }
+        guard let commute = commutes.min(by: { $0.createdAt < $1.createdAt }) else { return nil }
         let position = locationProvider().map { CLLocation(latitude: $0.latitude, longitude: $0.longitude) }
         let direction = CommuteDirectionResolver.startDirection(
             commute: commute, currentLocation: position, now: now
@@ -438,8 +538,8 @@ final class CommuteNotificationService {
     private static let weekdays = 2...6
 
     /// Usual departure times, in minutes after midnight, for one direction on `day`'s weekday.
-    /// Uses that weekday's own trips when there are enough, otherwise all Monday to Friday
-    /// trips as long as the commute has been driven on this weekday at least once.
+    /// Once the driver has changed the schedule, older drives count only on the chosen days and
+    /// near the chosen hours, until there are enough new ones to go by.
     static func learnedDepartureMinutes(
         commute: Commute,
         trips: [CommuteTrip],
@@ -448,10 +548,40 @@ final class CommuteNotificationService {
         calendar: Calendar = .current
     ) -> [Int] {
         let weekday = calendar.component(.weekday, from: day)
-        let own = trips.filter { $0.commute?.id == commute.id && $0.direction == direction }
-        var relevant = own.filter { $0.dayOfWeek == weekday }
+        let oldest = calendar.date(
+            byAdding: .day, value: -learnedHistoryDays, to: calendar.startOfDay(for: day)
+        ) ?? .distantPast
+        let own = trips.filter {
+            $0.commute?.id == commute.id && $0.direction == direction && $0.timestamp >= oldest
+        }
+        let toDestination = direction == .originToDestination
+        guard let changedAt = commute.scheduleChangedAt,
+              let startHour = toDestination ? commute.scheduleToDestStartHour : commute.scheduleToOriginStartHour
+        else { return habits(in: own, weekday: weekday, calendar: calendar) }
+
+        let recent = own.filter { $0.timestamp > changedAt }
+        let days = toDestination ? commute.scheduleToDestDays : commute.scheduleToOriginDays
+        guard scheduleActive(days: days, on: weekday) else {
+            return habits(in: recent.filter { $0.dayOfWeek == weekday }, weekday: weekday, calendar: calendar)
+        }
+        if recent.count >= learnedConfidenceMinTrips {
+            let new = habits(in: recent, weekday: weekday, calendar: calendar)
+            if !new.isEmpty { return new }
+        }
+        let endHour = (toDestination ? commute.scheduleToDestEndHour : commute.scheduleToOriginEndHour) ?? startHour
+        let length = ((endHour - startHour + 24) % 24) * 60
+        return habits(in: own, weekday: weekday, calendar: calendar).filter {
+            let afterStart = ($0 - startHour * 60 + learnedNearScheduleMinutes + 2 * 1440) % 1440
+            return afterStart <= length + 2 * learnedNearScheduleMinutes
+        }
+    }
+
+    /// Uses that weekday's own trips when there are enough, otherwise all Monday to Friday
+    /// trips as long as the commute has been driven on this weekday at least once.
+    private static func habits(in trips: [CommuteTrip], weekday: Int, calendar: Calendar) -> [Int] {
+        var relevant = trips.filter { $0.dayOfWeek == weekday }
         if relevant.count < learnedConfidenceMinTrips, !relevant.isEmpty, weekdays.contains(weekday) {
-            relevant = own.filter { weekdays.contains($0.dayOfWeek) }
+            relevant = trips.filter { weekdays.contains($0.dayOfWeek) }
         }
         guard relevant.count >= learnedConfidenceMinTrips else { return [] }
 
@@ -529,15 +659,16 @@ final class CommuteNotificationService {
     /// 15 minutes until that departure window has passed.
     func nextCheckDate(now: Date) -> Date? {
         let context = ModelContext(modelContainer)
-        let (commutes, trips) = activeCommutes(in: context)
+        guard let (commutes, trips) = activeCommutes(in: context) else { return nil }
         let recheck = now.addingTimeInterval(Self.recheckSeconds)
         var soonest: Date?
-        for commute in commutes where commute.notificationsEnabled {
+        for commute in commutes where !commute.needsPlace {
             for direction in Self.directions {
                 let windows = Self.departureWindows(
                     commute: commute, trips: trips, direction: direction, around: now, dayOffsets: -1...7
                 )
-                for window in windows {
+                for window in windows
+                where !departureLog.isFinished(window, commuteId: commute.id, direction: direction) {
                     let checksBegin = CommuteNotificationDecisionEngine.checksBegin(
                         for: window, leadMinutes: commute.notificationLeadMinutes
                     )
@@ -551,15 +682,21 @@ final class CommuteNotificationService {
     }
 
     /// The next time this commute is expected to be driven, learned or scheduled. A window that is open now counts.
+    /// With `waitsForLate`, one with an exact time counts a while longer, until the driver has left.
     static func upcomingDeparture(
-        of commute: Commute, trips: [CommuteTrip], now: Date
+        of commute: Commute, trips: [CommuteTrip], now: Date,
+        log: DepartureLog = DepartureLog(), waitsForLate: Bool = false
     ) -> (direction: CommuteDirection, window: DepartureWindow)? {
         var best: (direction: CommuteDirection, window: DepartureWindow)?
         for direction in directions {
             let windows = departureWindows(
                 commute: commute, trips: trips, direction: direction, around: now, dayOffsets: -1...7
             )
-            for window in windows where window.closes > now {
+            for window in windows {
+                let late = waitsForLate ? lateSeconds(for: window) : 0
+                guard window.closes.addingTimeInterval(late) > now,
+                      !log.isFinished(window, commuteId: commute.id, direction: direction, late: late)
+                else { continue }
                 if let current = best, max(current.window.opens, now) <= max(window.opens, now) { continue }
                 best = (direction, window)
             }
@@ -572,7 +709,9 @@ final class CommuteNotificationService {
     ) -> (commute: Commute, direction: CommuteDirection, window: DepartureWindow)? {
         var best: (commute: Commute, direction: CommuteDirection, window: DepartureWindow)?
         for commute in commutes {
-            guard let next = Self.upcomingDeparture(of: commute, trips: trips, now: now) else { continue }
+            guard let next = Self.upcomingDeparture(
+                of: commute, trips: trips, now: now, log: departureLog, waitsForLate: true
+            ) else { continue }
             if let current = best, max(current.window.opens, now) <= max(next.window.opens, now) { continue }
             best = (commute, next.direction, next.window)
         }
@@ -582,10 +721,5 @@ final class CommuteNotificationService {
     /// The commute whose departure comes soonest, which is the one the idle widget shows.
     func nextDepartureCommuteID(commutes: [Commute], trips: [CommuteTrip], now: Date) -> UUID? {
         nextDeparture(commutes: commutes, trips: trips, now: now)?.commute.id
-    }
-
-    static func title(for actionType: NotificationActionType, minutesEarly: Int?) -> String {
-        guard actionType != .harshWeather, let minutesEarly else { return "Heads up before you head out" }
-        return "Leave \(minutesEarly) minutes early?"
     }
 }

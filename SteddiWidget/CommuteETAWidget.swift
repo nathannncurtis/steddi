@@ -8,6 +8,9 @@ private enum WidgetKeys {
     static let isNavigating = "widget.isNavigating"
     static let etaMinutes = "widget.etaMinutes"
     static let etaUpdatedAt = "widget.etaUpdatedAt"
+    static let etaIsSaved = "widget.etaIsSaved"
+    static let leavingFrom = "widget.leavingFrom"
+    static let leavingUntil = "widget.leavingUntil"
 }
 
 private let etaFreshnessWindow: TimeInterval = 30 * 60
@@ -22,6 +25,10 @@ struct CommuteETAEntry: TimelineEntry {
     let destinationName: String
     let isNavigating: Bool
     let etaUpdatedAt: Date?
+    /// The saved route's own time, with no traffic in it.
+    var isSavedTime = false
+    /// Around the time the driver leaves; nil when that is not known.
+    var leaving: DateInterval? = nil
 
     var isLiveNavigating: Bool {
         guard isNavigating, let updated = etaUpdatedAt else { return false }
@@ -69,23 +76,37 @@ struct CommuteETAEntry: TimelineEntry {
         return min(usual, updated.addingTimeInterval(navigatingStalenessWindow + 1))
     }
 
+    private var showsSavedTime: Bool { isSavedTime && !isNavigating }
+
     var durationText: String? {
         guard let minutes = shownMinutes else { return nil }
-        guard minutes >= 60 else { return "\(minutes) min" }
         let rest = minutes % 60
-        return rest == 0 ? "\(minutes / 60) hr" : "\(minutes / 60) hr \(rest) min"
+        let time = minutes < 60
+            ? "\(minutes) min"
+            : rest == 0 ? "\(minutes / 60) hr" : "\(minutes / 60) hr \(rest) min"
+        return showsSavedTime ? "about \(time)" : time
     }
 
     /// When the driver gets there: from the live drive's ETA, or by leaving at this entry's time.
     var arrivalDate: Date? {
         guard !isStale, let minutes = shownMinutes, let updated = etaUpdatedAt else { return nil }
+        if !isNavigating {
+            guard !isSavedTime, let leaving, leaving.contains(date) else { return nil }
+        }
         return (isNavigating ? updated : date).addingTimeInterval(Double(minutes) * 60)
+    }
+
+    /// When the time was checked, for one that isn't about leaving now.
+    var checkedDate: Date? {
+        guard durationText != nil, arrivalDate == nil, !showsSavedTime else { return nil }
+        return etaUpdatedAt
     }
 
     func at(_ newDate: Date) -> CommuteETAEntry {
         CommuteETAEntry(
             date: newDate, commuteName: commuteName, etaMinutes: etaMinutes,
-            destinationName: destinationName, isNavigating: isNavigating, etaUpdatedAt: etaUpdatedAt
+            destinationName: destinationName, isNavigating: isNavigating, etaUpdatedAt: etaUpdatedAt,
+            isSavedTime: isSavedTime, leaving: leaving
         )
     }
 
@@ -101,6 +122,11 @@ struct CommuteETAEntry: TimelineEntry {
             let crossing = updated.addingTimeInterval(window + 1)
             if crossing > date { dates.insert(crossing) }
         }
+        if !isNavigating, let leaving {
+            for change in [leaving.start, leaving.end.addingTimeInterval(1)] where change > date && change < end {
+                dates.insert(change)
+            }
+        }
         return dates.sorted().map { at($0) }
     }
 }
@@ -109,7 +135,7 @@ struct CommuteETAProvider: TimelineProvider {
     private let defaults = UserDefaults(suiteName: "group.to.nathancurtis.steddi")
 
     func placeholder(in context: Context) -> CommuteETAEntry {
-        CommuteETAEntry(date: .now, commuteName: "Work", etaMinutes: 35, destinationName: "Office", isNavigating: false, etaUpdatedAt: .now)
+        CommuteETAEntry(date: .now, commuteName: "Work", etaMinutes: 35, destinationName: "Office", isNavigating: false, etaUpdatedAt: .now, leaving: DateInterval(start: .now.addingTimeInterval(-60), duration: 60 * 60))
     }
 
     func getSnapshot(in context: Context, completion: @escaping (CommuteETAEntry) -> Void) {
@@ -125,6 +151,8 @@ struct CommuteETAProvider: TimelineProvider {
     private func currentEntry() -> CommuteETAEntry {
         let eta = defaults?.integer(forKey: WidgetKeys.etaMinutes) ?? 0
         let updatedRaw = defaults?.double(forKey: WidgetKeys.etaUpdatedAt) ?? 0
+        let from = defaults?.double(forKey: WidgetKeys.leavingFrom) ?? 0
+        let until = defaults?.double(forKey: WidgetKeys.leavingUntil) ?? 0
 
         return CommuteETAEntry(
             date: .now,
@@ -133,7 +161,11 @@ struct CommuteETAProvider: TimelineProvider {
             etaMinutes: eta > 0 ? eta : nil,
             destinationName: defaults?.string(forKey: WidgetKeys.destinationName) ?? "",
             isNavigating: defaults?.bool(forKey: WidgetKeys.isNavigating) ?? false,
-            etaUpdatedAt: updatedRaw > 0 ? Date(timeIntervalSince1970: updatedRaw) : nil
+            etaUpdatedAt: updatedRaw > 0 ? Date(timeIntervalSince1970: updatedRaw) : nil,
+            isSavedTime: defaults?.bool(forKey: WidgetKeys.etaIsSaved) ?? false,
+            leaving: from > 0 && until >= from
+                ? DateInterval(start: Date(timeIntervalSince1970: from), end: Date(timeIntervalSince1970: until))
+                : nil
         )
     }
 }
@@ -212,13 +244,15 @@ struct CommuteETAView: View {
     @ViewBuilder
     private var timing: some View {
         if let arrival = entry.arrivalDate {
-            if entry.isNavigating || family == .systemSmall {
+            if entry.isNavigating {
                 Text("Arrive \(arrival, style: .time)")
+            } else if family == .systemSmall {
+                Text("Leave now, \(arrival, style: .time)")
             } else {
                 Text("Leave now, arrive \(arrival, style: .time)")
             }
-        } else if entry.durationText != nil, let updated = entry.etaUpdatedAt {
-            Text("as of \(updated, style: .time)")
+        } else if let checked = entry.checkedDate {
+            Text("as of \(checked, style: .time)")
         }
     }
 }

@@ -24,6 +24,8 @@ final class Commute {
     var scheduleToOriginDays: String?    // e.g. "2,3,4,5,6"
     var scheduleToOriginStartHour: Int?  // e.g. 15
     var scheduleToOriginEndHour: Int?    // e.g. 19
+    /// When the driver last changed the days or hours; drives from before say less about when they leave now.
+    var scheduleChangedAt: Date?
 
     // Smart-commute notification settings (defaults enable lightweight migration)
     var notificationsEnabled: Bool = true
@@ -39,6 +41,15 @@ final class Commute {
 
     /// Kept after the commute is deleted; the nullify rule lives on `DriveRecord.associatedCommute`.
     var driveRecords: [DriveRecord]?
+
+    /// Changes whenever a day or an hour does.
+    var scheduleKey: String {
+        let hours = [
+            scheduleToDestStartHour, scheduleToDestEndHour, scheduleToOriginStartHour, scheduleToOriginEndHour
+        ]
+        let days = [scheduleToDestDays, scheduleToOriginDays].map { $0 ?? "-" }
+        return (days + hours.map { "\($0 ?? -1)" }).joined(separator: ";")
+    }
 
     /// All routes sorted by rank
     var orderedRoutes: [Route] {

@@ -190,7 +190,7 @@ final class FakeArchive: DriveArchiving {
 final class FakeStore: DriveDataStore {
     var commute: CommuteStart?
     var commuteRequests: [(id: UUID?, direction: CommuteDirection?, location: CLLocation?)] = []
-    var loggedStarts = 0
+    private(set) var departures: [(direction: CommuteDirection, start: Date)] = []
     var wantsRoute = false
     var zoneList: [ZoneSnapshot] = []
     var savedPlans: [UUID: RoutePlan] = [:]
@@ -206,7 +206,9 @@ final class FakeStore: DriveDataStore {
         commuteRequests.append((id, direction, location))
         return commute
     }
-    func logCommuteStart(commuteID: UUID, direction: CommuteDirection) { loggedStarts += 1 }
+    func logDeparture(commuteID: UUID, direction: CommuteDirection, startedAt start: Date) {
+        departures.append((direction, start))
+    }
     func offersRouteSave(points: [GPSPoint], commuteID: UUID, direction: CommuteDirection) -> Bool { wantsRoute }
     func zones(for context: DriveContext, routeID: UUID?) -> ZoneAvoidanceService {
         ZoneAvoidanceService(zones: zoneList)
@@ -325,6 +327,8 @@ final class DriveHarness {
     private(set) var usualDelta: Int?
     private(set) var routeSavePrompts: [UUID] = []
     private(set) var cancelledPrompts = 0
+    private(set) var clearedAlerts: [UUID] = []
+    private(set) var waysBack: [CommuteDirection] = []
     private(set) var reportedCameras: [(kind: CameraReportKind, heading: Double?)] = []
 
     private(set) var session: DriveSession!
@@ -364,6 +368,8 @@ final class DriveHarness {
                 keepScreenAwake: { [unowned self] in self.screenAwake.append($0) },
                 scheduleRouteSavePrompt: { [unowned self] _, _, id in self.routeSavePrompts.append(id) },
                 cancelRouteSavePrompt: { [unowned self] in self.cancelledPrompts += 1 },
+                clearCommuteAlerts: { [unowned self] in self.clearedAlerts.append($0) },
+                showWayBack: { [unowned self] _, direction in self.waysBack.append(direction) },
                 reportCamera: { [unowned self] kind, _, heading in
                     self.reportedCameras.append((kind, heading))
                     return "report-\(self.reportedCameras.count)"

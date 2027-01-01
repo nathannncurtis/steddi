@@ -1,7 +1,7 @@
 import Foundation
 import SwiftData
 
-/// Logs each completed commute trip for pattern learning.
+/// Logs when the driver left on a commute, for pattern learning.
 /// Lightweight — just direction, day, and time. Accumulates over time
 /// so the app can learn "you go to work at 7am on weekdays."
 @Model
@@ -31,17 +31,17 @@ final class CommuteTrip {
         set { directionRaw = newValue.rawValue }
     }
 
-    init(commute: Commute, direction: CommuteDirection) {
+    init(commute: Commute, direction: CommuteDirection, startedAt: Date = Date()) {
         self.id = UUID()
         self.commute = commute
         self.directionRaw = direction.rawValue
-        self.timestamp = Date()
+        self.timestamp = startedAt
         // Clamp to expected ranges (dayOfWeek 1-7, hourOfDay 0-23) so downstream
         // arithmetic (e.g. CommuteDirectionResolver hour-distance) and any
         // weekday-indexed array access can never receive an out-of-range value,
         // even if Calendar behaves unexpectedly or stored data is corrupted.
         let cal = Calendar.current
-        self.dayOfWeek = min(7, max(1, cal.component(.weekday, from: Date())))
-        self.hourOfDay = min(23, max(0, cal.component(.hour, from: Date())))
+        self.dayOfWeek = min(7, max(1, cal.component(.weekday, from: startedAt)))
+        self.hourOfDay = min(23, max(0, cal.component(.hour, from: startedAt)))
     }
 }

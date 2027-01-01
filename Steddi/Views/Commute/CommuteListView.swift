@@ -130,7 +130,7 @@ struct CommuteListView: View {
         } catch {
             deleteFailed = true
         }
-        notificationService?.scheduleBackgroundRefresh()
+        notificationService?.commutesChanged()
     }
 }
 
@@ -242,7 +242,7 @@ struct NewCommuteSheet: View {
             saveFailed = true
             return
         }
-        notificationService?.scheduleBackgroundRefresh()
+        notificationService?.commutesChanged()
         dismiss()
     }
 }

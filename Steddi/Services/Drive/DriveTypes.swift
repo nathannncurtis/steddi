@@ -343,7 +343,8 @@ protocol DriveRecording: AnyObject {
 @MainActor
 protocol DriveDataStore: AnyObject {
     func commuteStart(id: UUID?, direction: CommuteDirection?, location: CLLocation?, now: Date) -> CommuteStart?
-    func logCommuteStart(commuteID: UUID, direction: CommuteDirection)
+    /// The driver really left, at `start`. Another start the same way soon after is the same departure.
+    func logDeparture(commuteID: UUID, direction: CommuteDirection, startedAt start: Date)
     func offersRouteSave(points: [GPSPoint], commuteID: UUID, direction: CommuteDirection) -> Bool
     /// The no-go zones for a drive: the route's own rules when it is a saved one.
     func zones(for context: DriveContext, routeID: UUID?) -> ZoneAvoidanceService
@@ -390,6 +391,8 @@ struct DriveEffects {
     var keepScreenAwake: (Bool) -> Void
     var scheduleRouteSavePrompt: (String, String, UUID) -> Void
     var cancelRouteSavePrompt: () -> Void
+    var clearCommuteAlerts: (UUID) -> Void
+    var showWayBack: (UUID, CommuteDirection) -> Void
     /// Saves the camera and returns the id its alerts carry.
     var reportCamera: (CameraReportKind, CLLocationCoordinate2D, Double?) -> String?
     var now: () -> Date

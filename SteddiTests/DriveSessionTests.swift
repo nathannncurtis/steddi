@@ -237,11 +237,37 @@ struct DriveSessionTests {
         }
         #expect(preview.preferences.avoidsTolls)
         #expect(h.session.phase == .idle)
-        #expect(h.store.loggedStarts == 0)
+        #expect(h.clearedAlerts.isEmpty)
 
         h.session.begin(plan: preview.routes[0].adhocPlan, context: preview.context)
         #expect(h.session.phase == .active)
-        #expect(h.store.loggedStarts == 1)
+        #expect(h.clearedAlerts.count == 1)
+    }
+
+    @Test("Leaving counts once the car has gone 500 m, at the time the drive began")
+    func departureIsNotedOnTheRoad() async {
+        let h = DriveHarness()
+        h.useSavedCommute()
+        let start = h.clock.now
+        _ = await h.session.start(outbound)
+        #expect(h.clearedAlerts.count == 1)
+        h.drive(from: 0, to: 450)
+        #expect(h.store.departures.isEmpty)
+        h.drive(from: 460, to: 1_500)
+        #expect(h.store.departures.map(\.direction) == [.originToDestination])
+        #expect(h.store.departures.first?.start == start)
+    }
+
+    @Test("At work, the widget is asked for the time of the drive home, once")
+    func wayBackAfterArrival() async {
+        let h = DriveHarness()
+        h.useSavedCommute(lengthMeters: 1_000)
+        _ = await h.session.start(outbound)
+        h.drive(from: 0, to: 950)
+        #expect(h.waysBack.isEmpty)
+        h.arrive(lengthMeters: 1_000)
+        h.session.end(.userEnded)
+        #expect(h.waysBack == [.originToDestination])
     }
 
     @Test("Siri start with the phone locked: the queued request starts the saved route with no view")
@@ -273,7 +299,7 @@ struct DriveSessionTests {
         await h.session.pendingStartTask?.value
 
         #expect(h.session.phase == .idle)
-        #expect(h.store.loggedStarts == 0)
+        #expect(h.clearedAlerts.isEmpty)
         let question = try #require(h.session.directionQuestion)
         #expect(question.choices.map(\.destinationName) == ["Work", "Home"])
 

@@ -56,8 +56,15 @@ final class CommuteWeatherService {
     /// Exposed for the Settings budget display.
     private(set) var budgetRemaining: Int
 
+    typealias Reading = (severity: WeatherSeverity, summary: String)
+
+    private struct PlaceForecast {
+        let current: Reading
+        let hourly: [(date: Date, severity: Reading)]
+    }
+
     private struct CacheEntry {
-        let condition: WeatherCondition
+        let forecast: PlaceForecast
         let fetchedAt: Date
     }
     private var cache: [String: CacheEntry] = [:]
@@ -80,15 +87,18 @@ final class CommuteWeatherService {
 
     // MARK: - Public API
 
-    /// Current weather condition for a destination coordinate. Returns
+    /// The worst weather at a place from now until `end`. Returns
     /// `.unavailable` (engine ignores weather) when cached-miss + budget-out,
     /// WeatherKit unlinkable, or any error. Never throws.
-    func condition(for coordinate: CLLocationCoordinate2D) async -> WeatherCondition {
+    func condition(for coordinate: CLLocationCoordinate2D, until end: Date) async -> WeatherCondition {
         let key = Self.cacheKey(coordinate)
+        func worst(of forecast: PlaceForecast) -> WeatherCondition {
+            Self.worstCondition(current: forecast.current, hourly: forecast.hourly, now: now(), until: end)
+        }
 
         // Cache hit within TTL.
         if let entry = cache[key], now().timeIntervalSince(entry.fetchedAt) < Self.cacheTTL {
-            return entry.condition
+            return worst(of: entry.forecast)
         }
 
         // Unavailability cooldown — a recent missing-entitlement / network
@@ -110,11 +120,11 @@ final class CommuteWeatherService {
 
         let result = await fetchCondition(for: coordinate)
         switch result {
-        case .success(let condition):
+        case .success(let forecast):
             unavailableUntil = nil
             decrementBudget()
-            cache[key] = CacheEntry(condition: condition, fetchedAt: now())
-            return condition
+            cache[key] = CacheEntry(forecast: forecast, fetchedAt: now())
+            return worst(of: forecast)
         case .entitlementFailure:
             // Hard failure (no entitlement, unsupported region) — long backoff.
             unavailableUntil = now().addingTimeInterval(Self.entitlementBackoff)
@@ -135,7 +145,7 @@ final class CommuteWeatherService {
     /// failure (long backoff) from a transient one (short backoff) so the caller
     /// can pick the right cooldown.
     private enum FetchResult {
-        case success(WeatherCondition)
+        case success(PlaceForecast)
         case entitlementFailure
         case transientFailure
     }
@@ -145,7 +155,7 @@ final class CommuteWeatherService {
         do {
             let location = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
             let weather = try await WeatherService.shared.weather(for: location)
-            return .success(Self.map(current: weather.currentWeather, hourly: weather.hourlyForecast, now: now()))
+            return .success(Self.map(current: weather.currentWeather, hourly: weather.hourlyForecast))
         } catch {
             // No entitlement, unsupported region, or network — degrade silently.
             weatherLog.error("WeatherKit fetch failed: \(error.localizedDescription, privacy: .public)")
@@ -161,14 +171,10 @@ final class CommuteWeatherService {
     }
 
     #if canImport(WeatherKit)
-    /// Map current conditions + the next 12h forecast to a `WeatherCondition`,
-    /// keeping the worst severity seen across the window. `now` is the injected
-    /// clock so the scan is deterministic and testable.
-    static func map(
+    private static func map(
         current: CurrentWeather,
-        hourly: Forecast<HourWeather>,
-        now: Date
-    ) -> WeatherCondition {
+        hourly: WeatherKit.Forecast<HourWeather>
+    ) -> PlaceForecast {
         let currentSeverity = severity(
             precipMmPerHour: Self.precipMmPerHour(current.precipitationIntensity),
             temperatureC: current.temperature.converted(to: .celsius).value,
@@ -190,27 +196,19 @@ final class CommuteWeatherService {
                 condition: hour.condition
             ))
         }
-        return worstCondition(current: currentSeverity, hourly: hourlySeverities, now: now)
+        return PlaceForecast(current: currentSeverity, hourly: hourlySeverities)
     }
     #endif
 
-    /// Reduce the current condition plus the time-stamped hourly severities to a
-    /// single worst-case `WeatherCondition`, scanning ONLY the [now, now + 12h]
-    /// window. The lower bound matters: WeatherKit's `hourlyForecast` routinely
-    /// begins before `now` (it starts ~10pm the prior local day), so without it an
-    /// already-elapsed burst of heavy rain that has since cleared would still
-    /// inflate the commute's severity and fire a false pre-drive alert. Pure and
-    /// WeatherKit-free so it is deterministically testable.
+    /// The worst of the current condition and the hours that begin before the drive is over.
+    /// WeatherKit's `hourlyForecast` starts well before `now`, and hours that are over don't count.
     static func worstCondition(
-        current: (severity: WeatherSeverity, summary: String),
-        hourly: [(date: Date, severity: (severity: WeatherSeverity, summary: String))],
-        now: Date
+        current: Reading, hourly: [(date: Date, severity: Reading)], now: Date, until end: Date
     ) -> WeatherCondition {
         var worst = current
         var worstSummary = worst.severity > WeatherSeverity.clear ? worst.summary : ""
 
-        let horizon = now.addingTimeInterval(12 * 3600)
-        for hour in hourly where hour.date >= now && hour.date <= horizon {
+        for hour in hourly where hour.date.addingTimeInterval(3600) > now && hour.date < end {
             if hour.severity.severity > worst.severity {
                 worst = hour.severity
                 worstSummary = hour.severity.summary
@@ -252,7 +250,6 @@ final class CommuteWeatherService {
 
         // Minimal.
         if precipMmPerHour > 0 { return (.minimal, "Light rain") }
-        if windKmh >= 20 { return (.minimal, "Breezy") }
 
         return (.clear, "")
     }

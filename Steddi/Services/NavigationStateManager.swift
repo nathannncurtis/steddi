@@ -208,6 +208,9 @@ final class NavigationStateManager {
     /// Epoch seconds when `widget.etaMinutes` was last computed — lets the widget
     /// show how fresh an idle ETA is instead of presenting a stale number as live.
     static let kETAUpdatedAt = "widget.etaUpdatedAt"
+    static let kETAIsSaved = "widget.etaIsSaved"
+    static let kLeavingFrom = "widget.leavingFrom"
+    static let kLeavingUntil = "widget.leavingUntil"
 
     @ObservationIgnored
     private let widgetDefaults = UserDefaults(suiteName: NavigationStateManager.widgetSuiteName)
@@ -835,7 +838,9 @@ final class NavigationStateManager {
             // would render a phantom live "Navigating / No ETA yet" card for the
             // whole linger. Mark the session idle so the widget stops presenting
             // it as a live drive; clearWidgetSession runs the full reset at End.
-            widgetDefaults?.set(false, forKey: Self.kIsNavigating)
+            //
+            // Done once: the time of the drive back is written here next and has to stay.
+            //
             // Also drop the LAST live write — the near-arrival remaining ETA
             // (~1-2 min) plus its fresh stamp. With kIsNavigating now false the
             // widget falls through to the idle "Next Commute" reading, where a
@@ -845,8 +850,6 @@ final class NavigationStateManager {
             // (renders "No ETA yet") and drop the stamp so the normal idle-ETA
             // refresh repopulates a real pre-drive value — the same reset
             // clearWidgetSession applies at End, applied here at arrival.
-            widgetDefaults?.set(0, forKey: Self.kETAMinutes)
-            widgetDefaults?.removeObject(forKey: Self.kETAUpdatedAt)
             // Push the correction once on the hasArrived transition: the
             // per-minute reload below is gated on !hasArrived so it never fires
             // during the linger, and without a forced reload the retired pill +
@@ -854,6 +857,9 @@ final class NavigationStateManager {
             // refresh. One-shot so the ~2 Hz linger polling can't spam reloads.
             if !didReloadOnArrival {
                 didReloadOnArrival = true
+                widgetDefaults?.set(false, forKey: Self.kIsNavigating)
+                widgetDefaults?.set(0, forKey: Self.kETAMinutes)
+                widgetDefaults?.removeObject(forKey: Self.kETAUpdatedAt)
                 reload(Self.widgetKind)
             }
         } else {
@@ -1072,12 +1078,15 @@ final class NavigationStateManager {
         lastWidgetETAMinutes = nil
         lastWidgetReloadAt = nil
         didReloadOnArrival = false
-        widgetDefaults?.set(false, forKey: Self.kIsNavigating)
         // Drop the terminal live ETA + its stamp (widget renders 0 as "No ETA
         // yet"); do NOT leave the finished drive's remaining minutes posing as
-        // the upcoming commute's ETA.
-        widgetDefaults?.set(0, forKey: Self.kETAMinutes)
-        widgetDefaults?.removeObject(forKey: Self.kETAUpdatedAt)
+        // the upcoming commute's ETA. After an arrival they are gone already, and
+        // what is there is the time of the drive back.
+        if widgetDefaults?.bool(forKey: Self.kIsNavigating) == true {
+            widgetDefaults?.set(0, forKey: Self.kETAMinutes)
+            widgetDefaults?.removeObject(forKey: Self.kETAUpdatedAt)
+        }
+        widgetDefaults?.set(false, forKey: Self.kIsNavigating)
         WidgetCenter.shared.reloadTimelines(ofKind: Self.widgetKind)
     }
 
@@ -1105,28 +1114,29 @@ final class NavigationStateManager {
 
     // MARK: - Idle Commute ETA (widget pre-drive)
 
-    /// Push a fresh "next commute" ETA snapshot to the widget while NOT
-    /// navigating, so the home-screen widget shows a glanceable ETA before the
-    /// drive. Callers compute the ETA with the existing commute-ETA path
-    /// (e.g. `DirectionsService.fetchDirectETA` as `CheckCommuteETAIntent` and
-    /// the background commute-check already do) and hand the result here; this
-    /// type doesn't fetch routes itself. No-op while a live session is active so
-    /// it can't clobber the live ETA.
-    ///
-    /// Intended call sites (in files owned by other areas): app foreground, the
-    /// background commute-check pass, and schedule (re)computation.
-    func updateIdleCommuteETA(commuteName: String?, destinationName: String?, etaMinutes: Int) {
-        guard !isNavigating else { return }
-        guard etaMinutes > 0 else { return }
+    /// What the widget shows between drives; nil when no commute is left to show. Ignored while a
+    /// drive is under way, so it can't replace the live ETA.
+    func updateIdleCommuteETA(_ eta: IdleCommuteETA?) {
+        guard !isNavigating || hasArrived else { return }
+        guard let eta else {
+            let keys = [
+                Self.kCommuteName, Self.kDestinationName, Self.kETAMinutes, Self.kETAUpdatedAt,
+                Self.kETAIsSaved, Self.kLeavingFrom, Self.kLeavingUntil
+            ]
+            guard keys.contains(where: { widgetDefaults?.object(forKey: $0) != nil }) else { return }
+            keys.forEach { widgetDefaults?.removeObject(forKey: $0) }
+            WidgetCenter.shared.reloadTimelines(ofKind: Self.widgetKind)
+            return
+        }
+        guard eta.etaMinutes > 0 else { return }
 
-        if let commuteName {
-            widgetDefaults?.set(commuteName, forKey: Self.kCommuteName)
-        }
-        if let destinationName {
-            widgetDefaults?.set(destinationName, forKey: Self.kDestinationName)
-        }
-        widgetDefaults?.set(etaMinutes, forKey: Self.kETAMinutes)
+        widgetDefaults?.set(eta.commuteName, forKey: Self.kCommuteName)
+        widgetDefaults?.set(eta.destinationName, forKey: Self.kDestinationName)
+        widgetDefaults?.set(eta.etaMinutes, forKey: Self.kETAMinutes)
         widgetDefaults?.set(Date().timeIntervalSince1970, forKey: Self.kETAUpdatedAt)
+        widgetDefaults?.set(!eta.isLive, forKey: Self.kETAIsSaved)
+        widgetDefaults?.set(eta.leaving?.start.timeIntervalSince1970, forKey: Self.kLeavingFrom)
+        widgetDefaults?.set(eta.leaving?.end.timeIntervalSince1970, forKey: Self.kLeavingUntil)
         widgetDefaults?.set(false, forKey: Self.kIsNavigating)
         WidgetCenter.shared.reloadTimelines(ofKind: Self.widgetKind)
     }

@@ -322,4 +322,8 @@ enum RouteSource: String, Codable {
 enum CommuteDirection: String, Codable {
     case originToDestination
     case destinationToOrigin
+
+    var opposite: CommuteDirection {
+        self == .originToDestination ? .destinationToOrigin : .originToDestination
+    }
 }

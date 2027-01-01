@@ -26,6 +26,7 @@ struct CommuteDetailView: View {
     @State private var problem: String?
     /// Reading a commute after its delete is saved crashes, so the page stops drawing it first.
     @State private var isDeleted = false
+    @State private var usualTimes: [UUID: UsualTime.Estimate] = [:]
 
     private struct PlaceChange {
         let endpoint: CommuteEnd
@@ -70,6 +71,8 @@ struct CommuteDetailView: View {
         .navigationTitle(commute.name)
         .navigationBarTitleDisplayMode(.inline)
         .onDisappear(perform: saveAndRearmAlerts)
+        .onChange(of: commute.scheduleKey) { commute.scheduleChangedAt = Date() }
+        .task(id: commute.orderedRoutes.map(\.id)) { findUsualTimes() }
         .task { await notificationService?.refreshAuthorizationStatus() }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
             Task { await notificationService?.refreshAuthorizationStatus() }
@@ -245,8 +248,9 @@ struct CommuteDetailView: View {
                     if isDownloaded {
                         badge("Offline", text: SteddiTheme.onAccent, fill: SteddiTheme.accentBrand)
                     }
-                    if let duration = route.typicalDurationSeconds {
-                        Text("Usually \(NavigationAttributes.ContentState.duration(minutes: NavigationAttributes.ContentState.minutes(seconds: duration)))")
+                    if let usual = usualTimes[route.id]?.text {
+                        let sentence: String = usual.prefix(1).uppercased() + usual.dropFirst()
+                        Text(sentence)
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -266,6 +270,13 @@ struct CommuteDetailView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(isDownloaded ? "Remove offline copy" : "Save for offline use")
+        }
+    }
+
+    private func findUsualTimes() {
+        let now = Date()
+        usualTimes = commute.orderedRoutes.reduce(into: [:]) { times, route in
+            times[route.id] = UsualTime.estimate(for: route, in: modelContext, now: now)
         }
     }
 
@@ -496,7 +507,8 @@ struct CommuteDetailView: View {
             alertsOn: commute.notificationsEnabled,
             onInSettings: alertsEnabledInSettings,
             permission: notificationService?.authorizationStatus,
-            knowsDeparture: nextDepartureText != nil
+            knowsDeparture: nextDepartureText != nil,
+            canCheckInBackground: UIApplication.shared.backgroundRefreshStatus == .available
         )
     }
 
@@ -531,7 +543,7 @@ struct CommuteDetailView: View {
         } catch {
             return
         }
-        notificationService?.scheduleBackgroundRefresh()
+        notificationService?.commutesChanged()
     }
 
     private func deleteCommute() {
