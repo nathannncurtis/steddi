@@ -345,7 +345,7 @@ final class OffRouteRecoveryController {
             let leadsPast = answers.contains { index, route in
                 aimed[index].kind != .destination && !closed.contains { $0.isUsed(by: route.polyline) }
             }
-            if leadsPast { break }
+            if leadsPast || aimed.allSatisfy({ $0.kind == .destination }) { break }
         }
         guard !candidates.isEmpty else { return await direct() }
         guard !fetched.isEmpty else { return Look(outcome: .failed) }
@@ -423,16 +423,17 @@ final class OffRouteRecoveryController {
         }
     }
 
-    /// Where the closed part of the road ahead ends, nil when none of it is closed.
+    /// Where the closed part of the road ahead ends, nil when none of it is closed or it is behind the car.
     func closedUntil(
         on line: [CLLocationCoordinate2D], cumulative: [Double], after along: Double
     ) -> Double? {
         closed.filter { $0.isUsed(by: line) }.compactMap { stretch in
-            stretch.line.last.flatMap {
-                RouteGeometry.alongDistance(
-                    of: $0, polyline: line, cumulative: cumulative, notBefore: along, expected: nil
-                )?.along
-            }
+            stretch.line.reversed().lazy.compactMap { point -> Double? in
+                guard let spot = RouteGeometry.alongDistance(
+                    of: point, polyline: line, cumulative: cumulative, notBefore: along, expected: nil
+                ), spot.perpendicular <= 2 * ClosedStretch.onRoadMeters else { return nil }
+                return spot.along
+            }.first
         }.max()
     }
 

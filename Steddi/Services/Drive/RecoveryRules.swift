@@ -94,7 +94,7 @@ struct ClosedStretch: Sendable {
     static let aimPastMeters: [Double] = [800, 3_200]
 
     private static let sampleMeters: Double = 20
-    private static let onRoadMeters: Double = 15
+    static let onRoadMeters: Double = 15
     private static let usedShare = 0.6
     private static let drivenShare = 0.75
 
