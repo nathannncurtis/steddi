@@ -61,7 +61,7 @@ struct CommuteNotificationsSettingsView: View {
         } header: {
             Text("Commute Alerts")
         } footer: {
-            Text("Alerts you to leave early when traffic builds. Weather sets one off only when the drive is also at least \(Self.weatherDelayPercent) percent slower than usual. Steddi asks Apple for the traffic and weather on your commute, and nothing goes to a Steddi server.")
+            Text("Alerts you to leave early when traffic builds. Weather sets one off only when the drive is also at least \(Self.weatherDelayPercent) percent slower than usual, or when the traffic can't be checked. Steddi asks Apple for the traffic and weather on your commute, and nothing goes to a Steddi server. Weather alerts are based on data from \u{F8FF} Weather, which Steddi has modified.")
         }
         .task {
             await refreshStatus()
