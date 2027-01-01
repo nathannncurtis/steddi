@@ -229,7 +229,7 @@ struct CommuteETAWidgetWordingTests {
     @Test("A live drive is read again before the widget settles on it being over")
     func liveRefresh() {
         #expect(entry(isNavigating: true, age: 60).nextRefresh == now.addingTimeInterval(121))
-        #expect(entry(isNavigating: true, age: 600).nextRefresh == now.addingTimeInterval(900))
-        #expect(entry().nextRefresh == now.addingTimeInterval(900))
+        #expect(entry(isNavigating: true, age: 600).nextRefresh == now.addingTimeInterval(3600))
+        #expect(entry().nextRefresh == now.addingTimeInterval(3600))
     }
 }
