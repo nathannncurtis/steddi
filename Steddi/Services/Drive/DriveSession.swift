@@ -37,6 +37,7 @@ final class DriveSession {
     static let turnLookupSeconds: TimeInterval = 10
     /// New turns are not swapped in this close to the next one.
     static let turnSwapMeters: Double = 400
+    static let tollLine = "This route has a toll"
 
     private(set) var phase: DrivePhase = .idle
     private(set) var drive: ActiveDrive?
@@ -58,6 +59,8 @@ final class DriveSession {
     var guidance: GuidanceState { drive?.engine.guidanceState ?? .onRoute }
 
     @ObservationIgnored private var zonesEndAt = 0.0
+    /// The toll on the route being driven has been said, or there is none.
+    @ObservationIgnored private var saidToll = false
     @ObservationIgnored private let location: DriveLocationSource
     @ObservationIgnored private let fetcher: RouteFetching
     @ObservationIgnored private let startRoutes: DriveStartRoutes
@@ -335,7 +338,10 @@ final class DriveSession {
         )
         zoneWarning = check.warning
         zonesEndAt = check.violations.flatMap(\.visits).map(\.end).max() ?? 0
-        let lines = [notice, check.warning].compactMap { $0 }
+        let hasToll = plan.lastTollMeters != nil
+        let toll = hasToll && !saidToll && routePreferences(of: drive).avoidsTolls ? Self.tollLine : nil
+        saidToll = hasToll
+        let lines = [notice, toll, check.warning].compactMap { $0 }
         if isNewRoute, !lines.isEmpty { effects.speak(lines.joined(separator: ". ") + ".") }
     }
 
@@ -372,6 +378,7 @@ final class DriveSession {
         }
         savedDrive = nil
         zoneWarning = nil
+        saidToll = false
         drive = ActiveDrive(
             id: id, engine: engine, plan: plan, context: context,
             zones: store.zones(for: context, routeID: plan.savedRouteID), startedAt: startedAt
@@ -484,6 +491,10 @@ final class DriveSession {
                 }
                 if zoneWarning != nil, !engine.isOffRoute,
                    let along = engine.navPose?.distanceAlongRoute, along > zonesEndAt { zoneWarning = nil }
+                if let tollsEndAt = self.drive?.plan.lastTollMeters, !engine.isOffRoute,
+                   let along = engine.navPose?.distanceAlongRoute, along > tollsEndAt {
+                    self.drive?.plan.lastTollMeters = nil
+                }
                 tendRoute(engine)
                 activity.update(engine, usualDeltaMinutes(of: drive))
                 touchArchive()
@@ -1098,7 +1109,8 @@ final class DriveSession {
             destinationName: drive.context.destinationName,
             destinationLatitude: drive.context.destination?.latitude,
             destinationLongitude: drive.context.destination?.longitude,
-            lacksLiveTraffic: lacksLiveTraffic
+            lacksLiveTraffic: lacksLiveTraffic,
+            lastTollMeters: drive.plan.lastTollMeters
         ))
     }
 
@@ -1148,7 +1160,8 @@ final class DriveSession {
             polyline: polyline,
             steps: snapshot.steps.map(\.toNavStep),
             expectedTravelTime: snapshot.expectedTravelTime,
-            mkRoute: nil
+            mkRoute: nil,
+            lastTollMeters: snapshot.lastTollMeters
         )
         var destination: CLLocationCoordinate2D?
         if let latitude = snapshot.destinationLatitude, let longitude = snapshot.destinationLongitude {

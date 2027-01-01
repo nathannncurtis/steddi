@@ -13,6 +13,8 @@ struct RoutePlan {
     var steps: [NavStep]
     var expectedTravelTime: TimeInterval?
     var mkRoute: MKRoute?
+    /// Where the last toll road ends on a route found on the phone, which has no `mkRoute` to ask.
+    var lastTollMeters: Double?
 
     var isSaved: Bool {
         if case .saved = kind { return true }
@@ -38,6 +40,7 @@ struct FetchedRoute {
     var distance: Double
     var name: String
     var mkRoute: MKRoute?
+    var lastTollMeters: Double?
 
     var beginsWithUTurn: Bool {
         steps.prefix(2).contains { $0.instruction.lowercased().contains("u-turn") }
@@ -56,7 +59,8 @@ struct FetchedRoute {
     var adhocPlan: RoutePlan {
         RoutePlan(
             kind: .adhoc, polyline: polyline, steps: steps,
-            expectedTravelTime: expectedTravelTime > 0 ? expectedTravelTime : nil, mkRoute: mkRoute
+            expectedTravelTime: expectedTravelTime > 0 ? expectedTravelTime : nil, mkRoute: mkRoute,
+            lastTollMeters: lastTollMeters
         )
     }
 
@@ -273,6 +277,7 @@ struct DriveSnapshot: Codable {
     var destinationLongitude: Double?
     /// The time in it has no live traffic. Missing from snapshots saved by older versions.
     var lacksLiveTraffic: Bool?
+    var lastTollMeters: Double?
 }
 
 @MainActor

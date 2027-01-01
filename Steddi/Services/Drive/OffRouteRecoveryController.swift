@@ -316,7 +316,7 @@ final class OffRouteRecoveryController {
     static func plan(for found: WayBack, input: Input) -> RoutePlan? {
         let recovery = FetchedRoute(
             polyline: found.polyline, steps: found.steps, expectedTravelTime: found.expectedTravelTime,
-            distance: found.distanceMeters, name: "", mkRoute: nil
+            distance: found.distanceMeters, name: "", mkRoute: nil, lastTollMeters: found.lastTollMeters
         )
         guard recovery.polyline.count >= 2, let end = recovery.polyline.last else { return nil }
         let line = input.plan.polyline
@@ -344,10 +344,12 @@ final class OffRouteRecoveryController {
             alongs: input.steps.map {
                 RouteGeometry.alongDistance(of: $0.coordinate, polyline: line, cumulative: cumulative)
             },
-            expectedTravelTime: input.expectedTravelTime, kind: input.plan.kind
+            expectedTravelTime: input.expectedTravelTime, kind: input.plan.kind,
+            lastTollMeters: input.plan.lastTollMeters
         )
     }
 
+    /// - Parameter lastTollMeters: where the last toll road ends on the route being joined.
     static func splicedPlan(
         recovery: FetchedRoute,
         onto saved: [CLLocationCoordinate2D],
@@ -356,7 +358,8 @@ final class OffRouteRecoveryController {
         steps: [NavStep],
         alongs: [Double],
         expectedTravelTime: TimeInterval,
-        kind: RoutePlan.Kind
+        kind: RoutePlan.Kind,
+        lastTollMeters: Double? = nil
     ) -> RoutePlan? {
         guard recovery.polyline.count >= 2, !saved.isEmpty else { return nil }
 
@@ -380,12 +383,17 @@ final class OffRouteRecoveryController {
             totalDistance: cumulative.last ?? 0,
             expectedTravelTime: expectedTravelTime
         )
+        let tollAhead = lastTollMeters.flatMap {
+            $0 > candidate.alongDistance
+                ? (RouteGeometry.cumulativeDistances(recovery.polyline).last ?? 0) + $0 - candidate.alongDistance : nil
+        }
         return RoutePlan(
             kind: kind,
             polyline: combined,
             steps: combinedSteps,
             expectedTravelTime: recovery.expectedTravelTime + remaining,
-            mkRoute: nil
+            mkRoute: nil,
+            lastTollMeters: tollAhead ?? recovery.lastTollMeters
         )
     }
 }

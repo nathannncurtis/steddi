@@ -29,6 +29,8 @@ struct WayBack: Sendable {
     let expectedTravelTime: TimeInterval
     let distanceMeters: Double
     let beginsWithUTurn: Bool
+    /// Where the last toll road on it ends; nil when the saved roads show none.
+    var lastTollMeters: Double?
 }
 
 /// Finds the way back after a missed turn from roads already on the phone.
@@ -411,7 +413,10 @@ struct WayBackSearch {
             steps: Self.clearOfStart(steps, on: polyline),
             expectedTravelTime: leadSeconds + synthesis.freeFlowSeconds + LegSearch.delaySeconds([full], in: graph),
             distanceMeters: RouteGeometry.cumulativeDistances(polyline).last ?? 0,
-            beginsWithUTurn: turnsBackMidBlock || steps.prefix(2).contains { $0.instruction == "Make a U-turn" }
+            beginsWithUTurn: turnsBackMidBlock || steps.prefix(2).contains { $0.instruction == "Make a U-turn" },
+            lastTollMeters: StepSynthesizer.lastTollMeters(full, in: graph).map {
+                $0 + (RouteGeometry.cumulativeDistances(leadLine).last ?? 0)
+            }
         )
     }
 
