@@ -337,8 +337,9 @@ struct CameraRoadAheadTests {
         let service = await onRoute([
             node(1, .speedCamera, at: north(of: downtown, meters: 1_000)),
             node(2, .redLightCamera, at: north(of: downtown, meters: 1_025)),
-            node(3, .mobileSpeedTrap, at: north(of: downtown, meters: 1_030)),
         ], route: northbound)
+        service.configure(container: try inMemoryContainer())
+        service.reportCamera(kind: .mobileSpeedTrap, coordinate: north(of: downtown, meters: 1_030), heading: 0)
         let heard = firstHeard(service, route: northbound)
         #expect(heard.map { $0.alert.name } == ["Speed and red light cameras", "Speed trap"])
         #expect(heard.first?.alert.allIDs == ["osm-1", "osm-2"])

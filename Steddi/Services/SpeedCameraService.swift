@@ -197,8 +197,10 @@ final class SpeedCameraService {
         let time = now()
         var coordinate = coordinate
         var bearing = heading ?? routeBearing(at: coordinate)
-        if let last = lastReport, last.kind != kind,
-           (0...SpeedCameraTuning.correctionSeconds).contains(time.timeIntervalSince(last.time)) {
+        let recent = lastReport.flatMap {
+            (0...SpeedCameraTuning.correctionSeconds).contains(time.timeIntervalSince($0.time)) ? $0 : nil
+        }
+        if let last = recent, last.kind != kind {
             coordinate = last.coordinate
             bearing = last.bearing
             if last.isNew, let wrong = fetchActiveReports().first(where: { $0.id == last.id }) { dismissReport(wrong) }
@@ -216,8 +218,7 @@ final class SpeedCameraService {
         }) {
             if known.travelBearing == nil { known.travelBearing = bearing }
             confirmReport(known)
-            let isSame = lastReport?.id == known.id && lastReport?.isNew == true
-            remember(known, isNew: isSame)
+            remember(known, isNew: recent?.id == known.id && recent?.isNew == true)
             return known
         }
         let report = CameraReport(

@@ -866,9 +866,10 @@ struct CarPlayCameraPanelTests {
     @Test("Right at the edge of the range it does not come and go")
     func edge() {
         var panel = CarPlayCameraPanel()
-        _ = shows(&panel, camera(349), after: 0)
+        let edge = SpeedCameraTuning.alertRadiusMeters - 1
+        _ = shows(&panel, camera(edge), after: 0)
         let gone = shows(&panel, nil, after: 2)
-        let again = shows(&panel, camera(349), after: 4)
+        let again = shows(&panel, camera(edge), after: 4)
         let later = shows(&panel, nil, after: 30)
         #expect(gone && again && !later)
     }
