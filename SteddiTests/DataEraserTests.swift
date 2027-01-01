@@ -169,6 +169,7 @@ struct DataEraserTests {
         #expect(paths.contains(support.appending(path: "ActiveDrive").path))
         #expect(paths.contains(SunPlace.folder.path))
         #expect(paths.contains(StoredPosition.folder.path))
+        #expect(paths.contains(CarPlayReport.folder.path))
     }
 }
 

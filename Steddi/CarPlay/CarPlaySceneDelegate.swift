@@ -74,6 +74,7 @@ class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate {
             }
         }
 
+        CarPlayReport.shared.connected()
         let map = CarPlayMapController()
         map.isOnScreen = { [weak scene] in scene?.activationState != .background }
         map.isFullScreen = true
@@ -118,7 +119,9 @@ class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate {
         // The root stays this one map template: replacing it crashes the iOS 26 simulator.
         interfaceController.setRootTemplate(screen.mapTemplate, animated: false) { [weak self] success, error in
             if !success {
-                carplayLog.error("setRootTemplate failed: \(error?.localizedDescription ?? "no reason", privacy: .public)")
+                let reason = error?.localizedDescription ?? "no reason"
+                carplayLog.error("setRootTemplate failed: \(reason, privacy: .public)")
+                CarPlayReport.shared.save("CarPlay did not take Steddi's screen: \(reason)")
             }
             guard let self, self.coordinator === coordinator else { return }
             coordinator.start()

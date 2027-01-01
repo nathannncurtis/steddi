@@ -46,10 +46,15 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
     private static let barSeconds = 8
     private var barTask: Task<Void, Never>?
     private var pinchScale: CGFloat = 1
+    private let report: CarPlayReport
+    private static let checkSeconds = 15
+    private var checkTask: Task<Void, Never>?
+    private var lastAnswer: Date?
 
-    init(interfaceController: CPInterfaceController, map: CarPlayMapController) {
+    init(interfaceController: CPInterfaceController, map: CarPlayMapController, report: CarPlayReport = .shared) {
         self.interfaceController = interfaceController
         self.map = map
+        self.report = report
         super.init()
         mapTemplate.automaticallyHidesNavigationBar = true
         mapTemplate.hidesButtonsWithNavigationBar = false
@@ -85,6 +90,7 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
     func close() {
         map.stopSlide()
         disarmTask?.cancel()
+        checkTask?.cancel()
         preview?.cancel()
         map.stopNavigation()
         map.onFreeLookChanged = nil
@@ -110,10 +116,41 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
         maneuvers = []
         disarmTask?.cancel()
         self.end = CarPlayEndButton()
+        report.note("start of a trip")
         navigation = mapTemplate.startNavigationSession(for: trip)
         map.startNavigation(routeCoords: route)
         mode = .guiding
         applyButtons()
+        watchCar()
+    }
+
+    private func watchCar() {
+        checkTask?.cancel()
+        lastAnswer = nil
+        checkTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(Self.checkSeconds))
+                guard let self, !Task.isCancelled else { return }
+                guard !self.carAnswers() else { continue }
+                // Unplugging ends the trip within a moment and is no problem.
+                try? await Task.sleep(for: .seconds(3))
+                guard !Task.isCancelled, self.checkCar() else { return }
+            }
+        }
+    }
+
+    /// CarPlay names the template on top while it is there. Once its side is gone there is none, and only the map
+    /// that Steddi draws stays on screen.
+    private func carAnswers() -> Bool {
+        guard interfaceController.topTemplate != nil else { return false }
+        lastAnswer = Date()
+        return true
+    }
+
+    func checkCar() -> Bool {
+        if carAnswers() { return true }
+        report.save("CarPlay stopped showing Steddi's cards and buttons.", lastAnswer: lastAnswer)
+        return false
     }
 
     /// Keeps the buttons in view for a moment, so the crossed-out speaker is seen.
@@ -138,6 +175,7 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
             added.append(item)
             return (spec, item)
         }
+        report.note("\(maneuvers.count) turns, \(added.count) new")
         if !added.isEmpty { navigation.add(added) }
         navigation.upcomingManeuvers = maneuvers.map(\.item)
         updateSongCardRoom()
@@ -145,11 +183,13 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
 
     func updateManeuver(id: Int, _ estimate: CarPlayEstimate) {
         guard let item = maneuvers.first(where: { $0.spec.id == id })?.item else { return }
+        report.note("distance to the turn")
         navigation?.updateEstimates(Self.estimates(estimate), for: item)
     }
 
     func updateTrip(_ estimate: CarPlayEstimate, speed: CarPlaySpeed?) {
         guard let trip else { return }
+        report.note(speed == nil ? "arrival" : "arrival with speed")
         mapTemplate.update(Self.estimates(estimate, speed: speed), for: trip, with: .default)
     }
 
@@ -157,6 +197,7 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
         let text = reason.explanation
         let color = Self.cardColor.uiColor
         isHeldForReroute = reason == .rerouting
+        report.note("pause, \(Self.kind(of: reason))")
         switch reason {
         case .rerouting: navigation?.pauseTrip(for: .rerouting, description: text, turnCardColor: color)
         case .offRoute: navigation?.pauseTrip(for: .proceedToRoute, description: text, turnCardColor: color)
@@ -178,6 +219,7 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
         // CarPlay closes the app when a trip resumes from any pause but this one.
         if !isHeldForReroute { pause(.rerouting) }
         isHeldForReroute = false
+        report.note("resume with \(items.count) turns")
         navigation.resumeTrip(updatedRouteInformation: CPRouteInformation(
             maneuvers: items,
             laneGuidances: [],
@@ -193,16 +235,31 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
     }
 
     func finishTrip() {
+        report.note("trip finished")
         navigation?.finishTrip()
         forgetTrip()
     }
 
     func cancelTrip() {
+        if navigation != nil { report.note("trip canceled") }
         navigation?.cancelTrip()
         forgetTrip()
     }
 
+    private static func kind(of reason: CarPlayPause) -> String {
+        switch reason {
+        case .rerouting: return "rerouting"
+        case .offRoute: return "off route"
+        case .arrived: return "arrived"
+        case .loadingLeg: return "loading"
+        case .noPosition: return "no position"
+        case .waitingForGPS: return "waiting for GPS"
+        }
+    }
+
     private func forgetTrip() {
+        checkTask?.cancel()
+        checkTask = nil
         barTask?.cancel()
         barTask = nil
         navigation = nil
@@ -239,6 +296,7 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
         let made = navigationAlert(alert)
         shownAlert = (made, alert)
         updateSongCardRoom()
+        report.note("alert")
         mapTemplate.present(navigationAlert: made, animated: true)
     }
 
@@ -449,6 +507,7 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
 
     private func applyButtons() {
         updateSongCardRoom()
+        report.note("buttons, \(mode)")
         mapTemplate.automaticallyHidesNavigationBar = hidesBar
         if isPanning {
             mapTemplate.leadingNavigationBarButtons = []

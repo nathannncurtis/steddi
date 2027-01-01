@@ -14,6 +14,7 @@ Navigation does need outside services. To find routes, speed limits, cameras and
 - Drive history, including the GPS trace of each drive
 - How the phone turned and when the car stopped on each of those drives, and GPS positions too rough for the trace. Steddi uses them on your phone to fill in roads where GPS was lost, and never sends them. They are deleted with the drive or with Delete All Data. Otherwise, a later drive's save deletes them once they are 60 days old or 60 newer drives have been kept.
 - Road and camera reports you add. They are not sent to anyone.
+- A problem report when CarPlay stops showing Steddi's cards: the times and kinds of updates sent to the car and CarPlay's own messages. It leaves your phone only if you share it, and Delete All Data removes it.
 - Your settings
 - An emergency contact if you add one (the number, and the name and kind of number when you pick it from Contacts), encrypted in the iPhone's Keychain
 - Roughly where you were last, to about 70 miles, to work out sunset

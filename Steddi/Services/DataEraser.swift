@@ -76,6 +76,7 @@ struct DataEraser {
                 RoadAheadCache.folder,
                 SunPlace.folder,
                 StoredPosition.folder,
+                CarPlayReport.folder,
                 caches.appending(path: "RoadFiles"),
                 caches.appending(path: "SteadyRouteCache"),
                 caches.appending(path: "SpeedLimits"),
