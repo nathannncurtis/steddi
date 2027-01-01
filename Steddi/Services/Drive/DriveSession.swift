@@ -225,6 +225,8 @@ final class DriveSession {
     @ObservationIgnored private var housekeepingTask: Task<Void, Never>?
     @ObservationIgnored private(set) var autoAdvanceTask: Task<Void, Never>?
     @ObservationIgnored private(set) var recoveryTask: Task<Void, Never>?
+    /// The route the last search for a way back was started on. Its answer is dropped on any other.
+    @ObservationIgnored private var recoveryToken: UUID?
     @ObservationIgnored private(set) var timeRefreshTask: Task<Void, Never>?
     @ObservationIgnored private(set) var switchTask: Task<Void, Never>?
     @ObservationIgnored var switchLookupSeconds = DriveSession.switchLookupSeconds
@@ -1589,10 +1591,12 @@ final class DriveSession {
         if isTakingOtherRoad(event) { return }
         if recovery.isAttemptDue {
             launchRecovery(event, engine: engine)
-        } else if !recovery.isInFlight {
+        } else if !isRecovering {
             engine.clearOffRouteRecovery()
         }
     }
+
+    private var isRecovering: Bool { recovery.isInFlight && recoveryToken == routeToken }
 
     /// Redraws the line the way the driver went around here on an earlier day, with no word and no buzz.
     private func followUsualWayAround(_ event: OffRouteEvent, engine: NavigationEngine) -> Bool {
@@ -1691,6 +1695,7 @@ final class DriveSession {
             return
         }
         let token = routeToken
+        recoveryToken = token
         recoveryTask = Task { @MainActor [weak self] in
             guard let self else { return }
             let outcome = await self.recovery.attempt(input)
@@ -1830,8 +1835,12 @@ final class DriveSession {
     }
 
     private func launchRecovery(_ event: OffRouteEvent, engine: NavigationEngine) {
-        guard let input = recoveryInput(event, engine: engine), recovery.reserve() else { return }
+        guard let input = recoveryInput(event, engine: engine), recovery.reserve() else {
+            if !isRecovering { engine.clearOffRouteRecovery() }
+            return
+        }
         let token = routeToken
+        recoveryToken = token
         noteSearch()
         saySearching(engine, token: token)
         recoveryTask = Task { @MainActor [weak self] in
