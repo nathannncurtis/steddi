@@ -113,10 +113,6 @@ final class SwiftDataDriveStore: DriveDataStore {
 
     func areCommutesPaused() -> Bool { Commute.areAllPaused(in: context) }
 
-    func commuteName(id: UUID) -> String? {
-        commute(id: id)?.name
-    }
-
     func preferences(commuteID: UUID?) -> RoutePreferences {
         RoutePreferences.resolve(commute: commuteID.flatMap { commute(id: $0) })
     }

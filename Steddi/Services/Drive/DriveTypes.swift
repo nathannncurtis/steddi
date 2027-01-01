@@ -353,7 +353,6 @@ protocol DriveDataStore: AnyObject {
     func offersRouteSave(points: [GPSPoint], commuteID: UUID, direction: CommuteDirection) -> Bool
     /// The no-go zones for a drive: the route's own rules when it is a saved one.
     func zones(for context: DriveContext, routeID: UUID?) -> ZoneAvoidanceService
-    func commuteName(id: UUID) -> String?
     /// True when there are commutes and none of them is on.
     func areCommutesPaused() -> Bool
     /// Nil until enough days are known, and for a drive that did not begin near its usual start.
@@ -396,7 +395,7 @@ struct DriveEffects {
     var speak: (String) -> Void
     var haptic: (HapticEvent) -> Void
     var keepScreenAwake: (Bool) -> Void
-    var scheduleRouteSavePrompt: (String, String, UUID) -> Void
+    var scheduleRouteSavePrompt: (String, UUID) -> Void
     var cancelRouteSavePrompt: () -> Void
     var clearCommuteAlerts: (UUID) -> Void
     var showWayBack: (UUID, CommuteDirection) -> Void

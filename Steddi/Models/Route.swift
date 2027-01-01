@@ -6,6 +6,8 @@ final class Route {
     var id: UUID
     var rank: Int                    // 0 = preferred, 1 = fallback 1, etc.
     var name: String?                // Optional user label, e.g. "Back roads", "Bridge way"
+    /// Made from its roads by `RouteNames`; shown only while `name` is empty.
+    var autoName: String?
     var encodedPolyline: String      // Encoded polyline geometry from Map Matching
     var encodedSteps: String?        // JSON-encoded turn-by-turn steps (saved at planning time)
     var distanceMeters: Double?
@@ -190,6 +192,7 @@ extension Route {
         guard let encoded = Self.encodeRoadTurns(turns) else { return }
         let previous = encodedSteps
         encodedSteps = encoded
+        if autoName == nil, let commute { RouteNames.refresh(commute, direction) }
         do {
             try modelContext?.save()
         } catch {

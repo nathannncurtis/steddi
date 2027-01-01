@@ -154,6 +154,7 @@ struct HomeView: View {
         .onAppear {
             locationService.startUpdating()
             migrateExistingPinsToCategories()
+            CommuteEditing.updateAutomaticNames(in: modelContext)
             checkMilestoneDonation()
             syncDrivePresentation()
             consumePresentationRoute()

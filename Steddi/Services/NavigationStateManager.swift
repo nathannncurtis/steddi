@@ -493,7 +493,7 @@ final class NavigationStateManager {
                         // live @Model is re-resolved by `routeID` at switch-tap time.
                         self.rerouteSuggestion = RerouteSuggestionSnapshot(
                             routeID: result.routeID,
-                            routeName: liveRoute.name,
+                            routeName: liveRoute.label,
                             savingsMinutes: result.savingsMinutes,
                             savingsPercentage: result.savingsPercentage
                         )

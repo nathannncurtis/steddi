@@ -215,7 +215,6 @@ final class FakeStore: DriveDataStore {
     func zones(for context: DriveContext, routeID: UUID?) -> ZoneAvoidanceService {
         ZoneAvoidanceService(zones: zoneList)
     }
-    func commuteName(id: UUID) -> String? { "Work" }
     func usualSeconds(
         commuteID: UUID, direction: CommuteDirection, routeID: UUID?,
         startingAt start: CLLocationCoordinate2D, now: Date
@@ -368,7 +367,7 @@ final class DriveHarness {
                 speak: { [unowned self] in self.spoken.append($0) },
                 haptic: { [unowned self] in self.haptics.append($0) },
                 keepScreenAwake: { [unowned self] in self.screenAwake.append($0) },
-                scheduleRouteSavePrompt: { [unowned self] _, _, id in self.routeSavePrompts.append(id) },
+                scheduleRouteSavePrompt: { [unowned self] _, id in self.routeSavePrompts.append(id) },
                 cancelRouteSavePrompt: { [unowned self] in self.cancelledPrompts += 1 },
                 clearCommuteAlerts: { [unowned self] in self.clearedAlerts.append($0) },
                 showWayBack: { [unowned self] _, direction in self.waysBack.append(direction) },

@@ -91,14 +91,16 @@ struct CommuteListView: View {
                 }
             }
 
-            HStack(spacing: 4) {
-                Text(commute.origin?.name ?? "Origin")
-                Image(systemName: "arrow.right")
-                    .font(.caption2)
-                Text(commute.destination?.name ?? "Destination")
+            if !commute.hasAutomaticName || commute.needsPlace {
+                HStack(spacing: 4) {
+                    Text(commute.origin?.name ?? "Origin")
+                    Image(systemName: "arrow.right")
+                        .font(.caption2)
+                    Text(commute.destination?.name ?? "Destination")
+                }
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
             }
-            .font(.subheadline)
-            .foregroundStyle(.secondary)
 
             preferredRow(commute, direction: .originToDestination, end: commute.destination)
             preferredRow(commute, direction: .destinationToOrigin, end: commute.origin)
@@ -110,7 +112,7 @@ struct CommuteListView: View {
     private func preferredRow(_ commute: Commute, direction: CommuteDirection, end: PinnedLocation?) -> some View {
         if let route = commute.preferredRoute(for: direction) {
             Label {
-                Text("To \(end?.name ?? "destination"): \(route.name ?? "saved route")")
+                Text("To \(end?.name ?? "destination"): \(route.label)")
                     .foregroundStyle(.secondary)
             } icon: {
                 Image(systemName: "star.fill")
@@ -221,7 +223,7 @@ struct NewCommuteSheet: View {
     }
 
     private var defaultName: String {
-        CommuteEditing.defaultName(from: origin?.name, to: destination?.name)
+        Commute.automaticName(origin?.name, destination?.name)
     }
 
     private func createCommute() {

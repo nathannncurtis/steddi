@@ -152,6 +152,7 @@ final class RoutePlannerModel {
         saved.commute = commute
         if commute.routes == nil { commute.routes = [] }
         commute.routes?.append(saved)
+        RouteNames.refresh(commute, direction)
         do {
             try context.save()
             savedRoute = saved

@@ -21,10 +21,94 @@ extension Commute {
     }
 
     func setPlace(_ place: PinnedLocation, at end: CommuteEnd) {
+        let follows = hasAutomaticName
         switch end {
         case .origin: origin = place
         case .destination: destination = place
         }
+        if follows { useAutomaticName() }
+    }
+
+    static func automaticName(_ origin: String?, _ destination: String?) -> String {
+        guard let origin, let destination else { return "Commute" }
+        return "\(origin) and \(destination)"
+    }
+
+    /// True until the driver types a name. Earlier versions wrote "Home to Work".
+    var hasAutomaticName: Bool {
+        if name.trimmingCharacters(in: .whitespaces).isEmpty { return true }
+        guard let from = origin?.name, let to = destination?.name else { return name == "Commute" }
+        return [Self.automaticName(from, to), "\(from) to \(to)"].contains(name)
+    }
+
+    func useAutomaticName() {
+        let automatic = Self.automaticName(origin?.name, destination?.name)
+        if name != automatic { name = automatic }
+    }
+}
+
+/// What a switch on the commute page clears, kept so that turning it back on brings it back.
+struct CommuteSchedule: Equatable {
+    var toDestDays: String?
+    var toDestStart: Int?
+    var toDestEnd: Int?
+    var toOriginDays: String?
+    var toOriginStart: Int?
+    var toOriginEnd: Int?
+
+    static let off = CommuteSchedule()
+    static let standard = CommuteSchedule(
+        toDestDays: "2,3,4,5,6", toDestStart: 6, toDestEnd: 10,
+        toOriginDays: "2,3,4,5,6", toOriginStart: 15, toOriginEnd: 19
+    )
+}
+
+extension Commute {
+    var schedule: CommuteSchedule {
+        get {
+            CommuteSchedule(
+                toDestDays: scheduleToDestDays, toDestStart: scheduleToDestStartHour, toDestEnd: scheduleToDestEndHour,
+                toOriginDays: scheduleToOriginDays, toOriginStart: scheduleToOriginStartHour,
+                toOriginEnd: scheduleToOriginEndHour
+            )
+        }
+        set {
+            scheduleToDestDays = newValue.toDestDays
+            scheduleToDestStartHour = newValue.toDestStart
+            scheduleToDestEndHour = newValue.toDestEnd
+            scheduleToOriginDays = newValue.toOriginDays
+            scheduleToOriginStartHour = newValue.toOriginStart
+            scheduleToOriginEndHour = newValue.toOriginEnd
+        }
+    }
+}
+
+/// The last values of the commute page's switches, for as long as the page is open.
+struct CommuteSwitchMemory {
+    var schedule = CommuteSchedule.standard
+    var quietHours = (start: 22, end: 7)
+    var reroute: RerouteDefaults?
+
+    mutating func useSchedule(_ isOn: Bool, in commute: Commute) {
+        if !isOn { schedule = commute.schedule }
+        commute.schedule = isOn ? schedule : .off
+    }
+
+    mutating func useQuietHours(_ isOn: Bool, in commute: Commute) {
+        if !isOn, let start = commute.quietHoursStart, let end = commute.quietHoursEnd { quietHours = (start, end) }
+        commute.quietHoursStart = isOn ? quietHours.start : nil
+        commute.quietHoursEnd = isOn ? quietHours.end : nil
+    }
+
+    mutating func followSettings(_ follows: Bool, in commute: Commute, settings: RerouteDefaults) {
+        if follows {
+            reroute = RerouteDefaults(
+                percentage: commute.thresholdPercentage, floorMinutes: commute.hardMinuteFloor ?? settings.floorMinutes
+            )
+        }
+        let own = reroute ?? settings
+        commute.thresholdPercentage = follows ? RerouteDefaults.followsSettings : own.percentage
+        commute.hardMinuteFloor = follows ? nil : own.floorMinutes
     }
 }
 
@@ -81,10 +165,9 @@ enum CommuteEditing {
         let loss = route.source == .recorded
             ? "Steddi recorded it while you drove. To get it back you'd have to drive it again."
             : "You can plan it again on the map."
-        let name = route.name.map { "\u{201C}\($0)\u{201D}" } ?? "this route"
         return DeletionRequest(
             id: route.id,
-            title: "Delete \(name)?",
+            title: "Delete \u{201C}\(route.label)\u{201D}?",
             message: isDriving ? "\(loss) \(drivingNote)" : loss
         )
     }
@@ -105,6 +188,24 @@ enum CommuteEditing {
         removeDownloads(ids, from: downloads)
         commute.routes?.removeAll { ids.contains($0.id) }
         routes.forEach { context.delete($0) }
+        RouteNames.refresh(commute, .originToDestination)
+        RouteNames.refresh(commute, .destinationToOrigin)
+    }
+
+    /// Said before routes are deleted because their commute moved.
+    static func movedPlaceMessage(for commute: Commute, to place: String) -> String {
+        let question = "They lead to the old place. Keep them only if they still work for \(place)."
+        guard commute.orderedRoutes.contains(where: { $0.source == .recorded }) else { return question }
+        return question + " Steddi can't rebuild the ones it recorded. One drive is enough to save a route again."
+    }
+
+    /// Commutes and routes saved by earlier versions get today's automatic names.
+    static func updateAutomaticNames(in context: ModelContext) {
+        for commute in (try? context.fetch(FetchDescriptor<Commute>())) ?? [] {
+            if commute.hasAutomaticName { commute.useAutomaticName() }
+            RouteNames.fillMissing(in: commute)
+        }
+        if context.hasChanges { try? context.save() }
     }
 
     private static func rank(_ routes: [Route]) {
@@ -150,11 +251,6 @@ enum CommuteEditing {
         if let session, session.routeSaveOffer?.commuteID == id { session.clearRouteSaveOffer() }
     }
 
-    static func defaultName(from origin: String?, to destination: String?) -> String {
-        guard let origin, let destination else { return "Commute" }
-        return "\(origin) to \(destination)"
-    }
-
     /// iOS shows its question once, so it is asked only when alerts could arrive.
     static func shouldAskPermission(
         alertsOn: Bool, onInSettings: Bool, permission: UNAuthorizationStatus?
@@ -181,6 +277,11 @@ enum CommuteEditing {
             return "Alerts start once Steddi knows when you leave. Set a schedule above, or drive this commute about five times."
         }
         return "Steddi checks traffic and weather before you leave and tells you how much earlier to go. No alerts arrive during quiet hours."
+    }
+
+    /// Checks begin while the departure window is still this far off, on top of the chosen lead.
+    static func checkingStarts(leadMinutes: Int) -> String {
+        "Start checking \(leadMinutes + CommuteNotificationDecisionEngine.departureWindowMinutes) min before"
     }
 
     /// Weekday numbers stored as "2,3,4" (Sunday is 1).

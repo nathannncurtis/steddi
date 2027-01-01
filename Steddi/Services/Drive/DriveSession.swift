@@ -1111,9 +1111,7 @@ final class DriveSession {
            store.offersRouteSave(points: points, commuteID: commuteID, direction: direction) {
             ended.offersRouteSave = true
             routeSaveOffer = ended
-            effects.scheduleRouteSavePrompt(
-                store.commuteName(id: commuteID) ?? "commute", drive.context.destinationName, recordID
-            )
+            effects.scheduleRouteSavePrompt(drive.context.destinationName, recordID)
         }
         savedDrive = ended
         return ended

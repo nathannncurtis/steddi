@@ -209,9 +209,9 @@ extension DriveEffects {
             speak: { VoiceGuidanceService.shared.speak($0) },
             haptic: { HapticService.shared.fire($0) },
             keepScreenAwake: { UIApplication.shared.isIdleTimerDisabled = $0 },
-            scheduleRouteSavePrompt: { commuteName, destinationName, recordID in
+            scheduleRouteSavePrompt: { destinationName, recordID in
                 ArrivalNotificationService.shared.scheduleRoutePrompt(
-                    commuteName: commuteName, destinationName: destinationName, driveRecordID: recordID
+                    destinationName: destinationName, driveRecordID: recordID
                 )
             },
             cancelRouteSavePrompt: { ArrivalNotificationService.shared.cancelPending() },

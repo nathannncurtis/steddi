@@ -89,10 +89,8 @@ final class ArrivalNotificationService {
 
     /// Offer to save the route two minutes after arrival. This is when notification permission is
     /// first asked for, with a drive worth saving just finished.
-    func scheduleRoutePrompt(commuteName: String, destinationName: String, driveRecordID: UUID) {
-        let content = Self.promptContent(
-            commuteName: commuteName, destinationName: destinationName, driveRecordID: driveRecordID
-        )
+    func scheduleRoutePrompt(destinationName: String, driveRecordID: UUID) {
+        let content = Self.promptContent(destinationName: destinationName, driveRecordID: driveRecordID)
         requestPermissionIfNeeded { granted in
             guard granted else { return }
             UNUserNotificationCenter.current().add(UNNotificationRequest(
@@ -103,12 +101,10 @@ final class ArrivalNotificationService {
         }
     }
 
-    static func promptContent(
-        commuteName: String, destinationName: String, driveRecordID: UUID?
-    ) -> UNMutableNotificationContent {
+    static func promptContent(destinationName: String, driveRecordID: UUID?) -> UNMutableNotificationContent {
         let content = UNMutableNotificationContent()
         content.title = "Save the route you just drove?"
-        content.body = "Steddi can guide you the same way to \(destinationName) next time (\(commuteName))."
+        content.body = "Steddi can guide you the same way to \(destinationName) next time."
         content.sound = .default
         content.categoryIdentifier = categoryIdentifier
         if let driveRecordID {
