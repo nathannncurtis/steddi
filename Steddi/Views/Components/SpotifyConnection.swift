@@ -35,6 +35,7 @@ struct SpotifySettingsRows: View {
 
     @Environment(\.webAuthenticationSession) private var webAuthenticationSession
     @State private var couldNotDisconnect = false
+    @State private var asksToDisconnect = false
 
     var body: some View {
         HStack {
@@ -52,9 +53,15 @@ struct SpotifySettingsRows: View {
         }
 
         if account.status == .connected {
-            Button("Disconnect Spotify", role: .destructive) {
-                couldNotDisconnect = !account.disconnect()
-            }
+            Button("Disconnect Spotify", role: .destructive) { asksToDisconnect = true }
+                .confirmationDialog(
+                    "Disconnect Spotify?", isPresented: $asksToDisconnect, titleVisibility: .visible
+                ) {
+                    Button("Disconnect", role: .destructive) { couldNotDisconnect = !account.disconnect() }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text("Your Spotify songs stop showing while you drive.")
+                }
         } else {
             Button(account.isConnecting ? "Connecting" : "Connect Spotify") {
                 Task { await account.connect(with: webAuthenticationSession) }
@@ -66,7 +73,10 @@ struct SpotifySettingsRows: View {
     private var statusText: String {
         switch account.status {
         case .notConnected: return "Not connected"
-        case .connected: return "Connected"
+        case .connected:
+            return account.connectedUntil.map {
+                "Connected until \($0.formatted(.dateTime.month(.wide).day()))"
+            } ?? "Connected"
         case .accessLost: return "Connection ended"
         }
     }
@@ -76,6 +86,6 @@ struct SpotifySettingsRows: View {
             return couldNotDisconnect ? "Spotify couldn't be disconnected. Try again." : nil
         }
         if let connectProblem = account.connectProblem { return connectProblem }
-        return account.status == .accessLost ? "Connect again to see Spotify songs in the car." : nil
+        return account.status == .accessLost ? "Connect again to see Spotify songs." : nil
     }
 }

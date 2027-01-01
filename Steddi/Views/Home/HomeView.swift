@@ -154,6 +154,7 @@ struct HomeView: View {
         }
         .animation(TransitionKit.standardEntrance, value: session.isDriving)
         .modifier(ClearsPagesForDrive(close: closePages))
+        .modifier(SpotifyReconnectQuestion(isBlocked: { isBusy }))
         .onChange(of: forms.isOpen) { _, isOpen in
             if !isOpen, closesPagesAfterForm { closePages() }
         }
@@ -463,6 +464,14 @@ struct HomeView: View {
     }
 
     // MARK: - Navigation
+
+    /// A drive, a page or a question of its own is up, or the car moves.
+    private var isBusy: Bool {
+        if session.phase != .idle || session.drive != nil { return true }
+        if session.tripArrival != nil || session.failedStart != nil || session.directionQuestion != nil { return true }
+        if isEmergencyShowing || pageIsUp || preview != nil || postArrivalDrive != nil { return true }
+        return (locationService.currentLocation?.speed ?? 0) > 1
+    }
 
     /// Nothing may lie over a drive that starts, except a form that is half filled in.
     private func closePages() {
