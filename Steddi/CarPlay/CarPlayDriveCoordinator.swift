@@ -186,7 +186,7 @@ final class CarPlayDriveCoordinator {
             unit: unit, now: now()
         )
         let trip = CarPlayEstimate(
-            meters: engine.distanceRemainingMeters, seconds: engine.etaSeconds, unit: unit, now: now(), isTrip: true,
+            meters: engine.distanceRemainingMeters, seconds: engine.etaSeconds, unit: unit, now: now(),
             arrival: engine.arrivalDate
         )
 

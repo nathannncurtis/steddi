@@ -96,6 +96,23 @@ struct GuidanceProgressReplayTests {
         #expect(MeasurementUnit.kilometers.formatManeuverDistance(meters: 1500) == "1.5 km")
     }
 
+    @Test("On the last stretch the distance left is the number on the turn card, also at a red light")
+    func oneNumberOnTheLastStretch() {
+        let line = TestGeometry.path(legs: [(0, 1000)])
+        let (engine, _, clock) = DriveReplay.makeEngine()
+        engine.startNavigation(polyline: line, steps: [])
+        let replay = DriveReplay(polyline: line)
+        DriveReplay.feed(replay.fixes(speed: 10, to: 850), to: engine, clock: clock) { _ in
+            #expect(engine.distanceRemaining == engine.stepDistance)
+        }
+        for along in [853.0, 847, 855] {
+            DriveReplay.feed([replay.fix(at: along, speed: 0, time: clock.now.addingTimeInterval(1))], to: engine, clock: clock)
+            #expect(engine.distanceRemaining == engine.stepDistance)
+            #expect(engine.distanceRemainingMeters == engine.stepDistanceRaw)
+        }
+        engine.stopNavigation()
+    }
+
     @Test("On a long stretch the banner names the road to stay on, with the maneuver as the follow-on")
     func cruiseBanner() {
         let (polyline, steps) = Routes.highwayExit

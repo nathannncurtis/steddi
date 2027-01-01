@@ -13,7 +13,7 @@ struct FormatDistanceTests {
     func veryShortFeet() {
         // 50 meters ≈ 164 ft
         let result = NavigationStateManager.formatDistance(50)
-        #expect(result == "164 ft")
+        #expect(result == "150 ft")
     }
 
     @Test("Zero meters shows 0 ft")
@@ -28,10 +28,10 @@ struct FormatDistanceTests {
         #expect(result.hasSuffix("ft"))
     }
 
-    @Test("At 160m switches to miles")
-    func at160mShowsMiles() {
+    @Test("Under 1,000 ft stays in feet")
+    func feetUnderAThousand() {
         let result = NavigationStateManager.formatDistance(160)
-        #expect(result.hasSuffix("mi"))
+        #expect(result == "500 ft")
     }
 
     @Test("Medium distance shows one decimal mile")
@@ -98,7 +98,7 @@ struct FormatDistanceUnitTests {
     // Miles user (the prior hardcoded behavior, now via the unit parameter).
     @Test("Miles: short range is feet")
     func milesShort() {
-        #expect(NavigationStateManager.formatDistance(100, unit: .miles) == "328 ft")
+        #expect(NavigationStateManager.formatDistance(100, unit: .miles) == "350 ft")
     }
 
     @Test("Miles: sub-10 shows one decimal mile")

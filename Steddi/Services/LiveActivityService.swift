@@ -325,7 +325,8 @@ final class LiveActivityService {
         let hasLiveEstimate = engine.etaMinutes > 0 || engine.hasArrived
         if hasLiveEstimate {
             state.etaMinutes = engine.etaMinutes
-            state.distanceRemaining = engine.distanceRemaining
+            let isLastStretch = engine.upcomingManeuvers.count == 1 && !state.stepDistance.isEmpty
+            state.distanceRemaining = isLastStretch ? state.stepDistance : engine.distanceRemaining
             state.arrivalTime = engine.arrivalTime
         } else {
             let seconds = engine.originalExpectedTravelTime

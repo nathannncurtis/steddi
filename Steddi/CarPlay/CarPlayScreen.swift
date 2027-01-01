@@ -292,7 +292,7 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
 
     private func refreshPreview() {
         guard let preview, let previewTrip, let route = preview.selectedRoute else { return }
-        let estimate = CarPlayEstimate(meters: route.distance, seconds: 0, unit: .current, now: Date(), isTrip: true)
+        let estimate = CarPlayEstimate(meters: route.distance, seconds: 0, unit: .current, now: Date())
         // Below zero the car shows "--", which is what a time still loading should look like.
         mapTemplate.updateEstimates(CPTravelEstimates(
             distanceRemaining: estimate.display,

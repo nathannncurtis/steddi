@@ -24,11 +24,10 @@ struct CarPlayEstimate: Equatable {
         let arrivalMinute: Int
     }
 
-    /// `isTrip` is the distance to the destination, which the phone rounds differently from the one to a turn.
     /// The car works out the arrival by itself from the seconds, at a moment of its own. Aiming for the middle
     /// of the minute the phone shows keeps both on that minute.
     init(
-        meters: Double, seconds: TimeInterval, unit: MeasurementUnit, now: Date, isTrip: Bool = false,
+        meters: Double, seconds: TimeInterval, unit: MeasurementUnit, now: Date,
         arrival: Date? = nil
     ) {
         let meters = max(0, meters)
@@ -36,9 +35,7 @@ struct CarPlayEstimate: Equatable {
         let seconds = max(0, middle ?? seconds)
         self.meters = meters
         self.seconds = seconds
-        display = isTrip
-            ? CarPlayGuidance.tripDistance(meters: meters, unit: unit)
-            : CarPlayGuidance.displayDistance(meters: meters, unit: unit)
+        display = CarPlayGuidance.displayDistance(meters: meters, unit: unit)
         shown = Shown(
             display: display,
             minutes: arrival.map { NavigationEngine.minutesLeft(until: $0, now: now) }
@@ -199,32 +196,18 @@ enum CarPlayGuidance {
         return tripSeconds * min(1, meters / tripMeters)
     }
 
-    /// The same steps the phone's banner uses.
+    /// The same number as `formatNavDistance`, which the phone shows.
     static func displayDistance(meters: Double, unit: MeasurementUnit) -> Measurement<UnitLength> {
         let short = unit == .miles ? meters * 3.28084 : meters
         if short < 1000 {
             let step: Double = short < 100 ? 10 : 50
             return Measurement(value: (short / step).rounded() * step, unit: unit == .miles ? .feet : .meters)
         }
-        let long = max(meters, 160) / unit.metersPerUnit
+        let long = meters / unit.metersPerUnit
         let tenths = (long * 10).rounded() / 10
         return Measurement(
             value: tenths < 10 ? tenths : long.rounded(),
             unit: unit == .miles ? .miles : .kilometers
-        )
-    }
-
-    /// The same number as `formatNavDistance`, which the phone shows for the whole trip.
-    static func tripDistance(meters: Double, unit: MeasurementUnit) -> Measurement<UnitLength> {
-        if meters < 160 {
-            return unit == .miles
-                ? Measurement(value: (meters * 3.281).rounded(.down), unit: .feet)
-                : Measurement(value: meters.rounded(), unit: .meters)
-        }
-        let long = meters / unit.metersPerUnit
-        let tenths = (long * 10).rounded() / 10
-        return Measurement(
-            value: tenths < 10 ? tenths : long.rounded(), unit: unit == .miles ? .miles : .kilometers
         )
     }
 

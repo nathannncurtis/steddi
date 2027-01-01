@@ -327,8 +327,8 @@ final class NavigationEngine {
             speedLimitIsEstimated = false
         }
         let remaining = tripETA.remaining(along: 0)
-        publishDistanceAndETA(along: 0, eta: remaining)
         publishBanner()
+        publishDistanceAndETA(along: 0, eta: remaining)
         startTicking()
     }
 
@@ -1226,7 +1226,9 @@ final class NavigationEngine {
     // MARK: - Distance & ETA
 
     private func publishDistanceAndETA(along: Double, eta: TimeInterval) {
-        let remaining = max(0, totalRouteDistance - along)
+        // On the last stretch the turn card counts down to the same place.
+        let isLastStretch = progress.targetIndex > 0 && progress.targetIndex == route.maneuvers.count - 1
+        let remaining = isLastStretch ? stepDistanceRaw : max(0, totalRouteDistance - along)
         distanceRemainingMeters = remaining
         distanceRemaining = Self.formatDistance(remaining)
         etaSeconds = eta
