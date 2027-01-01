@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 
 /// Steddi's single tuning point for Apple's Liquid Glass (iOS 26).
@@ -56,6 +57,32 @@ extension EnvironmentValues {
         get { self[GlassRevisionKey.self] }
         set { self[GlassRevisionKey.self] = newValue }
     }
+}
+
+/// Raises the glass revision for everything inside it, without rebuilding any view's state.
+struct GlassRefresh: ViewModifier {
+    /// The panels behind the words follow light and dark too, and their fill is not a dynamic color.
+    static let triggers = [
+        UIAccessibility.reduceTransparencyStatusDidChangeNotification,
+        UIAccessibility.darkerSystemColorsStatusDidChangeNotification,
+        .steddiThemeModeChanged
+    ]
+
+    @State private var revision = 0
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.glassRevision, revision)
+            .onReceive(Publishers.MergeMany(
+                Self.triggers.map { NotificationCenter.default.publisher(for: $0) }
+            )) { _ in
+                revision &+= 1
+            }
+    }
+}
+
+extension View {
+    func refreshesGlass() -> some View { modifier(GlassRefresh()) }
 }
 
 // MARK: - The core modifier
