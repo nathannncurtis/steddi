@@ -80,15 +80,26 @@ final class CarPlayCardHost: NSObject {
     }
 
     var summary: String {
-        let eta = value("navigationETAView") as? UIView
         let card = value("navigationCardViewController") as? UIViewController
-        return """
-        CARDS eta hidden=\(value("etaViewHidden") ?? "?") by=\(value("etaViewHiddenRequesters") ?? "none") \
-        frame=\(eta.map { "\($0.frame)" } ?? "none") | turn hidden=\(Self.value("navigationCardHidden", of: card) ?? "?") \
-        by=\(Self.value("navigationCardHiddenRequesters", of: card) ?? "none") view=\(card.map { "\($0.view.frame)" } ?? "none") \
-        now=\((Self.value("currentManeuversCardView", of: card) as? UIView).map { "\($0.frame)" } ?? "none") \
-        paused=\((Self.value("currentPausedCardView", of: card) as? UIView).map { "\($0.frame)" } ?? "none") | safe=\(controller.view.safeAreaInsets)
-        """
+        var parts: [String] = ["CARDS"]
+        func add(_ name: String, _ found: Any?) {
+            let text: String = found.map { String(describing: $0) } ?? "none"
+            parts.append(name + "=" + text)
+        }
+        func frame(_ found: Any?) -> String? {
+            guard let view = found as? UIView else { return nil }
+            return NSCoder.string(for: view.frame)
+        }
+        add("etaHidden", value("etaViewHidden"))
+        add("etaBy", value("etaViewHiddenRequesters"))
+        add("eta", frame(value("navigationETAView")))
+        add("turnHidden", Self.value("navigationCardHidden", of: card))
+        add("turnBy", Self.value("navigationCardHiddenRequesters", of: card))
+        add("turnView", frame(card?.view))
+        add("now", frame(Self.value("currentManeuversCardView", of: card)))
+        add("paused", frame(Self.value("currentPausedCardView", of: card)))
+        add("safe", NSCoder.string(for: controller.view.safeAreaInsets))
+        return parts.joined(separator: " ")
     }
 }
 
@@ -168,8 +179,10 @@ struct CarPlayCardsTests {
         host.picture(name + "-1")
         print("\(name) first \(host.summary)")
         for step in 1...4 {
-            let now = speed.map { CarPlaySpeed(mph: 50 + Double(step) * 5, limitMph: 55, isEstimated: false, level: step > 2 ? .over : $0.level, unit: .miles) }
-            screen.updateTrip(estimate(20_000 - Double(step) * 200, 1500, trip: true), speed: now)
+            let moved = Double(step)
+            var now = speed
+            if speed != nil { now = self.speed(50 + moved * 5, step > 2 ? SpeedWarning.Level.over : .none) }
+            screen.updateTrip(estimate(20_000 - moved * 200, 1500, trip: true), speed: now)
             await host.settle(0.5)
         }
         host.picture(name + "-2")

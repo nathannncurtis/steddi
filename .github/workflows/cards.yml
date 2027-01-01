@@ -22,10 +22,10 @@ jobs:
           set -o pipefail
           find SteddiTests -name '*.swift' ! -name CarPlayCardsTests.swift -delete
           xcodegen generate
-          xcodebuild build-for-testing -project Steddi.xcodeproj -scheme Steddi \
+          perl -e 'alarm 1200; exec @ARGV' xcodebuild build-for-testing -project Steddi.xcodeproj -scheme Steddi \
             -destination "id=$UDID" -derivedDataPath dd \
             CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= COMPILER_INDEX_STORE_ENABLE=NO \
-            > build.log 2>&1 || { grep -E 'error:' build.log | sort -u | head -30; exit 1; }
+            2>&1 | tee build.log | grep --line-buffered -E 'error:|warning: expression took|^(Build|\*\*)|SwiftCompile.*CarPlayCardsTests' | cut -c1-200 || { grep -E 'error:' build.log | sort -u | head -30; exit 1; }
       - name: Test
         timeout-minutes: 8
         run: |
@@ -35,7 +35,7 @@ jobs:
           grep -E "CARDS|Test .*(passed|failed|crash)|recorded an issue|Fatal|xception" test.log | head -60
       - if: always()
         run: |
-          mkdir -p out; cp -R /tmp/cards out/ 2>/dev/null; cp test.log out/ 2>/dev/null; cp ~/Library/Logs/DiagnosticReports/Steddi*.ips out/ 2>/dev/null
+          mkdir -p out; cp -R /tmp/cards out/ 2>/dev/null; cp test.log build.log out/ 2>/dev/null; cp ~/Library/Logs/DiagnosticReports/Steddi*.ips out/ 2>/dev/null
           perl -e 'alarm 60; exec @ARGV' xcrun simctl spawn "$UDID" log show --last 6m --style compact --predicate 'process == "Steddi" AND (subsystem CONTAINS "CarPlay" OR subsystem CONTAINS "carplay")' > out/log.txt 2>&1
           ls -la out out/cards; true
       - if: always()
