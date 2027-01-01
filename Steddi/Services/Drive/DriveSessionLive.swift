@@ -82,12 +82,11 @@ final class MKRouteFetcher: RouteFetching {
 @MainActor
 final class LiveEngineWiring: DriveEngineWiring {
 
-    private static let chimeWaitSeconds = 4.0
-
     private let container: ModelContainer
     private var conditions: [RoadConditionSnapshot] = []
     private var speedLimitPrefetch: Task<Void, Never>?
     private var cameraPrefetch: Task<Void, Never>?
+    private let cameraSounds = CameraSoundPlayer()
 
     init(container: ModelContainer) {
         self.container = container
@@ -104,16 +103,16 @@ final class LiveEngineWiring: DriveEngineWiring {
         engine.speedCameraProvider = { coordinate, heading in
             SpeedCameraService.shared.camerasAhead(currentCoord: coordinate, heading: heading)
         }
-        engine.onSpeedCameraApproaching = { alert in
-            guard alert.alertClass != .iconOnly else { return }
-            HapticService.shared.fire(.speedCameraAlert)
-            VoiceGuidanceService.shared.whenQuiet(atMost: Self.chimeWaitSeconds) {
-                SpeedCameraAlertTone.shared.play()
-                if alert.alertClass == .speak {
-                    VoiceGuidanceService.shared.speak("\(alert.kind.spokenName) ahead", priority: .cameraAlert)
-                }
-            }
+        engine.onSpeedCameraApproaching = { [weak engine, cameraSounds] alert in
+            guard let engine, let car = engine.cameraCar,
+                  alert.alertClass == .speak || alert.alertClass == .tone else { return }
+            cameraSounds.play(
+                alert, car: car,
+                along: engine.guidanceState == .onRoute ? engine.navPose?.distanceAlongRoute : nil
+            )
         }
+        engine.isFamiliarCamera = { CameraHistory().isFamiliar($0, bearing: $1, now: Date()) }
+        engine.onSpeedCameraPassed = { CameraHistory().notePassed($0, bearing: $1, now: Date()) }
         engine.onRoadConditionApproaching = { snapshot in
             guard snapshot.alertClass != .iconOnly else { return }
             HapticService.shared.fire(.roadConditionAlert)
@@ -167,6 +166,7 @@ final class LiveEngineWiring: DriveEngineWiring {
         speedLimitPrefetch = nil
         cameraPrefetch?.cancel()
         cameraPrefetch = nil
+        cameraSounds.cancel()
     }
 }
 
@@ -302,7 +302,10 @@ extension DriveSession {
         location: LocationService,
         offline: OfflineCacheService
     ) -> DriveSession {
-        DriveSession(Dependencies(
+        NavigationStateManager.shared.isOfferInView = {
+            NavigationStateManager.shared.isCarPlayActive || UIApplication.shared.applicationState == .active
+        }
+        return DriveSession(Dependencies(
             location: location,
             fetcher: MKRouteFetcher(),
             store: SwiftDataDriveStore(container: container, offline: offline),

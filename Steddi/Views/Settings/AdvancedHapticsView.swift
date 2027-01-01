@@ -33,7 +33,7 @@ struct AdvancedHapticsView: View {
                     Button("Cancel", role: .cancel) {}
                 }
             } footer: {
-                Text("Dynamic goes by how urgent each one is: gentle for button taps, strong for arrival.")
+                Text("Dynamic gives each event its own strength: gentle for button taps, strongest when you arrive.")
             }
         }
         .navigationTitle("Fine-tune haptics")

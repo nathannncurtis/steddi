@@ -1279,6 +1279,68 @@ struct OSMSpeedLimitRouteTests {
         #expect(seen == [45, 25])
     }
 
+    /// A road whose limit is posted to 500 m, missing from there to `gapEnd`, and posted again after it.
+    private func roadWithGap(
+        to gapEnd: Int, after: String = "25 mph", gapTags: [String: String] = ["name": "Test Road"]
+    ) async -> OSMSpeedLimitService {
+        let line = northLine(from: 0, to: 3_000)
+        let posted = ["highway": "primary", "name": "Test Road"]
+        let data = overpassData(
+            wayJSON(id: 1, tags: posted.merging(["maxspeed": "25 mph"]) { $1 }, line: Array(line[0...5])),
+            wayJSON(id: 2, tags: gapTags.merging(["highway": "primary"]) { $1 }, line: Array(line[5...(gapEnd / 100)])),
+            wayJSON(id: 3, tags: posted.merging(["maxspeed": after]) { $1 }, line: Array(line[(gapEnd / 100)...]))
+        )
+        let service = makeService { httpOK(data, url: $0.url) }
+        await service.prefetch(for: line, routeKey: "gap")
+        return service
+    }
+
+    @Test("A short stretch without a limit keeps the number posted before and after it")
+    func gapBetweenEqualSigns() async {
+        let service = await roadWithGap(to: 1_200)
+        let limit = service.speedLimit(at: coord(meters(900), 0), heading: 0)
+        #expect(limit?.mph == 25)
+        #expect(limit?.isEstimated == false)
+    }
+
+    @Test("With no matching sign ahead the last one is a guess for half a mile")
+    func lastSignIsAGuess() async {
+        let service = await roadWithGap(to: 2_000)
+        let near = service.speedLimit(at: coord(meters(1_200), 0), heading: 0)
+        #expect(near?.mph == 25)
+        #expect(near?.isEstimated == true)
+        let far = service.speedLimit(at: coord(meters(1_500), 0), heading: 0)
+        #expect(far?.mph == 45)
+        #expect(far?.isEstimated == true)
+
+        let rising = await roadWithGap(to: 1_000, after: "40 mph")
+        let before = rising.speedLimit(at: coord(meters(800), 0), heading: 0)
+        #expect(before?.mph == 25)
+        #expect(before?.isEstimated == true)
+    }
+
+    @Test("Another road name ends the last sign")
+    func anotherNameEndsTheSign() async {
+        let service = await roadWithGap(to: 1_000, gapTags: ["name": "Sample Avenue"])
+        #expect(service.speedLimit(at: coord(meters(800), 0), heading: 0)?.mph == 45)
+    }
+
+    @Test("A short turn lane keeps the old number until the new road", arguments: [(50, 25.0), (200, 35.0)])
+    func shortTurnLane(length: Int, expected: Double) async {
+        let old = northLine(from: 0, to: 500)
+        let lane = [coord(meters(500), 0), coord(meters(500 + Double(length)), 0)]
+        let new = northLine(from: 500 + Double(length), to: 1_500)
+        let data = overpassData(
+            wayJSON(id: 1, tags: ["highway": "primary", "name": "Test Road", "maxspeed": "25 mph"], line: old),
+            wayJSON(id: 2, tags: ["highway": "primary_link"], line: lane),
+            wayJSON(id: 3, tags: ["highway": "primary", "name": "Sample Avenue", "maxspeed": "50 mph"], line: new)
+        )
+        let service = makeService { httpOK(data, url: $0.url) }
+        await service.prefetch(for: old + lane.dropFirst() + new.dropFirst(), routeKey: "lane")
+        #expect(service.speedLimit(at: coord(meters(500 + Double(length) / 2), 0), heading: 0)?.mph == expected)
+        #expect(service.speedLimit(at: coord(meters(1_200), 0), heading: 0)?.mph == 50)
+    }
+
     @Test("Looking up the road after the turn does not disturb the limit under the car")
     func probeLeavesLiveLookupAlone() async {
         let line = northLine(from: 0, to: 2_000)

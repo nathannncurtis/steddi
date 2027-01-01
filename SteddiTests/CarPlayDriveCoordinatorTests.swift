@@ -507,6 +507,38 @@ struct CarPlayDriveCoordinatorTests {
         #expect(surface.count("begin:Work") == 1)
     }
 
+    @Test("The speed in the car keeps changing after the arrival")
+    func speedAfterArrival() async {
+        let h = await started(lengthMeters: 1_000)
+        h.drive(from: 0, to: 950)
+        let car = coordinator(h)
+        car.start()
+        h.arrive(lengthMeters: 1_000)
+        car.refresh()
+        h.engine.currentSpeedMph = 7
+        car.refresh()
+        #expect(surface.speed?.text == "7 mph")
+        h.engine.currentSpeedMph = 3
+        car.refresh()
+        #expect(surface.speed?.text == "3 mph")
+    }
+
+    @Test("The limit goes with a speed camera and not with a red light camera", arguments: [
+        (CameraReportKind.speedCamera, false, "In 500 ft, limit 35 mph"), (.mobileSpeedTrap, false, "In 500 ft, limit 35 mph"),
+        (.redLightCamera, false, "In 500 ft"), (.redLightCamera, true, "In 500 ft, limit 35 mph")
+    ])
+    func limitOnlyForSpeed(kind: CameraReportKind, checksBoth: Bool, detail: String) {
+        var camera = SpeedCameraAlert(
+            alertID: "osm-1", kind: kind, coordinate: DriveTestRoad.point(east: 1_000), distanceMeters: 152
+        )
+        camera.checksSpeedAndRed = checksBoth
+        guard case .camera(_, _, let found, _) = CarPlayGuidance.cameraAlert(camera, limit: "35 mph", unit: .miles) else {
+            Issue.record("expected a camera")
+            return
+        }
+        #expect(found == detail)
+    }
+
     @Test("Plugged in after arriving: the car opens on the browse screen")
     func connectAfterArrival() async {
         let h = await started(lengthMeters: 1_000)
@@ -878,9 +910,10 @@ struct CarPlayCameraPanelTests {
     @Test("Right at the edge of the range it does not come and go")
     func edge() {
         var panel = CarPlayCameraPanel()
-        _ = shows(&panel, camera(349), after: 0)
+        let edge = SpeedCameraTuning.alertRadiusMeters - 1
+        _ = shows(&panel, camera(edge), after: 0)
         let gone = shows(&panel, nil, after: 2)
-        let again = shows(&panel, camera(349), after: 4)
+        let again = shows(&panel, camera(edge), after: 4)
         let later = shows(&panel, nil, after: 30)
         #expect(gone && again && !later)
     }

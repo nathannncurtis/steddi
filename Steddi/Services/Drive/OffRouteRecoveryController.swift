@@ -20,6 +20,8 @@ final class OffRouteRecoveryController {
         var prefersStraight = false
         /// Pulling off at the start of a drive: nothing is said or counted.
         var isStart = false
+        /// The driver chose this road just now, so earlier ways back passed up do not count against it.
+        var isAskedFor = false
         /// The way back from the roads on the phone; nil when they do not reach.
         let wayBack: () async -> WayBack?
     }
@@ -247,6 +249,16 @@ final class OffRouteRecoveryController {
         input.isLive() && input.isOffRoute() ? .failed : .dropped
     }
 
+    /// The way onto another saved route, for a driver who asked for it. Nothing here counts as a
+    /// deviation, and only a way that joins that route is an answer.
+    func wayOver(_ input: Input) async -> RoutePlan? {
+        let outcome = await search(input) { origin, isFarther in
+            await self.lookForOwnRoad(input, from: origin, isFarther: isFarther)
+        }
+        guard case .spliced(let plan, _) = outcome else { return nil }
+        return plan
+    }
+
     private func isLate(_ steps: [NavStep], _ polyline: [CLLocationCoordinate2D], _ input: Input) -> Bool {
         RecoveryRules.isLate(
             steps: steps, polyline: polyline,
@@ -299,7 +311,7 @@ final class OffRouteRecoveryController {
         func direct() async -> Look {
             await lookForDestination(input, from: origin, alternates: isFarther, as: Outcome.directToDestination)
         }
-        if hasGivenUp { return await direct() }
+        if hasGivenUp, !input.isAskedFor { return await direct() }
 
         let cumulative = RouteGeometry.cumulativeDistances(saved)
         let total = cumulative.last ?? 0

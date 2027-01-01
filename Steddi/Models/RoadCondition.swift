@@ -15,6 +15,8 @@ final class RoadCondition {
     var createdAt: Date
     /// Last "still there?" confirmation. Seeded to `createdAt` on creation.
     var lastConfirmedAt: Date
+    /// When the driver last skipped the question.
+    var reconfirmSkippedAt: Date?
     var statusRaw: String
 
     var route: Route?
@@ -65,7 +67,9 @@ final class RoadCondition {
     }
 
     func needsReconfirmation(now: Date = Date(), windowDays: Double = RoadConditionDecay.reconfirmWindowDays) -> Bool {
-        status == .active && now.timeIntervalSince(lastConfirmedAt) > windowDays * 86_400
+        if let reconfirmSkippedAt,
+           now.timeIntervalSince(reconfirmSkippedAt) < RoadConditionDecay.skipRestDays * 86_400 { return false }
+        return status == .active && now.timeIntervalSince(lastConfirmedAt) > windowDays * 86_400
     }
 }
 
@@ -186,4 +190,6 @@ enum RoadConditionStatus: String, CaseIterable, Codable {
 enum RoadConditionDecay {
     static let reconfirmWindowDays: Double = 14
     static let expiryWindowDays: Double = 90
+    /// Skip keeps the question away this long.
+    static let skipRestDays: Double = 7
 }

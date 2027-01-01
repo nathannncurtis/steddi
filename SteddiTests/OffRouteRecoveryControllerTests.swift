@@ -124,6 +124,21 @@ struct OffRouteRecoveryControllerTests {
         }
     }
 
+    @Test("A road the driver asks for is found even after three ways back were passed up, and is not counted")
+    func askedForRoadIgnoresTheBudget() async {
+        let rig = Rig()
+        for _ in 0..<3 {
+            _ = await rig.attempt(saved)
+            rig.clock.advance(60)
+        }
+        #expect(rig.controller.hasGivenUp)
+        var input = rig.input(saved)
+        input.isAskedFor = true
+        let plan = await rig.controller.wayOver(input)
+        #expect(plan?.isSaved == true)
+        #expect(rig.controller.rejoinTimes.count == 3)
+    }
+
     @Test("A live-routed trip leg still reroutes after three rejoins on an earlier saved leg")
     func liveRouteIsNeverCapped() async {
         let rig = Rig()

@@ -66,6 +66,8 @@ final class DriveSession {
     /// "3 min over usual" stays until the drive is this far from it, so it does not flip back and forth.
     static let usualDeltaChangeSeconds: TimeInterval = 45
     static let turnLookupSeconds: TimeInterval = 10
+    /// The way over to a route the driver switched to is waited for this long.
+    static let switchLookupSeconds = 5.0
     /// New turns are not swapped in this close to the next one.
     static let turnSwapMeters: Double = 400
     /// Before this the driver may still turn back, so it is not a departure yet.
@@ -224,6 +226,8 @@ final class DriveSession {
     @ObservationIgnored private(set) var autoAdvanceTask: Task<Void, Never>?
     @ObservationIgnored private(set) var recoveryTask: Task<Void, Never>?
     @ObservationIgnored private(set) var timeRefreshTask: Task<Void, Never>?
+    @ObservationIgnored private(set) var switchTask: Task<Void, Never>?
+    @ObservationIgnored var switchLookupSeconds = DriveSession.switchLookupSeconds
     @ObservationIgnored private(set) var pendingStartTask: Task<Void, Never>?
     @ObservationIgnored private var didCheckResume = false
     @ObservationIgnored private var resumedDriveID: UUID?
@@ -265,6 +269,8 @@ final class DriveSession {
             now: dependencies.effects.now,
             network: dependencies.network
         )
+        mirror.clock = dependencies.effects.now
+        mirror.onFirstOffer = { [weak self] in self?.announceOffer($0) }
     }
 
     /// Connects the session to the fix stream and the queued start requests. Called once, at launch.
@@ -1190,8 +1196,12 @@ final class DriveSession {
 
     /// Puts the engine on a route. Mid-drive the same engine carries on, so the alerts already
     /// given and the pace seen so far stay.
+    /// - Parameters:
+    ///   - along: where on the plan the car is, nil when it has yet to be matched.
+    ///   - liveSeconds: the time left from there, when it is known with traffic.
     private func guide(
-        _ engine: NavigationEngine, on plan: RoutePlan, isNewDrive: Bool, offRouteGrace: TimeInterval? = nil
+        _ engine: NavigationEngine, on plan: RoutePlan, isNewDrive: Bool, offRouteGrace: TimeInterval? = nil,
+        startingAlong along: Double? = nil, liveSeconds: TimeInterval? = nil
     ) {
         engine.startNavigation(
             polyline: plan.polyline,
@@ -1200,8 +1210,10 @@ final class DriveSession {
             preservingAlerts: !isNewDrive,
             destination: drive?.context.destination,
             offRouteGrace: offRouteGrace,
-            checksSavedTime: plan.isSaved
+            checksSavedTime: plan.isSaved && liveSeconds == nil,
+            startingAlong: along
         )
+        if let liveSeconds { engine.refreshRemainingTravelTime(liveSeconds) }
         routeToken = UUID()
         routeAskedAt = effects.now()
         parking?.doors = [plan.polyline.last, drive?.context.destination].compactMap { $0 }
@@ -1261,7 +1273,7 @@ final class DriveSession {
         return Int((seconds / 60).rounded())
     }
 
-    private func observe() {
+    private func observe(continuesDrive: Bool = false) {
         guard let drive else { return }
         let models = store.models(for: drive.context)
         mirror.startObserving(
@@ -1270,7 +1282,8 @@ final class DriveSession {
             direction: drive.context.direction,
             trip: models.trip,
             destinationName: drive.context.destinationName,
-            routeID: drive.plan.savedRouteID
+            routeID: drive.plan.savedRouteID,
+            continuesDrive: continuesDrive
         )
     }
 
@@ -1327,6 +1340,7 @@ final class DriveSession {
                     self.drive?.plan.lastTollMeters = nil
                 }
                 tendRoute(engine)
+                mirror.tendOffer()
                 tendLiveTime(engine)
                 activity.update(engine, usualDeltaMinutes(of: drive))
                 touchArchive()
@@ -1560,6 +1574,12 @@ final class DriveSession {
             hasLeftWayBack = true
             return
         }
+        // The way over to the other route is already being looked up.
+        guard mirror.switchingRouteID == nil else {
+            engine.clearOffRouteRecovery()
+            return
+        }
+        mirror.withdrawOffer()
         if pullOff?.isSearching == true {
             startMiss = event
             return
@@ -1602,7 +1622,8 @@ final class DriveSession {
             return
         }
         detour?.update(target: engine.currentStepIndex, isOnRoute: false, now: effects.now())
-        guard trial == nil, pullOff?.isSearching != true, departure?.hasBuzzed != true, !mayTakeOtherRoad else { return }
+        guard trial == nil, mirror.switchingRouteID == nil, pullOff?.isSearching != true,
+              departure?.hasBuzzed != true, !mayTakeOtherRoad else { return }
         noteSearch()
     }
 
@@ -1684,7 +1705,7 @@ final class DriveSession {
 
     /// Looks for a way back before its turn when the signal, the distance or a stop makes it worthwhile.
     private func lookAgain(_ engine: NavigationEngine) {
-        guard trial == nil, engine.isOffRoute, let missed = recovery.pendingEvent, recovery.isExtraTryDue(
+        guard trial == nil, mirror.switchingRouteID == nil, engine.isOffRoute, let missed = recovery.pendingEvent, recovery.isExtraTryDue(
             drivenMeters: drivenMeters,
             standingSeconds: standingSince.map { effects.now().timeIntervalSince($0) } ?? 0
         ) else { return }
@@ -1772,7 +1793,8 @@ final class DriveSession {
     }
 
     private func settleTrial(_ engine: NavigationEngine) {
-        guard let trial else { return }
+        // A way onto the road the driver asked for is being looked up.
+        guard let trial, mirror.switchingRouteID == nil else { return }
         let seconds = effects.now().timeIntervalSince(trial.since)
         if !engine.isOffRoute {
             self.trial = nil
@@ -2447,27 +2469,79 @@ final class DriveSession {
         tripArrival = nil
     }
 
-    // MARK: - Route switch
+    // MARK: - Faster route
 
+    private func announceOffer(_ offer: NavigationStateManager.RerouteSuggestionSnapshot) {
+        guard let engine = drive?.engine else { return }
+        effects.haptic(.rerouteSuggestion)
+        let minutes = max(1, Int(offer.savingsMinutes.rounded()))
+        let saving = minutes == 1 ? "1 minute" : "\(minutes) minutes"
+        engine.mention(offer.roadName.map { "\($0) is \(saving) faster" } ?? "A faster route saves \(saving)")
+    }
+
+    /// The other road is taken at once while the car can still drive onto it. Past that, guidance
+    /// goes on unchanged until the way over is known.
     /// - Parameter line: said when the route was taken up without a tap.
+    /// - Returns: false when there is no such route to take.
     @discardableResult
     func switchRoute(to routeID: UUID, saying line: String? = nil) -> Bool {
-        guard phase == .active, let engine = drive?.engine else { return false }
+        guard phase == .active, let drive else { return false }
         guard let plan = store.savedPlan(routeID: routeID) else {
-            mirror.rerouteSuggestion = nil
+            mirror.withdrawOffer()
             return false
         }
-        tookUp = nil
-        ownRouteID = nil
-        chose(plan)
-        take(plan, keepingBudget: false)
-        if let line { engine.announceRerouting(line) }
-        nameZones(on: plan)
+        guard mirror.switchingRouteID == nil else { return true }
+        if let line {
+            switchOver(to: plan, of: plan, saying: line)
+            return true
+        }
+        let offer = mirror.rerouteSuggestion.flatMap { $0.routeID == routeID ? $0 : nil }
+        let spoken = Self.switchLine(to: offer?.roadName)
+        guard let car = carNow(on: drive.engine) else {
+            switchOver(to: plan, of: plan, saying: spoken)
+            return true
+        }
+        let isOnOtherRoad = drive.engine.isOffRoute
+            || LiveRouteCheck.isDrivable(plan.polyline, insteadOf: drive.plan.polyline, car: car)
+        if isOnOtherRoad, let along = LiveRouteCheck.place(of: car, on: plan.polyline) {
+            switchOver(
+                to: plan, of: plan, saying: spoken, startingAlong: along,
+                liveSeconds: offer?.live.map { $0.offered - effects.now().timeIntervalSince($0.measuredAt) }
+            )
+        } else {
+            findWayOver(to: plan, routeID: routeID, offer: offer, car: car, drive: drive)
+        }
         return true
     }
 
+    private static func switchLine(to road: String?) -> String { "Switching to \(road ?? "the faster route")." }
+
+    private func carNow(on engine: NavigationEngine) -> LiveRouteCheck.Car? {
+        engine.currentCoordinate.map {
+            LiveRouteCheck.Car(
+                coordinate: $0, courseDegrees: lastFix.flatMap { $0.course >= 0 ? $0.course : nil },
+                speedMPS: max(0, lastFix?.speed ?? 0)
+            )
+        }
+    }
+
+    /// - Parameter road: the whole saved route, which `plan` may only lead onto.
+    private func switchOver(
+        to plan: RoutePlan, of road: RoutePlan, saying line: String,
+        startingAlong along: Double? = nil, liveSeconds: TimeInterval? = nil
+    ) {
+        tookUp = nil
+        ownRouteID = nil
+        chose(road)
+        take(plan, keepingBudget: false, startingAlong: along, liveSeconds: liveSeconds)
+        drive?.engine.announceRerouting(line)
+        nameZones(on: plan)
+    }
+
     /// Puts the drive on a road of the driver's own, from wherever the car is along it.
-    private func take(_ plan: RoutePlan, keepingBudget: Bool) {
+    private func take(
+        _ plan: RoutePlan, keepingBudget: Bool, startingAlong along: Double? = nil, liveSeconds: TimeInterval? = nil
+    ) {
         guard let drive else { return }
         recovery.reset(keepingBudget: keepingBudget)
         trial = nil
@@ -2477,21 +2551,98 @@ final class DriveSession {
         others = store.otherRoutes(for: drive.context, than: plan.savedRouteID)
         self.drive?.plan = plan
         self.drive?.zones = store.zones(for: drive.context, routeID: plan.savedRouteID)
-        guide(drive.engine, on: plan, isNewDrive: false)
+        guide(
+            drive.engine, on: plan, isNewDrive: false,
+            startingAlong: along, liveSeconds: liveSeconds.flatMap { $0 > 0 ? $0 : nil }
+        )
         lookForTurns(of: plan)
         wiring.wire(drive.engine, savedRouteID: plan.savedRouteID)
         recordRoute()
         findUsualTime()
-        observe()
+        observe(continuesDrive: true)
         persistSnapshot()
+    }
+
+    private func findWayOver(
+        to plan: RoutePlan, routeID: UUID, offer: NavigationStateManager.RerouteSuggestionSnapshot?,
+        car: LiveRouteCheck.Car, drive: ActiveDrive
+    ) {
+        let engine = drive.engine
+        let token = routeToken
+        let cumulative = RouteGeometry.cumulativeDistances(plan.polyline)
+        let total = cumulative.last ?? 0
+        let along = RouteGeometry.alongDistance(of: car.coordinate, polyline: plan.polyline, cumulative: cumulative)
+        let asked = effects.now()
+        let current = offer?.live.map { $0.current - asked.timeIntervalSince($0.measuredAt) } ?? engine.etaSeconds
+        let offered = offer?.live.map { $0.offered - asked.timeIntervalSince($0.measuredAt) }
+        // The live time is for the road still ahead; the way over is timed against the whole route.
+        let wholeRoute = offered.flatMap { total > along ? $0 * total / (total - along) : nil }
+            ?? plan.expectedTravelTime ?? GuidanceRoute(
+                polyline: plan.polyline, steps: plan.steps, expectedTravelTime: nil
+            ).plan.total
+        let isLive: () -> Bool = { [weak self] in
+            self.map { $0.isLive(engine, token: token) && $0.mirror.switchingRouteID == routeID } ?? false
+        }
+        let input = OffRouteRecoveryController.Input(
+            event: OffRouteEvent(
+                coordinate: car.coordinate, courseDegrees: car.courseDegrees, speedMPS: car.speedMPS,
+                distanceAlongRoute: along, currentStepIndex: 0
+            ),
+            plan: plan,
+            steps: plan.steps,
+            expectedTravelTime: wholeRoute,
+            preferences: routePreferences(of: drive),
+            zones: store.zones(for: drive.context, routeID: routeID),
+            position: { [weak engine] in engine?.currentCoordinate },
+            isLive: isLive,
+            isOffRoute: { true },
+            isAskedFor: true,
+            wayBack: { nil }
+        )
+        mirror.beginSwitching(to: routeID)
+        switchTask = Task { @MainActor [weak self, recovery, switchLookupSeconds] in
+            let found = await TimeLimit.value(within: switchLookupSeconds) { await recovery.wayOver(input) }
+            guard let self, self.mirror.switchingRouteID == routeID else { return }
+            guard isLive() else {
+                self.mirror.withdrawOffer()
+                return
+            }
+            if let found, let seconds = found.expectedTravelTime, let along = self.joinPoint(of: found, on: engine),
+               self.mirror.isStillWorth(seconds, insteadOf: current) {
+                self.switchOver(
+                    to: found, of: plan, saying: Self.switchLine(to: offer?.roadName),
+                    startingAlong: along, liveSeconds: seconds
+                )
+            } else {
+                self.mirror.withdrawOffer()
+                engine.mention("Staying on this route.")
+            }
+        }
+    }
+
+    /// Where the car joins a way that begins a few seconds ahead of it, nil when it has missed it.
+    private func joinPoint(of plan: RoutePlan, on engine: NavigationEngine) -> Double? {
+        guard let car = carNow(on: engine), let first = plan.polyline.first else { return nil }
+        if let along = LiveRouteCheck.place(of: car, on: plan.polyline) { return along }
+        let meters = DriveGeometry.meters(car.coordinate, first)
+        let corridor = NavigationEngine.corridorMeters(accuracy: 0)
+        if meters <= car.speedMPS * OffRouteRecoveryController.leadSeconds + corridor { return 0 }
+        // A way that had to begin farther ahead still counts while the car is heading for it.
+        guard let course = car.courseDegrees,
+              meters <= car.speedMPS * OffRouteRecoveryController.lateLeadSeconds + corridor else { return nil }
+        let bearing = RouteGeometry.bearing(from: car.coordinate, to: first)
+        return RouteGeometry.angularDifference(course, bearing) <= 45 ? 0 : nil
     }
 
     // MARK: - Reports
 
     /// The driver just named this camera, so it is not announced back to them.
-    func reportCamera(_ kind: CameraReportKind, at coordinate: CLLocationCoordinate2D, heading: Double?) {
-        guard let alertID = effects.reportCamera(kind, coordinate, heading) else { return }
+    /// - Returns: the alert id of the saved report, nil when it could not be saved.
+    @discardableResult
+    func reportCamera(_ kind: CameraReportKind, at coordinate: CLLocationCoordinate2D, heading: Double?) -> String? {
+        guard let alertID = effects.reportCamera(kind, coordinate, heading) else { return nil }
         drive?.engine.markCameraAlerted(alertID)
+        return alertID
     }
 
     // MARK: - End
@@ -2561,6 +2712,7 @@ final class DriveSession {
         effects.keepScreenAwake(false)
         archive.clear()
         timeRefreshTask?.cancel()
+        switchTask?.cancel()
         roads.stop()
         routeNeedingTurns = nil
         newTurns = nil
@@ -2673,11 +2825,16 @@ final class DriveSession {
         updateLocationHealth()
         let now = effects.now()
         drive.engine.updateSignal(now: now)
+        // While the car is moved on along the route, what is ahead of it is still known.
+        if locationHealth == .lost || locationHealth == .denied, !drive.engine.isGuessingPosition {
+            drive.engine.forgetRoadAhead()
+        }
         switch phase {
         case .active where isAtTripStop:
             tendWait()
         case .active:
             if let resumeLookUntil, now >= resumeLookUntil { goOnAfterResume(.standing) }
+            mirror.tendOffer()
             tendRest()
             zoneLines.expire(along: nil, now: now)
             showZoneLine()

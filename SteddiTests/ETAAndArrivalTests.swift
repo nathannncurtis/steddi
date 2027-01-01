@@ -300,7 +300,7 @@ struct ArrivalReplayTests {
         #expect(speech.texts.last == "Your destination is on the right. You have arrived")
         #expect(engine.arrivalSide == .right)
         let banner = NavDisplay.banner(NavReadout(engine: engine, session: nil), destination: "Bakery")
-        #expect(banner.headline == "On the right" && banner.title == "Bakery")
+        #expect(banner.title == "Bakery" && banner.detail == "On the right")
 
         var time = clock.now
         for second in 0...11 {

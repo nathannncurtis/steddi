@@ -51,6 +51,12 @@ enum RouteNames {
 }
 
 extension Route {
+    /// For "Canyon Road is 5 minutes faster". Nil when only the day it was made is known.
+    var offerName: String? {
+        if let name, !name.isEmpty { return name }
+        return autoName.map { $0.hasPrefix("Via ") ? String($0.dropFirst(4)) : $0 }
+    }
+
     /// The typed name, else the road it takes, else the day it was made.
     var label: String {
         if let name, !name.isEmpty { return name }

@@ -46,6 +46,9 @@ final class NavMapFollower {
     private(set) weak var timingScreen: UIScreen?
     var onFollowingChanged: (@MainActor () -> Void)?
     var onNewFix: (@MainActor () -> Void)?
+    /// Asked on every frame with whether the driver moved the map by hand, the meters to the next turn
+    /// and the time. True when the margins, and so the map's middle, have moved.
+    var movesMiddle: (@MainActor (Bool, Double?, TimeInterval) -> Bool)?
     /// The way this map faces, in degrees.
     var onHeading: (@MainActor (Double) -> Void)?
 
@@ -207,7 +210,8 @@ final class NavMapFollower {
         self.pinch = nil
         guard pinch.zooms, now - pinch.began >= Self.shortestPinch else { return }
         let start = map.convert(pinch.center, toPointTo: map)
-        let shift = hypot(start.x - map.bounds.midX, start.y - map.bounds.midY)
+        let room = map.bounds.inset(by: map.layoutMargins)
+        let shift = hypot(start.x - room.midX, start.y - room.midY)
         let zoom = map.camera.centerCoordinateDistance / rig.standardDistance
         guard shift <= min(map.bounds.width, map.bounds.height) * Self.adjustedCenterShare,
               Self.adjustedZoomRange.contains(zoom) else { return }
@@ -312,6 +316,7 @@ final class NavMapFollower {
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        if movesMiddle?(freeLook.isActive, metersToTurn(engine, frame), now) == true { gate.reset() }
         movePuck(to: frame.coordinate)
         lostView.update(isLost: engine.isOffRoute, car: frame.coordinate, route: engineRoute, at: now)
         approachView.update(
@@ -347,10 +352,19 @@ final class NavMapFollower {
         return NavTurnView(along: along, turns: Array(turns))
     }
 
+    private func nextTurn(_ engine: NavigationEngine, _ frame: NavDisplayFrame) -> Maneuver? {
+        guard engine.guidanceState == .onRoute, let along = frame.distanceAlongRoute else { return nil }
+        return engine.upcomingManeuvers.first { $0.kind != .continueOn && $0.along > along }
+    }
+
+    private func metersToTurn(_ engine: NavigationEngine, _ frame: NavDisplayFrame) -> Double? {
+        guard let along = frame.distanceAlongRoute else { return nil }
+        return nextTurn(engine, frame).map { $0.along - along }
+    }
+
     /// From where the voice makes its near call.
     private func isNearTurn(_ engine: NavigationEngine, _ frame: NavDisplayFrame) -> Bool {
-        guard freeLook.isActive, engine.guidanceState == .onRoute, let along = frame.distanceAlongRoute,
-              let turn = engine.upcomingManeuvers.first(where: { $0.kind != .continueOn && $0.along > along })
+        guard freeLook.isActive, let along = frame.distanceAlongRoute, let turn = nextTurn(engine, frame)
         else { return false }
         return turn.along - along <= GuidanceAnnouncer.thresholds(
             speed: frame.speedMPS, kind: turn.kind, leadDistance: turn.leadDistance

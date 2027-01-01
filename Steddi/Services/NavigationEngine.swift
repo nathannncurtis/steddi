@@ -49,11 +49,16 @@ final class NavigationEngine {
     var arrivalTime: String = ""
     /// The moment behind `arrivalTime`, so every screen shows the same minute.
     private(set) var arrivalDate: Date?
+    @ObservationIgnored private var arrivalClock = ArrivalClock()
     /// The road the car is on now.
     var roadName: String = ""
     var maneuverType: String = "arrow.up"
     var followOnInstruction: String = ""
     var followOnManeuverSymbol: String = ""
+    /// The turn after the next one comes too soon to read it once the first is done.
+    private(set) var followOnIsClose = false
+    /// From shortly before a turn until shortly after it, when the driver looks for the turn and nothing else.
+    private(set) var isNearTurn = false
     var currentSpeedMph: Double = 0
     var speedLimitMph: Double? = nil
     var speedLimitIsEstimated = false
@@ -76,6 +81,8 @@ final class NavigationEngine {
     /// True while fixes are too imprecise to match; the position coasts along the route.
     private(set) var isGPSWeak = false
     private(set) var signal = GPSSignal.good
+    /// True while no position comes and the car is moved on along the route.
+    @ObservationIgnored private(set) var isGuessingPosition = false
     /// False when the last fixes came without a speed. `currentSpeedMph` then still holds the last one.
     private(set) var isSpeedKnown = false
     /// The speed to show, nil when it is not known.
@@ -111,8 +118,16 @@ final class NavigationEngine {
     var speedCameraProvider: ((CLLocationCoordinate2D, Double?) -> [SpeedCameraAlert])? = nil
     @ObservationIgnored
     var onSpeedCameraApproaching: ((SpeedCameraAlert) -> Void)? = nil
+    /// Whether the driver has passed this camera in this direction often enough to know it.
     @ObservationIgnored
-    private var alertedCameraIDs: Set<String> = []
+    var isFamiliarCamera: ((String, Double) -> Bool)? = nil
+    @ObservationIgnored
+    var onSpeedCameraPassed: ((String, Double) -> Void)? = nil
+    @ObservationIgnored
+    private var cameraAlarm = CameraAlarm()
+    /// The car as the cameras ahead were last judged by.
+    @ObservationIgnored
+    private(set) var cameraCar: CameraAlarm.Car?
 
     /// Smoothed travel bearing. nil until the first valid bearing, and held when none is available.
     var headingDegrees: Double? = nil
@@ -141,7 +156,7 @@ final class NavigationEngine {
     var destinationZone: TimeZone? {
         didSet {
             guard destinationZone != oldValue, let arrivalDate, !arrivalTime.isEmpty else { return }
-            arrivalTime = ArrivalClock.text(arrivalDate, there: destinationZone)
+            arrivalTime = ArrivalText.text(arrivalDate, there: destinationZone)
         }
     }
     /// True for a place the driver may not know by sight.
@@ -284,6 +299,9 @@ final class NavigationEngine {
     @ObservationIgnored private var isPlacedOnRoad = false
     @ObservationIgnored private var headingFollowsCourse = false
     @ObservationIgnored private var maneuversShown: Set<Int> = []
+    /// Whether the turn after this one counts as close, decided once on the way to it.
+    @ObservationIgnored private var closeFollowOn: (id: Int, isClose: Bool)?
+    @ObservationIgnored private var lastNearTurn: Date?
     @ObservationIgnored private var rerouteNotice: (notice: RerouteNotice, since: Date, isTurnSaid: Bool)?
     @ObservationIgnored private var lostPromptKeys: Set<String> = []
     @ObservationIgnored private var hasLiveTime = false
@@ -309,6 +327,7 @@ final class NavigationEngine {
     ///   - destination: the real destination when it is not the polyline's last point.
     ///   - spans: where each stretch of the polyline came from.
     ///   - checksSavedTime: false when `expectedTravelTime` just came from Apple.
+    ///   - startingAlong: where on the polyline the car is, for a route picked up partway.
     func startNavigation(
         polyline: [CLLocationCoordinate2D],
         steps: [NavStep],
@@ -317,12 +336,14 @@ final class NavigationEngine {
         destination: CLLocationCoordinate2D? = nil,
         offRouteGrace: TimeInterval? = nil,
         spans: [RouteSpan]? = nil,
-        checksSavedTime: Bool = true
+        checksSavedTime: Bool = true,
+        startingAlong: Double? = nil
     ) {
         begin(
             polyline: polyline, steps: steps, expectedTravelTime: expectedTravelTime,
             preservingAlerts: preservingAlerts, destination: destination,
-            offRouteGrace: offRouteGrace, spans: spans, checksSavedTime: checksSavedTime
+            offRouteGrace: offRouteGrace, spans: spans, checksSavedTime: checksSavedTime,
+            startingAlong: startingAlong
         )
     }
 
@@ -334,7 +355,8 @@ final class NavigationEngine {
         destination: CLLocationCoordinate2D?,
         offRouteGrace: TimeInterval?,
         spans: [RouteSpan]?,
-        checksSavedTime: Bool
+        checksSavedTime: Bool,
+        startingAlong: Double? = nil
     ) {
         let newRoute = GuidanceRoute(polyline: polyline, steps: steps, expectedTravelTime: expectedTravelTime, spans: spans)
         route = newRoute
@@ -346,8 +368,9 @@ final class NavigationEngine {
         hasLiveTime = false
         if !preservingAlerts {
             alertedConditionIDs.removeAll()
-            alertedCameraIDs.removeAll()
+            cameraAlarm = CameraAlarm()
         }
+        cameraAlarm.startNewRoad()
         approachingCamera = nil
         showRoadCondition(nil)
         routePolylineCoordinates = polyline
@@ -408,11 +431,13 @@ final class NavigationEngine {
         isGPSWeak = false
         headingFollowsCourse = false
         guidanceState = .onRoute
-        maneuversShown.removeAll()
+        forgetBanner()
         lostPromptKeys.removeAll()
         promptInput = nil
+        let pose = navPose
         navPose = nil
         snappedCoordinate = nil
+        if let startingAlong { placeCar(at: startingAlong, as: pose) }
 
         linesAhead = [:]
         lostLineKeys.removeAll()
@@ -439,16 +464,30 @@ final class NavigationEngine {
             Task { await TunnelDetectionService.shared.prefetch(for: polyline, routeKey: routeKey) }
         }
 
-        roadName = newRoute.road(at: 0)
+        roadName = newRoute.road(at: startingAlong ?? 0)
         missedLimitLookups = 0
         if !preservingAlerts {
             speedLimitMph = nil
             speedLimitIsEstimated = false
         }
-        let remaining = tripETA.remaining(along: 0)
+        let along = startingAlong ?? 0
+        arrivalClock = ArrivalClock()
         publishBanner()
-        publishDistanceAndETA(along: 0, eta: remaining)
+        publishDistanceAndETA(along: along, eta: tripETA.remaining(along: along))
         startTicking()
+    }
+
+    /// The car is already partway along the new route, so nothing starts from its first meter.
+    private func placeCar(at along: Double, as pose: NavPose?) {
+        guard let projection = projector?.projection(atDistance: along) else { return }
+        let time = pose?.fixTimestamp ?? clock()
+        let speed = pose?.speedMPS ?? 0
+        publishPose(
+            projection, speed: speed, time: time, course: pose?.courseDegrees, accuracy: pose?.horizontalAccuracy
+        )
+        lastAlong = along
+        lastGood = (along, speed, time)
+        progress.update(route: route, along: along, speed: nil, time: time, mayAdvance: true)
     }
 
     /// Stable cache key for a route's tunnel geometry.
@@ -475,7 +514,7 @@ final class NavigationEngine {
     }
 
     /// The driver just reported these; alerting them to their own report is noise.
-    func markCameraAlerted(_ id: String) { alertedCameraIDs.insert(id) }
+    func markCameraAlerted(_ id: String) { cameraAlarm.mark(id, bearing: directionalFilterBearing ?? 0) }
 
     /// - Parameter finishingSentence: what is being said is still true, so it is read to its end.
     func stopNavigation(finishingSentence: Bool = false) {
@@ -509,10 +548,12 @@ final class NavigationEngine {
         distanceRemainingMeters = 0
         arrivalTime = ""
         arrivalDate = nil
+        arrivalClock = ArrivalClock()
         roadName = ""
         maneuverType = "arrow.up"
         followOnInstruction = ""
         followOnManeuverSymbol = ""
+        forgetBanner()
         currentSpeedMph = 0
         resetSignal()
         speedLimitMph = nil
@@ -562,7 +603,7 @@ final class NavigationEngine {
         headingFollowsCourse = false
         guidanceState = .onRoute
         alertedConditionIDs.removeAll()
-        alertedCameraIDs.removeAll()
+        cameraAlarm = CameraAlarm()
     }
 
     /// The drive begins away from its route with no way onto it known, so no turn of it is shown yet.
@@ -597,6 +638,7 @@ final class NavigationEngine {
     /// Better turns for the route already being driven. Position, pace and alerts carry on.
     func replaceSteps(_ steps: [NavStep]) {
         guard isNavigating, !hasArrived else { return }
+        let shown = currentManeuver.flatMap { maneuversShown.contains($0.id) ? $0.along : nil }
         let newRoute = GuidanceRoute(
             polyline: route.polyline, steps: steps, expectedTravelTime: originalExpectedTravelTime, spans: route.spans
         )
@@ -606,11 +648,15 @@ final class NavigationEngine {
         announcer = GuidanceAnnouncer()
         promptInput = nil
         isRestart = true
-        maneuversShown.removeAll()
+        forgetBanner()
         lostPromptKeys.removeAll()
         tripETA.rebase(plan: newRoute.plan)
         if let lastAlong {
             progress.update(route: newRoute, along: lastAlong, speed: nil, time: clock(), mayAdvance: true)
+        }
+        if let shown, newRoute.maneuvers.indices.contains(progress.targetIndex) {
+            let target = newRoute.maneuvers[progress.targetIndex]
+            if abs(target.along - shown) <= Self.sameTurnMeters { maneuversShown.insert(target.id) }
         }
         publishBanner()
     }
@@ -637,6 +683,12 @@ final class NavigationEngine {
     func announceRerouting(_ text: String = "Rerouting") {
         guard !isQuiet else { return }
         speech.announce(SpeechRequest(priority: .rerouteStatus, body: text))
+    }
+
+    /// Something worth knowing that never cuts off a turn, and goes unsaid if it has to wait long.
+    func mention(_ text: String) {
+        guard !isQuiet else { return }
+        speech.announce(SpeechRequest(priority: .roadAlert, body: text))
     }
 
     /// Said once, before the next maneuver prompt.
@@ -680,6 +732,7 @@ final class NavigationEngine {
         let scale = seconds / (total - driven)
         tripETA = TripETA(plan: route.plan.rescaled(total: total * scale))
         originalExpectedTravelTime = total * scale
+        arrivalClock = ArrivalClock()
         publishDistanceAndETA(along: along, eta: tripETA.remaining(along: along))
         return true
     }
@@ -730,26 +783,27 @@ final class NavigationEngine {
             etaSeconds = max(0, etaAtLastFix - gap)
             showMinutesLeft(now: time)
         }
-        if gap >= Self.estimateAfterSeconds { moveOn(at: time) }
+        if gap >= Self.estimateAfterSeconds { isGuessingPosition = moveOn(at: time) }
     }
 
     /// Without positions the car goes on along the route at its last speed: through a tunnel the map knows up to
     /// its far end, elsewhere for a while, and never past a turn.
-    private func moveOn(at time: Date) {
+    /// - Returns: false when nothing says where the car is by now.
+    private func moveOn(at time: Date) -> Bool {
         guard guidanceState == .onRoute, !isGuidanceHeld, let last = lastGood,
-              last.speed >= NavPoseInterpolator.stationarySpeedMPS else { return }
+              last.speed >= NavPoseInterpolator.stationarySpeedMPS else { return false }
         let from = estimate ?? (along: last.along, time: last.time)
         let end = roadDetector?.track.tunnelEnd(at: from.along)
         // The map itself runs on for the last few seconds.
         let limit = Self.coastSeconds - NavPoseInterpolator.predictionHorizon
-        guard end != nil || time.timeIntervalSince(lastSeenOnRouteAt ?? last.time) <= limit else { return }
+        guard end != nil || time.timeIntervalSince(lastSeenOnRouteAt ?? last.time) <= limit else { return false }
         readMotion()
 
         let wanted = from.along + (isStandingStill ? 0 : last.speed * max(0, time.timeIntervalSince(from.time)))
         let turn = upcomingManeuvers.first { $0.kind != .continueOn }?.along ?? totalRouteDistance
         let along = min(wanted, max(from.along, min(end ?? .infinity, turn)))
         estimate = (along, time)
-        guard let projection = projector?.projection(atDistance: along) else { return }
+        guard let projection = projector?.projection(atDistance: along) else { return false }
         publishPose(
             projection, speed: isStandingStill || along < wanted ? 0 : last.speed, time: time, course: nil,
             accuracy: navPose?.horizontalAccuracy
@@ -758,12 +812,15 @@ final class NavigationEngine {
         currentCoordinate = projection.snappedCoordinate
         leaveRoad()
         updateHeading(course: nil, speedMPS: last.speed, dt: 1)
+        updateSpeedLimit(at: projection.snappedCoordinate)
+        checkRoadConditionProximity(speedMPS: last.speed)
         checkSpeedCameraProximity()
         progress.update(route: route, along: along, speed: last.speed, time: time, mayAdvance: false)
         roadName = route.road(at: along)
-        publishBanner()
         announce(along: along, mayCallNow: false)
+        publishBanner()
         publishDistance(along: along)
+        return true
     }
 
     private func readMotion() {
@@ -777,6 +834,7 @@ final class NavigationEngine {
 
     private func forgetEstimate() {
         estimate = nil
+        isGuessingPosition = false
         isStandingStill = false
         guard isReadingMotion else { return }
         isReadingMotion = false
@@ -786,7 +844,8 @@ final class NavigationEngine {
     /// Standing beside the route takes no time off the trip, so the arrival moves later.
     private func holdMinutes(at now: Date) {
         etaSeconds = etaAtLastFix
-        arrivalDate = now.addingTimeInterval(etaAtLastFix)
+        arrivalClock = ArrivalClock()
+        arrivalDate = arrivalClock.update(now.addingTimeInterval(etaAtLastFix), now: now)
         arrivalTime = Self.formatArrivalTime(etaAtLastFix, now: now, there: destinationZone)
         showMinutesLeft(now: now)
     }
@@ -927,7 +986,7 @@ final class NavigationEngine {
             showRoadDriven(road)
         } else {
             sureRoads = 0
-            updateSpeedLimit(location: location)
+            updateSpeedLimit(at: location.coordinate)
         }
 
         // Alerts probe the matched position, which means nothing once the car has left the route.
@@ -972,8 +1031,8 @@ final class NavigationEngine {
             progress.update(route: route, along: along, speed: speed, time: fixTime, mayAdvance: true)
         }
         roadName = route.road(at: along)
-        publishBanner()
         announce(along: along)
+        publishBanner()
         publishDistanceAndETA(along: along, eta: tripETA.update(along: along, speed: speedMPS, time: fixTime))
     }
 
@@ -1087,10 +1146,15 @@ final class NavigationEngine {
             lastGood = (here, reportedSpeed ?? last.speed, time)
             estimate = nil
         }
-        guard let last = lastGood, mayGuess, let projection = projector?.projection(atDistance: here) else { return }
+        guard let last = lastGood, mayGuess, let projection = projector?.projection(atDistance: here) else {
+            forgetRoadAhead()
+            return
+        }
         publishPose(projection, speed: last.speed, time: time, course: nil, accuracy: location.horizontalAccuracy)
         currentCoordinate = projection.snappedCoordinate
         leaveRoad()
+        updateSpeedLimit(at: projection.snappedCoordinate)
+        checkRoadConditionProximity(speedMPS: last.speed)
         checkSpeedCameraProximity()
         let along = projection.distanceAlongRoute
         lastAlong = along
@@ -1100,12 +1164,12 @@ final class NavigationEngine {
                 mayAdvance: along >= target.along + location.horizontalAccuracy
             )
             roadName = route.road(at: along)
-            publishBanner()
             announce(along: along)
+            publishBanner()
         } else if tunnelEnd != nil {
             progress.update(route: route, along: along, speed: last.speed, time: time, mayAdvance: false)
-            publishBanner()
             announce(along: along, mayCallNow: false)
+            publishBanner()
         } else {
             stepDistanceRaw = max(0, (currentManeuver?.along ?? along) - along)
             stepDistance = MeasurementUnit.current.formatManeuverDistance(meters: stepDistanceRaw)
@@ -1436,16 +1500,39 @@ final class NavigationEngine {
             approachingCamera = nil
             return
         }
-        let ahead = provider(probe, bearing)
+        let found = provider(probe, bearing)
+        let speed = currentSpeedMph / 2.23694
+        let car = CameraAlarm.Car(
+            speedMPS: speed,
+            limitMPS: speedLimitIsEstimated || knownSpeedMph == nil ? nil : speedLimitMph.map { $0 / 2.23694 }
+        )
+        // Shown but not counted as announced while guidance is quiet, so it is still heard if the car drives on.
+        let ahead = found.filter { cameraAlarm.isDue($0, speedMPS: speed) }.map { camera in
+            isQuiet ? (alert: camera, isNew: false)
+                : cameraAlarm.see(camera, bearing: bearing, car: car) { isFamiliarCamera?($0, $1) ?? false }
+        }
+        let next = ahead.first?.alert
         // Standing still, GPS scatter must not move the number.
         let isHeld = approachingCamera.map { held in
-            smoothedSpeed < GuidanceProgress.holdSpeed && ahead.first?.alertID == held.alertID
-                && abs((ahead.first?.distanceMeters ?? 0) - held.distanceMeters) < GuidanceProgress.holdReleaseMeters
+            smoothedSpeed < GuidanceProgress.holdSpeed && next?.alertID == held.alertID
+                && next?.alertClass == held.alertClass
+                && abs((next?.distanceMeters ?? 0) - held.distanceMeters) < GuidanceProgress.holdReleaseMeters
         } ?? false
-        if !isHeld { approachingCamera = ahead.first }
-        guard !isQuiet else { return }
-        for alert in ahead where alertedCameraIDs.insert(alert.alertID).inserted {
-            onSpeedCameraApproaching?(alert)
+        if !isHeld { approachingCamera = next }
+        cameraCar = car
+        for (alert, isNew) in ahead where isNew { onSpeedCameraApproaching?(alert) }
+        for camera in cameraAlarm.takePassed(ahead: found, speedMPS: speed) {
+            onSpeedCameraPassed?(camera.id, camera.bearing)
+        }
+    }
+
+    /// Without any position, the limit and the alerts belong to a place the car may have left.
+    func forgetRoadAhead() {
+        if approachingCamera != nil { approachingCamera = nil }
+        showRoadCondition(nil)
+        if speedLimitMph != nil {
+            speedLimitMph = nil
+            speedLimitIsEstimated = false
         }
     }
 
@@ -1453,10 +1540,10 @@ final class NavigationEngine {
 
     /// The limit comes only from the provider. After a few lookups in a row with no answer the
     /// last one is dropped, so a limit never outlives the road it belonged to.
-    private func updateSpeedLimit(location: CLLocation) {
+    private func updateSpeedLimit(at coordinate: CLLocationCoordinate2D) {
         // Without a bearing the lookup could return the opposite carriageway's limit.
         guard let provider = speedLimitProvider, let bearing = directionalFilterBearing else { return }
-        guard let provided = provider(location.coordinate, bearing, false) else {
+        guard let provided = provider(coordinate, bearing, false) else {
             missedLimitLookups += 1
             if missedLimitLookups >= Self.missedLimitLookupsBeforeClear {
                 speedLimitMph = nil
@@ -1477,10 +1564,45 @@ final class NavigationEngine {
 
     /// A maneuver this close after another is shown with it.
     nonisolated static let followOnMeters: Double = 300
+    /// Better turns for the same road put a turn about where it was.
+    private static let sameTurnMeters = 50.0
+    nonisolated static let closeDecisionMeters = 300.0
+    nonisolated static let closeDecisionSeconds = 15.0
+    nonisolated static let nearTurnMeters = 244.0
+    nonisolated static let nearTurnSeconds = 15.0
+    nonisolated static let afterTurnSeconds: TimeInterval = 3
 
     /// Farther than this from the next maneuver, the banner says which road to stay on.
     private func cruiseThreshold() -> Double {
         max(1200, smoothedSpeed * 90)
+    }
+
+    private func forgetBanner() {
+        maneuversShown.removeAll()
+        closeFollowOn = nil
+        lastNearTurn = nil
+        if followOnIsClose { followOnIsClose = false }
+        if isNearTurn { isNearTurn = false }
+    }
+
+    private func updateNearTurn(_ target: Maneuver, distance: Double) {
+        let isTurn = target.kind != .continueOn && target.kind != .arrive && target.kind != .depart
+        let isClose = guidanceState == .onRoute && !hasArrived && isTurn
+            && distance <= max(Self.nearTurnMeters, smoothedSpeed * Self.nearTurnSeconds)
+        let now = clock()
+        if isClose { lastNearTurn = now }
+        let isNear = isClose || (lastNearTurn.map { now.timeIntervalSince($0) < Self.afterTurnSeconds } ?? false)
+        if isNearTurn != isNear { isNearTurn = isNear }
+    }
+
+    /// The same gap at which the voice says both turns in one breath.
+    private func isClose(_ next: Maneuver, after target: Maneuver, distance: Double) -> Bool {
+        if let closeFollowOn, closeFollowOn.id == target.id { return closeFollowOn.isClose }
+        guard distance <= max(Self.closeDecisionMeters, smoothedSpeed * Self.closeDecisionSeconds) else { return false }
+        let isClose = next.trait != .onlyWay
+            && next.along - target.along <= GuidanceAnnouncer.joinedGap(speed: smoothedSpeed)
+        closeFollowOn = (target.id, isClose)
+        return isClose
     }
 
     private func publishBanner() {
@@ -1491,6 +1613,7 @@ final class NavigationEngine {
         currentStepIndex = progress.targetIndex
         currentManeuver = target
         upcomingManeuvers = Array(maneuvers[progress.targetIndex...])
+        updateNearTurn(target, distance: distance)
         guard !hasArrived else { return }
 
         switch guidanceState {
@@ -1505,7 +1628,7 @@ final class NavigationEngine {
         }
 
         if distance > cruiseThreshold(), !maneuversShown.contains(target.id) {
-            setBanner(roadName.isEmpty ? "Continue" : "Continue on \(roadName)", symbol: "arrow.up", distance: distance, followOn: target)
+            setBanner(roadName.isEmpty ? "Continue" : "Continue on \(roadName)", symbol: "arrow.up", distance: distance, followOn: nil)
             return
         }
         maneuversShown.insert(target.id)
@@ -1514,10 +1637,13 @@ final class NavigationEngine {
             let next = maneuvers[progress.targetIndex + 1]
             if next.along - target.along <= Self.followOnMeters { followOn = next }
         }
-        setBanner(target.display, symbol: target.symbol, distance: distance, followOn: followOn)
+        setBanner(
+            target.display, symbol: target.symbol, distance: distance, followOn: followOn,
+            isClose: followOn.map { isClose($0, after: target, distance: distance) } ?? false
+        )
     }
 
-    private func setBanner(_ text: String, symbol: String, distance: Double?, followOn: Maneuver?) {
+    private func setBanner(_ text: String, symbol: String, distance: Double?, followOn: Maneuver?, isClose: Bool = false) {
         instruction = text
         maneuverType = symbol
         if let distance {
@@ -1528,6 +1654,7 @@ final class NavigationEngine {
         }
         followOnInstruction = followOn?.display ?? ""
         followOnManeuverSymbol = followOn?.symbol ?? ""
+        if followOnIsClose != isClose { followOnIsClose = isClose }
     }
 
     // MARK: - Prompts
@@ -1551,6 +1678,7 @@ final class NavigationEngine {
         let arrivalID = route.maneuvers.last?.id
         let announcements = announcer.update(input).filter { $0.maneuverID != arrivalID || isArrivalNews }
         for announcement in announcements {
+            if announcement.namesManeuver { maneuversShown.insert(announcement.maneuverID) }
             var request = introducing(announcement)
             request.lead = promptLead
             promptLead = nil
@@ -1583,7 +1711,8 @@ final class NavigationEngine {
         if !pending.isTurnSaid {
             guard RerouteNotice.isOverdue(
                 seconds: clock().timeIntervalSince(pending.since), metersToTurn: progress.distanceToTarget,
-                isTurnSpoken: currentManeuver.map { !GuidanceAnnouncer.isSilent($0) } ?? false, isOffLine: isOffLine
+                isTurnSpoken: route.maneuvers.indices.contains(progress.targetIndex)
+                    && !GuidanceAnnouncer.isSilent(route.maneuvers[progress.targetIndex]), isOffLine: isOffLine
             ) else { return }
             if let line = pending.notice.line {
                 announceRerouting(line)
@@ -1609,6 +1738,7 @@ final class NavigationEngine {
         guard !hasArrived, guidanceState == .onRoute, let promptInput, opening.takeDue(at: now) else { return }
         if let due = secondsUntilNextPrompt, due <= OpeningLine.nextTurnSeconds { return }
         guard let line = announcer.openingAgain(promptInput) else { return }
+        if line.namesManeuver { maneuversShown.insert(line.maneuverID) }
         speech.announce(line.request)
     }
 
@@ -1635,6 +1765,7 @@ final class NavigationEngine {
         opening.isOver = true
         if let due = secondsUntilNextPrompt, due <= seconds { return }
         guard let announcement = announcer.nextTurn(promptInput) else { return }
+        if announcement.namesManeuver { maneuversShown.insert(announcement.maneuverID) }
         speech.announce(announcement.request)
     }
 
@@ -1690,6 +1821,7 @@ final class NavigationEngine {
 
     private func settleArrival() {
         hasArrived = true
+        forgetBanner()
         instruction = "You have arrived"
         maneuverType = "flag.fill"
         stepDistance = ""
@@ -1735,6 +1867,7 @@ final class NavigationEngine {
             guard sane != saved else { return }
             self.tripETA.setPlannedTotal(sane)
             self.originalExpectedTravelTime = sane
+            self.arrivalClock = ArrivalClock()
         }
     }
 
@@ -1757,8 +1890,9 @@ final class NavigationEngine {
         etaSeconds = eta
         etaAtLastFix = eta
         let now = clock()
-        arrivalDate = now.addingTimeInterval(eta)
-        arrivalTime = Self.formatArrivalTime(eta, now: now, there: destinationZone)
+        let shown = arrivalClock.update(now.addingTimeInterval(eta), now: now)
+        arrivalDate = shown
+        arrivalTime = Self.formatArrivalTime(shown.timeIntervalSince(now), now: now, there: destinationZone)
         showMinutesLeft(now: now)
     }
 
@@ -1812,7 +1946,7 @@ final class NavigationEngine {
         locale: Locale = .current,
         there: TimeZone? = nil
     ) -> String {
-        ArrivalClock.text(now.addingTimeInterval(secondsRemaining), there: there, locale: locale)
+        ArrivalText.text(now.addingTimeInterval(secondsRemaining), there: there, locale: locale)
     }
 
     // MARK: - Instruction Parsing

@@ -4,14 +4,18 @@ import UIKit
 struct RerouteCardView: View {
     static let displaySeconds: TimeInterval = 30
 
-    let routeName: String
+    /// Nil when the route has no name.
+    let routeName: String?
     let timeSavingsMinutes: Int
     let percentageSavings: Int
+    var nameLines = 2
+    /// The driver took the offer and the way over is being looked up.
+    var isSwitching = false
     let onSwitch: () -> Void
-    /// A real decline: the route stays quiet for a while.
+    /// A real decline: the route stays quiet for the rest of the drive.
     let onStay: () -> Void
-    /// The time ran out, which is not a decline.
-    var onAutoDismiss: (() -> Void)? = nil
+    /// A finger came down on the card, or left it.
+    var onTouch: (Bool) -> Void = { _ in }
     /// When the offer itself ends, which can be sooner than 30 seconds after the card is first seen.
     let expiresAt: Date
 
@@ -20,7 +24,6 @@ struct RerouteCardView: View {
     @AppStorage("steddi.accessibilityMode") private var isAccessibilityMode: Bool = false
     @Environment(\.glassRevision) private var glassRevision
 
-    @State private var isVisible = true
     @State private var didSpringIn = false
     @State private var now = Date()
 
@@ -37,8 +40,6 @@ struct RerouteCardView: View {
     private var wearsAccent: Bool { glassAvailable && !SteddiTheme.prefersDarkChrome }
     private var highContrast: Bool { DisplayModeService.shared.useHighContrast }
 
-    private var savedTime: String { NavigationAttributes.ContentState.duration(minutes: timeSavingsMinutes) }
-
     private var secondsRemaining: Int {
         Self.secondsRemaining(until: expiresAt, now: now)
     }
@@ -50,49 +51,47 @@ struct RerouteCardView: View {
     var body: some View {
         let _ = accentColor
         let _ = (isPassengerMode, isAccessibilityMode)
-        if isVisible {
-            card
-                .onAppear {
-                    now = Date()
-                    withAnimation(TransitionKit.rerouteSpringIn) { didSpringIn = true }
-                }
-                .onReceive(ticker) { time in
-                    guard isVisible else { return }
-                    withAnimation(SteddiMotion.resolve(.linear(duration: 1))) { now = time }
-                    if Self.secondsRemaining(until: expiresAt, now: time) == 0 {
-                        hide()
-                        (onAutoDismiss ?? onStay)()
-                    }
-                }
-        }
+        card
+            .onAppear {
+                now = Date()
+                withAnimation(TransitionKit.rerouteSpringIn) { didSpringIn = true }
+            }
+            .onReceive(ticker) { time in
+                guard !isSwitching else { return }
+                withAnimation(SteddiMotion.resolve(.linear(duration: 1))) { now = time }
+            }
+    }
+
+    private var saving: String {
+        NavigationAttributes.ContentState.duration(minutes: timeSavingsMinutes)
+    }
+
+    private var spoken: String {
+        ["Faster route available", routeName, "Saves about \(saving), \(percentageSavings) percent"]
+            .compactMap { $0 }.joined(separator: ". ")
+    }
+
+    static func closing(in seconds: Int) -> String {
+        "Closes in \(seconds == 1 ? "1 second" : "\(seconds) seconds"). Your route stays the same."
     }
 
     private var card: some View {
         let screen = NavScreen.live(size: .zero)
         return VStack(spacing: 10) {
             SteadyLine(color: SteddiTheme.accent, height: 2, comesToRest: true)
-            HStack(alignment: .center, spacing: 12) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Faster route available")
-                        .font(SteddiTheme.body(screen.base(.card), highContrast: highContrast).weight(.semibold))
-                    Text("Save about \(savedTime) (\(percentageSavings)%)")
-                        .font(SteddiTheme.heading(screen.base(.savings)))
-                    if !routeName.isEmpty {
-                        Text(routeName)
-                            .font(SteddiTheme.body(screen.base(.card), highContrast: highContrast))
-                    }
-                }
+                .scaleEffect(x: CGFloat(Double(secondsRemaining) / Self.displaySeconds), anchor: .leading)
+                .accessibilityHidden(true)
+            words(screen)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .foregroundStyle(onCard)
                 .legibleOverMap()
-                .lineLimit(1)
-                .minimumScaleFactor(0.6)
-                .accessibilityElement(children: .combine)
-                Spacer(minLength: 0)
-                countdownRing(screen)
-            }
+                .minimumScaleFactor(0.8)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(spoken)
+                .accessibilityValue(isSwitching ? "Switching" : Self.closing(in: secondsRemaining))
             HStack(spacing: 12) {
                 Button {
-                    hide()
+                    HapticService.shared.fire(.uiToggle)
                     onStay()
                 } label: {
                     buttonLabel("Stay", screen: screen).foregroundStyle(onCard)
@@ -100,14 +99,15 @@ struct RerouteCardView: View {
                 .buttonStyle(.steddiGlass)
 
                 Button {
-                    hide()
+                    HapticService.shared.fire(.uiToggle)
                     onSwitch()
                 } label: {
-                    buttonLabel("Switch", screen: screen)
+                    buttonLabel(isSwitching ? "Switching" : "Switch", screen: screen)
                 }
                 .buttonStyle(wearsAccent
                     ? SteddiPrimaryButtonStyle(tint: onCard, label: SteddiTheme.accentBrand)
                     : SteddiPrimaryButtonStyle())
+                .disabled(isSwitching)
             }
         }
         .padding(14)
@@ -117,10 +117,35 @@ struct RerouteCardView: View {
             interactive: false,
             in: SteddiGlass.cardShape
         )
-        .padding(.horizontal, 16)
+        .ignoresEarlyTouches()
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 0)
+                .onChanged { _ in onTouch(true) }
+                .onEnded { _ in onTouch(false) }
+        )
         .scaleEffect(didSpringIn ? 1.0 : 0.92)
         .offset(y: didSpringIn ? 0 : 24)
         .transition(.move(edge: .bottom).combined(with: .opacity))
+    }
+
+    @ViewBuilder
+    private func words(_ screen: NavScreen) -> some View {
+        let detail = SteddiTheme.body(screen.base(.card), highContrast: highContrast)
+        if let routeName {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(routeName)
+                    .font(SteddiTheme.heading(screen.base(.savings)))
+                    .lineLimit(nameLines)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("Save about \(saving) (\(percentageSavings)%)")
+                    .font(detail.weight(.semibold))
+                    .lineLimit(1)
+            }
+        } else {
+            Text("Faster route, saves about \(saving)")
+                .font(detail.weight(.semibold))
+                .lineLimit(2)
+        }
     }
 
     /// The size belongs to the label: a button style draws, and takes taps on, only its label.
@@ -128,32 +153,9 @@ struct RerouteCardView: View {
         Text(title)
             .font(SteddiTheme.body(screen.base(.button)).weight(.semibold))
             .lineLimit(1)
-            .minimumScaleFactor(0.7)
+            .minimumScaleFactor(0.8)
             .frame(maxWidth: .infinity, minHeight: NavLayout.rerouteButtonHeight(on: screen))
             .contentShape(Capsule())
-    }
-
-    private func countdownRing(_ screen: NavScreen) -> some View {
-        let side = screen.points(.card) * 2.4
-        return ZStack {
-            Circle().stroke(onCard.opacity(0.2), lineWidth: 3)
-            Circle()
-                .trim(from: 0, to: Double(secondsRemaining) / Self.displaySeconds)
-                .stroke(onCard, style: StrokeStyle(lineWidth: 3, lineCap: .round))
-                .rotationEffect(.degrees(-90))
-            Text("\(secondsRemaining)")
-                .font(SteddiTheme.mono(screen.base(.detail)))
-                .foregroundStyle(onCard)
-                .lineLimit(1)
-                .minimumScaleFactor(0.5)
-        }
-        .frame(width: side, height: side)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Closes in \(secondsRemaining) \(secondsRemaining == 1 ? "second" : "seconds")")
-    }
-
-    private func hide() {
-        withAnimation(TransitionKit.standardEntrance) { isVisible = false }
     }
 }
 
@@ -161,20 +163,68 @@ extension RerouteCardView {
     init(
         suggestion: NavigationStateManager.RerouteSuggestionSnapshot,
         navState: NavigationStateManager,
+        nameLines: Int = 2,
         onSwitch: ((UUID) -> Void)?
     ) {
         self.init(
-            routeName: suggestion.routeName ?? "",
+            routeName: suggestion.roadName,
             timeSavingsMinutes: max(1, Int(suggestion.savingsMinutes.rounded())),
             percentageSavings: Int(suggestion.savingsPercentage * 100),
-            onSwitch: {
-                onSwitch?(suggestion.routeID)
-                navState.rerouteSuggestion = nil
-            },
+            nameLines: nameLines,
+            isSwitching: navState.switchingRouteID == suggestion.routeID,
+            onSwitch: { onSwitch?(suggestion.routeID) },
             onStay: { navState.dismissRerouteSuggestion() },
-            onAutoDismiss: { navState.expireRerouteSuggestion() },
+            onTouch: { navState.offerTouched($0) },
             expiresAt: navState.suggestionExpiresAt ?? Date()
         )
+    }
+}
+
+// MARK: - Cards and touches
+
+/// A card that arrives under a thumb on its way to a button must not take that tap.
+private struct EarlyTouchGuard: ViewModifier {
+    static let seconds = 0.6
+    @State private var isSettled = false
+
+    func body(content: Content) -> some View {
+        content
+            .overlay {
+                if !isSettled {
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .onTapGesture {}
+                        .accessibilityHidden(true)
+                }
+            }
+            .task {
+                try? await Task.sleep(for: .seconds(Self.seconds))
+                isSettled = true
+            }
+    }
+}
+
+extension View {
+    func ignoresEarlyTouches() -> some View { modifier(EarlyTouchGuard()) }
+}
+
+/// Stands where a card was while it slides away, so a late tap reaches nothing under it.
+struct LeavingCardShield: View {
+    let isCardUp: Bool
+    @State private var isUp = false
+
+    var body: some View {
+        Color.clear
+            .contentShape(Rectangle())
+            .onTapGesture {}
+            .allowsHitTesting(isUp)
+            .accessibilityHidden(true)
+            .onChange(of: isCardUp) { _, isShown in isUp = !isShown }
+            .task(id: isUp) {
+                guard isUp else { return }
+                try? await Task.sleep(for: .seconds(TransitionKit.durationStandard))
+                isUp = false
+            }
     }
 }
 
@@ -189,6 +239,7 @@ extension RerouteCardView {
             onStay: {},
             expiresAt: Date().addingTimeInterval(RerouteCardView.displaySeconds)
         )
+        .padding(.horizontal, 16)
         .padding(.bottom, 40)
     }
 }

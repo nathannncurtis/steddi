@@ -32,7 +32,9 @@ struct DataEraser {
         UnfinishedDrive.key,
         RouteSaveAnswers.key,
         PlaceTimeZones.key,
-        ZoneLineMemory.key
+        ZoneLineMemory.key,
+        RouteStays.key,
+        CameraHistory.key
     ]
     static let personalKeyPrefixes = [
         "steddi.lastCommuteNotificationTime.",

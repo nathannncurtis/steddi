@@ -34,6 +34,8 @@ struct Announcement {
     /// Past this position the prompt is no longer true.
     let validUntilAlong: Double
     let hapticTaps: Int
+    /// The driver has now heard of this maneuver, so the screen shows it too.
+    var namesManeuver = false
 
     var key: String { "\(maneuverID)-\(tier.rawValue)" }
 
@@ -94,6 +96,9 @@ struct GuidanceAnnouncer {
     static let longRampMeters = 805.0
     /// 500 feet.
     static let longRampCallMeters = 152.0
+
+    /// A maneuver this soon after another is named with it.
+    static func joinedGap(speed: Double) -> Double { max(150, speed * 8) }
 
     var policy: GuidancePolicy = FullGuidancePolicy()
 
@@ -202,6 +207,7 @@ struct GuidanceAnnouncer {
             out.append(stretch(to: target, meters: distance, input))
         }
 
+        var isOrientation = false
         var tier: PromptTier?
         if distance <= limits.now {
             tier = .now
@@ -211,6 +217,7 @@ struct GuidanceAnnouncer {
             tier = .early
         } else if orienting || joining {
             tier = .early
+            isOrientation = true
         }
         guard let tier else { return out }
         if hasFired(target.id, atOrAbove: tier) {
@@ -243,7 +250,7 @@ struct GuidanceAnnouncer {
         var body = target.kind == .arrive ? Self.arrivalAhead(target) : target.spoken
         if tier >= .near, input.targetIndex + 1 < maneuvers.count {
             let next = maneuvers[input.targetIndex + 1]
-            if next.trait != .onlyWay, next.along - target.along <= max(150, input.speed * 8) {
+            if next.trait != .onlyWay, next.along - target.along <= Self.joinedGap(speed: input.speed) {
                 let bothHeard = tier == .now && target.isFreewayChoice && chained.contains(next.id)
                     && heard.contains(Fired(maneuverID: target.id, tier: .near))
                 if bothHeard { body = Self.withoutSign(target.spoken) }
@@ -257,7 +264,8 @@ struct GuidanceAnnouncer {
             body: body,
             distanceToAlong: tier == .now ? nil : target.along,
             validUntilAlong: tier == .now ? target.along + 20 : target.along - limits.now,
-            hapticTaps: target.kind == .arrive ? 0 : (tier == .now ? 2 : (tier == .near ? 1 : 0))
+            hapticTaps: target.kind == .arrive ? 0 : (tier == .now ? 2 : (tier == .near ? 1 : 0)),
+            namesManeuver: !isOrientation
         ))
         return out
     }
@@ -336,7 +344,8 @@ struct GuidanceAnnouncer {
             body: target.kind == .arrive ? Self.arrivalAhead(target) : target.spoken,
             distanceToAlong: tier == .now ? nil : target.along,
             validUntilAlong: tier == .now ? target.along + 20 : target.along - limits.now,
-            hapticTaps: 0
+            hapticTaps: 0,
+            namesManeuver: tier != .confirmation
         )
     }
 

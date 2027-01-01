@@ -61,7 +61,7 @@ struct DriveSessionTests {
         #expect(h.engine.instruction.contains("Street 2"))
         h.drive(from: 1_993, to: 2_200)
         #expect(h.engine.instruction == "Continue on Street 2")
-        #expect(h.engine.followOnInstruction.contains("Street 3"))
+        #expect(h.engine.upcomingManeuvers.first?.display.contains("Street 3") == true)
         h.drive(from: 2_213, to: 3_000)
         #expect(h.engine.instruction.contains("Street 3"))
         #expect(h.session.guidance == .onRoute)
@@ -1254,7 +1254,7 @@ struct DriveSessionTests {
             ["osm-1", "report-1"].map {
                 SpeedCameraAlert(
                     alertID: $0, kind: .speedCamera,
-                    coordinate: DriveTestRoad.point(east: 900), distanceMeters: 200
+                    coordinate: DriveTestRoad.point(east: 900), distanceMeters: 140
                 )
             }
         }

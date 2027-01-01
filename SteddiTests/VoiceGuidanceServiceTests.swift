@@ -475,27 +475,6 @@ struct VoiceGuidanceOrderingTests {
         #expect(!rig.session.isActive)
     }
 
-    @Test("The camera chime waits for the sentence, four seconds at most")
-    func chimeWaitsForTheSentence() {
-        let rig = VoiceRig()
-        var chimes = 0
-        rig.service.whenQuiet(atMost: 4) { chimes += 1 }
-        #expect(chimes == 1)
-
-        rig.service.announce(rig.turn())
-        rig.service.whenQuiet(atMost: 4) { chimes += 1 }
-        #expect(chimes == 1)
-        rig.output.finish()
-        #expect(chimes == 2)
-        rig.timers.run(4)
-        #expect(chimes == 2)
-
-        rig.service.announce(rig.turn(key: "2-2"))
-        rig.service.whenQuiet(atMost: 4) { chimes += 1 }
-        rig.timers.run(4)
-        #expect(chimes == 3)
-    }
-
     @Test("A new voice sample replaces the last one, and never a real direction")
     func samples() {
         let rig = VoiceRig()

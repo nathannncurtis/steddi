@@ -87,6 +87,7 @@ struct HomeView: View {
     @State private var reconfirmConditions: [RoadCondition] = []
     @State private var showRoadConditionReconfirm = false
 
+    @State private var afterDriveHold = AfterDriveHold()
     private var preview: DrivePreview? { session.openPreview?.preview }
     // Camera state
     @State private var is3DNav = true
@@ -229,8 +230,21 @@ struct HomeView: View {
         }
     }
 
-    private var withWatchers: some View {
+    private var withDriveWatch: some View {
         screens
+        .task(id: navStateManager.isCarPlayActive && session.isDriving) { await watchCarMap() }
+        .task(id: afterDriveHold.until) {
+            guard let until = afterDriveHold.until else { return }
+            try? await Task.sleep(for: .seconds(max(0, until.timeIntervalSinceNow)))
+            if !Task.isCancelled { afterDriveHold.finish() }
+        }
+        .onChange(of: session.isDriving) { _, isDriving in
+            if !isDriving, !UIAccessibility.isVoiceOverRunning { afterDriveHold.start(at: Date()) }
+        }
+    }
+
+    private var withWatchers: some View {
+        withDriveWatch
         .onAppear {
             locationService.startUpdating()
             migrateExistingPinsToCategories()
@@ -484,6 +498,23 @@ struct HomeView: View {
         }
     }
 
+    /// Another app or a call can cover the map in the car, and then the phone shows it.
+    private func watchCarMap() async {
+        navStateManager.phoneHasMap = false
+        guard navStateManager.isCarPlayActive, session.isDriving else { return }
+        var cover = CarMapCover()
+        while !Task.isCancelled {
+            let engine = session.drive?.engine
+            let speed = (engine?.currentSpeedMph ?? 0) / 2.23694
+            let toTurn: Double? = engine.flatMap { $0.stepDistance.isEmpty || speed < 1 ? nil : $0.stepDistanceRaw / speed }
+            cover.update(isCovered: CarScreens.shared.isMapCovered, secondsToTurn: toTurn, at: Date())
+            if navStateManager.phoneHasMap != cover.isPhoneShowingMap {
+                navStateManager.phoneHasMap = cover.isPhoneShowingMap
+            }
+            try? await Task.sleep(for: .seconds(0.5))
+        }
+    }
+
     /// Draws nothing: the room around the notch, the app coming to the front and the search left open.
     private var watcher: some View {
         Color.clear
@@ -581,7 +612,7 @@ struct HomeView: View {
     }
 
     /// While CarPlay shows the map, the phone lists the turns instead.
-    private var showsCompanion: Bool { navStateManager.isCarPlayActive && session.isDriving }
+    private var showsCompanion: Bool { navStateManager.carHasMap && session.isDriving }
 
     private var mainScreen: some View {
         ZStack(alignment: .bottom) {
@@ -615,9 +646,7 @@ struct HomeView: View {
                 SteddiNavOverlay(
                     engine: drive.engine,
                     onEndNavigation: { _ = session.end(.userEnded) },
-                    onToggleView: { is3D in
-                        is3DNav = is3D
-                    },
+                    is3DView: $is3DNav,
                     onSwitchRoute: { routeID in
                         _ = session.switchRoute(to: routeID)
                     },
@@ -1027,6 +1056,7 @@ struct HomeView: View {
                 }
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { panelHeight = $0 }
             }
+            .ignoresTouchesAfterDrive($afterDriveHold)
             .padding(.bottom, safeArea.bottom)
         }
     }
@@ -1138,6 +1168,7 @@ struct HomeView: View {
 
                     // Content — compact, crossfades between tabs.
                     tabContent
+                        .ignoresTouchesAfterDrive($afterDriveHold)
                         .frame(maxHeight: .infinity)
                 }
             }
@@ -1162,7 +1193,7 @@ struct HomeView: View {
                 }
                 waitingStartCard.frame(maxWidth: 440)
                 if !search.isOpen, let trip = resumableTrip {
-                    resumeTripBanner(trip).frame(maxWidth: 440)
+                    resumeTripBanner(trip).frame(maxWidth: 440).ignoresTouchesAfterDrive($afterDriveHold)
                 }
             }
             .padding(.trailing, NavScreen.live(size: .zero).insets.trailing)

@@ -5,7 +5,7 @@ import Testing
 
 @Suite("Arrival on two clocks")
 @MainActor
-struct ArrivalClockTests {
+struct ArrivalTextTests {
     private let central = TimeZone(identifier: "America/Chicago")!
     private let eastern = TimeZone(identifier: "America/New_York")!
     private let arizona = TimeZone(identifier: "America/Phoenix")!
@@ -15,7 +15,7 @@ struct ArrivalClockTests {
 
     /// Spaces between the time and its marker differ between iOS versions.
     private func text(_ arrival: Date, there: TimeZone?, here: TimeZone, locale: String = "en_US") -> String {
-        Steddi.ArrivalClock.text(arrival, there: there, here: here, locale: Locale(identifier: locale))
+        Steddi.ArrivalText.text(arrival, there: there, here: here, locale: Locale(identifier: locale))
             .replacingOccurrences(of: "\u{202F}", with: " ")
     }
 
@@ -36,7 +36,7 @@ struct ArrivalClockTests {
 
     @Test("A place's time zone is asked for once, and again only after a failed try")
     func zoneIsKept() async {
-        let name = "ArrivalClockTests-\(UUID().uuidString)"
+        let name = "ArrivalTextTests-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: name)!
         defer { defaults.removePersistentDomain(forName: name) }
         var asked = 0

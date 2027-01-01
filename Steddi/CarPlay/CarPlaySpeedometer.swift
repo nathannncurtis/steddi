@@ -82,7 +82,14 @@ final class CarPlaySpeedometer: UIView {
     }
 
     func show(_ readout: NavReadout, gps: NavGPS) {
-        warning.update(speedMph: readout.speedMph ?? 0, limitMph: readout.limitMph, isEstimated: readout.limitIsEstimated)
+        if let speed = readout.speedMph {
+            warning.update(
+                speedMph: speed, limitMph: readout.limitMph, isEstimated: readout.limitIsEstimated,
+                at: readout.measuredAt ?? Date()
+            )
+        } else {
+            warning = SpeedWarning()
+        }
         let level = gps.isStale ? .none : warning.level
         let speed = NavSpeed.display(readout, gps: gps, level: level)
         value.text = speed.value

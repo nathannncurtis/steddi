@@ -30,7 +30,7 @@ struct CommuteETAEntry: TimelineEntry {
 
     /// The arrival on the driver's clock, and on the destination's when that differs.
     var arrivalText: String? {
-        arrivalDate.map { ArrivalClock.text($0, there: destinationZone) }
+        arrivalDate.map { ArrivalText.text($0, there: destinationZone) }
     }
     /// The saved route's own time, with no traffic in it.
     var isSavedTime = false

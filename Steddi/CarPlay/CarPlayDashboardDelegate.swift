@@ -46,6 +46,7 @@ class CarPlayDashboardDelegate: UIResponder, CPTemplateApplicationDashboardScene
         dashboardScene = templateApplicationDashboardScene
 
         needsFreshMap = !templateApplicationDashboardScene.isInForeground
+        CarScreens.shared.dashboard(isInFront: templateApplicationDashboardScene.isInForeground)
         showMap(in: window)
 
         NotificationCenter.default.addObserver(
@@ -63,6 +64,7 @@ class CarPlayDashboardDelegate: UIResponder, CPTemplateApplicationDashboardScene
     ) {
         NotificationCenter.default.removeObserver(self, name: .steddiAccentColorChanged, object: nil)
         connection += 1
+        CarScreens.shared.dashboard(isInFront: false)
         map?.stopNavigation()
         map = nil
         controller = nil
@@ -72,11 +74,19 @@ class CarPlayDashboardDelegate: UIResponder, CPTemplateApplicationDashboardScene
 
     // MARK: - Map
 
-    func sceneWillEnterForeground(_ scene: UIScene) { freshenMap() }
+    func sceneWillEnterForeground(_ scene: UIScene) { cameToFront() }
 
-    func sceneDidBecomeActive(_ scene: UIScene) { freshenMap() }
+    func sceneDidBecomeActive(_ scene: UIScene) { cameToFront() }
 
-    func sceneDidEnterBackground(_ scene: UIScene) { needsFreshMap = true }
+    func sceneDidEnterBackground(_ scene: UIScene) {
+        needsFreshMap = true
+        CarScreens.shared.dashboard(isInFront: false)
+    }
+
+    private func cameToFront() {
+        CarScreens.shared.dashboard(isInFront: true)
+        freshenMap()
+    }
 
     /// CarPlay connects the Dashboard before anyone looks at it, and a map made then stays an empty grid.
     private func freshenMap() {

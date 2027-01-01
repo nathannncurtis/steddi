@@ -299,7 +299,7 @@ struct CameraRoadAheadTests {
         return heard
     }
 
-    @Test("A mapped camera on the route alerts about 350 m ahead")
+    @Test("A mapped camera on the route is known 500 m ahead")
     func mappedCameraAlerts() async throws {
         let service = await onRoute(
             [node(1, .speedCamera, at: north(of: downtown, meters: 1_000))], route: northbound
@@ -307,7 +307,7 @@ struct CameraRoadAheadTests {
         let heard = firstHeard(service, route: northbound)
         #expect(heard.map { $0.alert.alertID } == ["osm-1"])
         let alert = try #require(heard.first?.alert)
-        #expect(alert.distanceMeters > 340 && alert.distanceMeters <= 350)
+        #expect(alert.distanceMeters > 490 && alert.distanceMeters <= 500)
         #expect(alert.alertClass == .speak)
     }
 
@@ -330,6 +330,31 @@ struct CameraRoadAheadTests {
         ]
         let service = await onRoute(cameras, route: northbound)
         #expect(firstHeard(service, route: northbound).count == 1)
+    }
+
+    @Test("A speed camera and a red light camera at one light are one alert with both names")
+    func twoKindsAtOneLight() async throws {
+        let service = await onRoute([
+            node(1, .speedCamera, at: north(of: downtown, meters: 1_000)),
+            node(2, .redLightCamera, at: north(of: downtown, meters: 1_025)),
+        ], route: northbound)
+        service.configure(container: try inMemoryContainer())
+        service.reportCamera(kind: .mobileSpeedTrap, coordinate: north(of: downtown, meters: 1_030), heading: 0)
+        let heard = firstHeard(service, route: northbound)
+        #expect(heard.map { $0.alert.name } == ["Speed and red light cameras", "Speed trap"])
+        #expect(heard.first?.alert.allIDs == ["osm-1", "osm-2"])
+    }
+
+    @Test("Once the first camera of a pair is passed the second stays silent")
+    func pairSoundsOnce() {
+        var alarm = CameraAlarm()
+        let car = CameraAlarm.Car(speedMPS: 20, limitMPS: 20)
+        var both = alert("osm-1", .speedCamera, at: downtown, distance: 200)
+        both.others = ["osm-2"]
+        let first = alarm.see(both, bearing: 0, car: car) { _, _ in false }
+        #expect(first.isNew)
+        let second = alarm.see(alert("osm-2", .redLightCamera, at: downtown, distance: 120), bearing: 0, car: car) { _, _ in false }
+        #expect(!second.isNew)
     }
 
     @Test("Two cameras 150 m apart are both known 300 m or more ahead")
@@ -472,6 +497,34 @@ struct ReportedCameraDriveTests {
         #expect(first.confirmationCount == 1)
         service.reportCamera(kind: .mobileSpeedTrap, coordinate: downtown, heading: 180)
         #expect(service.fetchActiveReports().count == 2)
+    }
+
+    @Test("Another kind within half a minute replaces the first report and keeps its place", arguments: [(20.0, 1), (40, 2)])
+    func correctsTheKind(seconds: TimeInterval, reports: Int) throws {
+        var clock = Date(timeIntervalSince1970: 1_750_000_000)
+        let service = offline(now: { clock })
+        service.configure(container: try inMemoryContainer())
+        service.reportCamera(kind: .speedCamera, coordinate: downtown, heading: 0)
+        clock = clock.addingTimeInterval(seconds)
+        let second = try #require(service.reportCamera(
+            kind: .mobileSpeedTrap, coordinate: north(of: downtown, meters: 400), heading: 0
+        ))
+        #expect(service.fetchActiveReports().count == reports)
+        let moved = RouteGeometry.haversineDistance(from: downtown, to: second.coordinate)
+        #expect(reports == 1 ? moved < 1 : moved > 390)
+    }
+
+    @Test("Correcting a report never deletes one saved on an earlier drive")
+    func keepsOlderReport() throws {
+        var clock = Date(timeIntervalSince1970: 1_750_000_000)
+        let service = offline(now: { clock })
+        service.configure(container: try inMemoryContainer())
+        let old = try #require(service.reportCamera(kind: .speedCamera, coordinate: downtown, heading: 0))
+        clock = clock.addingTimeInterval(86_400)
+        service.reportCamera(kind: .speedCamera, coordinate: downtown, heading: 0)
+        clock = clock.addingTimeInterval(10)
+        service.reportCamera(kind: .redLightCamera, coordinate: downtown, heading: 0)
+        #expect(service.fetchActiveReports().contains { $0.id == old.id })
     }
 
     @Test("Servers that refuse are not saved as a road without cameras")
@@ -734,7 +787,7 @@ struct CameraAlertDebounceTests {
         let polyline = straightRoute(segments: 20)
         engine.startNavigation(polyline: polyline, steps: silentSteps(along: polyline))
         let spot = CLLocationCoordinate2D(latitude: 33.005, longitude: -117.0)
-        var meters = 200.0
+        var meters = 140.0
         engine.speedCameraProvider = { _, _ in
             [SpeedCameraAlert(alertID: "cam-1", kind: .speedCamera, coordinate: spot, distanceMeters: meters)]
         }
@@ -748,13 +801,13 @@ struct CameraAlertDebounceTests {
             }
         }
         stand(from: 0, to: 5)
-        #expect(engine.approachingCamera?.distanceMeters == 200)
-        meters = 192
+        #expect(engine.approachingCamera?.distanceMeters == 140)
+        meters = 132
         stand(from: 5, to: 7)
-        #expect(engine.approachingCamera?.distanceMeters == 200)
-        meters = 180
+        #expect(engine.approachingCamera?.distanceMeters == 140)
+        meters = 120
         stand(from: 7, to: 8)
-        #expect(engine.approachingCamera?.distanceMeters == 180)
+        #expect(engine.approachingCamera?.distanceMeters == 120)
     }
 
     @Test("The approaching-camera banner state tracks and clears with range")

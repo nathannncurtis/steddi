@@ -155,8 +155,6 @@ final class VoiceGuidanceService: GuidanceSpeaking {
     private var lastTurnedOnAnswerAt = Date.distantPast
     private var knownEnabled = true
     private var enabledGeneration = 0
-    private var waitingForQuiet: [Int: @MainActor () -> Void] = [:]
-    private var nextQuietID = 0
     private var observers: [NSObjectProtocol] = []
 
     init(
@@ -226,6 +224,9 @@ final class VoiceGuidanceService: GuidanceSpeaking {
         defaults.set(option.rawValue, forKey: Self.voiceKey)
         output.choose(option) { [weak self] in self?.playSample(VoiceOption.previewText) }
     }
+
+    /// A prompt is being spoken right now.
+    var isSpeaking: Bool { arbiter.current != nil }
 
     // MARK: - Speaking
 
@@ -303,7 +304,6 @@ final class VoiceGuidanceService: GuidanceSpeaking {
         currentSpeed = 0
         output.stopSpeaking()
         releaseSession()
-        runWhatWaitedForQuiet()
     }
 
     func guidanceBegan() {
@@ -318,7 +318,6 @@ final class VoiceGuidanceService: GuidanceSpeaking {
     func guidanceEnded(finishingSentence: Bool) {
         isGuiding = false
         ducking.setRingingKeepsSound(false)
-        waitingForQuiet.removeAll()
         arbiter.dropWaitingGuidance()
         guard finishingSentence, !arbiter.isIdle else {
             stop()
@@ -332,18 +331,6 @@ final class VoiceGuidanceService: GuidanceSpeaking {
     func returnedToScreen() {
         guard isInterrupted, !calls.isOnCall else { return }
         interruptionEnded()
-    }
-
-    /// Runs `work` once nothing is being said, or after `seconds` at the latest.
-    func whenQuiet(atMost seconds: TimeInterval, _ work: @escaping @MainActor () -> Void) {
-        guard arbiter.current != nil else {
-            work()
-            return
-        }
-        nextQuietID += 1
-        let id = nextQuietID
-        waitingForQuiet[id] = work
-        schedule(seconds) { [weak self] in self?.waitingForQuiet.removeValue(forKey: id)?() }
     }
 
     /// Distance prefix for a maneuver `meters` away, in the user's unit.
@@ -430,7 +417,6 @@ final class VoiceGuidanceService: GuidanceSpeaking {
         } else {
             scheduleRelease(after: mediaWasPlaying ? Self.mediaReturnSeconds : Self.lingerSeconds)
         }
-        runWhatWaitedForQuiet()
     }
 
     private var isNextPromptClose: Bool {
@@ -454,12 +440,6 @@ final class VoiceGuidanceService: GuidanceSpeaking {
         ducking.deactivateVoiceGuidance()
     }
 
-    private func runWhatWaitedForQuiet() {
-        let work = waitingForQuiet.sorted { $0.key < $1.key }.map(\.value)
-        waitingForQuiet.removeAll()
-        work.forEach { $0() }
-    }
-
     private func interruptionBegan() {
         isInterrupted = true
         cutOff()
@@ -470,7 +450,6 @@ final class VoiceGuidanceService: GuidanceSpeaking {
         currentID = nil
         output.stopSpeaking()
         releaseSession()
-        runWhatWaitedForQuiet()
     }
 
     private func interruptionEnded() {

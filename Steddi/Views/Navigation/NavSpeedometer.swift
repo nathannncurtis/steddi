@@ -6,6 +6,8 @@ struct NavSpeedometer: View {
     let gps: NavGPS
     let size: CGFloat
     let highContrast: Bool
+    /// The driving screen shows a posted limit large. A guess stays small, so its size tells how sure it is.
+    var hasLargeLimit = false
 
     @Environment(\.glassRevision) private var glassRevision
     @State private var warning = SpeedWarning()
@@ -14,10 +16,15 @@ struct NavSpeedometer: View {
         let speed: Double?
         let limit: Double?
         let isEstimated: Bool
+        let time: Date?
     }
 
     private var level: SpeedWarning.Level { gps.isStale ? .none : warning.level }
     private var scale: CGFloat { size / 64 }
+    /// Room beside the dial for the limit, kept whether there is one or not.
+    private var limitRoom: CGFloat { hasLargeLimit ? 28 * max(1, scale) : 8 }
+    private var isLimitLarge: Bool { hasLargeLimit && !readout.limitIsEstimated }
+    private var limitPoints: CGFloat { isLimitLarge ? max(18, 20 * scale) : 14 * scale }
 
     private var gaugeColor: Color {
         switch level {
@@ -50,28 +57,39 @@ struct NavSpeedometer: View {
         ZStack(alignment: .topTrailing) {
             dial(speed)
                 .frame(width: size, height: size)
-                .frame(width: size + 8, height: size + 8, alignment: .bottomLeading)
-            if let limit = speed.limit { badge(limit) }
+                .frame(width: size + limitRoom, height: size + 8, alignment: .bottomLeading)
+            if let limit = speed.limit {
+                badge(limit).padding(.trailing, isLimitLarge ? 0 : limitRoom - 8)
+            }
         }
-        .frame(width: size + 8, height: size + 8)
+        .frame(width: size + limitRoom, height: size + 8)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(speed.spoken)
         .onChange(
-            of: Input(speed: readout.speedMph, limit: readout.limitMph, isEstimated: readout.limitIsEstimated),
+            of: Input(
+                speed: readout.speedMph, limit: readout.limitMph, isEstimated: readout.limitIsEstimated,
+                time: readout.measuredAt
+            ),
             initial: true
         ) { _, input in
-            warning.update(speedMph: input.speed ?? 0, limitMph: input.limit, isEstimated: input.isEstimated)
+            guard let speed = input.speed else {
+                warning = SpeedWarning()
+                return
+            }
+            warning.update(
+                speedMph: speed, limitMph: input.limit, isEstimated: input.isEstimated, at: input.time ?? Date()
+            )
         }
     }
 
     private func dial(_ speed: NavSpeed) -> some View {
         ZStack {
             housing
-                .overlay(Circle().stroke(gaugeColor.opacity(level == .none ? 0.3 : 0.5), lineWidth: level == .none ? 2 : 3))
+                .overlay(Circle().stroke(gaugeColor.opacity(level == .none ? 0.3 : 1), lineWidth: level == .none ? 2 : 3))
             Circle()
                 .trim(from: 0, to: speed.gauge)
                 .stroke(
-                    gaugeColor.opacity(level == .none ? 0.5 : 0.7),
+                    gaugeColor.opacity(level == .none ? 0.5 : 1),
                     style: StrokeStyle(lineWidth: max(2, (level == .none ? 3 : 4) * scale), lineCap: .round)
                 )
                 .rotationEffect(.degrees(-90))
@@ -105,10 +123,10 @@ struct NavSpeedometer: View {
     }
 
     private func badge(_ limit: String) -> some View {
-        let side = 28 * scale
+        let side = 2 * limitPoints
         return Text(limit)
-            .font(.system(size: 14 * scale, weight: .bold, design: .rounded))
-            .foregroundStyle(level == .none ? SteddiTheme.textPrimary : red)
+            .font(.system(size: limitPoints, weight: .bold, design: .rounded))
+            .foregroundStyle(textColor)
             .lineLimit(1)
             .minimumScaleFactor(0.5)
             .padding(.horizontal, 2)
@@ -117,13 +135,13 @@ struct NavSpeedometer: View {
                 Circle()
                     .fill(solidSurface)
                     .overlay(Circle().stroke(
-                        level == .none ? limitRing.opacity(0.5) : red,
-                        style: StrokeStyle(lineWidth: 1.5, dash: readout.limitIsEstimated ? [3, 2] : [])
+                        level == .none ? limitRing.opacity(0.5) : gaugeColor,
+                        style: StrokeStyle(lineWidth: level == .none ? 1.5 : 3, dash: readout.limitIsEstimated ? [3, 2] : [])
                     ))
             )
             // Shape as well as color, for drivers who cannot tell the hues apart.
             .overlay(alignment: .topTrailing) {
-                if level != .none {
+                if level == .wellOver {
                     Image(systemName: "exclamationmark.circle.fill")
                         .font(.system(size: 11 * scale, weight: .bold))
                         .foregroundStyle(red)

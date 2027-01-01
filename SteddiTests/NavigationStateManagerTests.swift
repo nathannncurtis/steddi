@@ -1315,7 +1315,7 @@ struct NavigationStateManagerRerouteCadenceTests {
 // MARK: - Reroute Dismiss vs Auto-Dismiss Tests
 
 /// A countdown TIMEOUT is not a driver decision: it must clear the suggestion
-/// WITHOUT arming the 10-minute "Stay" suppression. A deliberate "Stay" tap
+/// WITHOUT arming the "Stay" suppression. A deliberate "Stay" tap
 /// must still arm it. These exercise the two distinct state-manager paths the
 /// reroute card now routes to (`expireRerouteSuggestion` vs `dismissRerouteSuggestion`).
 @Suite("NavigationStateManager reroute auto-dismiss")
@@ -1390,6 +1390,38 @@ struct NavigationStateManagerRerouteDismissTests {
         engine.stopNavigation()
     }
 
+    @Test("An offer out of sight while parked keeps its age, and one too old by the drive is no answer", arguments: [60.0, 240])
+    func hiddenOfferKeepsItsAge(parkedSeconds: Double) {
+        let line = TestGeometry.path(legs: [(0, 3000)])
+        let (engine, _, clock) = DriveReplay.makeEngine()
+        engine.startNavigation(polyline: line, steps: [])
+        let manager = NavigationStateManager()
+        manager.clock = { clock.now }
+        manager.startObserving(engine: engine)
+        let faster = UUID()
+        func offer() {
+            manager.offer(NavigationStateManager.RerouteSuggestionSnapshot(
+                routeID: faster, routeName: "Faster", savingsMinutes: 5, savingsPercentage: 0.2))
+        }
+        for _ in 0..<2 {
+            manager.isOfferInView = { true }
+            offer()
+            #expect(manager.rerouteSuggestion != nil)
+            manager.isOfferInView = { false }
+            manager.tendOffer()
+            #expect(manager.rerouteSuggestion == nil)
+            clock.now = clock.now.addingTimeInterval(parkedSeconds)
+            manager.droveOff()
+            manager.isOfferInView = { true }
+            manager.tendOffer()
+            #expect((manager.rerouteSuggestion != nil) == (parkedSeconds < 180))
+            manager.withdrawOffer()
+        }
+        #expect(!manager.isRerouteSuppressed(routeID: faster, savingsSeconds: 300))
+        manager.stopObserving()
+        engine.stopNavigation()
+    }
+
     @Test("The card counts down to the moment the suggestion itself ends, however late it is first seen")
     func cardSharesTheDeadline() throws {
         let manager = NavigationStateManager()
@@ -1409,7 +1441,7 @@ struct NavigationStateManagerRerouteDismissTests {
         #expect(manager.suggestionExpiresAt == nil)
     }
 
-    @Test("Deliberate Stay clears the suggestion AND arms the 10-minute suppression")
+    @Test("Deliberate Stay clears the suggestion AND arms the suppression")
     func deliberateStaySuppresses() throws {
         let context = try makeContext()
         let route = makeRoute(in: context)
@@ -1420,7 +1452,7 @@ struct NavigationStateManagerRerouteDismissTests {
         manager.dismissRerouteSuggestion()
 
         #expect(manager.rerouteSuggestion == nil)
-        // The same route at the same savings is suppressed inside the cooldown.
+        // The same route at the same savings stays suppressed.
         #expect(manager.isRerouteSuppressed(routeID: route.id, savingsSeconds: 5 * 60) == true)
     }
 

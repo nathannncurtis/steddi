@@ -1,7 +1,7 @@
 import Foundation
 
 /// An arrival time as the driver reads it. Compiled into the app and the widget.
-enum ArrivalClock {
+enum ArrivalText {
     /// "6:20 PM", or "6:20 PM (7:20 there)" when the clocks differ at the moment of arrival.
     static func text(
         _ arrival: Date, there: TimeZone?, here: TimeZone = .current, locale: Locale = .current

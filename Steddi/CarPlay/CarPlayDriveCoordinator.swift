@@ -191,7 +191,11 @@ final class CarPlayDriveCoordinator {
             if case .guiding(let id) = stage {
                 showArrival(id, at: session.drive?.context.destinationName ?? "your destination")
             }
-            if session.isParked { close(cancelled: false) }
+            if session.isParked {
+                close(cancelled: false)
+            } else if case .arrival = stage, let engine = session.drive?.engine {
+                keepSpeed(engine)
+            }
         case .betweenLegs:
             holdBetweenLegs()
         case .idle, .routing:
@@ -244,13 +248,7 @@ final class CarPlayDriveCoordinator {
         let reason = CarPlayGuidance.pause(
             engine: engine.guidanceState, session: session.guidance, locationProblem: problem, signal: engine.signal
         )
-        speedWarning.update(
-            speedMph: engine.knownSpeedMph ?? 0, limitMph: engine.speedLimitMph, isEstimated: engine.speedLimitIsEstimated
-        )
-        let speed = problem == nil ? CarPlaySpeed(
-            mph: engine.knownSpeedMph, limitMph: engine.speedLimitMph, isEstimated: engine.speedLimitIsEstimated,
-            level: speedWarning.level, unit: unit, signal: engine.signal
-        ) : nil
+        let speed = problem == nil ? readSpeed(engine) : nil
         if reason == nil, paused != nil {
             paused = nil
             maneuvers = next
@@ -270,6 +268,31 @@ final class CarPlayDriveCoordinator {
             surface?.updateTrip(trip, speed: speed)
         }
         if let reason { hold(reason) }
+    }
+
+    private func readSpeed(_ engine: NavigationEngine) -> CarPlaySpeed {
+        if let speed = engine.knownSpeedMph {
+            speedWarning.update(
+                speedMph: speed, limitMph: engine.speedLimitMph, isEstimated: engine.speedLimitIsEstimated,
+                at: engine.navPose?.fixTimestamp ?? now()
+            )
+        } else {
+            speedWarning = SpeedWarning()
+        }
+        return CarPlaySpeed(
+            mph: engine.knownSpeedMph, limitMph: engine.speedLimitMph, isEstimated: engine.speedLimitIsEstimated,
+            level: speedWarning.level, unit: unit(), signal: engine.signal
+        )
+    }
+
+    /// The car may still be rolling when it has arrived.
+    private func keepSpeed(_ engine: NavigationEngine) {
+        let speed = locationProblem() == nil ? readSpeed(engine) : nil
+        guard speed != speedShown else { return }
+        speedShown = speed
+        surface?.updateTrip(
+            CarPlayEstimate(meters: 0, seconds: 0, unit: unit(), now: now()), speed: speed
+        )
     }
 
     private func show(
@@ -377,7 +400,7 @@ final class CarPlayDriveCoordinator {
         if let zone = session.zoneAhead, zone.id != acknowledgedZone {
             return .zone(id: zone.id, name: zone.name)
         }
-        if let suggestion = mirror.rerouteSuggestion {
+        if let suggestion = mirror.rerouteSuggestion, mirror.switchingRouteID == nil {
             return .fasterRoute(
                 routeID: suggestion.routeID, name: suggestion.routeName,
                 minutes: max(1, Int(suggestion.savingsMinutes.rounded()))
@@ -424,7 +447,6 @@ final class CarPlayDriveCoordinator {
             acknowledgedZone = id
         case .fasterRoute(let routeID, _, _):
             session.switchRoute(to: routeID)
-            mirror.rerouteSuggestion = nil
         case .arrived:
             arrivedName = nil
         }

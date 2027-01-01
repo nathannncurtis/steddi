@@ -9,10 +9,10 @@ private let navScreenSpace = "nav.screen"
 struct SteddiNavOverlay: View {
     let engine: NavigationEngine
     let onEndNavigation: () -> Void
-    var onToggleView: (Bool) -> Void = { _ in }
+    @Binding var is3DView: Bool
     var onSwitchRoute: ((UUID) -> Void)? = nil
-    /// The heading is the one the car had when Report was opened.
-    var onReportCameraHeading: ((CameraReportKind, CLLocationCoordinate2D, Double?) -> Void)? = nil
+    /// The heading is the one the car had when Report was opened. Returns the saved report's alert id.
+    var onReportCameraHeading: ((CameraReportKind, CLLocationCoordinate2D, Double?) -> String?)? = nil
     var commute: Commute? = nil
     var direction: CommuteDirection? = nil
     var tripContext: TripNavContext? = nil
@@ -34,8 +34,15 @@ struct SteddiNavOverlay: View {
     @State private var navState = NavigationStateManager.shared
     @State private var mapState = NavDisplayState.shared
     @State private var nowPlaying = NowPlayingService.shared
-    @State var is3DView: Bool = true
     @State private var gps = NavGPS.ok
+    @State private var weakSignal = WeakSignalNotice()
+    /// The report just made, while it can still be taken back.
+    @State private var savedReport: SpeedCameraAlert?
+    @State private var isAskingToEnd = false
+    /// What the line under the sign said a moment ago.
+    @State private var lastFollowOn = ""
+    /// The turn whose line moved beside the sign, sideways.
+    @State private var turnAside: String?
     @State private var compassSector: Int?
     @State private var emergency = DriveEmergencyScreen.shared
     @State private var showReportSheet = false
@@ -45,11 +52,23 @@ struct SteddiNavOverlay: View {
     private static let driveStartSeconds = 10.0
     @State private var hiddenCameras: Set<String> = []
     @State private var floatingButtonsAppeared = false
+    @State private var barTop: CGFloat = 0
+
+    @GestureState private var isTouchingMusic = false
+
+    private static let quietFadeSeconds = 0.35
+    private static let savedReportSeconds: TimeInterval = 6
 
     @Namespace private var navGlassNamespace
     @Namespace private var bannerGlassNamespace
 
     private var highContrast: Bool { DisplayModeService.shared.useHighContrast }
+    private var hasLargeText: Bool { dynamicTypeSize >= .xxxLarge }
+
+    private struct SavedReportClock: Equatable {
+        let id: String?
+        let isShown: Bool
+    }
 
     /// Everything on screen at one moment, read once per update.
     private struct Moment {
@@ -61,8 +80,11 @@ struct SteddiNavOverlay: View {
         var hasNowPlaying: Bool
         var hasWeather: Bool
         var badges: [String]
+        /// Shortly before a turn only the turn, the speed and real warnings stay.
+        var isQuiet: Bool
         /// A trip stop is not the end of the drive.
         var isDone: Bool
+        var signChange: NavSignChange
 
         var aheadCard: NavAheadCard? {
             ahead.map { NavDisplay.aheadCard($0, hasRerouteCard: suggestion != nil) }
@@ -82,7 +104,7 @@ struct SteddiNavOverlay: View {
             ),
             ahead: NavDisplay.ahead(
                 camera: camera, condition: engine.approachingRoadCondition, position: engine.currentCoordinate,
-                hasArrived: readout.hasArrived, isParked: session?.isParked == true
+                saved: savedReport, hasArrived: readout.hasArrived, isParked: session?.isParked == true
             ),
             suggestion: readout.hasArrived ? nil : navState.rerouteSuggestion,
             isFreeLook: mapState.isFreeLook,
@@ -90,31 +112,32 @@ struct SteddiNavOverlay: View {
             hasWeather: WeatherKitService.shared.getCachedCondition()?.symbol != nil,
             badges: RoutePreferences.resolve(commute: commute)
                 .labels(for: session?.drive?.plan, lacksLiveTraffic: session?.lacksLiveTraffic == true),
-            isDone: readout.hasArrived && session?.phase == .arrived
+            isQuiet: engine.isNearTurn,
+            isDone: readout.hasArrived && session?.phase == .arrived,
+            signChange: NavSignChange.to(readout, lastFollowOn: lastFollowOn)
         )
     }
 
-    private func plan(_ moment: Moment, _ screen: NavScreen) -> NavPlan {
+    private func content(_ moment: Moment, _ screen: NavScreen) -> NavContent {
         let banner = moment.banner
         let title = NavDisplay.fitted(
             banner.title, road: banner.road, perLine: screen.titleCharacters, maxLines: screen.titleLines
         )
-        return NavLayout.plan(
-            NavContent(
-                titleLines: min(screen.titleLines, NavDisplay.lineCount(title, perLine: screen.titleCharacters)),
-                hasToward: banner.toward != nil,
-                hasNotice: banner.notice != nil,
-                hasNext: banner.next != nil,
-                hasTrip: tripContext != nil,
-                hasStreet: !moment.readout.roadName.isEmpty,
-                hasBadge: !moment.badges.isEmpty,
-                hasNowPlaying: moment.hasNowPlaying,
-                hasWeather: moment.hasWeather,
-                ahead: moment.aheadCard,
-                hasReroute: moment.suggestion != nil,
-                isFreeLook: moment.isFreeLook
-            ),
-            on: screen
+        return NavContent(
+            titleLines: min(screen.titleLines, NavDisplay.lineCount(title, perLine: screen.titleCharacters)),
+            hasToward: banner.detail != nil,
+            hasNotice: banner.notice != nil,
+            hasNext: banner.next != nil,
+            nextStaysAside: turnAside != nil && turnAside == moment.readout.followOn,
+            hasTrip: tripContext != nil,
+            hasStreet: !moment.readout.roadName.isEmpty
+                && !NavDisplay.names(moment.readout.roadName, in: banner.title),
+            hasBadge: !moment.badges.isEmpty,
+            hasNowPlaying: moment.hasNowPlaying,
+            hasWeather: moment.hasWeather,
+            ahead: moment.aheadCard,
+            hasReroute: moment.suggestion != nil,
+            isFreeLook: moment.isFreeLook
         )
     }
 
@@ -124,25 +147,44 @@ struct SteddiNavOverlay: View {
         let moment = currentMoment()
         GeometryReader { space in
             let screen = NavScreen.live(size: space.size)
-            let plan = self.plan(moment, screen)
+            let content = self.content(moment, screen)
+            let plan = NavLayout.plan(content, on: screen)
             Group {
                 if screen.isLandscape {
                     landscape(moment, plan, screen)
                 } else {
-                    portrait(moment, plan, screen)
+                    portrait(moment, content, plan, screen)
                 }
             }
             .animation(TransitionKit.standardEntrance, value: moment.ahead?.id)
             .animation(TransitionKit.standardEntrance, value: moment.suggestion)
+            .animation(.easeInOut(duration: Self.quietFadeSeconds), value: moment.isQuiet)
+            .animation(.easeInOut(duration: Self.quietFadeSeconds), value: isTouchingMusic)
+            .animation(moment.signChange.animation, value: moment.banner.turnKey)
+            .onChange(of: plan.showsNextAside ? moment.readout.followOn : nil) { _, turn in
+                if let turn { turnAside = turn }
+            }
+        }
+        .task(id: moment.readout.followOn) {
+            // Kept until the sign has finished changing.
+            let followOn = moment.readout.followOn
+            try? await Task.sleep(for: .seconds(NavSignChange.riseSeconds + 0.15))
+            if !Task.isCancelled { lastFollowOn = followOn }
+        }
+        .task(id: SavedReportClock(id: savedReport?.alertID, isShown: moment.ahead.map(\.isSaved) == true
+            && moment.aheadCard?.canDismiss == true)) {
+            guard savedReport != nil, moment.ahead.map(\.isSaved) == true, moment.aheadCard?.canDismiss == true else { return }
+            try? await Task.sleep(for: .seconds(Self.savedReportSeconds))
+            if !Task.isCancelled { savedReport = nil }
         }
         .sheet(isPresented: $showReportSheet) {
             NavReportSheet(
-                isLandscape: verticalSizeClass == .compact,
+                hasLargeText: hasLargeText,
                 highContrast: highContrast,
                 onChoose: report,
                 onCancel: { showReportSheet = false }
             )
-            .presentationDetents(verticalSizeClass == .compact ? [.height(230), .large] : [.medium, .large])
+            .presentationDetents(hasLargeText ? [.medium, .large] : [.height(NavReportSheet.rowHeight), .large])
             .presentationDragIndicator(.visible)
         }
         .onAppear {
@@ -162,8 +204,8 @@ struct SteddiNavOverlay: View {
             guard let degrees else { return }
             compassSector = NavDisplay.compassSector(current: compassSector, degrees: degrees)
         }
-        .onChange(of: navState.isCarPlayActive) { _, isActive in
-            if isActive { showReportSheet = false }
+        .onChange(of: navState.carHasMap) { _, hasMap in
+            if hasMap { showReportSheet = false }
         }
         .task(id: [engine.hasArrived, engine.signal == .waiting]) { await watchGPS() }
         .task { await watchOtherAudio() }
@@ -178,7 +220,7 @@ struct SteddiNavOverlay: View {
     /// Nothing else redraws the screen once fixes stop, so this checks every second.
     private func watchGPS() async {
         while !Task.isCancelled {
-            let state = NavGPS.current(engine: engine, location: location)
+            let state = weakSignal.state(for: NavGPS.current(engine: engine, location: location), at: Date())
             if gps != state { gps = state }
             try? await Task.sleep(for: .seconds(1))
         }
@@ -194,8 +236,9 @@ struct SteddiNavOverlay: View {
 
     // MARK: - Portrait
 
-    private func portrait(_ moment: Moment, _ plan: NavPlan, _ screen: NavScreen) -> some View {
-        VStack(spacing: 0) {
+    private func portrait(_ moment: Moment, _ content: NavContent, _ plan: NavPlan, _ screen: NavScreen) -> some View {
+        let card = CGFloat(NavLayout.rerouteCover(content, plan, on: screen))
+        return VStack(spacing: 0) {
             GlassEffectContainer(spacing: 6) {
                 VStack(spacing: NavLayout.gap) {
                     banner(moment, plan, screen)
@@ -206,47 +249,63 @@ struct SteddiNavOverlay: View {
                     if plan.showsTrip, let tripContext { tripLeg(tripContext, screen) }
                 }
             }
-            if plan.showsStreet { street(moment.readout.roadName, screen).padding(.top, 8) }
-            if plan.showsBadge { badge(moment.badges, screen).padding(.top, 8) }
+            if plan.showsStreet {
+                street(moment.readout.roadName, screen).stepsAside(moment.isQuiet).padding(.top, 8)
+            }
+            if plan.showsBadge { badge(moment, screen).padding(.top, 8) }
             if plan.showsNowPlaying {
                 NowPlayingMiniBar(
                     service: nowPlaying, textScale: DisplayModeService.shared.textScale, highContrast: highContrast
                 )
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 0).updating($isTouchingMusic) { _, isTouching, _ in isTouching = true }
+                )
+                .stepsAside(moment.isQuiet && !isTouchingMusic)
                 .padding(.top, 8)
             }
 
             GeometryReader { space in
-                let height = Double(space.size.height)
-                let shape = NavLayout.controls(
-                    height: height, button: screen.buttonSize, isFreeLook: moment.isFreeLook
-                )
-                controls(shape, isFreeLook: moment.isFreeLook, screen)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-                if NavLayout.fitsWeather(shape, height: height, isFreeLook: moment.isFreeLook, on: screen) {
+                let cards = NavLayout.cardsHeight(content, nameLines: plan.rerouteNameLines, on: screen)
+                    + (moment.isFreeLook ? NavLayout.pillHeight + 8 : 0)
+                let lift = plan.buttons == .column ? 0 : NavLayout.buttonsHeight(plan.buttons, on: screen) + 8
+                if NavLayout.fitsWeather(plan.buttons, height: Double(space.size.height), taken: cards, on: screen) {
                     weather(screen)
                 }
+                controls(plan.buttons, screen)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                cardStack(moment, plan, screen)
+                    .frame(width: NavLayout.cardWidth(beside: plan.buttons, on: screen), alignment: .leading)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                    .padding(.bottom, lift)
             }
-            .frame(minHeight: screen.buttonSize + (moment.isFreeLook ? NavLayout.pillHeight + 8 : 0))
             .padding(.vertical, NavLayout.controlGap / 2)
             .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(navScreenSpace)).maxY } action: { top in
-                onCover(MapCover(bottom: max(0, CGFloat(screen.height) - top)))
+                barTop = max(0, CGFloat(screen.height) - top)
+                onCover(MapCover(bottom: barTop, card: card))
             }
+            .onChange(of: card) { _, card in onCover(MapCover(bottom: barTop, card: card)) }
 
-            if let ahead = moment.ahead, let card = moment.aheadCard {
-                aheadCard(ahead, card, screen).padding(.bottom, 8)
-            }
-            if let suggestion = moment.suggestion {
-                rerouteCard(suggestion)
-                    .padding(.horizontal, -16)
-                    .padding(.bottom, 8)
-            }
             bottomBar(moment, screen)
                 .padding(.horizontal, -16)
-                .overlay(alignment: .top) { toastView(screen) }
         }
         .padding(.top, screen.top)
         .padding(.horizontal, 16)
         .coordinateSpace(.named(navScreenSpace))
+    }
+
+    /// Beside or above the round buttons, which stay where they are while cards come and go.
+    private func cardStack(_ moment: Moment, _ plan: NavPlan, _ screen: NavScreen) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            toastView(screen).frame(maxWidth: .infinity)
+            if let ahead = moment.ahead, let card = moment.aheadCard { aheadCard(ahead, card, screen) }
+            if let suggestion = moment.suggestion { rerouteCard(suggestion, plan) }
+            if moment.isFreeLook { recenterPill(screen) }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .overlay(alignment: .bottom) {
+            LeavingCardShield(isCardUp: moment.suggestion != nil)
+                .frame(height: NavLayout.cardsHeight(NavContent(hasReroute: true), on: screen))
+        }
     }
 
     // MARK: - Landscape
@@ -260,7 +319,7 @@ struct SteddiNavOverlay: View {
                     NavNextTurnView(next: next, screen: screen, highContrast: highContrast)
                 }
                 Spacer(minLength: 0)
-                controls(.row, isFreeLook: false, screen)
+                controls(.row, screen)
                     .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(navScreenSpace)).minY } action: { top in
                         onCover(.besideDrive(on: screen, controlsTop: top))
                     }
@@ -274,25 +333,32 @@ struct SteddiNavOverlay: View {
                     NavNextTurnView(next: next, screen: screen, highContrast: highContrast)
                 }
                 if plan.showsTrip, let tripContext { tripLeg(tripContext, screen) }
-                if plan.showsBadge { badge(moment.badges, screen) }
+                if plan.showsBadge { badge(moment, screen) }
                 if plan.showsWeather { weather(screen) }
                 if plan.showsNowPlaying {
                     NowPlayingMiniBar(
                         service: nowPlaying, compact: true, textScale: DisplayModeService.shared.textScale,
                         highContrast: highContrast
                     )
+                    .stepsAside(moment.isQuiet)
                 }
                 Spacer(minLength: 0)
                 if moment.isFreeLook { recenterPill(screen).padding(.trailing, 56) }
                 if let ahead = moment.ahead, let card = moment.aheadCard { aheadCard(ahead, card, screen) }
                 if let suggestion = moment.suggestion {
-                    rerouteCard(suggestion).padding(.horizontal, -16)
+                    rerouteCard(suggestion, plan)
                 }
                 if plan.showsStreet {
-                    street(moment.readout.roadName, screen).frame(maxWidth: .infinity)
+                    street(moment.readout.roadName, screen)
+                        .stepsAside(moment.isQuiet)
+                        .frame(maxWidth: .infinity)
                 }
             }
-            .frame(maxWidth: 380)
+            .frame(maxWidth: NavLayout.sideColumnWidth)
+            .overlay(alignment: .bottom) {
+                LeavingCardShield(isCardUp: moment.suggestion != nil)
+                    .frame(height: NavLayout.cardsHeight(NavContent(hasReroute: true), on: screen))
+            }
             .frame(maxWidth: .infinity, alignment: .trailing)
         }
         .padding(.top, screen.top)
@@ -307,7 +373,7 @@ struct SteddiNavOverlay: View {
     private func banner(_ moment: Moment, _ plan: NavPlan, _ screen: NavScreen) -> some View {
         NavBannerView(
             banner: moment.banner, screen: screen, titleLines: plan.titleLines, showsToward: plan.showsToward,
-            highContrast: highContrast, hasArrived: moment.readout.hasArrived
+            highContrast: highContrast, hasArrived: moment.readout.hasArrived, change: moment.signChange
         )
         .glassEffectID("banner.top", in: bannerGlassNamespace)
     }
@@ -357,7 +423,16 @@ struct SteddiNavOverlay: View {
         WeatherChip(textSize: screen.base(.street), highContrast: highContrast)
     }
 
-    private func badge(_ labels: [String], _ screen: NavScreen) -> some View {
+    /// Near a turn only the missing live traffic is still worth reading.
+    private func badge(_ moment: Moment, _ screen: NavScreen) -> some View {
+        let lasting = moment.badges.filter { $0 == SteddiRoutePrefBadge.noTraffic }
+        return ZStack {
+            routeBadge(moment.badges, screen).stepsAside(moment.isQuiet && lasting != moment.badges)
+            if moment.isQuiet, lasting != moment.badges { routeBadge(lasting, screen) }
+        }
+    }
+
+    private func routeBadge(_ labels: [String], _ screen: NavScreen) -> some View {
         SteddiRoutePrefBadge(
             labels: labels,
             textScale: Double(screen.base(.street)) / NavText.street.base,
@@ -370,19 +445,33 @@ struct SteddiNavOverlay: View {
 
     private func aheadCard(_ ahead: NavAhead, _ card: NavAheadCard, _ screen: NavScreen) -> some View {
         NavAheadCardView(card: card, ahead: ahead, screen: screen, highContrast: highContrast) {
-            guard case .camera(let alert) = ahead else { return }
-            hiddenCameras.insert(alert.alertID)
-            if SpeedCameraService.shared.removeReport(alertID: alert.alertID) {
-                show(NavToast(id: nextToastID(), text: "Camera report removed", isFailure: false))
+            switch ahead {
+            case .condition:
+                return
+            case .camera(let alert):
+                hiddenCameras.insert(alert.alertID)
+                // With weak GPS the car may be at another camera than the one on the card.
+                if engine.isGPSWeak { return }
+                removeReports(alert)
+            case .saved(let alert):
+                savedReport = nil
+                removeReports(alert)
             }
         }
         .id(ahead.id)
         .transition(.move(edge: .bottom).combined(with: .opacity))
     }
 
-    private func rerouteCard(_ suggestion: NavigationStateManager.RerouteSuggestionSnapshot) -> some View {
+    private func removeReports(_ alert: SpeedCameraAlert) {
+        let removed = alert.allIDs.filter { SpeedCameraService.shared.removeReport(alertID: $0) }
+        if !removed.isEmpty { show(NavToast(id: nextToastID(), text: "Report removed", isFailure: false)) }
+    }
+
+    private func rerouteCard(
+        _ suggestion: NavigationStateManager.RerouteSuggestionSnapshot, _ plan: NavPlan
+    ) -> some View {
         RerouteCardView(
-            suggestion: suggestion, navState: navState, onSwitch: onSwitchRoute
+            suggestion: suggestion, navState: navState, nameLines: plan.rerouteNameLines, onSwitch: onSwitchRoute
         )
         .id(suggestion.routeID)
     }
@@ -390,50 +479,40 @@ struct SteddiNavOverlay: View {
     // MARK: - Round buttons
 
     @ViewBuilder
-    private func controls(_ shape: NavControlsShape, isFreeLook: Bool, _ screen: NavScreen) -> some View {
+    private func controls(_ shape: NavControlsShape, _ screen: NavScreen) -> some View {
         switch shape {
         case .column:
-            HStack(alignment: .bottom, spacing: 0) {
-                if isFreeLook { recenterPill(screen).padding(.leading, 56) }
-                Spacer(minLength: 0)
-                buttonGroup(screen) {
-                    VStack(spacing: NavLayout.controlGap) {
+            buttonGroup(screen) {
+                VStack(spacing: NavLayout.controlGap) {
+                    emergencyButton(screen.buttonSize)
+                    compass(screen.buttonSize)
+                    voiceButton(screen.buttonSize)
+                    viewButton(screen.buttonSize)
+                    reportButton(screen.buttonSize)
+                }
+            }
+        case .grid:
+            buttonGroup(screen) {
+                VStack(alignment: .trailing, spacing: NavLayout.controlGap) {
+                    HStack(spacing: NavLayout.controlGap) {
                         emergencyButton(screen.buttonSize)
                         compass(screen.buttonSize)
                         voiceButton(screen.buttonSize)
+                    }
+                    HStack(spacing: NavLayout.controlGap) {
                         viewButton(screen.buttonSize)
                         reportButton(screen.buttonSize)
                     }
                 }
             }
-        case .grid:
-            VStack(alignment: .trailing, spacing: 8) {
-                if isFreeLook { recenterPill(screen) }
-                buttonGroup(screen) {
-                    VStack(alignment: .trailing, spacing: NavLayout.controlGap) {
-                        HStack(spacing: NavLayout.controlGap) {
-                            emergencyButton(screen.buttonSize)
-                            compass(screen.buttonSize)
-                            voiceButton(screen.buttonSize)
-                        }
-                        HStack(spacing: NavLayout.controlGap) {
-                            viewButton(screen.buttonSize)
-                            reportButton(screen.buttonSize)
-                        }
-                    }
-                }
-            }
         case .row:
-            VStack(alignment: .trailing, spacing: 8) {
-                if isFreeLook { recenterPill(screen) }
-                buttonGroup(screen) {
-                    HStack(spacing: NavLayout.controlGap) {
-                        emergencyButton(screen.rowButtonSize)
-                        compass(screen.rowButtonSize)
-                        voiceButton(screen.rowButtonSize)
-                        viewButton(screen.rowButtonSize)
-                        reportButton(screen.rowButtonSize)
-                    }
+            buttonGroup(screen) {
+                HStack(spacing: NavLayout.controlGap) {
+                    emergencyButton(screen.rowButtonSize)
+                    compass(screen.rowButtonSize)
+                    voiceButton(screen.rowButtonSize)
+                    viewButton(screen.rowButtonSize)
+                    reportButton(screen.rowButtonSize)
                 }
             }
         }
@@ -492,7 +571,6 @@ struct SteddiNavOverlay: View {
     private func viewButton(_ size: Double) -> some View {
         roundButton(is3DView ? "cube" : "square", tint: toggleTint(is3DView), id: "nav.view", size) {
             is3DView.toggle()
-            onToggleView(is3DView)
             HapticService.shared.fire(.uiToggle)
         }
         .accessibilityLabel("Map perspective")
@@ -553,11 +631,12 @@ struct SteddiNavOverlay: View {
     private func bottomBar(_ moment: Moment, _ screen: NavScreen) -> some View {
         HStack(alignment: .center, spacing: 10) {
             NavSpeedometer(
-                readout: moment.readout, gps: gps, size: screen.speedometer, highContrast: highContrast
+                readout: moment.readout, gps: gps, size: screen.speedometer, highContrast: highContrast,
+                hasLargeLimit: true
             )
             Group {
-                if moment.isDone {
-                    Text("Drive finished")
+                if moment.isDone || isAskingToEnd {
+                    Text(moment.isDone ? "Drive finished" : "Tap again to end")
                         .font(SteddiTheme.body(screen.base(.card), highContrast: highContrast).weight(.medium))
                         .foregroundStyle(SteddiTheme.textPrimary)
                         .legibleOverMap()
@@ -575,6 +654,7 @@ struct SteddiNavOverlay: View {
                 hasArrived: moment.isDone,
                 fontSize: screen.points(.button),
                 horizontalPadding: screen.isLandscape ? 14 : 16,
+                isAsking: $isAskingToEnd,
                 onEnd: onEndNavigation
             )
         }
@@ -595,20 +675,17 @@ struct SteddiNavOverlay: View {
 
     private func tripSummary(_ trip: NavTrip, _ screen: NavScreen) -> some View {
         VStack(spacing: 2) {
-            HStack(alignment: .firstTextBaseline, spacing: 4) {
-                Text(trip.value)
-                    .font(SteddiTheme.mono(screen.base(.eta)))
-                    .foregroundStyle(SteddiTheme.textPrimary)
-                Text(trip.unit)
-                    .font(SteddiTheme.body(screen.base(.trip), highContrast: highContrast))
-            }
             ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) {
+                VStack(spacing: 2) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        minutesLeft(trip, screen)
+                        tripDetail(trip.distance, isStrong: false, screen)
+                    }
                     tripDetail(trip.arrival, isStrong: true, screen)
-                    tripDetail(trip.distance, isStrong: false, screen)
                 }
                 .fixedSize()
                 VStack(spacing: 0) {
+                    minutesLeft(trip, screen)
                     tripDetail(trip.arrival, isStrong: true, screen)
                     tripDetail(trip.distance, isStrong: false, screen)
                 }
@@ -623,11 +700,21 @@ struct SteddiNavOverlay: View {
         .accessibilityLabel(trip.spoken)
     }
 
+    private func minutesLeft(_ trip: NavTrip, _ screen: NavScreen) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 4) {
+            Text(trip.value)
+                .font(SteddiTheme.mono(screen.base(.eta)))
+                .foregroundStyle(SteddiTheme.textPrimary)
+            Text(trip.unit)
+                .font(SteddiTheme.body(screen.base(.trip), highContrast: highContrast))
+        }
+    }
+
     @ViewBuilder
     private func tripDetail(_ text: String, isStrong: Bool, _ screen: NavScreen) -> some View {
         if !text.isEmpty {
             Text(text)
-                .font(SteddiTheme.mono(screen.base(.trip)).weight(isStrong ? .bold : .medium))
+                .font(SteddiTheme.mono(screen.base(isStrong ? .arrival : .trip)).weight(isStrong ? .bold : .medium))
                 .foregroundStyle(
                     isStrong ? SteddiTheme.textPrimary : SteddiTheme.textSecondary(highContrast: highContrast)
                 )
@@ -640,13 +727,13 @@ struct SteddiNavOverlay: View {
         showReportSheet = false
         let spot = ReportSpot.resolve(opened: reportSpot, now: ReportSpot(engine: engine))
         reportSpot = nil
-        if let spot {
-            switch choice {
-            case .camera(let kind):
-                onReportCameraHeading?(kind, spot.coordinate, spot.heading)
-            }
+        guard case .camera(let kind) = choice else { return }
+        guard let spot, let alertID = onReportCameraHeading?(kind, spot.coordinate, spot.heading) else {
+            show(NavToast.notSaved(hasSpot: spot != nil, id: nextToastID()))
+            return
         }
-        show(NavToast.reported(choice.label, hasSpot: spot != nil, id: nextToastID()))
+        savedReport = SpeedCameraAlert(alertID: alertID, kind: kind, coordinate: spot.coordinate, distanceMeters: 0)
+        UIAccessibility.post(notification: .announcement, argument: NavDisplay.savedText(kind))
     }
 
     private func nextToastID() -> Int {
@@ -659,7 +746,7 @@ struct SteddiNavOverlay: View {
         UIAccessibility.post(notification: .announcement, argument: new.text)
     }
 
-    /// Sits just above the bottom bar, never over the next turn.
+    /// Above the cards, or sideways just above the bottom bar: never over the next turn.
     @ViewBuilder
     private func toastView(_ screen: NavScreen) -> some View {
         if let toast {
@@ -693,6 +780,11 @@ extension SpeedCameraService {
 // MARK: - Legible over the map
 
 extension View {
+    /// Fades out and keeps its place, so nothing around it moves.
+    func stepsAside(_ isAside: Bool) -> some View {
+        self.opacity(isAside ? 0 : 1).allowsHitTesting(!isAside).accessibilityHidden(isAside)
+    }
+
     /// Soft shadow that separates a light readout on glass from the map behind it. Dark words need none.
     func legibleOverMap(isAlwaysLight: Bool = false) -> some View {
         modifier(LegibleOverMap(isAlwaysLight: isAlwaysLight))

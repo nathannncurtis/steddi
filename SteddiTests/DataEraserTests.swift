@@ -140,7 +140,9 @@ struct DataEraserTests {
             StoredPosition.key,
             CommuteETABaseline.key(commuteId: commute.id, direction: .originToDestination),
             PendingRouteSaveStore.key,
-            RouteSaveAnswers.key
+            RouteSaveAnswers.key,
+            RouteStays.key,
+            CameraHistory.key
         ]
         personal.forEach { fixture.defaults.set("value", forKey: $0) }
         fixture.vault.value = "555-010-0199"
@@ -332,6 +334,7 @@ struct CommuteEditingTests {
         #expect(first.label == "Via Lake Road")
         #expect(second.label == "Pretty way")
         #expect(same.label.hasPrefix("Planned "))
+        #expect([first, second, same].map(\.offerName) == ["Lake Road", "Pretty way", nil])
         #expect(CommuteEditing.deletionRequest(for: first, isDriving: false).title == "Delete \u{201C}Via Lake Road\u{201D}?")
 
         CommuteEditing.moveRoutes(in: work, direction: .originToDestination, from: IndexSet(integer: 2), to: 0)

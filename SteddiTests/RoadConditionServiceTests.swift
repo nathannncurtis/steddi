@@ -137,6 +137,23 @@ struct RoadConditionServiceLifecycleTests {
         #expect(condition.needsReconfirmation(now: clock) == false)
     }
 
+    @Test("Skip keeps the question away for a week")
+    func skipRests() throws {
+        let start = Date()
+        var clock = start
+        let (service, context) = try makeService(now: { clock })
+        let route = Route(rank: 0, encodedPolyline: "abc")
+        context.insert(route)
+        let condition = try #require(service.createCondition(kind: .pothole, coordinate: downtown, route: route))
+        condition.lastConfirmedAt = start.addingTimeInterval(-20 * day)
+        #expect(service.staleConditionsOnRoute(route).count == 1)
+        service.skipReconfirmation(condition)
+        clock = start.addingTimeInterval(6 * day)
+        #expect(service.staleConditionsOnRoute(route).isEmpty)
+        clock = start.addingTimeInterval(7 * day + 1)
+        #expect(service.staleConditionsOnRoute(route).count == 1)
+    }
+
     @Test("expireCondition soft-deletes and drops it from the active route set")
     func expireHides() throws {
         var clock = Date()
@@ -337,6 +354,11 @@ struct RoadConditionWordingTests {
         #expect(annotation(.pothole, daysAgo: 0).subtitle == "Reported today")
         #expect(annotation(.pothole, daysAgo: 1).subtitle == "Reported 1 day ago")
         #expect(annotation(.pothole, daysAgo: 3, note: "Left lane").subtitle == "Reported 3 days ago · Left lane")
+        let confirmed = RoadConditionAnnotation(
+            id: UUID(), coordinate: downtown, kind: .pothole, createdAt: Date().addingTimeInterval(-20 * day),
+            lastConfirmedAt: Date().addingTimeInterval(-2.5 * day), note: nil
+        )
+        #expect(confirmed.subtitle == "Confirmed 2 days ago")
     }
 }
 
