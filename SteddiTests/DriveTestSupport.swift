@@ -162,8 +162,19 @@ final class FakeLocation: DriveLocationSource {
         wasNeverAsked = false
     }
     func startUpdating() {}
-    func enableNavigationMode() { navigationMode = true }
-    func disableNavigationMode() { navigationMode = false }
+    private(set) var isEased = false
+    func enableNavigationMode() {
+        navigationMode = true
+        isEased = false
+    }
+    func easeNavigationMode() {
+        navigationMode = true
+        isEased = true
+    }
+    func disableNavigationMode() {
+        navigationMode = false
+        isEased = false
+    }
 }
 
 @MainActor
@@ -210,6 +221,8 @@ final class FakeStore: DriveDataStore {
         ZoneAvoidanceService(zones: zoneList)
     }
     func commuteName(id: UUID) -> String? { "Work" }
+    var places: [CLLocationCoordinate2D] = []
+    func parkingPlaces() -> [CLLocationCoordinate2D] { places }
     func usualSeconds(
         commuteID: UUID, direction: CommuteDirection, startingAt start: CLLocationCoordinate2D, now: Date
     ) -> TimeInterval? {
@@ -309,6 +322,8 @@ final class DriveHarness {
     let mirror = NavigationStateManager()
     let commuteStarts = PendingCommuteStartStore()
     let uiRoutes = PendingUIRouteStore()
+    var isPhoneLocked = false
+    var isInTunnel = false
 
     private(set) var spoken: [String] = []
     private(set) var haptics: [HapticEvent] = []
@@ -349,7 +364,8 @@ final class DriveHarness {
                     self.usualDelta = delta
                 },
                 hold: { [unowned self] in self.activity.append("hold") },
-                end: { [unowned self] reason in self.activity.append("end:\(reason)") }
+                end: { [unowned self] reason in self.activity.append("end:\(reason)") },
+                holdArrived: { [unowned self] _ in self.activity.append("arrived") }
             ),
             effects: DriveEffects(
                 speak: { [unowned self] in self.spoken.append($0) },
@@ -364,7 +380,9 @@ final class DriveHarness {
                 now: { clock.now },
                 sleep: { duration in
                     clock.advance(Double(duration.components.seconds) + Double(duration.components.attoseconds) / 1e18)
-                }
+                },
+                isPhoneLocked: { [unowned self] in self.isPhoneLocked },
+                isInTunnel: { [unowned self] in self.isInTunnel }
             ),
             mirror: mirror,
             commuteStarts: commuteStarts,
@@ -416,6 +434,23 @@ final class DriveHarness {
             session.ingest(DriveTestRoad.fix(east: east, north: north, speed: speed, at: clock.now))
             east += speed
         }
+    }
+
+    /// Stands at one place with the app looking after the drive, as it does once a second.
+    func stand(at east: Double, north: Double = 0, seconds: Double, every step: Double = 5) {
+        var passed = 0.0
+        while passed < seconds {
+            clock.advance(step)
+            passed += step
+            session.ingest(DriveTestRoad.fix(east: east, north: north, speed: 0, at: clock.now))
+            session.housekeep()
+        }
+    }
+
+    /// Time passes without a position, as in a garage.
+    func wait(_ seconds: Double) {
+        clock.advance(seconds)
+        session.housekeep()
     }
 
     func arrive(lengthMeters: Double = 10_000) {

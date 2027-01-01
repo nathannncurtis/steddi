@@ -119,6 +119,12 @@ final class NavigationEngine {
     /// The real destination, when it differs from the route's last point (a pin inside a lot).
     var destinationPin: CLLocationCoordinate2D?
 
+    /// The car's screen or its speakers are connected, so a spoken arrival is heard in the car.
+    @ObservationIgnored
+    var isHeardInCar: () -> Bool = { false }
+    /// No voice and no buzz. Guidance and the screen go on.
+    @ObservationIgnored private(set) var isQuiet = false
+
     /// Fires once per deviation episode.
     var onOffRoute: ((OffRouteEvent) -> Void)?
 
@@ -151,6 +157,9 @@ final class NavigationEngine {
     private let offRouteDistance: CLLocationDistance = 80
     private let headingSmoothingSeconds: Double = 2.3
     nonisolated static let courseMinimumSpeedMPS: Double = 2.5
+    /// An arrival this long after the car last rolled, or after the signal went, is news to nobody.
+    nonisolated static let arrivalNewsSeconds: TimeInterval = 45
+    nonisolated static let arrivalSignalGapSeconds: TimeInterval = 60
     private let timeEpsilon = 0.05
 
     // MARK: - Private State
@@ -173,6 +182,10 @@ final class NavigationEngine {
     @ObservationIgnored private var etaAtLastFix: TimeInterval = 0
     @ObservationIgnored private var lastAlong: Double?
     @ObservationIgnored private var lastGood: (along: Double, speed: Double, time: Date)?
+    @ObservationIgnored private var lastRolledAt: Date?
+    @ObservationIgnored private var lastPreciseAt: Date?
+    /// How long there was no precise position before the latest one.
+    @ObservationIgnored private var signalGap: TimeInterval = 0
     @ObservationIgnored private var smoothedSpeed: Double = 0
     @ObservationIgnored private var missedLimitLookups = 0
     /// Moving time spent deviating in the current episode; nil when not deviating.
@@ -414,6 +427,10 @@ final class NavigationEngine {
         turnedOff = nil
         isWrongWay = false
         isGPSWeak = false
+        isQuiet = false
+        lastRolledAt = nil
+        lastPreciseAt = nil
+        signalGap = 0
         headingFollowsCourse = false
         guidanceState = .onRoute
         alertedConditionIDs.removeAll()
@@ -467,6 +484,7 @@ final class NavigationEngine {
     /// Say that a new route is being found. It waits its turn behind a maneuver prompt, and the
     /// new route's first maneuver is announced after it, from the next fix.
     func announceRerouting(_ text: String = "Rerouting") {
+        guard !isQuiet else { return }
         speech.announce(SpeechRequest(priority: .rerouteStatus, body: text))
     }
 
@@ -490,6 +508,35 @@ final class NavigationEngine {
         guard gap > 1.5 else { return }
         etaSeconds = max(0, etaAtLastFix - gap)
         showMinutesLeft(now: now ?? clock())
+    }
+
+    func setQuiet(_ quiet: Bool) {
+        guard isNavigating, quiet != isQuiet else { return }
+        isQuiet = quiet
+        if quiet {
+            speech.stop()
+        } else {
+            announcer = GuidanceAnnouncer()
+            isRestart = true
+        }
+    }
+
+    /// The car is parked at the destination, though it never came as close as an arrival asks for.
+    func arriveQuietly() {
+        setQuiet(true)
+        if isNavigating, !hasArrived { settleArrival() }
+    }
+
+    /// The car drove on after all. Everything still ahead is shown and spoken again.
+    func resumeAfterArrival() {
+        setQuiet(false)
+        guard isNavigating, hasArrived else { return }
+        hasArrived = false
+        arrival = ArrivalDetector()
+        if let along = lastAlong {
+            publishDistanceAndETA(along: along, eta: tripETA.remaining(along: along))
+        }
+        publishBanner()
     }
 
     private func startTicking() {
@@ -522,12 +569,15 @@ final class NavigationEngine {
         let speed: Double? = location.speed >= 0 ? location.speed : nil
         let speedMPS = speed ?? 0
         currentSpeedMph = speedMPS * 2.23694
+        if speedMPS >= Self.courseMinimumSpeedMPS { lastRolledAt = fixTime }
 
         if verdict == .weak {
             coast(on: location, road: road, dt: dt)
             return
         }
         isGPSWeak = false
+        signalGap = lastPreciseAt.map { fixTime.timeIntervalSince($0) } ?? 0
+        lastPreciseAt = fixTime
 
         LastKnownLocation.update(location.coordinate)
         currentCoordinate = location.coordinate
@@ -961,6 +1011,7 @@ final class NavigationEngine {
         }
         let ahead = provider(probe, speedMPS)
         showRoadCondition(ahead.first)
+        guard !isQuiet else { return }
         for condition in ahead where alertedConditionIDs.insert(condition.id).inserted {
             onRoadConditionApproaching?(condition)
         }
@@ -982,6 +1033,7 @@ final class NavigationEngine {
         }
         let ahead = provider(probe, bearing)
         approachingCamera = ahead.first
+        guard !isQuiet else { return }
         for alert in ahead where alertedCameraIDs.insert(alert.alertID).inserted {
             onSpeedCameraApproaching?(alert)
         }
@@ -1071,6 +1123,7 @@ final class NavigationEngine {
     // MARK: - Prompts
 
     private func announce(along: Double) {
+        guard !isQuiet else { return }
         speech.noteProgress(along: along)
         announcer.policy = guidancePolicy
         let announcements = announcer.update(GuidanceAnnouncer.Input(
@@ -1081,7 +1134,8 @@ final class NavigationEngine {
             speed: smoothedSpeed,
             isRestart: isRestart
         ))
-        for announcement in announcements {
+        let arrivalID = route.maneuvers.last?.id
+        for announcement in announcements where announcement.maneuverID != arrivalID || isArrivalNews {
             speech.announce(announcement.request)
             HapticService.shared.fire(.turnApproaching, taps: announcement.hapticTaps)
         }
@@ -1112,10 +1166,24 @@ final class NavigationEngine {
         ))
         guard arrived else { return false }
 
+        if !isQuiet, isArrivalNews {
+            let side = route.maneuvers.last?.side ?? ManeuverSide.none
+            HapticService.shared.fire(.arrival)
+            speech.announce(SpeechRequest(priority: .arrival, body: Self.arrivalLine(side: side)))
+        }
+        settleArrival()
+        return true
+    }
+
+    /// Nobody in a parked car, or already walking away from it, needs to be told.
+    private var isArrivalNews: Bool {
+        if isHeardInCar() { return true }
+        guard signalGap <= Self.arrivalSignalGapSeconds, let lastRolledAt, let lastFixTime else { return false }
+        return lastFixTime.timeIntervalSince(lastRolledAt) <= Self.arrivalNewsSeconds
+    }
+
+    private func settleArrival() {
         hasArrived = true
-        let side = route.maneuvers.last?.side ?? ManeuverSide.none
-        HapticService.shared.fire(.arrival)
-        speech.announce(SpeechRequest(priority: .arrival, body: Self.arrivalLine(side: side)))
         instruction = "You have arrived"
         maneuverType = "flag.fill"
         stepDistance = ""
@@ -1134,7 +1202,6 @@ final class NavigationEngine {
             currentManeuver = last
             upcomingManeuvers = [last]
         }
-        return true
     }
 
     nonisolated static func arrivalLine(side: ManeuverSide) -> String {

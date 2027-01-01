@@ -51,6 +51,8 @@ final class LiveActivityService {
     }
 
     nonisolated static let staleAfter: TimeInterval = 60
+    /// An arrival stays true for as long as the card is up.
+    nonisolated static let arrivedStaleAfter: TimeInterval = 11 * 60
     nonisolated static let minimumTextInterval: TimeInterval = 5
     nonisolated static let staleRenewal: TimeInterval = 20
     nonisolated static let arrivalLinger: TimeInterval = 5 * 60
@@ -156,6 +158,15 @@ final class LiveActivityService {
 
         guard activity != nil, shouldPush(state, staleDate: staleDate) else { return }
         push(state, staleDate: staleDate)
+    }
+
+    /// The car has parked, but it may still drive on. The card says so until the drive ends.
+    func holdArrived(engine: NavigationEngine) {
+        guard isSessionActive else { return }
+        let state = makeState(engine: engine, isOffRoute: false)
+        let staleDate = now().addingTimeInterval(Self.arrivedStaleAfter)
+        latest = (state, staleDate)
+        if activity != nil { push(state, staleDate: staleDate) }
     }
 
     /// A trip stop was reached and the next leg is on its way. The activity stays up, since the

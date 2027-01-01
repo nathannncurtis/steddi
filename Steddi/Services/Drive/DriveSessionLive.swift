@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import CoreLocation
 import MapKit
@@ -95,6 +96,10 @@ final class LiveEngineWiring: DriveEngineWiring {
                 VoiceGuidanceService.shared.speak("\(snapshot.kind.spokenName) ahead")
             }
         }
+        engine.isHeardInCar = {
+            NavigationStateManager.shared.isCarPlayActive
+                || AVAudioSession.sharedInstance().currentRoute.outputs.contains { $0.portType == .carAudio }
+        }
         // Value copies: the route can be deleted under the drive.
         conditions = savedRouteID
             .flatMap { NavigationStateManager.fetchLiveRoute(id: $0, in: container.mainContext) }
@@ -148,7 +153,7 @@ final class DriveRecorder: DriveRecording {
         context = container.mainContext
     }
 
-    var points: [GPSPoint] { trace.current?.points ?? [] }
+    var points: [GPSPoint] { trace.current?.kept.points ?? [] }
 
     func begin(id: UUID, commuteID: UUID?, direction: CommuteDirection?, routeID: UUID?, at date: Date) {
         trace.begin(id: id, commuteID: commuteID, direction: direction, routeID: routeID, at: date)
@@ -157,6 +162,8 @@ final class DriveRecorder: DriveRecording {
     func resume(id: UUID) { trace.resume(id: id) }
     func append(_ fix: CLLocation) { trace.append(fix) }
     func markArrived(at date: Date) { trace.markArrived(at: date) }
+    func trim(to date: Date) { trace.trim(to: date) }
+    func reopen() { trace.reopen() }
 
     func finish() -> UUID? {
         do {
@@ -198,7 +205,8 @@ extension DriveActivity {
                 case .cancelled:
                     LiveActivityService.shared.endActivity(reason: .cancelled)
                 }
-            }
+            },
+            holdArrived: { LiveActivityService.shared.holdArrived(engine: $0) }
         )
     }
 }
@@ -221,7 +229,9 @@ extension DriveEffects {
                     .map { "report-\($0.id.uuidString)" }
             },
             now: { Date() },
-            sleep: { try? await Task.sleep(for: $0) }
+            sleep: { try? await Task.sleep(for: $0) },
+            isPhoneLocked: { !UIApplication.shared.isProtectedDataAvailable },
+            isInTunnel: { TunnelDetectionService.shared.status == .inTunnel }
         )
     }
 }

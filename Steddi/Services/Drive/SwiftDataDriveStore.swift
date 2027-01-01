@@ -103,6 +103,14 @@ final class SwiftDataDriveStore: DriveDataStore {
         commute(id: id)?.name
     }
 
+    func parkingPlaces() -> [CLLocationCoordinate2D] {
+        let homes = ((try? context.fetch(FetchDescriptor<PinnedLocation>())) ?? [])
+            .filter { $0.resolvedCategory == .home }
+        let commutes = (try? context.fetch(FetchDescriptor<Commute>())) ?? []
+        let ends = commutes.compactMap(\.origin) + commutes.compactMap(\.destination)
+        return (homes + ends).map(\.coordinate)
+    }
+
     func preferences(commuteID: UUID?) -> RoutePreferences {
         RoutePreferences.resolve(commute: commuteID.flatMap { commute(id: $0) })
     }

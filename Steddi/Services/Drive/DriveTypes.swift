@@ -197,6 +197,8 @@ enum DriveEndReason: Equatable {
     case tripPaused
     case tripDeleted
     case systemCancelled
+    /// Parked away from the destination, and nobody ended the drive.
+    case leftParked
 }
 
 enum DrivePhase: Equatable {
@@ -305,7 +307,13 @@ protocol DriveLocationSource: AnyObject {
     func requestPermission()
     func startUpdating()
     func enableNavigationMode()
+    /// Precise enough to notice the car driving off, and still on with the phone locked.
+    func easeNavigationMode()
     func disableNavigationMode()
+}
+
+extension DriveLocationSource {
+    func easeNavigationMode() {}
 }
 
 @MainActor
@@ -333,6 +341,10 @@ protocol DriveRecording: AnyObject {
     func resume(id: UUID)
     func append(_ fix: CLLocation)
     func markArrived(at date: Date)
+    /// Leaves out everything after this moment.
+    func trim(to date: Date)
+    /// The drive goes on after all.
+    func reopen()
     /// Stores the drive and returns its record's id; nil when there was nothing to store.
     func finish() -> UUID?
     /// Stores every trace left behind except the one being recorded.
@@ -347,6 +359,8 @@ protocol DriveDataStore: AnyObject {
     /// The no-go zones for a drive: the route's own rules when it is a saved one.
     func zones(for context: DriveContext, routeID: UUID?) -> ZoneAvoidanceService
     func commuteName(id: UUID) -> String?
+    /// Home and the ends of every commute.
+    func parkingPlaces() -> [CLLocationCoordinate2D]
     /// Nil until enough days are known, and for a drive that did not begin near its usual start.
     func usualSeconds(
         commuteID: UUID, direction: CommuteDirection, startingAt start: CLLocationCoordinate2D, now: Date
@@ -366,6 +380,10 @@ protocol DriveDataStore: AnyObject {
     func models(for context: DriveContext) -> (commute: Commute?, trip: Trip?)
 }
 
+extension DriveDataStore {
+    func parkingPlaces() -> [CLLocationCoordinate2D] { [] }
+}
+
 @MainActor
 struct DriveActivity {
     var start: (String, NavigationEngine, TripActivityContext?) -> Void
@@ -374,6 +392,8 @@ struct DriveActivity {
     /// A trip stop was reached; the activity stays up for the next leg.
     var hold: () -> Void
     var end: (DriveActivityEnd) -> Void
+    /// Says the drive has arrived and stays up, since one taken down cannot come back on a locked phone.
+    var holdArrived: (NavigationEngine) -> Void = { _ in }
 }
 
 @MainActor
@@ -387,6 +407,9 @@ struct DriveEffects {
     var reportCamera: (CameraReportKind, CLLocationCoordinate2D, Double?) -> String?
     var now: () -> Date
     var sleep: (Duration) async -> Void
+    /// False when the phone has no passcode.
+    var isPhoneLocked: () -> Bool = { false }
+    var isInTunnel: () -> Bool = { false }
 }
 
 /// The one place a route is picked from fetched candidates, for a fresh start

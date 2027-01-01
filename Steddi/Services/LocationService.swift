@@ -201,6 +201,13 @@ final class LocationService {
         }
     }
 
+    /// The coarser settings come without a speed, and the speed is what tells that the car drives off.
+    func easeNavigationMode() {
+        isNavigationMode = true
+        locationManager.desiredAccuracy = kCLLocationAccuracyNearestTenMeters
+        locationManager.allowsBackgroundLocationUpdates = true
+    }
+
     /// Foreground-only, lower accuracy: enough for the map dot when not navigating.
     func disableNavigationMode() {
         isNavigationMode = false
