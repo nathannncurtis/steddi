@@ -358,6 +358,33 @@ struct DriveSessionTests {
 
     // MARK: - End and saving
 
+    @Test("Saved data that would not open: the drive's recording is kept, and the next good launch stores it")
+    func driveWithClosedSavedData() async {
+        func recordings(_ h: DriveHarness) -> Int { h.traceFiles.filter { $0.hasSuffix(".jsonl") }.count }
+        let first = DriveHarness(storeIsTemporary: true)
+        first.useSavedCommute()
+        _ = await first.session.start(outbound)
+        first.drive(from: 0, to: 650)
+        #expect(first.session.end(.userEnded)?.recordID == nil)
+        #expect(recordings(first) == 1)
+
+        let stillClosed = DriveHarness(relaunching: first, storeIsTemporary: true)
+        stillClosed.session.resumeInterruptedDrive()
+        #expect(recordings(stillClosed) == 1)
+
+        let opened = DriveHarness(relaunching: stillClosed)
+        opened.session.resumeInterruptedDrive()
+        #expect(opened.records.count == 1)
+        #expect(opened.records.first?.rawGPSPoints.count == 51)
+        #expect(recordings(opened) == 0)
+    }
+
+    @Test("Nothing tells the driver to close the app during a drive")
+    func closedSavedDataInTheCar() {
+        #expect(!SavedDataWords.carDetail(isDriving: true).contains("Close"))
+        #expect(SavedDataWords.carDetail(isDriving: false).contains("open it again"))
+    }
+
     @Test("End from CarPlay or the companion mid-drive saves the drive")
     func endSavesTheDrive() async {
         let h = await startedHarness()

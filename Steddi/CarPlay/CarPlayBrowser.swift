@@ -80,6 +80,7 @@ final class CarPlayBrowser {
     private let interfaceController: CPInterfaceController
     private let container: ModelContainer
     private let session: DriveSession
+    private let savedDataIsClosed: Bool
     private let location: () -> CLLocation?
     private let locationProblem: () -> LocationProblem?
     private let showPreview: (DrivePreview) -> Void
@@ -89,6 +90,7 @@ final class CarPlayBrowser {
         interfaceController: CPInterfaceController,
         container: ModelContainer,
         session: DriveSession,
+        savedDataIsClosed: Bool,
         location: @escaping () -> CLLocation?,
         locationProblem: @escaping () -> LocationProblem?,
         showPreview: @escaping (DrivePreview) -> Void
@@ -96,6 +98,7 @@ final class CarPlayBrowser {
         self.interfaceController = interfaceController
         self.container = container
         self.session = session
+        self.savedDataIsClosed = savedDataIsClosed
         self.location = location
         self.locationProblem = locationProblem
         self.showPreview = showPreview
@@ -117,8 +120,7 @@ final class CarPlayBrowser {
             }
             return item
         }
-        list.emptyViewTitleVariants = ["No commutes"]
-        list.emptyViewSubtitleVariants = ["Commutes you save in Steddi show here"]
+        sayEmpty(list, title: "No commutes", detail: "Commutes you save in Steddi show here")
         list.updateSections(items.isEmpty ? [] : [CPListSection(items: Array(items))])
         interfaceController.pushTemplate(list, animated: true) { _, _ in }
     }
@@ -142,10 +144,16 @@ final class CarPlayBrowser {
             }
             return item
         }
-        list.emptyViewTitleVariants = ["No places"]
-        list.emptyViewSubtitleVariants = ["Places you save in Steddi show here"]
+        sayEmpty(list, title: "No places", detail: "Places you save in Steddi show here")
         list.updateSections(items.isEmpty ? [] : [CPListSection(items: Array(items))])
         interfaceController.pushTemplate(list, animated: true) { _, _ in }
+    }
+
+    private func sayEmpty(_ list: CPListTemplate, title: String, detail: String) {
+        list.emptyViewTitleVariants = [savedDataIsClosed ? SavedDataWords.listText : title]
+        list.emptyViewSubtitleVariants = [
+            savedDataIsClosed ? SavedDataWords.carDetail(isDriving: session.isDriving) : detail,
+        ]
     }
 
     private func askDirection(_ row: CarPlayCommuteRow, choices: [CarPlayCommuteRow.Choice]) {

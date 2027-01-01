@@ -30,8 +30,9 @@ class PhoneSceneDelegate: UIResponder, UIWindowSceneDelegate {
         guard let appDelegate = UIApplication.shared.delegate as? AppDelegate else { return }
 
         let container = appDelegate.modelContainer
-        let rootView = SteddiRootView(storageWarning: appDelegate.storageWarning)
+        let rootView = SteddiRootView()
             .modelContainer(container)
+            .environment(\.savedDataIsClosed, appDelegate.savedDataIsClosed)
             .environment(appDelegate.locationService)
             .environment(appDelegate.offlineCacheService)
             .environment(appDelegate.commuteNotificationService)
@@ -248,8 +249,6 @@ class PhoneSceneDelegate: UIResponder, UIWindowSceneDelegate {
 
 /// Reactive root view that switches between onboarding and home
 private struct SteddiRootView: View {
-    let storageWarning: String?
-
     @AppStorage("hasCompletedOnboarding") private var hasCompletedOnboarding = false
     @AppStorage(ThemeModeEx.defaultsKey) private var themeModeEx = ThemeModeEx.dynamic.rawValue
 
@@ -295,21 +294,6 @@ private struct SteddiRootView: View {
             glassRevision &+= 1
         }
         .preferredColorScheme(resolvedColorScheme)
-        .safeAreaInset(edge: .top) {
-            if let storageWarning {
-                Label(storageWarning, systemImage: "exclamationmark.triangle.fill")
-                    .font(.footnote.weight(.semibold))
-                    // White-on-red fails WCAG AA body (~3.3–4:1). Use the
-                    // AA-correct on-fill token (near-black, ~5.5:1) over the
-                    // brand warmRed fill — matching the destructive-CTA and
-                    // traffic-badge treatment.
-                    .foregroundStyle(SteddiTheme.contrastingForeground(on: SteddiTheme.warmRedRGB))
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .background(SteddiTheme.warmRed, in: Capsule())
-                    .padding(.top, 4)
-            }
-        }
     }
 
     private var resolvedColorScheme: ColorScheme? {

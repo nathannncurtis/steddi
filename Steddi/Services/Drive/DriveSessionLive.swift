@@ -142,9 +142,12 @@ final class DriveRecorder: DriveRecording {
 
     private let trace: DriveTraceStore
     private let context: ModelContext
+    private let storeIsTemporary: Bool
 
-    init(trace: DriveTraceStore, container: ModelContainer) {
+    /// With a temporary store the recordings stay on disk, for a launch that opens the saved data.
+    init(trace: DriveTraceStore, container: ModelContainer, storeIsTemporary: Bool) {
         self.trace = trace
+        self.storeIsTemporary = storeIsTemporary
         context = container.mainContext
     }
 
@@ -159,6 +162,10 @@ final class DriveRecorder: DriveRecording {
     func markArrived(at date: Date) { trace.markArrived(at: date) }
 
     func finish() -> UUID? {
+        if storeIsTemporary {
+            trace.setAside()
+            return nil
+        }
         do {
             return try trace.finish(in: context)?.id
         } catch {
@@ -169,6 +176,7 @@ final class DriveRecorder: DriveRecording {
     }
 
     func recoverInterrupted() {
+        guard !storeIsTemporary else { return }
         do {
             try trace.recoverInterrupted(in: context)
         } catch {
@@ -229,6 +237,7 @@ extension DriveEffects {
 extension DriveSession {
     static func live(
         container: ModelContainer,
+        storeIsTemporary: Bool,
         location: LocationService,
         offline: OfflineCacheService
     ) -> DriveSession {
@@ -238,7 +247,7 @@ extension DriveSession {
             store: SwiftDataDriveStore(container: container, offline: offline),
             wiring: LiveEngineWiring(container: container),
             archive: FileDriveArchive(),
-            recorder: DriveRecorder(trace: .shared, container: container),
+            recorder: DriveRecorder(trace: .shared, container: container, storeIsTemporary: storeIsTemporary),
             activity: .live,
             effects: .live,
             mirror: .shared,

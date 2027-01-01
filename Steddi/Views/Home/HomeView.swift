@@ -31,6 +31,7 @@ struct HomeView: View {
     }
 
     @Environment(DriveSession.self) private var session
+    @Environment(\.savedDataIsClosed) private var savedDataIsClosed
 
     private var isNavigating: Bool { session.isDriving }
     private var isCalculatingRoute: Bool { session.isCalculatingRoute }
@@ -941,7 +942,9 @@ struct HomeView: View {
 
     private var commutesTab: some View {
         Group {
-            if commutes.isEmpty {
+            if commutes.isEmpty, savedDataIsClosed {
+                SavedDataNotice(isDriving: isNavigating)
+            } else if commutes.isEmpty {
                 VStack(spacing: 10) {
                     Image(systemName: "arrow.triangle.swap")
                         .font(.title2)
@@ -977,6 +980,7 @@ struct HomeView: View {
             } else {
                 ScrollView {
                     VStack(spacing: 8) {
+                        if savedDataIsClosed { SavedDataNotice(isDriving: isNavigating) }
                         ForEach(Array(commutes.enumerated()), id: \.element.id) { index, commute in
                             commuteRows(commute)
                                 .opacity(commuteCardsAppeared ? 1 : 0)
@@ -1168,7 +1172,9 @@ struct HomeView: View {
 
     private var placesTab: some View {
         Group {
-            if pinnedLocations.isEmpty {
+            if pinnedLocations.isEmpty, savedDataIsClosed {
+                SavedDataNotice(isDriving: isNavigating)
+            } else if pinnedLocations.isEmpty {
                 VStack(spacing: 14) {
                     emptyState
                     addPlaceMenu(compact: false)
@@ -1177,6 +1183,7 @@ struct HomeView: View {
                 .padding(.horizontal, 20)
             } else {
                 VStack(spacing: 8) {
+                    if savedDataIsClosed { SavedDataNotice(isDriving: isNavigating) }
                     List {
                         ForEach(pinnedLocations) { location in
                             LocationCardView(
@@ -1323,7 +1330,9 @@ struct HomeView: View {
 
     private var tripsTab: some View {
         Group {
-            if activeTrips.isEmpty {
+            if activeTrips.isEmpty, savedDataIsClosed {
+                SavedDataNotice(isDriving: isNavigating)
+            } else if activeTrips.isEmpty {
                 VStack(spacing: 10) {
                     Image(systemName: "map")
                         .font(.title2)
@@ -1356,6 +1365,7 @@ struct HomeView: View {
             } else {
                 ScrollView {
                     VStack(spacing: 8) {
+                        if savedDataIsClosed { SavedDataNotice(isDriving: isNavigating) }
                         ForEach(activeTrips) { trip in
                             tripCard(trip)
                         }

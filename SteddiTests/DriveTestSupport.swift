@@ -301,6 +301,8 @@ final class DriveHarness {
     let wiring = FakeWiring()
     let archive: FakeArchive
     let container: ModelContainer
+    /// An empty store standing in for saved data that would not open; gone with the next launch.
+    let storeIsTemporary: Bool
     let traceDirectory: URL
     let motion = RoadFixtureMotionSource()
     let traces: DriveTraceStore
@@ -323,11 +325,13 @@ final class DriveHarness {
     private(set) var session: DriveSession!
 
     /// `relaunching` is the app after a kill: the same files and store, everything else new.
-    init(relaunching killed: DriveHarness? = nil) {
+    init(relaunching killed: DriveHarness? = nil, storeIsTemporary: Bool = false) {
         archive = killed?.archive ?? FakeArchive()
         traceDirectory = killed?.traceDirectory ?? temporaryDirectory()
         savedRoads = killed?.savedRoads ?? temporaryDirectory()
-        container = killed?.container ?? (try! ModelContainer(
+        let isLost = killed?.storeIsTemporary == true || storeIsTemporary
+        self.storeIsTemporary = storeIsTemporary
+        container = (isLost ? nil : killed?.container) ?? (try! ModelContainer(
             for: ModelStoreLocator.schema,
             configurations: ModelConfiguration(isStoredInMemoryOnly: true)
         ))
@@ -341,7 +345,7 @@ final class DriveHarness {
             store: store,
             wiring: wiring,
             archive: archive,
-            recorder: DriveRecorder(trace: traces, container: container),
+            recorder: DriveRecorder(trace: traces, container: container, storeIsTemporary: storeIsTemporary),
             activity: DriveActivity(
                 start: { [unowned self] name, _, _ in self.activity.append("start:\(name)") },
                 update: { [unowned self] _, delta in
