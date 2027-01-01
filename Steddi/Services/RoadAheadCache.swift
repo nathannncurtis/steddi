@@ -7,8 +7,8 @@ struct OverpassRoadSource: RoadTileSource {
     let refusals: OverpassRefusals?
 
     func roads(for tiles: Set<RoadTile>) async -> RoadTileData? {
-        // Only a request for driveways alone may truthfully come back with no roads.
-        let mayBeEmpty = tiles.allSatisfy { $0.tier == RoadTier.doorstep.rawValue }
+        // Small tiles in open country truly hold no roads; refusing that answer would hold up every later piece.
+        let mayBeEmpty = tiles.allSatisfy { $0.tier != RoadTier.arterial.rawValue }
         guard !tiles.isEmpty, let found = await RoadGraphSource.download(
             query: RoadTiles.overpassQuery(for: tiles), acceptsNoRoads: mayBeEmpty,
             transport: transport, queue: queue, refusals: refusals, now: Date()
@@ -269,7 +269,6 @@ final class RoadAheadCache: RoadLookup {
     private static func pieces(of line: [CLLocationCoordinate2D], cumulative: [Double]) -> [Piece] {
         guard line.count >= 2, let total = cumulative.last, total > 0 else { return [] }
         let count = max(1, Int((total / pieceMeters).rounded(.up)))
-        var claimed = Set<RoadTile>()
         var pieces: [Piece] = []
         for index in 0..<count {
             let start = total * Double(index) / Double(count), end = total * Double(index + 1) / Double(count)
@@ -284,8 +283,6 @@ final class RoadAheadCache: RoadLookup {
             var tiles = RoadBand.tiles(along: part, withEnds: false)
             if index == 0 { tiles.formUnion(RoadBand.doorstepTiles(near: line[0])) }
             if index == count - 1 { tiles.formUnion(RoadBand.doorstepTiles(near: line[line.count - 1])) }
-            tiles.subtract(claimed)
-            claimed.formUnion(tiles)
             pieces.append(Piece(start: start, end: end, tiles: tiles))
         }
         return pieces
@@ -360,13 +357,16 @@ final class RoadAheadCache: RoadLookup {
             guard asked == erases else { return false }
             let time = now()
             let store = self.store
-            await Task.detached(priority: .utility) {
+            let isSaved = await Task.detached(priority: .utility) { () -> Bool in
                 store.save(raw: data.raw, tiles: data.tiles, fetchedAt: time)
+                return store.savedFiles().contains { $0.tiles == data.tiles && abs($0.fetchedAt.timeIntervalSince(time)) < 1 }
             }.value
             guard asked == erases else {
                 await removeFiles()
                 return false
             }
+            // On a full phone nothing is written; counting it as fetched would download it again at once, forever.
+            guard isSaved else { return false }
             for tile in data.tiles { saved?[tile] = time }
             remaining.subtract(data.tiles)
         }
