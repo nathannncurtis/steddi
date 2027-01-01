@@ -45,8 +45,8 @@ final class HomeSearch {
 
     func open(toSave: Bool = false) {
         touch()
-        guard !isOpen else { return }
         isForSaving = toSave
+        guard !isOpen else { return }
         isOpen = true
         isJustOpened = true
     }
