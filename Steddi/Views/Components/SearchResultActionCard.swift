@@ -22,7 +22,7 @@ struct SearchResultActionCard: View {
                     .font(.title2)
                     .foregroundStyle(SteddiTheme.accent)
                     .frame(width: 36, height: 36)
-                    .background(SteddiTheme.accentSubtle, in: RoundedRectangle(cornerRadius: 10))
+                    .background(SteddiTheme.accentSubtle, in: RoundedRectangle(cornerRadius: SteddiTheme.radiusSmall))
 
                 VStack(alignment: .leading, spacing: 3) {
                     Text(name)
@@ -54,8 +54,7 @@ struct SearchResultActionCard: View {
                 Button(action: onNavigate) {
                     Label("Navigate", systemImage: "location.fill")
                         .font(SteddiTheme.heading(14))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 11)
+                        .frame(maxWidth: .infinity, minHeight: SteddiTheme.mainButtonHeight)
                 }
                 .buttonStyle(.steddiPrimary)
 
@@ -63,8 +62,7 @@ struct SearchResultActionCard: View {
                     Label("Save Place", systemImage: "bookmark.fill")
                         .font(SteddiTheme.heading(14))
                         .foregroundStyle(SteddiTheme.accent)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 11)
+                        .frame(maxWidth: .infinity, minHeight: SteddiTheme.mainButtonHeight)
                         .background(SteddiTheme.accentSubtle, in: Capsule())
                 }
                 .buttonStyle(.plain)
@@ -91,7 +89,7 @@ struct SearchResultActionCard: View {
                     RoundedRectangle(cornerRadius: SteddiTheme.radiusMedium)
                         .stroke(SteddiTheme.accent.opacity(0.15), lineWidth: 1)
                 )
-                .shadow(color: .black.opacity(0.3), radius: 14, y: 5)
+                .floatingShadow()
         }
     }
 }

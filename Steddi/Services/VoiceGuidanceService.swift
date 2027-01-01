@@ -137,6 +137,13 @@ final class VoiceGuidanceService: GuidanceSpeaking {
     private var releaseGeneration = 0
     private var holdsSession = false
     private var isInterrupted = false
+    /// Another app was opened for directions, and two voices at once help nobody.
+    var isHushed = false {
+        didSet {
+            guard isHushed != oldValue else { return }
+            if isHushed { cutOff() } else if !isInterrupted, !calls.isOnCall { onSpeechResumed?() }
+        }
+    }
     private var wasOnCall = false
     private var isGuiding = false
     /// Music or a podcast was playing before the session opened. A podcast the prompt paused no longer reports as playing.
@@ -242,6 +249,10 @@ final class VoiceGuidanceService: GuidanceSpeaking {
 
     func announce(_ request: SpeechRequest) {
         guard enabled, !request.body.isEmpty else { return }
+        if isHushed {
+            lose(request)
+            return
+        }
         if calls.isOnCall, !mayTalkDuringCall(request) {
             if request.priority.isTurn || request.priority == .rerouteStatus { callHidTurn = true }
             soundTone(for: request)
@@ -459,6 +470,10 @@ final class VoiceGuidanceService: GuidanceSpeaking {
 
     private func interruptionBegan() {
         isInterrupted = true
+        cutOff()
+    }
+
+    private func cutOff() {
         arbiter.drain().forEach { onPromptLost?($0) }
         currentID = nil
         output.stopSpeaking()

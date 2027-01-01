@@ -118,7 +118,7 @@ struct CurrentLocationProblemTests {
     ])
     func causes(cause: LocationProblem, offersSettings: Bool) {
         let problem = HomeProblem.noPosition(cause)
-        #expect(problem.message == cause.message)
+        #expect(problem.message == cause.phoneMessage)
         #expect(problem.isFixedInSettings == offersSettings)
     }
 }

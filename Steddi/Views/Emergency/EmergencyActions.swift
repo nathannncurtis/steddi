@@ -1,11 +1,46 @@
 import CoreLocation
 import Foundation
 
+/// The position shown while someone reads it out: it holds still until the car really moves or a much better one comes.
+struct EmergencyPosition: Equatable {
+    static let movedMeters = 25.0
+    static let tighterFactor = 2.0
+
+    private(set) var coordinate: CLLocationCoordinate2D
+    private(set) var accuracy: CLLocationAccuracy
+    private(set) var measuredAt: Date
+
+    init(_ fix: CLLocation) {
+        coordinate = fix.coordinate
+        accuracy = fix.horizontalAccuracy
+        measuredAt = fix.timestamp
+    }
+
+    mutating func take(_ fix: CLLocation) {
+        guard fix.horizontalAccuracy >= 0, fix.timestamp > measuredAt else { return }
+        let moved = RouteGeometry.haversineDistance(from: coordinate, to: fix.coordinate)
+        // A rough fix that only might be elsewhere says nothing new.
+        if moved > max(Self.movedMeters, fix.horizontalAccuracy) || fix.horizontalAccuracy * Self.tighterFactor <= accuracy {
+            self = EmergencyPosition(fix)
+        } else {
+            measuredAt = fix.timestamp
+        }
+    }
+
+    static func == (a: EmergencyPosition, b: EmergencyPosition) -> Bool {
+        a.coordinate.latitude == b.coordinate.latitude && a.coordinate.longitude == b.coordinate.longitude
+            && a.accuracy == b.accuracy && a.measuredAt == b.measuredAt
+    }
+}
+
 /// The numbers, messages and links behind the emergency screen. Everything here works with no signal.
 enum EmergencyActions {
     /// Older than this, the message says when the location was measured.
     static let staleAfter: TimeInterval = 120
     static let roadsideNumber = "18002224357"
+    /// A road seen further back than this may not be the one the car is on now.
+    static let roadReachMeters = 100.0
+    static let leastDigits = 7
 
     /// A position less exact than this is sent as approximate.
     static let roughMeters: CLLocationAccuracy = 100
@@ -20,6 +55,27 @@ enum EmergencyActions {
         if isStale(measuredAt, now: now) { return "Last known location" }
         return isRough(accuracy) ? "Your approximate location" : "Your location"
     }
+
+    /// "On Main St, heading north", or nil when the road is not certain.
+    static func roadLine(_ road: RoadSighting?, at coordinate: CLLocationCoordinate2D?, now: Date) -> String? {
+        guard let road, let coordinate, now.timeIntervalSince(road.at) <= staleAfter,
+              RouteGeometry.haversineDistance(from: road.coordinate, to: coordinate) <= roadReachMeters
+        else { return nil }
+        let sectors = ["north", "northeast", "east", "southeast", "south", "southwest", "west", "northwest"]
+        return "On \(road.name), heading \(sectors[Int((RouteGeometry.normalizeBearing(road.heading) + 22.5) / 45) % 8])"
+    }
+
+    static func closeness(_ accuracy: CLLocationAccuracy, unit: MeasurementUnit = .current) -> String {
+        "Within about \(unit.formatManeuverDistance(meters: max(accuracy, 5)))"
+    }
+
+    /// Long enough to be a phone number.
+    static func isComplete(_ phone: String) -> Bool {
+        (dialable(phone) ?? "").filter(\.isNumber).count >= leastDigits
+    }
+
+    /// The AAA number only works in the US and Canada.
+    static func offersRoadside(region: String?) -> Bool { ["US", "CA"].contains(region ?? "US") }
 
     /// Digits plus a leading "+", or nil when there is nothing to dial.
     static func dialable(_ phone: String) -> String? {
@@ -47,6 +103,7 @@ enum EmergencyActions {
         coordinate: CLLocationCoordinate2D?,
         measuredAt: Date?,
         accuracy: CLLocationAccuracy? = nil,
+        road: String? = nil,
         unit: MeasurementUnit = .current,
         now: Date = Date()
     ) -> String {
@@ -61,7 +118,8 @@ enum EmergencyActions {
         if let accuracy, isRough(accuracy) {
             place = "My approximate location\(age), within about \(unit.formatManeuverDistance(meters: accuracy))"
         }
-        return "I need help. \(place): \(position)\nhttps://maps.apple.com/?ll=\(link)&q=\(link)"
+        let roadText = road.map { " \($0)." } ?? ""
+        return "I need help.\(roadText) \(place): \(position)\nhttps://maps.apple.com/?ll=\(link)&q=\(link)"
     }
 
     static func textURL(to phone: String, message: String) -> URL? {

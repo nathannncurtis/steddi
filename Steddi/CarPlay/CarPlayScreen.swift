@@ -14,6 +14,8 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
     weak var coordinator: CarPlayDriveCoordinator?
     var onCommutes: (() -> Void)?
     var onPlaces: (() -> Void)?
+    /// Every position while no drive runs.
+    var onPosition: (() -> Void)?
     var onStartPreviewed: ((RoutePlan, DriveContext) -> Void)?
 
     private let interfaceController: CPInterfaceController
@@ -26,16 +28,22 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
     private var speedLimit: String?
     private var voiceShown = VoiceGuidanceService.shared.enabled
 
-    private var shownAlert: CPNavigationAlert?
+    private var shownAlert: (item: CPNavigationAlert, alert: CarPlayAlert)?
     private var waitingAlert: CarPlayAlert?
 
     private var preview: CarPlayRoutePreview?
     private var previewTrip: CPTrip?
+    /// Set while the preview is the one open on the phone.
+    private var phonePreview: UUID?
+    private var previewCancel: (() -> Void)?
 
+    private var end = CarPlayEndButton()
+    private var disarmTask: Task<Void, Never>?
+    private var idleBar = CarPlayIdleBar()
+    private var isFinding = false
     private var isPanning = false
     private static let barSeconds = 8
     private var barTask: Task<Void, Never>?
-    private var holdTask: Task<Void, Never>?
     private var pinchScale: CGFloat = 1
 
     init(interfaceController: CPInterfaceController, map: CarPlayMapController) {
@@ -49,6 +57,16 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
         map.onFreeLookChanged = { [weak self] isFreeLook in
             guard let self, !isFreeLook, self.isPanning else { return }
             self.mapTemplate.dismissPanningInterface(animated: true)
+        }
+        map.onIdlePosition = { [weak self] location in
+            guard let self else { return }
+            self.onPosition?()
+            guard location.speed >= 0 else { return }
+            self.followPreview(location)
+            let mps = location.speed
+            let hid = self.idleBar.hides
+            self.idleBar.update(mph: mps * 2.23694, at: Date())
+            if self.idleBar.hides != hid, self.mode == .idle { self.applyButtons() }
         }
         NotificationCenter.default.addObserver(
             self, selector: #selector(accentChanged), name: .steddiAccentColorChanged, object: nil
@@ -64,10 +82,12 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
     }
 
     func close() {
-        holdTask?.cancel()
+        map.stopSlide()
+        disarmTask?.cancel()
         preview?.cancel()
         map.stopNavigation()
         map.onFreeLookChanged = nil
+        map.onIdlePosition = nil
         mapTemplate.mapDelegate = nil
     }
 
@@ -87,6 +107,8 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
         )])
         self.trip = trip
         maneuvers = []
+        disarmTask?.cancel()
+        self.end = CarPlayEndButton()
         navigation = mapTemplate.startNavigationSession(for: trip)
         map.startNavigation(routeCoords: route)
         mode = .guiding
@@ -127,18 +149,18 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
 
     func updateTrip(_ estimate: CarPlayEstimate, speed: CarPlaySpeed?) {
         guard let trip else { return }
-        mapTemplate.update(Self.estimates(estimate, speed: speed), for: trip, with: .green)
+        mapTemplate.update(Self.estimates(estimate, speed: speed), for: trip, with: .default)
     }
 
     func pause(_ reason: CarPlayPause) {
-        let text = reason.text
+        let text = reason.explanation
         let color = Self.cardColor.uiColor
         switch reason {
         case .rerouting: navigation?.pauseTrip(for: .rerouting, description: text, turnCardColor: color)
         case .offRoute: navigation?.pauseTrip(for: .proceedToRoute, description: text, turnCardColor: color)
         case .arrived: navigation?.pauseTrip(for: .arrived, description: text, turnCardColor: color)
         case .loadingLeg: navigation?.pauseTrip(for: .loading, description: text, turnCardColor: color)
-        case .noPosition: navigation?.pauseTrip(for: .locating, description: text, turnCardColor: color)
+        case .noPosition, .waitingForGPS: navigation?.pauseTrip(for: .locating, description: text, turnCardColor: color)
         }
     }
 
@@ -191,6 +213,11 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
         applyButtons()
     }
 
+    func showFinding(_ isFinding: Bool) {
+        self.isFinding = isFinding
+        applyButtons()
+    }
+
     func showSpeedLimit(_ text: String?) {
         speedLimit = text
         applyButtons()
@@ -205,7 +232,7 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
             return
         }
         let made = navigationAlert(alert)
-        shownAlert = made
+        shownAlert = (made, alert)
         updateSongCardRoom()
         mapTemplate.present(navigationAlert: made, animated: true)
     }
@@ -216,7 +243,8 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
             return
         }
         let text = Self.text(for: alert)
-        shownAlert?.updateTitleVariants(text.titles, subtitleVariants: text.subtitles)
+        shownAlert?.alert = alert
+        shownAlert?.item.updateTitleVariants(text.titles, subtitleVariants: text.subtitles)
     }
 
     func dismissAlert() {
@@ -233,7 +261,9 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
                 [failed ? "The next route did not load. Try again." : next.map { "Next stop: \($0)" } ?? "Continue the trip?"]
             )
         case .camera(_, let title, let detail, _):
-            return (["\(title) ahead", title], [detail])
+            return (["\(title) ahead", title], [detail, detail.components(separatedBy: ", ")[0]])
+        case .zone(_, let name):
+            return (["No-go zone ahead"], ["Your route goes through \(name)", name])
         case .fasterRoute(_, let name, let minutes):
             return (
                 ["Save about \(NavigationAttributes.ContentState.duration(minutes: minutes))"],
@@ -247,13 +277,14 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
     private func navigationAlert(_ alert: CarPlayAlert) -> CPNavigationAlert {
         let parts: (accept: String, decline: String?, icon: String)
         switch alert {
-        case .nextLeg: parts = ("Go to Next Stop", "End Trip", NavigationAttributes.arrivalSymbol)
+        case .nextLeg: parts = ("Go to Next Stop", "Pause Trip", NavigationAttributes.arrivalSymbol)
         case .camera(_, _, _, let symbol): parts = ("OK", nil, symbol)
+        case .zone: parts = ("OK", nil, "exclamationmark.triangle.fill")
         case .fasterRoute: parts = ("Switch", "Stay", "arrow.triangle.branch")
         case .arrived: parts = ("OK", nil, NavigationAttributes.arrivalSymbol)
         }
         let text = Self.text(for: alert)
-        return CPNavigationAlert(
+        let made = CPNavigationAlert(
             titleVariants: text.titles,
             subtitleVariants: text.subtitles,
             image: Self.glyph(parts.icon, size: 28),
@@ -267,21 +298,56 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
             },
             duration: 0
         )
+        // The security scan still builds with Xcode 26, which does not know the close button.
+        #if compiler(>=6.4)
+        if #available(iOS 27.0, *), case .nextLeg = alert { made.showsCloseButton = false }
+        #endif
+        return made
+    }
+
+    /// A tapped button may report the alert gone before it reports itself, so the answer gets a moment to come in.
+    private func noteClosed(_ alert: CarPlayAlert) {
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            self?.coordinator?.alertClosed(alert)
+        }
     }
 
     // MARK: - Route preview
 
-    func showPreview(_ drivePreview: DrivePreview) {
+    func showPhonePreview(_ open: OpenPreview) {
+        showPreview(open.preview, selected: open.selectedIndex)
+        phonePreview = open.id
+    }
+
+    func closePhonePreview(_ id: UUID) {
+        if phonePreview == id { closePreview() }
+    }
+
+    /// `onCancel` brings back the list the place was picked from.
+    func showPreview(_ drivePreview: DrivePreview, onCancel: (() -> Void)? = nil) {
+        showPreview(drivePreview, selected: 0)
+        previewCancel = onCancel
+    }
+
+    private func showPreview(_ drivePreview: DrivePreview, selected: Int) {
         guard mode != .guiding, !drivePreview.routes.isEmpty else { return }
         closePreview()
         let preview = CarPlayRoutePreview(preview: drivePreview)
+        preview.select(selected)
         let name = drivePreview.context.destinationName
         let unit = MeasurementUnit.current
-        let choices = drivePreview.routes.prefix(3).enumerated().map { index, route in
+        let times = drivePreview.routes.prefix(3).map(\.expectedTravelTime)
+        // CarPlay selects the first choice, so the chosen route leads.
+        let order = Self.choiceOrder(count: drivePreview.routes.count, selected: selected)
+        let choices = order.map { index in
+            let route = drivePreview.routes[index]
             let summary = route.name.isEmpty ? "Route \(index + 1)" : "Via \(route.name)"
             let choice = CPRouteChoice(
                 summaryVariants: [summary],
-                additionalInformationVariants: [unit.formatNavDistance(meters: route.distance)],
+                additionalInformationVariants: Self.details(of: route, distance: CarPlayRoutePreview.detail(
+                    index, seconds: times, distance: unit.formatNavDistance(meters: route.distance)
+                )),
                 selectionSummaryVariants: [summary]
             )
             choice.userInfo = index
@@ -306,6 +372,17 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
         preview.load()
     }
 
+    /// Longest first; a route's no-go zone stays in the short one.
+    static func details(of route: FetchedRoute, distance: String) -> [String] {
+        guard let note = route.zoneNote else { return [distance] }
+        return ["\(distance), \(note.label)", note.label]
+    }
+
+    static func choiceOrder(count: Int, selected: Int) -> [Int] {
+        let all = Array(0..<min(count, 3))
+        return all.filter { $0 == selected } + all.filter { $0 != selected }
+    }
+
     private func refreshPreview() {
         guard let preview, let previewTrip, let route = preview.selectedRoute else { return }
         let estimate = CarPlayEstimate(meters: route.distance, seconds: 0, unit: .current, now: Date())
@@ -318,11 +395,31 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
         map.showPreview(routes: preview.routes.map(\.polyline), selected: preview.selectedIndex)
     }
 
+    /// Driving off without pressing Start: the map follows the car, and far from the route the card closes.
+    private func followPreview(_ location: CLLocation) {
+        guard mode == .preview, let preview, location.speed > CarPlayRoutePreview.movingSpeedMPS else { return }
+        if CarPlayRoutePreview.hasLeft(preview.routes.map(\.polyline), at: location.coordinate) {
+            previewCancel = nil
+            previewCancelled()
+        } else {
+            map.followPreview()
+        }
+    }
+
+    private func previewCancelled() {
+        let (id, goBack) = (phonePreview, previewCancel)
+        closePreview()
+        if let id { coordinator?.phonePreviewCancelled(id) }
+        goBack?()
+    }
+
     private func closePreview() {
         guard let preview else { return }
         preview.cancel()
         self.preview = nil
         previewTrip = nil
+        phonePreview = nil
+        previewCancel = nil
         mapTemplate.hideTripPreviews()
         map.clearPreview()
         mode = .idle
@@ -342,15 +439,22 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
 
     private func applyButtons() {
         updateSongCardRoom()
-        mapTemplate.automaticallyHidesNavigationBar = !isPanning && mode != .preview && barTask == nil
+        mapTemplate.automaticallyHidesNavigationBar = hidesBar
         if isPanning {
             mapTemplate.leadingNavigationBarButtons = []
             mapTemplate.trailingNavigationBarButtons = [CPBarButton(title: "Done") { [weak self] _ in
                 self?.mapTemplate.dismissPanningInterface(animated: true)
+                self?.map.endLook()
             }]
             return
         }
         switch mode {
+        case .idle where isFinding:
+            mapTemplate.mapButtons = mapButtons()
+            mapTemplate.leadingNavigationBarButtons = [
+                CPBarButton(title: "Cancel") { [weak self] _ in self?.coordinator?.startCancelled() },
+            ]
+            mapTemplate.trailingNavigationBarButtons = [Self.label("Finding the route")]
         case .idle:
             mapTemplate.mapButtons = mapButtons()
             mapTemplate.leadingNavigationBarButtons = [
@@ -362,15 +466,38 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
         case .preview:
             mapTemplate.mapButtons = []
             mapTemplate.leadingNavigationBarButtons = [
-                CPBarButton(title: "Cancel") { [weak self] _ in self?.closePreview() },
+                CPBarButton(title: "Cancel") { [weak self] _ in self?.previewCancelled() },
             ]
             mapTemplate.trailingNavigationBarButtons = []
         case .guiding:
             mapTemplate.mapButtons = mapButtons()
             mapTemplate.leadingNavigationBarButtons = [muteButton()] + limitLabel()
             mapTemplate.trailingNavigationBarButtons = [
-                CPBarButton(title: "End") { [weak self] _ in self?.coordinator?.endTapped() },
+                CPBarButton(title: end.title) { [weak self] _ in self?.endTapped() },
             ]
+        }
+    }
+
+    private var hidesBar: Bool {
+        guard !isPanning else { return false }
+        switch mode {
+        case .idle: return idleBar.hides && !isFinding
+        case .preview: return false
+        case .guiding: return !end.isArmed && barTask == nil
+        }
+    }
+
+    private func endTapped() {
+        guard let coordinator else { return }
+        if end.tap(at: Date(), hasArrived: coordinator.hasArrived) { return coordinator.endTapped() }
+        guard end.isArmed else { return }
+        applyButtons()
+        disarmTask?.cancel()
+        disarmTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(EndConfirmation.window))
+            guard let self, !Task.isCancelled else { return }
+            self.end.disarm()
+            self.applyButtons()
         }
     }
 
@@ -404,10 +531,13 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
 
     /// The map itself may carry no overlays, so the limit sits in the bar as text that cannot be tapped.
     private func limitLabel() -> [CPBarButton] {
-        guard let speedLimit else { return [] }
-        let label = CPBarButton(title: "Limit \(speedLimit)") { _ in }
+        speedLimit.map { [Self.label("Limit \($0)")] } ?? []
+    }
+
+    private static func label(_ text: String) -> CPBarButton {
+        let label = CPBarButton(title: text) { _ in }
         label.isEnabled = false
-        return [label]
+        return label
     }
 
     @objc nonisolated private func settingsChanged() {
@@ -429,7 +559,7 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
     // MARK: - Panning
 
     private func endPanning() {
-        holdTask?.cancel()
+        map.stopSlide()
         guard isPanning else { return }
         isPanning = false
         mapTemplate.dismissPanningInterface(animated: false)
@@ -449,12 +579,6 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
         if direction.contains(.left) { move.x += size.width * fraction }
         if direction.contains(.right) { move.x -= size.width * fraction }
         return move
-    }
-
-    /// One look-around that has ended: the map returns to the car on its own once it is moving.
-    private func noteLook() {
-        map.setFreeLook(true)
-        map.setFreeLook(false)
     }
 
     // MARK: - Making CarPlay objects
@@ -551,35 +675,30 @@ extension CarPlayScreen: CPMapTemplateDelegate {
 
     func mapTemplateDidShowPanningInterface(_ mapTemplate: CPMapTemplate) {
         isPanning = true
-        noteLook()
+        map.noteLook()
         applyButtons()
     }
 
     func mapTemplateDidDismissPanningInterface(_ mapTemplate: CPMapTemplate) {
-        holdTask?.cancel()
+        map.stopSlide()
         guard isPanning else { return }
         isPanning = false
+        end.arrowsClosed(at: Date())
         applyButtons()
     }
 
     func mapTemplate(_ mapTemplate: CPMapTemplate, panWith direction: CPMapTemplate.PanDirection) {
-        noteLook()
+        map.noteLook()
         move(direction, by: 0.2, animated: true)
     }
 
     func mapTemplate(_ mapTemplate: CPMapTemplate, panBeganWith direction: CPMapTemplate.PanDirection) {
         map.setFreeLook(true)
-        holdTask?.cancel()
-        holdTask = Task { @MainActor [weak self] in
-            while !Task.isCancelled {
-                self?.move(direction, by: 0.02, animated: false)
-                try? await Task.sleep(for: .milliseconds(50))
-            }
-        }
+        map.startSlide(.held(Self.translation(direction, size: map.view.bounds.size, fraction: 0.4)))
     }
 
     func mapTemplate(_ mapTemplate: CPMapTemplate, panEndedWith direction: CPMapTemplate.PanDirection) {
-        holdTask?.cancel()
+        map.stopSlide()
         map.setFreeLook(false)
     }
 
@@ -598,6 +717,7 @@ extension CarPlayScreen: CPMapTemplateDelegate {
 
     func mapTemplate(_ mapTemplate: CPMapTemplate, didEndPanGestureWithVelocity velocity: CGPoint) {
         map.setFreeLook(false)
+        map.flick(velocity: velocity)
     }
 
     func mapTemplateDidBeginZoomGesture(_ mapTemplate: CPMapTemplate) {
@@ -612,7 +732,7 @@ extension CarPlayScreen: CPMapTemplateDelegate {
         velocity: CGFloat
     ) {
         guard scale > 0 else { return }
-        map.zoomMap(scale: scale / pinchScale)
+        map.zoomMap(scale: scale / pinchScale, around: center)
         pinchScale = scale
     }
 
@@ -642,14 +762,17 @@ extension CarPlayScreen: CPMapTemplateDelegate {
         didDismiss navigationAlert: CPNavigationAlert,
         dismissalContext: CPNavigationAlert.DismissalContext
     ) {
-        if shownAlert === navigationAlert { shownAlert = nil }
+        if let shownAlert, shownAlert.item === navigationAlert {
+            self.shownAlert = nil
+            if dismissalContext == .userDismissed { noteClosed(shownAlert.alert) }
+        }
         guard let next = waitingAlert else { return updateSongCardRoom() }
         waitingAlert = nil
         present(next)
     }
 
     func mapTemplate(_ mapTemplate: CPMapTemplate, shouldShowNotificationFor maneuver: CPManeuver) -> Bool {
-        true
+        needsAction(maneuver)
     }
 
     func mapTemplate(
@@ -657,7 +780,12 @@ extension CarPlayScreen: CPMapTemplateDelegate {
         shouldUpdateNotificationFor maneuver: CPManeuver,
         with travelEstimates: CPTravelEstimates
     ) -> Bool {
-        true
+        needsAction(maneuver)
+    }
+
+    /// Staying on the road is not worth a banner over another app.
+    private func needsAction(_ maneuver: CPManeuver) -> Bool {
+        maneuvers.first { $0.item === maneuver }?.spec.isCruise != true
     }
 
     func mapTemplate(_ mapTemplate: CPMapTemplate, shouldShowNotificationFor navigationAlert: CPNavigationAlert) -> Bool {

@@ -5,6 +5,7 @@ struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
     @Environment(OfflineCacheService.self) private var downloads: OfflineCacheService?
+    @Environment(\.savedDataIsClosed) private var savedDataIsClosed
 
     @AppStorage("steddi.voiceGuidanceEnabled") private var voiceGuidanceEnabled: Bool = true
     @AppStorage("steddi.units") private var units: String = MeasurementUnit.miles.rawValue
@@ -27,7 +28,7 @@ struct SettingsView: View {
     @State private var showDeleteAllConfirmation = false
     @State private var isErasing = false
     @State private var eraseResult: EraseResult?
-    private var emergencyContact: String { EmergencyContactStore.shared.phone }
+    private var emergencyContact: EmergencyContact { EmergencyContactStore.shared.contact }
 
     private enum EraseResult {
         case done
@@ -51,8 +52,15 @@ struct SettingsView: View {
         }
     }
 
+    private func dynamicSwitch(_ title: String, _ detail: String, isOn: Binding<Bool>) -> some View {
+        Toggle(isOn: isOn) {
+            Text(title)
+            Text(detail)
+        }
+    }
+
     private static var musicFooter: String {
-        let phone = "Music gets quieter and podcasts pause while directions are spoken. Apple Music shows titles, artwork and a play button."
+        let phone = "Music gets quieter and podcasts pause while directions are spoken. Once Apple Music is on, its songs show titles, artwork and a play button."
         let car = SpotifyAccount.shared.isOffered
             ? "Spotify shows its songs once connected. Other apps show a plain Now Playing bar, and nothing in CarPlay."
             : "Other apps show a plain Now Playing bar, and nothing in CarPlay."
@@ -69,6 +77,16 @@ struct SettingsView: View {
         return "\(version) (\(build))"
     }
 
+    private var fadingTheme: Binding<String> {
+        Binding(
+            get: { themeModeEx },
+            set: {
+                LookFade.start()
+                themeModeEx = $0
+            }
+        )
+    }
+
     private var useMiles: Binding<Bool> {
         Binding(
             get: { units == MeasurementUnit.miles.rawValue },
@@ -78,14 +96,19 @@ struct SettingsView: View {
 
     var body: some View {
         NavigationStack {
-            List {
+            SteddiList {
                 // MARK: - Appearance
                 Section {
+                    Text("Accent color")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .listRowSeparator(.hidden, edges: .bottom)
                     HStack(spacing: 12) {
                         Spacer()
                         ForEach(SteddiTheme.AccentOption.allCases, id: \.self) { option in
                             let isSelected = accentColor == option.rawValue
                             Button {
+                                LookFade.start()
                                 accentColor = option.rawValue
                                 NotificationCenter.default.post(name: .steddiAccentColorChanged, object: nil)
                             } label: {
@@ -111,6 +134,7 @@ struct SettingsView: View {
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel(option.displayName)
+                            .accessibilityAddTraits(isSelected ? .isSelected : [])
                         }
                         Spacer()
                     }
@@ -120,7 +144,7 @@ struct SettingsView: View {
                         Text("Theme")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
-                        Picker("Theme", selection: $themeModeEx) {
+                        Picker("Theme", selection: fadingTheme) {
                             ForEach(ThemeModeEx.allCases, id: \.rawValue) { mode in
                                 Text(mode.displayName).tag(mode.rawValue)
                             }
@@ -132,18 +156,23 @@ struct SettingsView: View {
                     }
 
                     if themeModeEx == ThemeModeEx.dynamic.rawValue {
-                        Toggle("Solar cycle", isOn: $dynamicComponents.solarCycle)
-                        Toggle("Weather response", isOn: $dynamicComponents.weatherResponse)
-                        Toggle("Temperature tinting", isOn: $dynamicComponents.temperatureTinting)
-                        Toggle("Tunnel detection", isOn: $dynamicComponents.tunnelDetection)
-                        Toggle("Gray mode", isOn: $dynamicComponents.greyMode)
+                        dynamicSwitch(
+                            "Follow the sun", "Fades at sunrise and sunset", isOn: $dynamicComponents.solarCycle
+                        )
+                        dynamicSwitch(
+                            "Gray panels in bad weather", "Grayer under clouds, darker in a storm",
+                            isOn: $dynamicComponents.weatherResponse
+                        )
+                        dynamicSwitch(
+                            "Warmer colors on hot days", "A slight tint", isOn: $dynamicComponents.temperatureTinting
+                        )
+                        Toggle("Go dark in tunnels", isOn: $dynamicComponents.tunnelDetection)
+                        dynamicSwitch(
+                            "Fade through gray", "Only shows with Follow the sun on", isOn: $dynamicComponents.greyMode
+                        )
                     }
                 } header: {
                     Text("Appearance")
-                } footer: {
-                    if themeModeEx == ThemeModeEx.dynamic.rawValue {
-                        Text("Dynamic theming shifts colors with sunrise and sunset, weather, temperature, and tunnels. Gray mode blends through a neutral gray between dark and light.")
-                    }
                 }
                 .onChange(of: dynamicComponents) {
                     ThemeEngine.shared.dynamicComponents = dynamicComponents
@@ -154,7 +183,7 @@ struct SettingsView: View {
                     NavigationLink {
                         RoutingDefaultsView()
                     } label: {
-                        Label("Routing Defaults", systemImage: "arrow.triangle.branch")
+                        Label("Routing defaults", systemImage: "arrow.triangle.branch")
                     }
 
                     Toggle("Voice guidance", isOn: Binding(
@@ -171,6 +200,7 @@ struct SettingsView: View {
                             Text(level.displayName).tag(level.rawValue)
                         }
                     }
+                    .onChange(of: hapticLevel) { HapticService.shared.fire(.turnApproaching) }
 
                     if hapticLevel == HapticLevel.advanced.rawValue {
                         NavigationLink {
@@ -182,14 +212,20 @@ struct SettingsView: View {
                 } header: {
                     Text("Navigation")
                 } footer: {
-                    Text("Routing Defaults has tolls, highways, no-go zones and when to suggest a new route.")
+                    Text("Routing defaults has tolls, highways, no-go zones and when to suggest a new route.")
                 }
 
                 // MARK: - Music & Audio
                 Section {
                     Toggle("Show what's playing", isOn: $showNowPlayingBar)
+                    if showNowPlayingBar, let gap = SongCardService.shared.lastGap {
+                        Text(gap.text)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
                     Toggle("Lower music for directions", isOn: $voiceNavDuckingEnabled)
                     Toggle("Lower music for alerts", isOn: $alertDuckingEnabled)
+                    if showNowPlayingBar { AppleMusicSettingsRow() }
                     if SpotifyAccount.shared.isOffered { SpotifySettingsRows() }
                 } header: {
                     Text("Music & Audio")
@@ -200,6 +236,7 @@ struct SettingsView: View {
                 // MARK: - Display Modes
                 Section {
                     Toggle("Passenger mode", isOn: $passengerMode)
+                        .disabled(accessibilityMode)
                     Toggle("Accessibility mode", isOn: $accessibilityMode)
                 } header: {
                     Text("Display")
@@ -212,26 +249,32 @@ struct SettingsView: View {
                     NavigationLink {
                         CommuteListView(showsDone: false)
                     } label: {
-                        Label("Manage Commutes", systemImage: "arrow.triangle.swap")
+                        Label("Manage commutes", systemImage: "arrow.triangle.swap")
                     }
                     NavigationLink {
                         CommuteAnalyticsView()
                     } label: {
-                        Label("Commute Analytics", systemImage: "chart.bar.fill")
+                        Label("Commute analytics", systemImage: "chart.bar.fill")
                     }
                 } header: {
                     Text("Commutes")
                 }
 
-                // MARK: - Commute Notifications
+                // MARK: - Commute Alerts
                 CommuteNotificationsSettingsView()
 
                 // MARK: - Emergency
                 Section {
                     NavigationLink {
                         EmergencyContactView()
+                            .keepsPageOpen()
                     } label: {
-                        LabeledContent("Emergency contact", value: emergencyContact.isEmpty ? "Not set" : emergencyContact)
+                        LabeledContent("Emergency contact") {
+                            VStack(alignment: .trailing, spacing: 2) {
+                                Text(emergencyContact.phone.isEmpty ? "Not set" : emergencyContact.name ?? emergencyContact.phone)
+                                if let detail = emergencyContact.detail { Text(detail).font(.footnote) }
+                            }
+                        }
                     }
                     EmergencyButton()
                 } header: {
@@ -242,7 +285,7 @@ struct SettingsView: View {
 
                 // MARK: - Units
                 Section {
-                    Picker("Distance units", selection: useMiles) {
+                    Picker("Units", selection: useMiles) {
                         Text("Miles").tag(true)
                         Text("Kilometers").tag(false)
                     }
@@ -274,12 +317,12 @@ struct SettingsView: View {
                         ScrollView {
                             DataCreditsView()
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(20)
+                                .padding(SteddiTheme.pageMargin)
                         }
                         .navigationTitle("Map and Weather Data")
                         .navigationBarTitleDisplayMode(.inline)
                     } label: {
-                        Label("Map and Weather Data", systemImage: "map")
+                        Label("Map and weather data", systemImage: "map")
                     }
 
                     Button {
@@ -291,7 +334,7 @@ struct SettingsView: View {
                     Text("About")
                 }
 
-                // MARK: - Danger Zone
+                // MARK: - Delete Data
                 Section {
                     Button(role: .destructive) {
                         showDeleteAllConfirmation = true
@@ -305,11 +348,13 @@ struct SettingsView: View {
                         }
                         .foregroundStyle(SteddiTheme.warmRedText)
                     }
-                    .disabled(isErasing || NavigationStateManager.shared.isNavigating)
+                    .disabled(isErasing || savedDataIsClosed || NavigationStateManager.shared.isNavigating)
                 } header: {
-                    Text("Danger Zone")
+                    Text("Delete Data")
                 } footer: {
-                    Text(NavigationStateManager.shared.isNavigating
+                    Text(savedDataIsClosed
+                        ? "Your saved data can't be opened right now, so it can't be deleted."
+                        : NavigationStateManager.shared.isNavigating
                         ? "End your drive before deleting your data."
                         : "Removes your commutes, places, routes, trips, drives, no-go zones, reports, downloads\(Self.erasedConnections). Settings such as units and theme stay.")
                 }
@@ -320,6 +365,7 @@ struct SettingsView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Done") { dismiss() }
+                        .disabled(isErasing)
                 }
             }
             .sheet(isPresented: $showDonation) {

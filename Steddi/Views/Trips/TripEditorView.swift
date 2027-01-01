@@ -43,8 +43,8 @@ struct TripEditorView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
     @AppStorage("accentColor") private var accentColor = "lavender"
-    @AppStorage(RoutePreferenceDefaultsKey.avoidsTolls) private var avoidsTolls = false
-    @AppStorage(RoutePreferenceDefaultsKey.avoidsHighways) private var avoidsHighways = false
+    @AppStorage(RoutePreferenceDefaultsKey.avoidsTolls) private var defaultAvoidsTolls = false
+    @AppStorage(RoutePreferenceDefaultsKey.avoidsHighways) private var defaultAvoidsHighways = false
     @AppStorage(ThemeModeEx.defaultsKey) private var themeModeEx: String = ThemeModeEx.dynamic.rawValue
 
     @Environment(DriveSession.self) private var session: DriveSession?
@@ -65,10 +65,8 @@ struct TripEditorView: View {
         }
     }
 
-    private func inherited(_ avoids: Bool) -> String { "Same as Settings (\(avoids ? "avoid" : "allow"))" }
-
     private var editor: some View {
-        Form {
+        SteddiForm {
             Section("Trip") {
                 TextField("Trip name", text: $trip.name)
 
@@ -99,8 +97,14 @@ struct TripEditorView: View {
             }
 
             Section("Route Preferences") {
-                AvoidancePicker(title: "Tolls", choice: $trip.avoidsTolls, inherited: inherited(avoidsTolls))
-                AvoidancePicker(title: "Highways", choice: $trip.avoidsHighways, inherited: inherited(avoidsHighways))
+                AvoidancePicker(
+                    title: "Tolls", choice: $trip.avoidsTolls,
+                    inherited: "Same as Settings (\(defaultAvoidsTolls ? "avoid" : "allow"))"
+                )
+                AvoidancePicker(
+                    title: "Highways", choice: $trip.avoidsHighways,
+                    inherited: "Same as Settings (\(defaultAvoidsHighways ? "avoid" : "allow"))"
+                )
             }
 
             Section {
@@ -116,6 +120,7 @@ struct TripEditorView: View {
                 Button("Delete Trip", role: .destructive) {
                     deletion = TripEditing.deletionRequest(for: trip, isDriving: isDriving)
                 }
+                .foregroundStyle(SteddiTheme.warmRedText)
             }
         }
         .navigationTitle(trip.name)
@@ -228,7 +233,7 @@ struct TripStopEditorView: View {
     @State private var showPlacePicker = false
 
     var body: some View {
-        Form {
+        SteddiForm {
             Section("Stop") {
                 TextField("Name", text: $stop.name)
                 Button {
@@ -261,6 +266,7 @@ struct TripStopEditorView: View {
                             route.modelContext?.delete(route)
                         }
                         .font(.caption)
+                        .foregroundStyle(SteddiTheme.warmRedText)
                     }
                 } else {
                     Text("No saved route. Steddi uses the fastest one.")

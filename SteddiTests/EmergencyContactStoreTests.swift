@@ -1,3 +1,4 @@
+import Contacts
 import Foundation
 import Security
 import Testing
@@ -128,6 +129,55 @@ struct EmergencyContactStoreTests {
         #expect(vault.value == nil)
         #expect(oldCopy == nil)
         #expect(launch().phone.isEmpty)
+    }
+
+    @Test("A contact keeps its name and kind of number, and typing over the number drops both")
+    func name() {
+        let picked = EmergencyContact(phone: "(555) 010-0199", name: "Pat Example", label: "mobile")
+        #expect(launch().save(picked))
+        let store = launch()
+        #expect(store.contact == picked)
+        #expect(store.phone == "(555) 010-0199")
+        #expect(store.contact.detail == "mobile (555) 010-0199")
+
+        #expect(store.save("555-010-0100"))
+        #expect(launch().contact == EmergencyContact(phone: "555-010-0100"))
+        #expect(vault.value == "555-010-0100")
+        #expect(store.contact.detail == nil)
+    }
+
+    @Test("A name that couldn't be saved is saved on the next try")
+    func nameSavedLater() {
+        let store = launch()
+        vault.refusesChanges = true
+        let picked = EmergencyContact(phone: "555-010-0199", name: "Pat Example", label: "home")
+        #expect(!store.save(picked))
+        vault.refusesChanges = false
+        store.reload()
+        #expect(launch().contact == picked)
+    }
+
+    @Test("With a home and a cell number, the one tapped is kept, and only a person with one number is picked at once")
+    func picksTheTappedNumber() throws {
+        let person = CNMutableContact()
+        person.givenName = "Pat"
+        person.familyName = "Example"
+        person.phoneNumbers = [
+            CNLabeledValue(label: CNLabelHome, value: CNPhoneNumber(stringValue: "555-010-0100")),
+            CNLabeledValue(label: CNLabelPhoneNumberMobile, value: CNPhoneNumber(stringValue: "  555-010-0199 "))
+        ]
+        #expect(OnboardingContactPicker.hasANumber.evaluate(with: person))
+        #expect(!OnboardingContactPicker.hasOneNumber.evaluate(with: person))
+
+        let cell = person.phoneNumbers[1]
+        let picked = try #require(OnboardingContactPicker.choice(cell.value, label: cell.label, of: person))
+        #expect(picked.phone == "555-010-0199")
+        #expect(picked.name?.contains("Pat") == true)
+        #expect(picked.label == CNLabeledValue<NSString>.localizedString(forLabel: CNLabelPhoneNumberMobile))
+
+        person.phoneNumbers = [cell]
+        #expect(OnboardingContactPicker.hasOneNumber.evaluate(with: person))
+        #expect(OnboardingContactPicker.choice(nil, label: nil, of: person) == nil)
     }
 
     @Test("The Keychain keeps, changes and removes a number, readable after the first unlock")

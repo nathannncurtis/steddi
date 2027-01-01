@@ -97,6 +97,29 @@ struct DriveRoadsTests {
         #expect(h.roads.stops == 1)
     }
 
+    @Test("The road the car is surely on can be told to a dispatcher; a parking lot's lane cannot", arguments: [
+        ("secondary", "Prairie Road"), ("service", nil)
+    ] as [(String, String?)])
+    func roadForHelp(kind: String, expected: String?) async throws {
+        let places = [0.0, 1000, 2000, 3000].map { RoadFixture.at($0, 0) }
+        let nodes = places.enumerated().map { index, place in
+            #"{"type":"node","id":\#(index + 1),"lat":\#(place.latitude),"lon":\#(place.longitude)}"#
+        }
+        let way = #"{"type":"way","id":1,"nodes":[1,2,3,4],"tags":{"highway":"\#(kind)","name":"Prairie Road"}}"#
+        let json = #"{"elements":[\#((nodes + [way]).joined(separator: ","))]}"#
+        let roads = try JSONDecoder().decode(OverpassGraphResponse.self, from: Data(json.utf8))
+        let h = DriveHarness()
+        try await h.startSaved([(0, 0), (3000, 0)], on: RoadGraphBuilder.buildGraph(from: roads))
+        await h.replay([(0, 0), (600, 0)], speed: 15)
+        #expect(h.session.roads.sighting?.name == expected)
+        if expected != nil {
+            let heading = try #require(h.session.roads.sighting?.heading)
+            #expect(abs(heading - 90) < 2)
+        }
+        h.session.end(.userEnded)
+        #expect(h.session.roads.sighting == nil)
+    }
+
     @Test("A wrong exit onto the road beside the freeway is caught within 30 seconds, with signal")
     func wrongExitWithSignal() async throws {
         let h = DriveHarness()
@@ -108,7 +131,8 @@ struct DriveRoadsTests {
         }
         #expect(!h.fetcher.calls.isEmpty)
         #expect(seconds > 40 && seconds <= 70)
-        #expect(h.guidanceSpeech.texts.contains { $0.hasPrefix("Rerouting") })
+        #expect(h.haptics.contains(.rerouteSuggestion))
+        #expect(h.wiring.rewarmed == 1)
         #expect(!h.mirror.holdsSuggestions)
     }
 
@@ -117,10 +141,9 @@ struct DriveRoadsTests {
         let h = DriveHarness()
         h.fetcher.fails = true
         try await h.startSaved(freewayPath, on: RoadFixture.graph)
-        await h.replay(wrongExitPath, speed: 25) { _ in !h.guidanceSpeech.texts.contains { $0.hasPrefix("Rerouting") } }
+        await h.replay(wrongExitPath, speed: 25) { _ in h.wiring.rewarmed == 0 }
 
         let plan = try #require(h.session.drive?.plan)
-        #expect(h.guidanceSpeech.texts.last { $0.hasPrefix("Rerouting") } == "Rerouting to rejoin your route")
         #expect(plan.isSaved)
         #expect(passes(plan.polyline, 2700, -15), "it takes the entrance ramp")
         #expect(passes(plan.polyline, 3900, 0))
@@ -138,6 +161,26 @@ struct DriveRoadsTests {
         await h.replay([(1900, -30), (2350, -30)], speed: 25)
         #expect(!h.mirror.holdsSuggestions)
         #expect(h.session.drive?.plan.isSaved == true)
+    }
+
+    @Test("The signal returns and Apple goes another way: a saved road stays")
+    func savedRoadIsNotTraded() async throws {
+        let h = DriveHarness()
+        h.fetcher.fails = true
+        try await h.startSaved(freewayPath, on: RoadFixture.graph)
+        await h.replay(wrongExitPath, speed: 25) { _ in h.wiring.rewarmed == 0 }
+        let line = h.session.drive?.plan.polyline.count
+        h.fetcher.fails = false
+        h.fetcher.respond = { origin, _ in
+            [FetchedRoute(
+                polyline: [origin] + RoadFixture.line([(3_000, -30), (3_000, -600), (4_000, -600), (4_000, 0)]),
+                steps: [], expectedTravelTime: 400, distance: 3_500, name: "", mkRoute: nil
+            )]
+        }
+        await h.replay([(1900, -30), (2600, -30)], speed: 25)
+        #expect(!h.mirror.holdsSuggestions)
+        #expect(h.session.drive?.plan.isSaved == true)
+        #expect(h.session.drive?.plan.polyline.count == line)
     }
 
     @Test("No signal and no roads says so once, and the drive goes on")

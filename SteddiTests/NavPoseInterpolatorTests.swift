@@ -36,6 +36,34 @@ struct NavPoseInterpolatorTests {
         #expect(abs(d - 105) < 1e-9)
     }
 
+    @Test("After a guess the arrow slides to the real spot in 0.8 seconds, either way", arguments: [-120.0, 120])
+    func slidesAfterGuess(error: Double) throws {
+        var interpolator = NavPoseInterpolator()
+        interpolator.push(pose(distance: 1_000 + error, speed: 20), at: 0)
+        _ = interpolator.distanceAlongRoute(at: 0)
+        interpolator.push(pose(distance: 1_000, speed: 20), at: 0, endsGuess: true)
+        let firstDistance = interpolator.distanceAlongRoute(at: 0.01)
+        let first = try #require(firstDistance)
+        #expect(abs(first - (1_000 + error)) < 5)
+        let halfDistance = interpolator.distanceAlongRoute(at: 0.4)
+        let half = try #require(halfDistance)
+        #expect(abs(half - 1_008) < abs(error) / 2)
+        let doneDistance = interpolator.distanceAlongRoute(at: 0.8)
+        let done = try #require(doneDistance)
+        #expect(abs(done - 1_016) < 0.5)
+    }
+
+    @Test("A guess that was far off is corrected at once")
+    func jumpsAfterBadGuess() throws {
+        var interpolator = NavPoseInterpolator()
+        interpolator.push(pose(distance: 1_400, speed: 20), at: 0)
+        _ = interpolator.distanceAlongRoute(at: 0)
+        interpolator.push(pose(distance: 1_000, speed: 20), at: 0, endsGuess: true)
+        let shownDistance = interpolator.distanceAlongRoute(at: 0.01)
+        let shown = try #require(shownDistance)
+        #expect(abs(shown - 1_000) < 1)
+    }
+
     @Test("Uneven fixes at 70 mph: no backward frame, no lurch, no lag")
     func unevenFixesStaySmooth() throws {
         var interpolator = NavPoseInterpolator()

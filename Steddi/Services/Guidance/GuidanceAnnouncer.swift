@@ -65,6 +65,8 @@ struct GuidanceAnnouncer {
         let isRestart: Bool
         /// Seconds on any steady clock.
         var time: TimeInterval = 0
+        /// False while the position is only worked out: then no call may say that the turn is here.
+        var mayCallNow = true
     }
 
     struct Thresholds {
@@ -215,6 +217,7 @@ struct GuidanceAnnouncer {
             if let again = reminder(target, tier, limits, input, level: level) { out.append(again) }
             return out
         }
+        if tier == .now, !input.mayCallNow { return out }
         if level == .nowOnly, tier != .now { return out }
 
         if tier != .now {
@@ -227,7 +230,7 @@ struct GuidanceAnnouncer {
             let secondsUntilTighter = (distance - tighter) / max(input.speed, 1)
             let utterance = Double(target.spoken.count + 20) * SpeechRequest.secondsPerCharacter + 2
             if secondsUntilTighter < utterance {
-                mark(target.id, tier)
+                if input.mayCallNow { mark(target.id, tier) }
                 return out
             }
         }
@@ -324,6 +327,7 @@ struct GuidanceAnnouncer {
         } else {
             tier = .confirmation
         }
+        if tier == .now, !input.mayCallNow { return nil }
         if tier != .confirmation { mark(target.id, tier) }
         spokenAt[target.id] = input.time
         joinedAt = nil
@@ -337,7 +341,7 @@ struct GuidanceAnnouncer {
     }
 
     /// Nothing to act on: staying on the road, or a merge with no other way to go.
-    private static func isSilent(_ maneuver: Maneuver) -> Bool {
+    static func isSilent(_ maneuver: Maneuver) -> Bool {
         maneuver.kind == .continueOn || maneuver.trait == .onlyWay
     }
 

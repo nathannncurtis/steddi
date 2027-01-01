@@ -7,10 +7,11 @@ struct NavSpeedometer: View {
     let size: CGFloat
     let highContrast: Bool
 
+    @Environment(\.glassRevision) private var glassRevision
     @State private var warning = SpeedWarning()
 
     private struct Input: Equatable {
-        let speed: Double
+        let speed: Double?
         let limit: Double?
         let isEstimated: Bool
     }
@@ -29,10 +30,20 @@ struct NavSpeedometer: View {
     private var textColor: Color {
         switch level {
         case .none: return SteddiTheme.textPrimary
-        case .over: return SteddiTheme.amberText
-        case .wellOver: return SteddiTheme.warmRedText
+        case .over: return panel?.legible(SteddiTheme.warningAmberRGB).color ?? SteddiTheme.amberText
+        case .wellOver: return red
         }
     }
+
+    private var panel: PanelColors? {
+        _ = glassRevision
+        return PanelColors.overMap
+    }
+
+    private var red: Color { panel?.legible(SteddiTheme.warmRedRGB).color ?? SteddiTheme.warmRedText }
+    private var solidSurface: Color { panel?.surface.color ?? SteddiTheme.surfacePrimary }
+    private var unitText: Color { SteddiTheme.textSecondary(highContrast: highContrast) }
+    private var limitRing: Color { SteddiTheme.textMuted(highContrast: highContrast) }
 
     var body: some View {
         let speed = NavSpeed.display(readout, gps: gps, level: level)
@@ -49,7 +60,7 @@ struct NavSpeedometer: View {
             of: Input(speed: readout.speedMph, limit: readout.limitMph, isEstimated: readout.limitIsEstimated),
             initial: true
         ) { _, input in
-            warning.update(speedMph: input.speed, limitMph: input.limit, isEstimated: input.isEstimated)
+            warning.update(speedMph: input.speed ?? 0, limitMph: input.limit, isEstimated: input.isEstimated)
         }
     }
 
@@ -72,7 +83,7 @@ struct NavSpeedometer: View {
                     .legibleOverMap()
                 Text(speed.unit)
                     .font(.system(size: max(11, 11 * scale), weight: highContrast ? .semibold : .regular))
-                    .foregroundStyle(SteddiTheme.textSecondary(highContrast: highContrast))
+                    .foregroundStyle(unitText)
                     .legibleOverMap()
             }
             .lineLimit(1)
@@ -84,7 +95,7 @@ struct NavSpeedometer: View {
     @ViewBuilder private var housing: some View {
         if level == .wellOver {
             // Solid, so the warning never loses contrast to the map behind it.
-            Circle().fill(SteddiTheme.surfacePrimary)
+            Circle().fill(solidSurface)
                 .overlay(Circle().fill(SteddiTheme.warmRedSubtle))
         } else {
             Circle().fill(.clear)
@@ -97,16 +108,16 @@ struct NavSpeedometer: View {
         let side = 28 * scale
         return Text(limit)
             .font(.system(size: 14 * scale, weight: .bold, design: .rounded))
-            .foregroundStyle(level == .none ? SteddiTheme.textPrimary : SteddiTheme.warmRedText)
+            .foregroundStyle(level == .none ? SteddiTheme.textPrimary : red)
             .lineLimit(1)
             .minimumScaleFactor(0.5)
             .padding(.horizontal, 2)
             .frame(width: side, height: side)
             .background(
                 Circle()
-                    .fill(SteddiTheme.surfacePrimary)
+                    .fill(solidSurface)
                     .overlay(Circle().stroke(
-                        level == .none ? SteddiTheme.textMuted(highContrast: highContrast).opacity(0.5) : SteddiTheme.warmRedText,
+                        level == .none ? limitRing.opacity(0.5) : red,
                         style: StrokeStyle(lineWidth: 1.5, dash: readout.limitIsEstimated ? [3, 2] : [])
                     ))
             )
@@ -115,8 +126,8 @@ struct NavSpeedometer: View {
                 if level != .none {
                     Image(systemName: "exclamationmark.circle.fill")
                         .font(.system(size: 11 * scale, weight: .bold))
-                        .foregroundStyle(SteddiTheme.warmRedText)
-                        .background(Circle().fill(SteddiTheme.surfacePrimary).padding(1))
+                        .foregroundStyle(red)
+                        .background(Circle().fill(solidSurface).padding(1))
                         .offset(x: 4 * scale, y: -4 * scale)
                 }
             }

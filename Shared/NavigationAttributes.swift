@@ -11,6 +11,11 @@ struct NavigationAttributes: ActivityAttributes {
         case arrived
     }
 
+    enum GPSNotice: String, Codable, Hashable {
+        case waiting
+        case lost
+    }
+
     struct Suggestion: Codable, Hashable {
         var routeName: String
         var minutesSaved: Int
@@ -40,6 +45,10 @@ struct NavigationAttributes: ActivityAttributes {
         var isTurnNear: Bool? = nil
         /// What the driving screen says while off the route.
         var offRouteText: String? = nil
+        /// Set while the app is running without a position.
+        var gps: GPSNotice? = nil
+        /// Off the route, with a new one being looked for right now.
+        var isRerouting: Bool? = nil
     }
 }
 
@@ -83,6 +92,15 @@ extension NavigationAttributes.ContentState {
                 detail: "Tap to open Steddi", compact: "Stopped", leg: legText
             )
         }
+        if let gps, phase != .stopReached {
+            return Display(
+                symbol: NavigationAttributes.shownSymbol(maneuverSymbol),
+                headline: gps == .lost ? "GPS signal lost" : "Waiting for GPS",
+                detail: instruction, compact: "No GPS",
+                duration: durationText, arrival: arrivalTime.isEmpty ? nil : "Arrive \(arrivalTime)",
+                road: roadName.isEmpty ? nil : roadName, leg: legText
+            )
+        }
         switch phase {
         case .stopReached:
             return Display(
@@ -90,9 +108,11 @@ extension NavigationAttributes.ContentState {
                 detail: tripName ?? "", compact: "Arrived", leg: legText
             )
         case .offRoute:
+            let isRerouting = isRerouting ?? false
             return Display(
-                symbol: "arrow.triangle.2.circlepath", headline: "Off route",
-                detail: offRouteText ?? "Finding a new way", compact: "Off route", leg: legText
+                symbol: "arrow.triangle.2.circlepath", headline: isRerouting ? "Rerouting" : "Off route",
+                detail: offRouteText ?? (isRerouting ? "Finding a new way" : "Follow the road for now"),
+                compact: isRerouting ? "Rerouting" : "Off route", leg: legText
             )
         case .navigating, .arrived:
             return Display(

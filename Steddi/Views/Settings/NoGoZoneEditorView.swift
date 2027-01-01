@@ -12,27 +12,45 @@ struct NoGoZoneEditorView: View {
     @AppStorage(ThemeModeEx.defaultsKey) private var themeModeEx: String = ThemeModeEx.dynamic.rawValue
 
     @Query private var savedZones: [NoGoZone]
+    @Query private var savedRoutes: [Route]
 
-    @State private var draft = ZoneDraft()
-    @State private var name = ""
+    /// The saved zone being changed; nil for a new one.
+    private let zone: NoGoZone?
+
+    @State private var draft: ZoneDraft
+    @State private var name: String
+    /// The name taken from a road search, which gives way to the next one.
+    @State private var roadSearchName: String?
     @State private var snapTask: Task<Void, Never>?
     @State private var isSnapping = false
-    @State private var drawError: String?
+    @State private var problem: DrawProblem?
+    @State private var coveredRoutes: String?
+    @State private var asksBeforeLeaving = false
+    @State private var cardHeight: CGFloat = 0
+    @FocusState private var focus: Field?
+
+    private enum Field { case search, name, road, from, to }
+
+    private struct DrawProblem {
+        let message: String
+        /// Set when only the connection failed, so the same request can work.
+        var retry: (() -> Void)?
+    }
 
     @State private var roadName = ""
     @State private var roadStart = ""
     @State private var roadEnd = ""
 
     // Time window
-    @State private var hasTimeWindow = false
-    @State private var selectedDays: Set<Int> = [2, 3, 4, 5, 6]  // Mon–Fri
-    @State private var startHour = 7
-    @State private var endHour = 18
+    @State private var hasTimeWindow: Bool
+    @State private var selectedDays: Set<Int>
+    @State private var startHour: Int
+    @State private var endHour: Int
 
     // Map + search
     @State private var mapViewRef: MKMapView?
     @State private var startCoordinate: CLLocationCoordinate2D?
-    @State private var hasChosenPlace = false
+    @State private var hasChosenPlace: Bool
     @State private var showSearch = false
     @State private var searchQuery = ""
     @State private var search = PlaceSearch()
@@ -40,15 +58,30 @@ struct NoGoZoneEditorView: View {
     private var searchResults: [GeocodingResult] { search.results }
     private let drawingService = ZoneDrawingService()
 
+    init(editing zone: NoGoZone? = nil) {
+        self.zone = zone
+        let hours = zone?.timeWindow ?? TimeWindow(daysOfWeek: [2, 3, 4, 5, 6], startHour: 7, endHour: 18)
+        _draft = State(initialValue: zone.map { ZoneDraft(editing: $0.geometry) } ?? ZoneDraft())
+        _name = State(initialValue: zone?.name ?? "")
+        _hasTimeWindow = State(initialValue: zone?.timeWindow != nil)
+        _selectedDays = State(initialValue: hours.daysOfWeek)
+        _startHour = State(initialValue: hours.startHour)
+        _endHour = State(initialValue: hours.endHour)
+        _hasChosenPlace = State(initialValue: zone != nil)
+    }
+
     var body: some View {
         let _ = accentColor // force re-render on accent change
         ZStack {
             NoGoZoneMapV2(
                 previewGeometry: draft.preview,
-                savedZones: savedZones.map(\.geometry),
+                savedZones: savedZones.filter { $0.id != zone?.id }.map(\.geometry),
                 mode: draft.mode,
-                inProgressPoints: guidePoints,
+                inProgressPoints: draft.taps,
+                stroke: draft.stroke,
+                strokeFailed: draft.strokeFailed,
                 startCoordinate: startCoordinate,
+                openingGeometry: zone?.geometry,
                 followsFirstFix: !hasChosenPlace,
                 onTapMap: handleMapTap,
                 onDrawStroke: handleDrawStroke,
@@ -60,16 +93,23 @@ struct NoGoZoneEditorView: View {
                 topBar
                 modePickerBar
                 if showSearch { searchOverlay }
-                Spacer()
+                Spacer(minLength: 0)
                 if isSnapping { snappingIndicator }
-                if let drawError { errorBanner(drawError) }
+                if let problem { problemBanner(problem) }
+                // Its rows can outgrow a phone on its side; they scroll, so Cancel and Save stay put.
                 bottomControlCard
+                    .layoutPriority(1)
             }
         }
         .preferredColorScheme(resolvedColorScheme)
         .interactiveDismissDisabled(draft.keepsEditorOpen)
         .onAppear { startCoordinate = locationService.currentLocation?.coordinate }
         .onDisappear { snapTask?.cancel() }
+        .task(id: ZoneOnRoutes.Question(geometry: draft.geometry, window: timeWindow)) { await findCoveredRoutes() }
+        .confirmationDialog("Leave without saving?", isPresented: $asksBeforeLeaving, titleVisibility: .visible) {
+            Button("Discard Drawing", role: .destructive) { dismiss() }
+            Button("Keep Editing", role: .cancel) {}
+        }
     }
 
     private var resolvedColorScheme: ColorScheme? {
@@ -80,7 +120,9 @@ struct NoGoZoneEditorView: View {
 
     private var topBar: some View {
         HStack {
-            Button("Cancel") { dismiss() }
+            Button("Cancel") {
+                if draft.hasChanges { asksBeforeLeaving = true } else { dismiss() }
+            }
                 .font(.body.weight(.medium))
                 .foregroundStyle(SteddiTheme.textPrimary)
                 .padding(10)
@@ -91,7 +133,10 @@ struct NoGoZoneEditorView: View {
 
             Spacer()
 
-            Button { showSearch.toggle() } label: {
+            Button {
+                showSearch.toggle()
+                focus = showSearch ? .search : nil
+            } label: {
                 Image(systemName: "magnifyingglass")
                     .font(.body.weight(.medium))
                     .foregroundStyle(SteddiTheme.accent)
@@ -116,6 +161,7 @@ struct NoGoZoneEditorView: View {
         }
         .padding(.horizontal, 16)
         .padding(.top, 8)
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     // MARK: - Mode picker
@@ -123,22 +169,23 @@ struct NoGoZoneEditorView: View {
     private var modePickerBar: some View {
         HStack(spacing: 8) {
             modeButton(.circlePin, "Pin", "location.circle.fill")
-            modeButton(.dotToDot, "Route", "mappin.and.ellipse")
+            modeButton(.dotToDot, "Points", "mappin.and.ellipse")
             modeButton(.freehandDraw, "Draw", "pencil")
             modeButton(.polygonDraw, "Shape", "pentagon.fill")
             modeButton(.namedRoad, "Road", "signpost.right.fill")
         }
         .padding(10)
-        .mapGlassScrim(in: RoundedRectangle(cornerRadius: 14))
-        .steddiGlass(in: RoundedRectangle(cornerRadius: 14))
+        .mapGlassScrim(in: RoundedRectangle(cornerRadius: SteddiTheme.radiusButton))
+        .steddiGlass(in: RoundedRectangle(cornerRadius: SteddiTheme.radiusButton))
         .padding(.horizontal, 16)
         .padding(.top, 10)
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     private func modeButton(_ mode: ZoneEditorMode, _ title: String, _ symbol: String) -> some View {
         Button {
-            cancelSnap()
-            if draft.mode == .namedRoad, mode != .namedRoad { name = "" }
+            problem = nil
+            focus = nil
             draft.select(mode)
         } label: {
             VStack(spacing: 3) {
@@ -147,6 +194,7 @@ struct NoGoZoneEditorView: View {
             }
         }
         .buttonStyle(ModeButtonStyle(isSelected: draft.mode == mode))
+        .accessibilityAddTraits(draft.mode == mode ? .isSelected : [])
     }
 
     // MARK: - Bottom card
@@ -157,13 +205,33 @@ struct NoGoZoneEditorView: View {
     }
 
     private var bottomControlCard: some View {
+        ScrollView {
+            cardRows
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { cardHeight = $0 }
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(maxWidth: .infinity, maxHeight: cardHeight)
+        .mapGlassScrim(in: bottomCardShape)
+        .steddiGlass(in: bottomCardShape)
+        .clipShape(bottomCardShape)
+        .floatingShadow(rising: true)
+    }
+
+    private var cardRows: some View {
         VStack(spacing: 14) {
             Text(modeHint)
                 .font(SteddiTheme.body(13))
                 .foregroundStyle(SteddiTheme.textSecondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-            if draft.mode == .circlePin && !draft.taps.isEmpty {
+            if let coveredRoutes {
+                Label(coveredRoutes, systemImage: "exclamationmark.triangle.fill")
+                    .font(SteddiTheme.body(13))
+                    .foregroundStyle(SteddiTheme.warmRedText)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            if draft.showsRadius {
                 radiusSlider
             }
 
@@ -171,9 +239,10 @@ struct NoGoZoneEditorView: View {
                 namedRoadInputs
             } else {
                 TextField("Zone name (optional)", text: $name)
+                    .focused($focus, equals: .name)
                     .font(SteddiTheme.body(15))
                     .padding(10)
-                    .background(SteddiTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 10))
+                    .background(SteddiTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: SteddiTheme.radiusSmall))
             }
 
             timeWindowControls
@@ -184,10 +253,6 @@ struct NoGoZoneEditorView: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity)
-        .mapGlassScrim(in: bottomCardShape)
-        .steddiGlass(in: bottomCardShape)
-        .clipShape(bottomCardShape)
-        .shadow(color: .black.opacity(0.3), radius: 16, y: -4)
     }
 
     private var radiusSlider: some View {
@@ -195,7 +260,7 @@ struct NoGoZoneEditorView: View {
             HStack {
                 Text("Radius").font(SteddiTheme.body(15)).foregroundStyle(SteddiTheme.textPrimary)
                 Spacer()
-                Text(MeasurementUnit.current.formatNavDistance(meters: draft.radiusMeters))
+                Text(MeasurementUnit.current.formatManeuverDistance(meters: draft.radiusMeters))
                     .font(SteddiTheme.mono(15))
                     .foregroundStyle(SteddiTheme.textSecondary)
             }
@@ -207,26 +272,28 @@ struct NoGoZoneEditorView: View {
     private var namedRoadInputs: some View {
         VStack(spacing: 10) {
             TextField("Road name (e.g. 'I-87')", text: $roadName)
+                .focused($focus, equals: .road)
                 .font(SteddiTheme.body(15))
                 .padding(10)
-                .background(SteddiTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 10))
+                .background(SteddiTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: SteddiTheme.radiusSmall))
             HStack(spacing: 10) {
                 TextField("From (e.g. 'Main St')", text: $roadStart)
+                    .focused($focus, equals: .from)
                     .font(SteddiTheme.body(14))
                     .padding(10)
-                    .background(SteddiTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 10))
+                    .background(SteddiTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: SteddiTheme.radiusSmall))
                 TextField("To (e.g. 'Route 17')", text: $roadEnd)
+                    .focused($focus, equals: .to)
                     .font(SteddiTheme.body(14))
                     .padding(10)
-                    .background(SteddiTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 10))
+                    .background(SteddiTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: SteddiTheme.radiusSmall))
             }
             Button {
                 resolveNamedRoad()
             } label: {
-                Text(isSnapping ? "Finding road…" : "Find road")
+                Text("Find road")
                     .font(SteddiTheme.body(15).weight(.semibold))
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 10)
+                    .frame(maxWidth: .infinity, minHeight: SteddiTheme.mainButtonHeight)
             }
             .buttonStyle(.steddiPrimary)
             .disabled(roadName.isEmpty || roadStart.isEmpty || roadEnd.isEmpty || isSnapping)
@@ -236,11 +303,11 @@ struct NoGoZoneEditorView: View {
     private var timeWindowControls: some View {
         VStack(spacing: 10) {
             HStack {
-                Text("Time window")
+                Text("Only at certain hours")
                     .font(SteddiTheme.body(15))
                     .foregroundStyle(SteddiTheme.textPrimary)
                 Spacer()
-                Toggle("", isOn: $hasTimeWindow)
+                Toggle("Only at certain hours", isOn: $hasTimeWindow)
                     .labelsHidden()
                     .tint(SteddiTheme.accent)
             }
@@ -259,36 +326,34 @@ struct NoGoZoneEditorView: View {
 
     private var actionButtons: some View {
         HStack(spacing: 12) {
-            Button {
+            actionButton("Undo", isEnabled: draft.canUndo) {
+                cancelSnap()
+                findRoad(for: draft.undo())
+            }
+            actionButton("Clear", isEnabled: !draft.isEmpty) {
                 cancelSnap()
                 draft.clear()
-            } label: {
-                Text("Clear")
-                    .font(SteddiTheme.body(15).weight(.medium))
-                    .foregroundStyle(SteddiTheme.textPrimary)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 10)
-                    .background(SteddiTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 10))
-            }
-            if draft.mode == .polygonDraw {
-                Button {
-                    draft.closePolygon()
-                } label: {
-                    Text("Close shape")
-                        .font(SteddiTheme.body(15).weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
-                }
-                .buttonStyle(.steddiPrimary)
-                .disabled(!draft.canClosePolygon)
             }
         }
+    }
+
+    private func actionButton(
+        _ title: String, isEnabled: Bool, action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(SteddiTheme.body(15).weight(.medium))
+                .foregroundStyle(isEnabled ? SteddiTheme.textPrimary : SteddiTheme.textMuted)
+                .frame(maxWidth: .infinity, minHeight: SteddiTheme.mainButtonHeight)
+                .background(SteddiTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: SteddiTheme.radiusSmall))
+        }
+        .disabled(!isEnabled)
     }
 
     private var snappingIndicator: some View {
         HStack(spacing: 8) {
             ProgressView().tint(SteddiTheme.accent)
-            Text("Snapping to roads…")
+            Text("Finding the road…")
                 .font(SteddiTheme.body(13))
                 .foregroundStyle(SteddiTheme.textPrimary)
         }
@@ -298,14 +363,23 @@ struct NoGoZoneEditorView: View {
         .padding(.bottom, 8)
     }
 
-    private func errorBanner(_ message: String) -> some View {
-        Text(message)
-            .font(SteddiTheme.body(13))
-            .foregroundStyle(SteddiTheme.warmRedText)
-            .padding(.horizontal, 16).padding(.vertical, 10)
-            .mapGlassScrim(in: Capsule())
-            .steddiGlass(in: Capsule())
-            .padding(.bottom, 8)
+    private func problemBanner(_ problem: DrawProblem) -> some View {
+        HStack(spacing: 12) {
+            Text(problem.message)
+                .font(SteddiTheme.body(13))
+                .foregroundStyle(SteddiTheme.warmRedText)
+            if let retry = problem.retry {
+                Button("Try Again", action: retry)
+                    .font(SteddiTheme.body(13).weight(.semibold))
+                    .foregroundStyle(SteddiTheme.accent)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+        }
+        .padding(.horizontal, 16).padding(.vertical, 10)
+        .mapGlassScrim(in: Capsule())
+        .steddiGlass(in: Capsule())
+        .padding(.bottom, 8)
     }
 
     // MARK: - Search overlay
@@ -315,11 +389,12 @@ struct NoGoZoneEditorView: View {
             HStack(spacing: 10) {
                 Image(systemName: "magnifyingglass").foregroundStyle(SteddiTheme.accent)
                 TextField("Search for a place or address", text: $searchQuery)
+                    .focused($focus, equals: .search)
                     .font(SteddiTheme.body(15))
                     .foregroundStyle(SteddiTheme.textPrimary)
                     .autocorrectionDisabled()
                     .onChange(of: searchQuery) { _, newValue in
-                        search.search(newValue, near: locationService.currentLocation?.coordinate) {
+                        search.search(newValue, near: placeInView) {
                             PlaceSearch.kept(in: modelContext)
                         }
                     }
@@ -335,8 +410,8 @@ struct NoGoZoneEditorView: View {
                 }
             }
             .padding(12)
-            .mapGlassScrim(in: RoundedRectangle(cornerRadius: 12))
-            .steddiGlass(in: RoundedRectangle(cornerRadius: 12))
+            .mapGlassScrim(in: RoundedRectangle(cornerRadius: SteddiTheme.radiusButton))
+            .steddiGlass(in: RoundedRectangle(cornerRadius: SteddiTheme.radiusButton))
             .padding(.horizontal, 16)
             .padding(.top, 8)
 
@@ -347,8 +422,8 @@ struct NoGoZoneEditorView: View {
                     .font(.callout)
                     .foregroundStyle(SteddiTheme.textPrimary)
                     .padding(.horizontal, 16).padding(.vertical, 10)
-                    .mapGlassScrim(in: RoundedRectangle(cornerRadius: 12))
-                    .steddiGlass(in: RoundedRectangle(cornerRadius: 12))
+                    .mapGlassScrim(in: RoundedRectangle(cornerRadius: SteddiTheme.radiusButton))
+                    .steddiGlass(in: RoundedRectangle(cornerRadius: SteddiTheme.radiusButton))
                     .padding(.horizontal, 16)
                     .padding(.top, 4)
             }
@@ -378,8 +453,8 @@ struct NoGoZoneEditorView: View {
                     }
                 }
                 .frame(maxHeight: 200)
-                .mapGlassScrim(in: RoundedRectangle(cornerRadius: 12))
-                .steddiGlass(in: RoundedRectangle(cornerRadius: 12))
+                .mapGlassScrim(in: RoundedRectangle(cornerRadius: SteddiTheme.radiusButton))
+                .steddiGlass(in: RoundedRectangle(cornerRadius: SteddiTheme.radiusButton))
                 .padding(.horizontal, 16)
                 .padding(.top, 4)
             }
@@ -393,13 +468,14 @@ struct NoGoZoneEditorView: View {
         case .circlePin: return "Tap the map to avoid everything around that spot."
         case .dotToDot: return "Tap along a road to avoid driving that stretch."
         case .freehandDraw: return "Drag along a road to avoid driving that stretch."
-        case .polygonDraw: return "Tap the corners of an area, then close the shape."
+        case .polygonDraw: return "Tap the corners of an area. Three are enough."
         case .namedRoad: return "Name a road and two cross streets to avoid that stretch."
         }
     }
 
-    private var guidePoints: [CLLocationCoordinate2D] {
-        draft.mode == .dotToDot || draft.mode == .polygonDraw ? draft.taps : []
+    /// Where the map is looking, which is where the next zone goes.
+    private var placeInView: CLLocationCoordinate2D? {
+        mapViewRef?.centerCoordinate ?? locationService.currentLocation?.coordinate
     }
 
     private var timeWindow: TimeWindow? {
@@ -410,43 +486,65 @@ struct NoGoZoneEditorView: View {
 
     // MARK: - Drawing
 
-    private func handleMapTap(_ coordinate: CLLocationCoordinate2D) {
+    private func handleMapTap(_ coordinate: CLLocationCoordinate2D, metersPerPoint: Double) {
+        // With the keyboard up, a tap beside it is meant to put it away.
+        guard focus == nil else {
+            focus = nil
+            return
+        }
         hasChosenPlace = true
         cancelSnap()
-        if case .needsRoute(let points) = draft.tap(coordinate) {
-            snap { try await drawingService.dotToDotCorridor(waypoints: points) }
-        }
+        dropRoadSearchName()
+        findRoad(for: draft.tap(coordinate, metersPerPoint: metersPerPoint))
+    }
+
+    private func findRoad(for result: ZoneDraft.TapResult) {
+        guard case .needsRoute(let points) = result else { return }
+        snap(retry: { findRoad(for: result) }) { try await drawingService.dotToDotCorridor(waypoints: points) }
     }
 
     private func handleDrawStroke(_ path: [CLLocationCoordinate2D]) {
         guard draft.mode == .freehandDraw else { return }
         hasChosenPlace = true
         cancelSnap()
-        draft.invalidate()
-        snap { try await drawingService.snapFreehandStroke(path) }
+        dropRoadSearchName()
+        draft.findRoad(under: path)
+        snap(retry: { handleDrawStroke(path) }) { try await drawingService.snapFreehandStroke(path) }
     }
 
     private func resolveNamedRoad() {
+        focus = nil
         cancelSnap()
-        draft.invalidate()
+        draft.findRoad()
         let road = roadName, from = roadStart, to = roadEnd
-        let proximity = locationService.currentLocation?.coordinate
-        snap {
+        let proximity = placeInView
+        snap(retry: resolveNamedRoad) {
             try await drawingService.namedRoadCorridor(
                 roadName: road, startLocation: from, endLocation: to, proximity: proximity
             )
         } then: { geometry in
-            name = "\(road), \(from) to \(to)"
+            if name.isEmpty || name == roadSearchName {
+                name = "\(road), \(from) to \(to)"
+                roadSearchName = name
+            }
             if case .corridor(let polyline, _) = geometry {
                 frameCoordinates(PolylineEncoder.decode(polyline, precision: 6))
             }
         }
     }
 
+    /// The road's name does not belong to what is drawn after it.
+    private func dropRoadSearchName() {
+        if let roadSearchName, name == roadSearchName { name = "" }
+        roadSearchName = nil
+    }
+
     private func snap(
+        retry: @escaping () -> Void,
         _ lookUp: @escaping () async throws -> ZoneGeometry,
         then finish: @escaping (ZoneGeometry) -> Void = { _ in }
     ) {
+        problem = nil
         isSnapping = true
         let revision = draft.revision
         snapTask = Task {
@@ -456,10 +554,15 @@ struct NoGoZoneEditorView: View {
                 isSnapping = false
                 finish(geometry)
             } catch {
-                guard draft.revision == revision, !Task.isCancelled else { return }
+                guard !Task.isCancelled, draft.roadNotFound(for: revision) else { return }
                 isSnapping = false
-                drawError = (error as? ZoneDrawingError)?.errorDescription
-                    ?? "Couldn't reach the road service. Check your connection and try again."
+                if let reason = (error as? ZoneDrawingError)?.errorDescription {
+                    problem = DrawProblem(message: reason)
+                } else {
+                    problem = DrawProblem(
+                        message: "Couldn't reach the road service. Check your connection.", retry: retry
+                    )
+                }
             }
         }
     }
@@ -468,21 +571,43 @@ struct NoGoZoneEditorView: View {
         snapTask?.cancel()
         snapTask = nil
         isSnapping = false
-        drawError = nil
+        problem = nil
+    }
+
+    // MARK: - Saved routes
+
+    private func findCoveredRoutes() async {
+        guard let geometry = draft.geometry else {
+            coveredRoutes = nil
+            return
+        }
+        // The radius slider passes through many sizes on its way to one.
+        try? await Task.sleep(for: .milliseconds(200))
+        guard !Task.isCancelled else { return }
+        let routes = savedRoutes.map { ZoneOnRoutes.SavedRoute($0) }
+        let snapshot = ZoneSnapshot(id: zone?.id ?? UUID(), name: nil, geometry: geometry, timeWindow: timeWindow)
+        let found = await Task.detached { ZoneOnRoutes.message(for: snapshot, on: routes) }.value
+        if !Task.isCancelled { coveredRoutes = found }
     }
 
     // MARK: - Save
 
     private func saveZone() {
         guard let geometry = draft.geometry, canSave else { return }
-        let zone = NoGoZone(geometry: geometry, name: name.isEmpty ? nil : name, timeWindow: timeWindow)
-        modelContext.insert(zone)
+        let label = name.isEmpty ? nil : name
+        if let zone {
+            zone.geometry = geometry
+            zone.name = label
+            zone.timeWindow = timeWindow
+        } else {
+            modelContext.insert(NoGoZone(geometry: geometry, name: label, timeWindow: timeWindow))
+        }
         do {
             try modelContext.save()
             dismiss()
         } catch {
-            modelContext.delete(zone)
-            drawError = "Couldn't save this zone. Try again."
+            modelContext.rollback()
+            problem = DrawProblem(message: "Couldn't save this zone. Try again.")
         }
     }
 

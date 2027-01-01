@@ -316,6 +316,39 @@ struct LiveActivityServiceTests {
         let last = try #require(client.staleDates.last ?? nil)
         #expect(last == lastFix.addingTimeInterval(LiveActivityService.staleAfter))
     }
+
+    @Test("In a tunnel the card says so after 10 seconds and stays fresh while the app runs")
+    func tunnel() async throws {
+        let time = clock
+        let engine = NavigationEngine(speech: RecordingSpeech(), clock: { time.now })
+        defer { engine.stopNavigation() }
+        let route = (0...20).map { DriveTestRoad.point(east: Double($0) * 100) }
+        engine.startNavigation(polyline: route, steps: [
+            NavStep(instruction: "", distance: 2_000, coordinate: route[0], maneuverSymbol: "arrow.up"),
+            NavStep(instruction: "", distance: 0, coordinate: route[20], maneuverSymbol: "flag.fill")
+        ])
+        engine.updateLocation(DriveTestRoad.fix(east: 50, at: clock.now))
+        service.startActivity(destinationName: "Office", engine: engine)
+        for _ in 0..<90 {
+            clock.now += 1
+            engine.updateSignal()
+            service.updateActivity(engine: engine)
+            await service.drain()
+            if clock.now.timeIntervalSince1970 == 1_750_000_009 {
+                #expect(client.shown.last?.gps == nil)
+            }
+        }
+        #expect(client.shown.last?.gps == .lost)
+        let stale = try #require(client.staleDates.last ?? nil)
+        #expect(stale.timeIntervalSince(clock.now) > 30)
+        #expect(client.log.count < 10)
+
+        clock.now += 1
+        engine.updateLocation(DriveTestRoad.fix(east: 400, at: clock.now))
+        service.updateActivity(engine: engine)
+        await service.drain()
+        #expect(client.shown.last?.gps == nil)
+    }
 }
 
 @Suite("Live Activity wording")
@@ -345,6 +378,16 @@ struct LiveActivityDisplayTests {
         #expect(try JSONDecoder().decode(NavigationAttributes.ContentState.self, from: data) == full)
     }
 
+    @Test("Without a signal the card drops the distances, and a stopped app still says so itself")
+    func lostSignal() {
+        var lost = state(.navigating)
+        lost.gps = .lost
+        let shown = lost.display(isStale: false)
+        #expect(shown.headline == "GPS signal lost" && shown.detail == "Turn left" && shown.compact == "No GPS")
+        #expect(shown.symbol == state(.navigating).display(isStale: false).symbol)
+        #expect(lost.display(isStale: true) == state(.navigating).display(isStale: true))
+    }
+
     @Test("Minutes never read as meters")
     func units() {
         #expect(state(.navigating).display(isStale: false).duration == "12 min")
@@ -371,8 +414,17 @@ struct LiveActivityDisplayTests {
     func untrustedStates(isStale: Bool) {
         let display = state(isStale ? .navigating : .offRoute).display(isStale: isStale)
         #expect(display.headline == (isStale ? "Not updating" : "Off route"))
+        #expect(!display.detail.contains("Finding"))
         #expect(display.symbol != "arrow.turn.up.left")
         #expect(display.duration == nil && display.distance == nil && display.arrival == nil)
+    }
+
+    @Test("While a new route is looked for the Lock Screen says Rerouting")
+    func rerouting() {
+        var looking = state(.offRoute)
+        looking.isRerouting = true
+        let display = looking.display(isStale: false)
+        #expect(display.headline == "Rerouting" && display.detail == "Finding a new way")
     }
 
     @Test("Arrival has no zero minutes or empty arrival line")

@@ -51,7 +51,7 @@ struct OnboardingRouteRulesView: View {
                     // and vanishes here (mirrors the footer's fixed-white skip).
                     .foregroundStyle(SteddiTheme.onboardingTextPrimary)
 
-                Text("Save the routes you like and mark the areas to avoid. Steddi suggests another route only when it saves enough time.")
+                Text("Save the routes you like and mark the areas to avoid. Steddi suggests another of your saved routes only when it saves enough time.")
                     .font(.body)
                     .foregroundStyle(SteddiTheme.onboardingTextSecondary)
                     .multilineTextAlignment(.center)
@@ -71,7 +71,7 @@ struct OnboardingRouteRulesView: View {
         // scales up to the cap.
         .dynamicTypeSize(...DynamicTypeSize.accessibility3)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Your route, your rules. Save the routes you like and mark the areas to avoid. Steddi suggests another route only when it saves enough time.")
+        .accessibilityLabel("Your route, your rules. Save the routes you like and mark the areas to avoid. Steddi suggests another of your saved routes only when it saves enough time.")
         .onAppear {
             guard SteddiMotion.shouldAnimate else { drawProgress = 1; return }
             drawProgress = 0

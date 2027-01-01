@@ -42,7 +42,7 @@ struct CommuteDetailView: View {
     }
 
     private var editor: some View {
-        Form {
+        SteddiForm {
             placesSection
             routesSection(.originToDestination)
             routesSection(.destinationToOrigin)
@@ -64,6 +64,7 @@ struct CommuteDetailView: View {
                         for: commute, isDriving: session?.drive?.context.commuteID == commute.id
                     )
                 }
+                .foregroundStyle(SteddiTheme.warmRedText)
                 .frame(maxWidth: .infinity)
             }
         }
@@ -101,6 +102,7 @@ struct CommuteDetailView: View {
         }
         .sheet(isPresented: $showAddRoute) {
             RoutePlannerView(commute: commute)
+                .keepsPageOpen()
         }
         .sheet(item: $editingPlace, onDismiss: reviewPickedPlace) { endpoint in
             LocationPickerView(title: endpoint.pickerTitle) { place in

@@ -81,7 +81,7 @@ struct SteddiNavOverlay: View {
             ),
             suggestion: readout.hasArrived ? nil : navState.rerouteSuggestion,
             isFreeLook: mapState.isFreeLook,
-            hasNowPlaying: showNowPlayingBar && nowPlaying.hasNowPlaying,
+            hasNowPlaying: showNowPlayingBar && nowPlaying.hasNowPlaying && !SongCardService.shared.isExpecting,
             hasWeather: WeatherKitService.shared.getCachedCondition()?.symbol != nil,
             badges: RoutePreferences.resolve(commute: commute)
                 .labels(for: session?.drive?.plan, lacksLiveTraffic: session?.lacksLiveTraffic == true),
@@ -160,7 +160,7 @@ struct SteddiNavOverlay: View {
         .onChange(of: navState.isCarPlayActive) { _, isActive in
             if isActive { showReportSheet = false }
         }
-        .task(id: [engine.hasArrived, engine.currentCoordinate == nil]) { await watchGPS() }
+        .task(id: [engine.hasArrived, engine.signal == .waiting]) { await watchGPS() }
         .task { await watchOtherAudio() }
         .task(id: toast) {
             guard let toast else { return }
@@ -172,8 +172,6 @@ struct SteddiNavOverlay: View {
 
     /// Nothing else redraws the screen once fixes stop, so this checks every second.
     private func watchGPS() async {
-        // The first fix normally follows the start at once; only a real wait is worth showing.
-        if engine.currentCoordinate == nil { try? await Task.sleep(for: .seconds(2)) }
         while !Task.isCancelled {
             let state = NavGPS.current(engine: engine, location: location)
             if gps != state { gps = state }
@@ -266,6 +264,12 @@ struct SteddiNavOverlay: View {
                 if plan.showsTrip, let tripContext { tripLeg(tripContext, screen) }
                 if plan.showsBadge { badge(moment.badges, screen) }
                 if plan.showsWeather { weather(screen) }
+                if plan.showsNowPlaying {
+                    NowPlayingMiniBar(
+                        service: nowPlaying, compact: true, textScale: DisplayModeService.shared.textScale,
+                        highContrast: highContrast
+                    )
+                }
                 Spacer(minLength: 0)
                 if moment.isFreeLook { recenterPill(screen).padding(.trailing, 56) }
                 if let ahead = moment.ahead, let card = moment.aheadCard { aheadCard(ahead, card, screen) }
@@ -436,7 +440,8 @@ struct SteddiNavOverlay: View {
     private func emergencyButton(_ size: Double) -> some View {
         roundButton("sos", tint: SteddiTheme.warmRedText, id: "nav.emergency", size) {
             showReportSheet = false
-            emergency.open()
+            // Sideways a sheet covers the whole screen, so there is no turn card to keep in view.
+            emergency.open(speed: verticalSizeClass == .compact ? nil : engine.currentSpeedMph / 2.23694)
         }
         .accessibilityLabel("Emergency")
         .accessibilityHint(DriveEmergencyScreen.buttonHint)
@@ -505,6 +510,7 @@ struct SteddiNavOverlay: View {
                 .legibleOverMap()
                 .frame(width: size, height: size)
                 .contentShape(Circle())
+                .mapGlassScrim(in: .circle)
                 .steddiGlass(tint: nil, interactive: true, in: .circle)
         }
         .buttonStyle(.steddiPress)
@@ -546,6 +552,7 @@ struct SteddiNavOverlay: View {
                         .minimumScaleFactor(0.7)
                 } else {
                     tripSummary(NavDisplay.trip(moment.readout), screen)
+                        .opacity(moment.readout.isTimeOld ? 0.6 : 1)
                 }
             }
             .frame(maxWidth: .infinity)
@@ -671,14 +678,25 @@ extension SpeedCameraService {
 // MARK: - Legible over the map
 
 extension View {
-    /// Soft shadow that separates a readout on glass from the map behind it.
-    func legibleOverMap() -> some View {
-        self.shadow(color: .black.opacity(0.25), radius: 1.5, y: 0.5)
+    /// Soft shadow that separates a light readout on glass from the map behind it. Dark words need none.
+    func legibleOverMap(isAlwaysLight: Bool = false) -> some View {
+        modifier(LegibleOverMap(isAlwaysLight: isAlwaysLight))
     }
 
     /// A scrim under the glass so readouts hold against any map. Apply just before `steddiGlass`, same shape.
     func mapGlassScrim(in shape: some Shape) -> some View {
         modifier(MapGlassScrimModifier(shape: shape))
+    }
+}
+
+private struct LegibleOverMap: ViewModifier {
+    let isAlwaysLight: Bool
+    @Environment(\.glassRevision) private var glassRevision
+
+    func body(content: Content) -> some View {
+        let _ = glassRevision
+        let isLight = isAlwaysLight || SteddiTheme.prefersDarkChrome
+        content.shadow(color: .black.opacity(isLight ? 0.25 : 0), radius: 1.5, y: 0.5)
     }
 }
 

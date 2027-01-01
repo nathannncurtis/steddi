@@ -120,6 +120,23 @@ struct NavLayoutTests {
         #expect(plan.showsBadge && plan.showsNowPlaying)
     }
 
+    @Test("Sideways the song shows too, and only where nothing else needs the room", arguments: NavLayoutTests.screens)
+    func songSideways(screen: NavScreen) {
+        guard screen.isLandscape else { return }
+        #expect(NavLayout.plan(NavContent(hasNowPlaying: true), on: screen).showsNowPlaying)
+        var content = Self.full(screen)
+        for reroute in [false, true] {
+            content.hasReroute = reroute
+            content.hasNowPlaying = true
+            var with = NavLayout.plan(content, on: screen)
+            content.hasNowPlaying = false
+            let without = NavLayout.plan(content, on: screen)
+            with.showsNowPlaying = false
+            with.used = without.used
+            #expect(with == without)
+        }
+    }
+
     @Test("On a small phone a card takes the music bar's place, not the next turn's")
     func smallPhoneYields() {
         let screen = Self.phones[0]

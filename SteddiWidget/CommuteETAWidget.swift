@@ -153,6 +153,7 @@ struct CommuteETAWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: kind, provider: CommuteETAProvider()) { entry in
             CommuteETAView(entry: entry)
+                .fitsFixedCard()
                 .containerBackground(SharedAccent.background, for: .widget)
         }
         .configurationDisplayName("Next Commute")
@@ -178,39 +179,39 @@ struct CommuteETAView: View {
                 Spacer(minLength: 0)
                 if entry.isLiveNavigating, !entry.commuteName.isEmpty, family == .systemMedium {
                     Text("Navigating")
-                        .font(.system(size: 12, weight: .semibold))
+                        .growingFont(12, .semibold)
                         .foregroundStyle(.white)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)
                         .background(SharedAccent.color.opacity(0.35), in: Capsule())
                 }
             }
-            .font(.system(size: 14, weight: .semibold))
+            .growingFont(14, .semibold)
 
             Spacer(minLength: 0)
 
             if let duration = entry.durationText {
                 Text(duration)
-                    .font(.system(size: family == .systemMedium ? 40 : 32, weight: .bold))
+                    .growingFont(family == .systemMedium ? 40 : 32, .bold, like: .largeTitle)
                     .monospacedDigit()
                     .foregroundStyle(.white.opacity(entry.isStale ? 0.6 : 1))
                     .lineLimit(1)
                     .minimumScaleFactor(0.6)
             } else {
                 Text(entry.emptyText)
-                    .font(.system(size: 15, weight: .medium))
+                    .growingFont(15, .medium)
                     .foregroundStyle(.white.opacity(0.8))
             }
 
             timing
-                .font(.system(size: 13, weight: .medium))
+                .growingFont(13, .medium)
                 .foregroundStyle(.white.opacity(0.85))
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
 
             if let destination = entry.shownDestination {
                 Text("to \(destination)")
-                    .font(.system(size: 13))
+                    .growingFont(13)
                     .foregroundStyle(.white.opacity(0.7))
                     .lineLimit(1)
             }

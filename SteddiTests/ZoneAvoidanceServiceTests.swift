@@ -91,6 +91,16 @@ struct ZoneAvoidanceChoiceTests {
         #expect(choice?.validation.exemptionNotice == "Starts or ends inside Home block")
     }
 
+    @Test("The busy road at the front door: a slightly slower way with less of it is taken, a much slower one is not",
+          arguments: [(700.0, 1), (781.0, 0)])
+    func lessOfTheHomeZone(duration: TimeInterval, expected: Int) {
+        let service = ZoneAvoidanceService(zones: [corridor([at(0, 0), at(0, 0.008)])])
+        let side = ZoneCandidate(
+            coordinates: [at(0, 0), at(0, 0.002), at(0.02, 0.002), at(0.02, 0.1), at(0, 0.1)], duration: duration
+        )
+        #expect(service.best(of: [straight, side])?.index == expected)
+    }
+
     @Test("Coming back into the zone around the start counts")
     func reenteringStartZoneCounts() {
         let service = ZoneAvoidanceService(zones: [circle("Home block", 0, 0)])
@@ -180,6 +190,16 @@ struct ZoneAvoidanceDetourTests {
         })
         #expect(plan.index == 0)
         #expect(plan.detour == nil)
+    }
+
+    @Test("A zone on the driver's own street does not count when the phone and the pin sit off the road")
+    func endsOffTheRoad() async throws {
+        let street = ZoneAvoidanceService(zones: [corridor([at(0, 0), at(0, 0.004)]), corridor([at(0, 0.096), at(0, 0.1)])])
+        let plan = try #require(await street.plan([direct], through: [at(0.0005, 0), at(0.0005, 0.1)]) { _ in
+            Issue.record("no way around should be looked for")
+            throw DirectionsError.noRoute
+        })
+        #expect(plan.isClear)
     }
 
     @Test("With no way around, the original route comes back with its warning")

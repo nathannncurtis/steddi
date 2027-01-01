@@ -69,7 +69,6 @@ final class LocationService {
     private static let answerSeconds: TimeInterval = 60
 
     var currentLocation: CLLocation?
-    var deviceHeading: Double = 0 // magnetometer heading (direction phone is facing)
     var authorizationStatus: CLAuthorizationStatus = .notDetermined
 
     private(set) var isReducedAccuracy = false
@@ -82,23 +81,36 @@ final class LocationService {
 
     private let delegate: LocationDelegate
     private let refreshWeather: @MainActor (CLLocation) -> Void
+    private let refreshColors: @MainActor () -> Void
+    @ObservationIgnored private var sunPlace: SunPlace?
     private let locationManager: CLLocationManager
     private let access: LocationAccess
     @ObservationIgnored private var isNavigationMode = false
     @ObservationIgnored private var backgroundActivity: CLBackgroundActivitySession?
     @ObservationIgnored private var liveUpdates: Task<Void, Never>?
+    /// The position is being read out to someone, so outside a drive it has to be good too.
+    @ObservationIgnored var wantsBestPosition = false {
+        didSet { if !isNavigationMode { locationManager.desiredAccuracy = restingAccuracy } }
+    }
+    private var restingAccuracy: CLLocationAccuracy {
+        wantsBestPosition ? kCLLocationAccuracyBest : kCLLocationAccuracyHundredMeters
+    }
+    var desiredAccuracy: CLLocationAccuracy { locationManager.desiredAccuracy }
     @ObservationIgnored private var hasAskedPermission = false
     @ObservationIgnored private var askedForFullAccuracyAt: Date?
-    nonisolated(unsafe) private var orientationObserver: NSObjectProtocol?
 
     /// Readable off the main actor, for the background commute check.
     nonisolated private static let latestFix = OSAllocatedUnfairLock<CLLocation?>(initialState: nil)
+    nonisolated private static let latestDrivenFix = OSAllocatedUnfairLock<CLLocation?>(initialState: nil)
+    nonisolated private static let parkedMeters: Double = 100
 
     init(
         refreshWeather: @escaping @MainActor (CLLocation) -> Void = LocationService.fetchWeather,
+        refreshColors: @escaping @MainActor () -> Void = { ThemeEngine.shared.updateThemeState() },
         access: LocationAccess? = nil
     ) {
         self.refreshWeather = refreshWeather
+        self.refreshColors = refreshColors
         let manager = CLLocationManager()
         locationManager = manager
         self.access = access ?? .live(manager)
@@ -114,26 +126,6 @@ final class LocationService {
             self?.ingest(locations)
         }
         delegate.onAuthChange = { [weak self] in self?.readAccess() }
-        delegate.onHeadingUpdate = { [weak self] heading in
-            self?.deviceHeading = heading
-        }
-
-        UIDevice.current.beginGeneratingDeviceOrientationNotifications()
-        orientationObserver = NotificationCenter.default.addObserver(
-            forName: UIDevice.orientationDidChangeNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.updateHeadingOrientation()
-            }
-        }
-    }
-
-    deinit {
-        if let orientationObserver {
-            NotificationCenter.default.removeObserver(orientationObserver)
-        }
     }
 
     private func readAccess() {
@@ -154,23 +146,7 @@ final class LocationService {
 
     func startUpdating() {
         if updatingSince == nil { updatingSince = Date() }
-        updateHeadingOrientation()
         locationManager.startUpdatingLocation()
-        locationManager.startUpdatingHeading()
-    }
-
-    /// Point the heading reference frame at the device's physical orientation.
-    /// Flat or unknown orientations keep the last known frame.
-    private func updateHeadingOrientation() {
-        let orientation: CLDeviceOrientation
-        switch UIDevice.current.orientation {
-        case .portrait: orientation = .portrait
-        case .portraitUpsideDown: orientation = .portraitUpsideDown
-        case .landscapeLeft: orientation = .landscapeLeft
-        case .landscapeRight: orientation = .landscapeRight
-        default: return
-        }
-        locationManager.headingOrientation = orientation
     }
 
     /// Enable high-accuracy background location for active navigation.
@@ -216,10 +192,17 @@ final class LocationService {
         }
     }
 
+    /// The coarser settings come without a speed, and the speed is what tells that the car drives off.
+    func easeNavigationMode() {
+        isNavigationMode = true
+        locationManager.desiredAccuracy = kCLLocationAccuracyNearestTenMeters
+        locationManager.allowsBackgroundLocationUpdates = true
+    }
+
     /// Foreground-only, lower accuracy: enough for the map dot when not navigating.
     func disableNavigationMode() {
         isNavigationMode = false
-        locationManager.desiredAccuracy = kCLLocationAccuracyHundredMeters
+        locationManager.desiredAccuracy = restingAccuracy
         locationManager.allowsBackgroundLocationUpdates = false
         liveUpdates?.cancel()
         liveUpdates = nil
@@ -249,7 +232,7 @@ final class LocationService {
         startUpdating()
         if !isNavigationMode { locationManager.desiredAccuracy = kCLLocationAccuracyBest }
         defer {
-            if !isNavigationMode { locationManager.desiredAccuracy = kCLLocationAccuracyHundredMeters }
+            if !isNavigationMode { locationManager.desiredAccuracy = restingAccuracy }
         }
 
         // Time the driver spends reading a permission question is not time spent waiting for a position.
@@ -319,11 +302,37 @@ final class LocationService {
 
         LastKnownLocation.update(newest.coordinate)
         Self.latestFix.withLock { $0 = newest }
+        if let driven = fixes.last(where: Self.showsDirection) { Self.latestDrivenFix.withLock { $0 = driven } }
+        rememberForSunset(newest.coordinate)
         refreshWeather(newest)
+    }
+
+    /// Once per launch and again after a long way, because whole degrees are all the sun needs.
+    private func rememberForSunset(_ coordinate: CLLocationCoordinate2D) {
+        let place = SunPlace(coordinate)
+        guard place != sunPlace else { return }
+        sunPlace = place
+        place.save()
+        refreshColors()
     }
 
     static func fetchWeather(at location: CLLocation) {
         Task { await WeatherKitService.shared.refresh(at: location) }
+    }
+
+    nonisolated private static func showsDirection(_ fix: CLLocation) -> Bool {
+        fix.speed > NavigationEngine.courseMinimumSpeedMPS && fix.course >= 0 && fix.courseAccuracy >= 0
+    }
+
+    /// The way the car last drove, when it still stands where it stopped.
+    nonisolated static func lastCourse(near coordinate: CLLocationCoordinate2D) -> Double? {
+        lastCourse(of: latestDrivenFix.withLock { $0 }, near: coordinate)
+    }
+
+    nonisolated static func lastCourse(of fix: CLLocation?, near coordinate: CLLocationCoordinate2D) -> Double? {
+        guard let fix, showsDirection(fix),
+              RouteGeometry.haversineDistance(from: fix.coordinate, to: coordinate) <= parkedMeters else { return nil }
+        return fix.course
     }
 
     /// Where a commute check may assume the driver is; nil once the last fix is too old to say.
@@ -344,21 +353,9 @@ final class LocationService {
 private final class LocationDelegate: NSObject, CLLocationManagerDelegate {
     var onLocations: (([CLLocation]) -> Void)?
     var onAuthChange: (() -> Void)?
-    var onHeadingUpdate: ((Double) -> Void)?
 
     nonisolated func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         MainActor.assumeIsolated { onLocations?(locations) }
-    }
-
-    nonisolated func locationManager(_ manager: CLLocationManager, didUpdateHeading newHeading: CLHeading) {
-        // Negative accuracy means the magnetometer reading is invalid.
-        guard newHeading.headingAccuracy >= 0 else { return }
-        let heading = newHeading.trueHeading >= 0 ? newHeading.trueHeading : newHeading.magneticHeading
-        MainActor.assumeIsolated { onHeadingUpdate?(heading) }
-    }
-
-    nonisolated func locationManagerShouldDisplayHeadingCalibration(_ manager: CLLocationManager) -> Bool {
-        true
     }
 
     nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {

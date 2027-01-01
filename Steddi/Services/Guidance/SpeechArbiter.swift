@@ -100,8 +100,10 @@ struct SpeechArbiter {
             self.current = request
             return .speak
         }
+        // Only a turn that is here now may cut off an arrival or "Rerouting".
+        let isHeardOut = current.priority == .arrival || current.priority == .rerouteStatus
         let outranks = request.priority > current.priority && !request.priority.isAlert
-            && (current.priority != .arrival || request.priority == .maneuverNow)
+            && (!isHeardOut || request.priority == .maneuverNow)
         if outranks || (current.isSample && request.priority.isTurn) {
             self.current = request
             return .interrupt

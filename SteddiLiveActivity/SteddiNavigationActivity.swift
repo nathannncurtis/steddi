@@ -23,6 +23,7 @@ struct SteddiNavigationActivity: Widget {
                 }
                 DynamicIslandExpandedRegion(.trailing) {
                     TripSummary(display: display)
+                        .dynamicTypeSize(.large)
                 }
                 DynamicIslandExpandedRegion(.center) {
                     VStack(spacing: 2) {
@@ -42,6 +43,7 @@ struct SteddiNavigationActivity: Widget {
                 DynamicIslandExpandedRegion(.bottom) {
                     HStack {
                         FooterText(display: display)
+                            .dynamicTypeSize(.large)
                         Spacer()
                         if let arrival = display.arrival {
                             Text(arrival)
@@ -86,6 +88,7 @@ private struct NavigationActivityView: View {
             SmallView(display: display)
         } else {
             LockScreenView(display: display)
+                .fitsFixedCard()
         }
     }
 }
@@ -124,20 +127,20 @@ private struct LockScreenView: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .center, spacing: 14) {
                 Image(systemName: display.symbol)
-                    .font(.system(size: 36, weight: .bold))
+                    .growingFont(36, .bold)
                     .foregroundStyle(SharedAccent.color)
                     .frame(width: 48)
                     .accessibilityHidden(true)
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(display.headline)
-                        .font(.system(size: 26, weight: .bold))
+                        .growingFont(26, .bold)
                         .monospacedDigit()
                         .foregroundStyle(.white)
                         .lineLimit(1)
                         .minimumScaleFactor(0.7)
                     Text(display.detail)
-                        .font(.system(size: 16, weight: .medium))
+                        .growingFont(16, .medium)
                         .foregroundStyle(.white.opacity(0.85))
                         .lineLimit(2)
                 }
@@ -152,7 +155,7 @@ private struct LockScreenView: View {
                     Spacer()
                     if let arrival = display.arrival {
                         Text(arrival)
-                            .font(.system(size: 14, weight: .semibold))
+                            .growingFont(14, .semibold)
                             .foregroundStyle(.white)
                             .lineLimit(1)
                             .layoutPriority(1)
@@ -171,17 +174,17 @@ private struct TripSummary: View {
         VStack(alignment: .trailing, spacing: 2) {
             if let duration = display.duration {
                 Text(duration)
-                    .font(.system(size: 17, weight: .bold))
+                    .growingFont(17, .bold)
                     .foregroundStyle(.white)
             }
             if let distance = display.distance {
                 Text(distance)
-                    .font(.system(size: 13))
+                    .growingFont(13)
                     .foregroundStyle(.white.opacity(0.7))
             }
             if let delta = display.delta {
                 Text(delta)
-                    .font(.system(size: 13, weight: .medium))
+                    .growingFont(13, .medium)
                     .foregroundStyle(.white.opacity(0.85))
             }
         }
@@ -208,7 +211,7 @@ private struct FooterText: View {
                     .lineLimit(1)
             }
         }
-        .font(.system(size: 13))
+        .growingFont(13)
         .foregroundStyle(.white.opacity(0.7))
     }
 }

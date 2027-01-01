@@ -28,7 +28,9 @@ struct DataEraser {
     static let personalKeys = [
         "steddi.commuteNotificationLastSchedule",
         PendingRouteSaveStore.key,
-        PlaceTimeZones.key
+        PlaceTimeZones.key,
+        ZoneLineMemory.key,
+        SunPlace.key
     ]
     static let personalKeyPrefixes = [
         CommuteNotificationCenter.cooldownKeyPrefix,

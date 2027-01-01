@@ -199,7 +199,7 @@ struct DriveDetailView: View {
     private var chartPlaceholder: some View {
         VStack(spacing: 8) {
             Image(systemName: "waveform.slash")
-                .font(.system(size: 28))
+                .font(SteddiTheme.text(28))
                 .foregroundStyle(SteddiTheme.textMuted)
             Text("No GPS trace for this drive")
                 .font(SteddiTheme.body(14))
@@ -240,7 +240,7 @@ struct DriveDetailView: View {
     private var speedLegend: some View {
         HStack(spacing: 10) {
             legendDot(color: SteddiTheme.warmRed, label: "Slow")
-            legendDot(color: SteddiTheme.accent, label: "Moving")
+            legendDot(color: SpeedColoredRouteMap.movingColor.color, label: "Moving")
             legendDot(color: SteddiTheme.sage, label: "Fast")
         }
     }
@@ -249,7 +249,7 @@ struct DriveDetailView: View {
         HStack(spacing: 4) {
             Circle().fill(color).frame(width: 7, height: 7)
             Text(label)
-                .font(.system(size: 11))
+                .font(SteddiTheme.text(11))
                 .foregroundStyle(SteddiTheme.textSecondary)
         }
     }
@@ -272,8 +272,8 @@ struct DriveDetailView: View {
 // MARK: - Speed-Colored Route Map
 
 /// Read-only map thumbnail whose polyline is colored by speed band:
-/// warm red (stopped/slow), accent (moving), sage (free flow).
-private struct SpeedColoredRouteMap: UIViewRepresentable {
+/// warm red (stopped/slow), gray (moving), sage (free flow).
+struct SpeedColoredRouteMap: UIViewRepresentable {
     let samples: [DriveDetail.RouteSample]
 
     /// Below this is slow/stopped (~10 mph).
@@ -284,8 +284,7 @@ private struct SpeedColoredRouteMap: UIViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeUIView(context: Context) -> MKMapView {
-        let mapView = MKMapView(frame: .zero)
-        mapView.overrideUserInterfaceStyle = SteddiTheme.currentThemeMode.mapInterfaceStyle
+        let mapView = ThemedMapView(frame: .zero)
         mapView.delegate = context.coordinator
         mapView.preferredConfiguration = SteddiTheme.mapConfiguration(
             traffic: false,
@@ -343,6 +342,9 @@ private struct SpeedColoredRouteMap: UIViewRepresentable {
         }
     }
 
+    /// Never the driver's color, which can be the green of "Fast" or close to the red of "Slow".
+    static let movingColor = RGBColor(0.50, 0.50, 0.53)
+
     static func band(for speedMps: Double) -> Int {
         if speedMps < slowThresholdMps { return 0 }
         if speedMps < fastThresholdMps { return 1 }
@@ -358,7 +360,7 @@ private struct SpeedColoredRouteMap: UIViewRepresentable {
             switch polyline.title {
             case "0": renderer.strokeColor = UIColor(SteddiTheme.warmRed)
             case "2": renderer.strokeColor = UIColor(SteddiTheme.sage)
-            default: renderer.strokeColor = SteddiTheme.accentUIColor
+            default: renderer.strokeColor = SpeedColoredRouteMap.movingColor.uiColor
             }
             renderer.lineWidth = 4
             renderer.lineCap = .round

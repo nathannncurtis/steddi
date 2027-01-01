@@ -9,6 +9,7 @@ struct NavBannerView: View {
     let highContrast: Bool
     let hasArrived: Bool
 
+    @Environment(\.glassRevision) private var glassRevision
     @State private var celebrating = false
 
     var body: some View {
@@ -50,9 +51,10 @@ struct NavBannerView: View {
     }
 
     private var icon: some View {
-        Image(systemName: banner.symbol)
+        let _ = glassRevision
+        return Image(systemName: banner.symbol)
             .font(.system(size: screen.bannerIcon * 0.56, weight: .bold))
-            .foregroundStyle(SteddiTheme.accent)
+            .foregroundStyle(PanelColors.accentOverMap)
             .frame(width: screen.bannerIcon, height: screen.bannerIcon)
             .background(
                 hasArrived ? SteddiTheme.accent.opacity(0.28) : SteddiTheme.accentSubtle,
@@ -121,11 +123,14 @@ struct NavNextTurnView: View {
     let screen: NavScreen
     let highContrast: Bool
 
+    @Environment(\.glassRevision) private var glassRevision
+
     var body: some View {
+        let _ = glassRevision
         HStack(spacing: 10) {
             Image(systemName: next.symbol)
                 .font(.system(size: screen.points(.detail), weight: .semibold))
-                .foregroundStyle(SteddiTheme.accent)
+                .foregroundStyle(PanelColors.accentOverMap)
             Text(next.text)
                 .font(SteddiTheme.body(screen.base(.detail), highContrast: highContrast).weight(.medium))
                 .foregroundStyle(SteddiTheme.textSecondary(highContrast: highContrast))

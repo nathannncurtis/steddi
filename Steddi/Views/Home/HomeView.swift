@@ -3,6 +3,30 @@ import SwiftData
 import MapKit
 import CoreLocation
 
+/// Home's top row in portrait. Setup's last animation lands on its search field.
+enum HomeTopBar {
+    static let statusBar: CGFloat = 54
+    static let inset: CGFloat = 8
+    static let margin: CGFloat = 16
+    static let gap: CGFloat = 12
+    static let button: CGFloat = 44
+
+    /// From the top edge of the screen.
+    static let fieldTop = statusBar + inset
+    static let buttonsWidth = 2 * (button + gap)
+}
+
+/// The Grey theme has a light map and a white clock on top of it.
+private struct StatusBarFade: View {
+    var body: some View {
+        LinearGradient(colors: [.black.opacity(0.5), .black.opacity(0)], startPoint: .top, endPoint: .bottom)
+            .frame(height: 76)
+            .frame(maxHeight: .infinity, alignment: .top)
+            .ignoresSafeArea()
+            .allowsHitTesting(false)
+    }
+}
+
 struct HomeView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(LocationService.self) private var locationService
@@ -16,6 +40,8 @@ struct HomeView: View {
 
     // Accent color — triggers re-render of entire home + children when changed
     @AppStorage("accentColor") private var accentColor = "lavender"
+
+    @AppStorage(ThemeModeEx.defaultsKey) private var themeModeEx = ThemeModeEx.dynamic.rawValue
 
     // Bottom sheet tab
     @State private var sheetTab: SheetTab = .commutes
@@ -31,6 +57,7 @@ struct HomeView: View {
     }
 
     @Environment(DriveSession.self) private var session
+    @Environment(\.savedDataIsClosed) private var savedDataIsClosed
 
     private var isNavigating: Bool { session.isDriving }
     private var isCalculatingRoute: Bool { session.isCalculatingRoute }
@@ -53,7 +80,7 @@ struct HomeView: View {
     @State private var reconfirmConditions: [RoadCondition] = []
     @State private var showRoadConditionReconfirm = false
 
-    @State private var preview: DrivePreview?
+    private var preview: DrivePreview? { session.openPreview?.preview }
     // Camera state
     @State private var is3DNav = true
 
@@ -86,6 +113,11 @@ struct HomeView: View {
     @State private var emergency = DriveEmergencyScreen.shared
     /// True from when Emergency slides in until it has slid out again.
     @State private var emergencyIsOnScreen = false
+
+    @State private var forms = OpenForms.shared
+    /// True from when Settings or a list slides in until it has slid out again.
+    @State private var pageIsUp = false
+    @State private var closesPagesAfterForm = false
 
     private var isEmergencyShowing: Bool { emergency.visit != nil || emergencyIsOnScreen }
 
@@ -138,8 +170,15 @@ struct HomeView: View {
 
     var body: some View {
         let _ = accentColor // force SwiftUI re-render on accent change
+        withRoutePages
+    }
+
+    /// One chain with every page takes the compiler too long, so it comes in parts.
+    private var screens: some View {
         ZStack {
             mainScreen
+                // Under a part-height Emergency the map and the turn card are there to be seen, not touched.
+                .allowsHitTesting(emergency.visit?.leavesTurnInView != true)
             if showsCompanion {
                 PhoneCompanionView(onSwitchRoute: { routeID in
                     _ = session.switchRoute(to: routeID)
@@ -148,6 +187,16 @@ struct HomeView: View {
             }
         }
         .animation(TransitionKit.standardEntrance, value: session.isDriving)
+        .animation(TransitionKit.standardEntrance, value: showsCompanion)
+        .modifier(ClearsPagesForDrive(close: closePages))
+        .modifier(SpotifyReconnectQuestion(isBlocked: { isBusy }))
+        .onChange(of: forms.isOpen) { _, isOpen in
+            if !isOpen, closesPagesAfterForm { closePages() }
+        }
+    }
+
+    private var withWatchers: some View {
+        screens
         .onAppear {
             locationService.startUpdating()
             migrateExistingPinsToCategories()
@@ -173,13 +222,17 @@ struct HomeView: View {
             guard !Task.isCancelled else { return }
             withAnimation(.easeOut(duration: 0.3)) { session.dismissTripArrival() }
         }
-        .modifier(FailedStartAlert(isHidden: { session.awaitingNextLeg || isEmergencyShowing }) { run($0, preview: $1) })
+        .modifier(FailedStartAlert(isHidden: { session.awaitingNextLeg || isEmergencyShowing || pageIsUp }) { run($0, preview: $1) })
+    }
+
+    private var withRouteChoice: some View {
+        withWatchers
         .confirmationDialog(
             "Where are you headed?",
             isPresented: afterEmergency(Binding(
                 get: { session.directionQuestion != nil },
                 set: { if !$0 { session.dismissDirectionQuestion() } }
-            )),
+            )).waiting(while: { pageIsUp }),
             titleVisibility: .visible,
             presenting: session.directionQuestion
         ) { question in
@@ -192,25 +245,30 @@ struct HomeView: View {
         }
         .fullScreenCover(isPresented: afterEmergency(Binding(
             get: { preview != nil },
-            set: { if !$0 { preview = nil } }
+            set: { if !$0 { session.closePreview() } }
         ))) {
-            if let preview, let first = preview.routes.first?.mkRoute {
+            if let preview, !preview.routes.isEmpty {
                 RoutePreviewView(
-                    route: first,
+                    routes: preview.routes,
                     destinationName: preview.context.destinationName,
-                    alternateRoutes: preview.routes.dropFirst().compactMap(\.mkRoute),
                     preferences: preview.preferences,
+                    onSelect: { session.selectPreviewed($0) },
                     onStart: { selected in
                         beginPreviewed(selected, from: preview)
                     },
                     onCancel: {
-                        self.preview = nil
+                        session.closePreview()
                     }
                 )
             }
         }
-        .sheet(isPresented: afterEmergency($showSettings)) {
+    }
+
+    private var withPages: some View {
+        withRouteChoice
+        .sheet(isPresented: afterEmergency($showSettings), onDismiss: pageClosed) {
             SettingsView()
+                .onAppear { pageIsUp = true }
         }
         .sheet(isPresented: afterEmergency($showMilestoneDonation), onDismiss: {
             milestoneDonationDismissCount += 1
@@ -231,20 +289,27 @@ struct HomeView: View {
             )
             .presentationDetents([.medium, .large])
         }
-        .sheet(item: itemAfterEmergency($openedList)) { list in
-            switch list {
-            case .commutes: NavigationStack { CommuteListView() }
-            case .newCommute: NewCommuteSheet()
-            case .trips: NavigationStack { TripListView() }
-            case .trip(let id):
-                if let trip = trips.first(where: { $0.id == id }) {
-                    NavigationStack { TripEditorView(trip: trip, showsDone: true) }
+        .sheet(item: itemAfterEmergency($openedList), onDismiss: pageClosed) { list in
+            Group {
+                switch list {
+                case .commutes: NavigationStack { CommuteListView() }
+                case .newCommute: NewCommuteSheet().keepsPageOpen()
+                case .trips: NavigationStack { TripListView() }
+                case .trip(let id):
+                    if let trip = trips.first(where: { $0.id == id }) {
+                        NavigationStack { TripEditorView(trip: trip, showsDone: true) }
+                    }
                 }
             }
+            .onAppear { pageIsUp = true }
         }
         .fullScreenCover(isPresented: afterEmergency($showTripPlanner)) {
             TripPlannerView()
         }
+    }
+
+    private var withTripPages: some View {
+        withPages
         .sheet(isPresented: afterEmergency(Binding(
             get: { session.awaitingNextLeg },
             set: { if !$0, session.awaitingNextLeg { _ = session.end(.tripPaused) } }
@@ -292,6 +357,10 @@ struct HomeView: View {
                 Button("Cancel", role: .cancel) {}
             }
         }
+    }
+
+    private var withRoutePages: some View {
+        withTripPages
         .sheet(item: itemAfterEmergency($postArrivalDrive), onDismiss: {
             session.clearRouteSaveOffer()
             presentRoadConditionReconfirmIfNeeded()
@@ -331,9 +400,16 @@ struct HomeView: View {
         .sheet(
             item: Binding(get: { emergency.visit }, set: { if $0 == nil { emergency.close() } }),
             onDismiss: { emergencyIsOnScreen = false }
-        ) { _ in
+        ) { visit in
             EmergencyView()
                 .onAppear { emergencyIsOnScreen = true }
+                .presentationDetents([
+                    visit.leavesTurnInView ? .fraction(DriveEmergencyScreen.partHeight) : .large
+                ])
+                .presentationBackgroundInteraction(
+                    visit.leavesTurnInView
+                        ? .enabled(upThrough: .fraction(DriveEmergencyScreen.partHeight)) : .automatic
+                )
         }
     }
 
@@ -354,6 +430,7 @@ struct HomeView: View {
                 engine: session.drive?.engine,
                 roadConditions: activeRoadConditions,
                 home: homeMap,
+                opensAt: locationService.currentLocation?.coordinate,
                 onLongPress: { coord in
                     guard !session.isDriving else { return }
                     longPressCoordinate = coord
@@ -361,6 +438,8 @@ struct HomeView: View {
                 }
             )
             .ignoresSafeArea() // map fills everything, UI floats on top
+
+            if themeModeEx == ThemeModeEx.grey.rawValue { StatusBarFade() }
 
             if let drive = session.drive, !showsCompanion {
                 SteddiNavOverlay(
@@ -447,11 +526,36 @@ struct HomeView: View {
 
     // MARK: - Navigation
 
+    /// A drive, a page or a question of its own is up, or the car moves.
+    private var isBusy: Bool {
+        if session.phase != .idle || session.drive != nil { return true }
+        if session.tripArrival != nil || session.failedStart != nil || session.directionQuestion != nil { return true }
+        if isEmergencyShowing || pageIsUp || preview != nil || postArrivalDrive != nil { return true }
+        return (locationService.currentLocation?.speed ?? 0) > 1
+    }
+
+    /// Nothing may lie over a drive that starts, except a form that is half filled in.
+    private func closePages() {
+        showSearch = false
+        searchSeedQuery = ""
+        showDirectionPicker = false
+        showMilestoneDonation = false
+        closesPagesAfterForm = forms.isOpen
+        guard !closesPagesAfterForm else { return }
+        showSettings = false
+        openedList = nil
+    }
+
+    private func pageClosed() {
+        pageIsUp = false
+        closesPagesAfterForm = false
+    }
+
     private func run(_ request: DriveStartRequest, preview policy: DrivePreviewPolicy) {
         Task {
             switch await session.start(request, preview: policy) {
             case .needsPreview(let routes):
-                preview = routes
+                session.showPreview(routes)
             case .started, .busy, .needsDirection, .failed:
                 break
             }
@@ -470,13 +574,12 @@ struct HomeView: View {
         run(.trip(id: trip.id), preview: .never)
     }
 
-    private func beginPreviewed(_ selected: MKRoute, from preview: DrivePreview) {
-        let chosen = preview.routes.first { $0.mkRoute === selected } ?? preview.routes.first
-        self.preview = nil
-        guard let chosen else { return }
+    private func beginPreviewed(_ chosen: FetchedRoute, from preview: DrivePreview) {
+        session.closePreview()
         var context = preview.context
         context.preferences = preview.preferences
-        session.begin(plan: chosen.adhocPlan, context: context)
+        let isPicked = preview.routes.first?.mkRoute !== chosen.mkRoute
+        session.begin(plan: chosen.plan(isPicked: isPicked), context: context)
     }
 
     /// Mirrors the session's drive into what only this screen shows: map
@@ -552,7 +655,7 @@ struct HomeView: View {
     private var topBar: some View {
         // Search pill + gear grouped as one floating glass cluster over the map.
         GlassEffectContainer(spacing: 12) {
-            HStack(spacing: 12) {
+            HStack(spacing: HomeTopBar.gap) {
                 Button {
                     showSearch = true
                 } label: {
@@ -592,7 +695,7 @@ struct HomeView: View {
                         // under Increase Contrast.
                         .foregroundStyle(SteddiTheme.textSecondary(highContrast: highContrast))
                         .legibleOverMap()
-                        .frame(width: 44, height: 44)
+                        .frame(width: HomeTopBar.button, height: HomeTopBar.button)
                         // Over-map scrim behind the glass — the same nav-chrome
                         // hardening the adjacent search pill carries (theme-aware:
                         // near-opaque dark in dark theme). Without it the neutral
@@ -605,11 +708,11 @@ struct HomeView: View {
                 .accessibilityLabel("Settings")
 
                 emergencyButton
-                    .buttonStyle(MapCircleButtonStyle(diameter: 44, font: .body.weight(.medium)))
+                    .buttonStyle(MapCircleButtonStyle(diameter: HomeTopBar.button, font: .body.weight(.medium)))
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 8)
+        .padding(.horizontal, HomeTopBar.margin)
+        .padding(.top, HomeTopBar.inset)
     }
 
     private var emergencyButton: some View {
@@ -659,7 +762,7 @@ struct HomeView: View {
                 }
                 Spacer()
             }
-            .padding(.top, isLandscape ? 0 : 54) // keep UI below status bar in portrait only
+            .padding(.top, isLandscape ? 0 : HomeTopBar.statusBar) // keep UI below status bar in portrait only
 
             VStack(spacing: 10) {
                 if showsRecenter {
@@ -928,7 +1031,7 @@ struct HomeView: View {
         }
         .background(SteddiTheme.surfacePrimary)
         .clipShape(UnevenRoundedRectangle(topLeadingRadius: SteddiTheme.radiusLarge, topTrailingRadius: SteddiTheme.radiusLarge))
-        .shadow(color: .black.opacity(0.3), radius: 20, y: -5)
+        .floatingShadow(rising: true)
         .overlay(alignment: .bottom) {
             // Solid color strip below the clipped sheet to fill the safe area gap
             SteddiTheme.surfacePrimary
@@ -941,7 +1044,9 @@ struct HomeView: View {
 
     private var commutesTab: some View {
         Group {
-            if commutes.isEmpty {
+            if commutes.isEmpty, savedDataIsClosed {
+                SavedDataNotice(isDriving: isNavigating)
+            } else if commutes.isEmpty {
                 VStack(spacing: 10) {
                     Image(systemName: "arrow.triangle.swap")
                         .font(.title2)
@@ -949,7 +1054,7 @@ struct HomeView: View {
                     Text("No commutes yet")
                         .font(SteddiTheme.heading(16))
                         .foregroundStyle(SteddiTheme.textPrimary)
-                    Text("Create a commute to get started")
+                    Text("Add the drive you make most.")
                         .font(SteddiTheme.body(14))
                         .foregroundStyle(SteddiTheme.textSecondary)
                     Button {
@@ -977,6 +1082,7 @@ struct HomeView: View {
             } else {
                 ScrollView {
                     VStack(spacing: 8) {
+                        if savedDataIsClosed { SavedDataNotice(isDriving: isNavigating) }
                         ForEach(Array(commutes.enumerated()), id: \.element.id) { index, commute in
                             commuteRows(commute)
                                 .opacity(commuteCardsAppeared ? 1 : 0)
@@ -1168,7 +1274,9 @@ struct HomeView: View {
 
     private var placesTab: some View {
         Group {
-            if pinnedLocations.isEmpty {
+            if pinnedLocations.isEmpty, savedDataIsClosed {
+                SavedDataNotice(isDriving: isNavigating)
+            } else if pinnedLocations.isEmpty {
                 VStack(spacing: 14) {
                     emptyState
                     addPlaceMenu(compact: false)
@@ -1177,6 +1285,7 @@ struct HomeView: View {
                 .padding(.horizontal, 20)
             } else {
                 VStack(spacing: 8) {
+                    if savedDataIsClosed { SavedDataNotice(isDriving: isNavigating) }
                     List {
                         ForEach(pinnedLocations) { location in
                             LocationCardView(
@@ -1323,7 +1432,9 @@ struct HomeView: View {
 
     private var tripsTab: some View {
         Group {
-            if activeTrips.isEmpty {
+            if activeTrips.isEmpty, savedDataIsClosed {
+                SavedDataNotice(isDriving: isNavigating)
+            } else if activeTrips.isEmpty {
                 VStack(spacing: 10) {
                     Image(systemName: "map")
                         .font(.title2)
@@ -1356,6 +1467,7 @@ struct HomeView: View {
             } else {
                 ScrollView {
                     VStack(spacing: 8) {
+                        if savedDataIsClosed { SavedDataNotice(isDriving: isNavigating) }
                         ForEach(activeTrips) { trip in
                             tripCard(trip)
                         }
@@ -1550,7 +1662,7 @@ struct HomeView: View {
                     RoundedRectangle(cornerRadius: SteddiTheme.radiusMedium)
                         .stroke(SteddiTheme.accent.opacity(0.2), lineWidth: 1)
                 )
-                .shadow(color: .black.opacity(0.25), radius: 10, y: 4)
+                .floatingShadow()
         }
         .padding(.horizontal, 16)
     }
@@ -1573,7 +1685,7 @@ struct HomeView: View {
         .background {
             RoundedRectangle(cornerRadius: SteddiTheme.radiusCard)
                 .fill(SteddiTheme.surfacePrimary.opacity(0.95))
-                .shadow(color: .black.opacity(0.3), radius: 16)
+                .floatingShadow()
         }
     }
 
@@ -1859,7 +1971,7 @@ private struct ExpandedSearchView: View {
                     RoundedRectangle(cornerRadius: SteddiTheme.radiusMedium)
                         .fill(SteddiTheme.surfacePrimary.opacity(0.95))
                         .overlay(RoundedRectangle(cornerRadius: SteddiTheme.radiusMedium).stroke(SteddiTheme.accent.opacity(0.08), lineWidth: 1))
-                        .shadow(color: .black.opacity(0.3), radius: 12, y: 4)
+                        .floatingShadow()
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 6)
@@ -1885,7 +1997,7 @@ private struct ExpandedSearchView: View {
                         RoundedRectangle(cornerRadius: SteddiTheme.radiusMedium)
                             .fill(SteddiTheme.surfacePrimary.opacity(0.95))
                             .overlay(RoundedRectangle(cornerRadius: SteddiTheme.radiusMedium).stroke(SteddiTheme.accent.opacity(0.08), lineWidth: 1))
-                            .shadow(color: .black.opacity(0.3), radius: 12, y: 4)
+                            .floatingShadow()
                     }
                     .padding(.top, 24)
             }
@@ -1944,7 +2056,7 @@ private struct AddLocationSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            SteddiForm {
                 Section { TextField("Place name", text: $name) }
                 Section("Category") {
                     categoryPicker
@@ -2090,7 +2202,7 @@ struct HomeProblem: Equatable {
 
     static func noPosition(_ cause: LocationProblem) -> HomeProblem {
         HomeProblem(
-            title: "Couldn’t Use Your Location", message: cause.message,
+            title: "Couldn’t Use Your Location", message: cause.phoneMessage,
             isFixedInSettings: cause == .off || cause == .approximate
         )
     }
