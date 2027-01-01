@@ -38,6 +38,8 @@ final class NavMapFollower {
     var isVisible: @MainActor () -> Bool = { true }
     var onFollowingChanged: (@MainActor () -> Void)?
     var onNewFix: (@MainActor () -> Void)?
+    /// The way this map faces, in degrees.
+    var onHeading: (@MainActor (Double) -> Void)?
 
     private(set) var isActive = false
     private(set) var routeOverlay: MKPolyline?
@@ -276,6 +278,7 @@ final class NavMapFollower {
     }
 
     private func publish(heading: Double) {
+        onHeading?(heading)
         guard publishesState else { return }
         let state = NavDisplayState.shared
         if let shown = state.headingDegrees, RouteGeometry.angleBetween(shown, heading) < 1 { return }

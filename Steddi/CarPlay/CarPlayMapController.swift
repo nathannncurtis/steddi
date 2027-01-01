@@ -19,6 +19,7 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
     private var selectedPreview = 0
     private(set) var speedometer: UIView?
     private(set) var weather: CarPlayWeather?
+    private(set) var compass: CarPlayCompass?
 
     var engine: @MainActor () -> NavigationEngine? = { NavigationStateManager.shared.activeEngine }
     /// The car's own day or night setting.
@@ -79,6 +80,8 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
         if isFullScreen {
             if showsSpeed { addSpeedometer() }
             addWeather()
+            addCompass()
+            follower.onHeading = { [weak self] in self?.compass?.show(degrees: $0) }
         }
         if let songs { songCard = CarPlaySongCardSlot(songs: songs, in: view) }
         applyMapStyle()
@@ -163,6 +166,18 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
         weather = chip
     }
 
+    private func addCompass() {
+        let safe = view.safeAreaLayoutGuide
+        let compass = CarPlayCompass()
+        compass.isHidden = !isInNavigation
+        view.addSubview(compass)
+        NSLayoutConstraint.activate([
+            compass.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -8),
+            compass.topAnchor.constraint(equalTo: safe.topAnchor, constant: 8),
+        ])
+        self.compass = compass
+    }
+
     /// The map gets no taps in the car, so these only show things.
     private func addReadout<Content: View>(_ content: Content) -> UIView {
         let host = UIHostingController(rootView: content)
@@ -201,6 +216,7 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
         isInNavigation = true
         pendingRoute = routeCoords
         speedometer?.isHidden = false
+        compass?.isHidden = false
         startSongs()
         follower?.start(route: routeCoords)
     }
@@ -210,6 +226,7 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
         isInNavigation = false
         pendingRoute = []
         speedometer?.isHidden = true
+        compass?.isHidden = true
         songCard?.stop()
         follower?.stop()
     }
