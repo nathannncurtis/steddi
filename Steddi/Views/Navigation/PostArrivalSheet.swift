@@ -293,7 +293,7 @@ struct PostArrivalSheet: View {
                     Image(systemName: "road.lanes")
                         .font(.caption)
                         .foregroundStyle(SteddiTheme.accent)
-                    Text(MeasurementUnit.current.formatDistance(meters: matched.distanceMeters))
+                    Text(MeasurementUnit.current.formatNavDistance(meters: matched.distanceMeters))
                         .font(SteddiTheme.mono(16))
                         .foregroundStyle(SteddiTheme.textPrimary)
                 }
