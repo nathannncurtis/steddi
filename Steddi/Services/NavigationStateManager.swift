@@ -16,6 +16,10 @@ final class NavigationStateManager {
 
     var isNavigating: Bool = false
     var isCarPlayActive: Bool = false
+    /// The phone draws the map because something else covers it in the car.
+    var phoneHasMap = false
+    /// The car shows the map, so the phone lists the turns.
+    var carHasMap: Bool { isCarPlayActive && !phoneHasMap }
 
     /// Monotonic counter bumped on every `startObserving` call. CarPlay watches
     /// this to detect a *new* navigation session even when `isNavigating` never

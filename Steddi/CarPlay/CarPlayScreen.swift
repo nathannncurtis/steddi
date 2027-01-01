@@ -177,7 +177,7 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
 
     func showSpeedLimit(_ text: String?) {
         speedLimit = text
-        applyButtons()
+        if !Self.cardShowsLimit { applyButtons() }
     }
 
     // MARK: - Alerts
@@ -386,9 +386,17 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
         }
     }
 
+    /// From iOS 27 the arrival card carries the speed and the limit.
+    private static var cardShowsLimit: Bool {
+        #if compiler(>=6.4)
+        if #available(iOS 27.0, *) { return true }
+        #endif
+        return false
+    }
+
     /// The map itself may carry no overlays, so the limit sits in the bar as text that cannot be tapped.
     private func limitLabel() -> [CPBarButton] {
-        guard let speedLimit else { return [] }
+        guard !Self.cardShowsLimit, let speedLimit else { return [] }
         let label = CPBarButton(title: "Limit \(speedLimit)") { _ in }
         label.isEnabled = false
         return [label]

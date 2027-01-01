@@ -182,7 +182,7 @@ class SteddiMapContainer: UIViewController, UIGestureRecognizerDelegate {
         follower.isVisible = { [weak self] in
             Self.isSeen(
                 sceneState: self?.view.window?.windowScene?.activationState,
-                isCarPlayActive: NavigationStateManager.shared.isCarPlayActive
+                isCarPlayActive: NavigationStateManager.shared.carHasMap
             )
         }
         follower.onFollowingChanged = { [weak self] in self?.followingChanged() }
@@ -268,8 +268,8 @@ class SteddiMapContainer: UIViewController, UIGestureRecognizerDelegate {
 
         let desired = Dictionary(uniqueKeysWithValues: pendingRoadConditions.map { ($0.id, $0) })
 
-        // Remove badges no longer present.
-        let stale = roadConditionAnnotations.filter { desired[$0.key] == nil }
+        // Remove badges no longer present, or confirmed since they were drawn.
+        let stale = roadConditionAnnotations.filter { desired[$0.key]?.lastConfirmedAt != $0.value.lastConfirmedAt }
         if !stale.isEmpty {
             mapView.removeAnnotations(Array(stale.values))
             for key in stale.keys { roadConditionAnnotations[key] = nil }

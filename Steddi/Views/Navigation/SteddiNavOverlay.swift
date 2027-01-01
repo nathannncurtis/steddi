@@ -195,8 +195,8 @@ struct SteddiNavOverlay: View {
             guard let degrees else { return }
             compassSector = NavDisplay.compassSector(current: compassSector, degrees: degrees)
         }
-        .onChange(of: navState.isCarPlayActive) { _, isActive in
-            if isActive { showReportSheet = false }
+        .onChange(of: navState.carHasMap) { _, hasMap in
+            if hasMap { showReportSheet = false }
         }
         .task(id: [engine.hasArrived, engine.currentCoordinate == nil]) { await watchGPS() }
         .task { await watchOtherAudio() }

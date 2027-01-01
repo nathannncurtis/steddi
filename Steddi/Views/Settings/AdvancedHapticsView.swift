@@ -30,7 +30,7 @@ struct AdvancedHapticsView: View {
                     Label("Reset to Dynamic defaults", systemImage: "arrow.counterclockwise")
                 }
             } footer: {
-                Text("Dynamic defaults scale each event by how urgent it is — gentle for UI taps, strong for arrival.")
+                Text("Dynamic gives each event its own strength: gentle for taps on the screen, strongest when you arrive.")
             }
         }
         .navigationTitle("Fine-tune Haptics")

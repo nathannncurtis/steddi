@@ -392,3 +392,54 @@ struct WeakGPSRoadTests {
         #expect(h.engine.speedLimitMph == nil)
     }
 }
+
+@Suite("The phone beside the car's screen, and after the drive")
+struct PhoneBesideCarTests {
+
+    private func shown(_ steps: [(second: Double, isCovered: Bool, toTurn: Double?)]) -> [Bool] {
+        var cover = CarMapCover()
+        return steps.map { step in
+            cover.update(
+                isCovered: step.isCovered, secondsToTurn: step.toTurn, at: startDate().addingTimeInterval(step.second)
+            )
+            return cover.isPhoneShowingMap
+        }
+    }
+
+    @Test("The phone takes the map after three covered seconds and gives it back after two")
+    func takesAndReturns() {
+        #expect(shown([
+            (0, true, 90), (2.5, true, 88), (3, true, 87), (4, false, 86), (5.5, false, 85), (6, false, 84)
+        ]) == [false, false, true, true, true, false])
+    }
+
+    @Test("A short cover changes nothing, a close turn does not wait, and the last ten seconds stay as they are")
+    func aroundTurns() {
+        #expect(shown([(0, true, nil), (2, false, nil), (4, true, nil), (6, true, nil)]) == [false, false, false, false])
+        #expect(shown([(0, true, 29), (1, false, 12), (4, false, 9), (9, false, 40)]) == [true, true, true, false])
+    }
+
+    @Test("A car that never says its screen is covered keeps today's list on the phone")
+    @MainActor
+    func silentCar() {
+        let screens = CarScreens()
+        #expect(!screens.isMapCovered)
+        screens.mainScreen(isInFront: false)
+        #expect(screens.isMapCovered)
+        screens.dashboard(isInFront: true)
+        #expect(!screens.isMapCovered)
+    }
+
+    @Test("Each extra tap after Done holds the home list a little longer, up to two seconds")
+    func holdsTaps() {
+        var hold = AfterDriveHold()
+        hold.touch()
+        #expect(hold.until == nil)
+        hold.start(at: startDate())
+        #expect(hold.until == startDate().addingTimeInterval(0.7))
+        hold.touch()
+        #expect(abs((hold.until ?? .distantPast).timeIntervalSince(startDate()) - 1.1) < 0.001)
+        for _ in 0..<5 { hold.touch() }
+        #expect(hold.until == startDate().addingTimeInterval(2))
+    }
+}

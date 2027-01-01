@@ -47,6 +47,12 @@ class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate {
         disconnect()
     }
 
+    func sceneWillEnterForeground(_ scene: UIScene) { CarScreens.shared.mainScreen(isInFront: true) }
+
+    func sceneDidBecomeActive(_ scene: UIScene) { CarScreens.shared.mainScreen(isInFront: true) }
+
+    func sceneDidEnterBackground(_ scene: UIScene) { CarScreens.shared.mainScreen(isInFront: false) }
+
     func contentStyleDidChange(_ contentStyle: UIUserInterfaceStyle) {
         mapController?.applyMapStyle()
     }
@@ -127,6 +133,7 @@ class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate {
         mapController = nil
         carWindow = nil
         NavigationStateManager.shared.isCarPlayActive = false
+        CarScreens.shared.mainScreen(isInFront: true)
     }
 
     // MARK: - Links

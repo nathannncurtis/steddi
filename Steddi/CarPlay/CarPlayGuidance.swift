@@ -236,9 +236,11 @@ enum CarPlayGuidance {
 
     static func cameraAlert(_ camera: SpeedCameraAlert, limit: String?, unit: MeasurementUnit) -> CarPlayAlert {
         let distance = "In \(unit.formatManeuverDistance(meters: camera.distanceMeters))"
+        // A red light camera does not care about the limit.
+        let limit = camera.kind == .redLightCamera && !camera.checksSpeedAndRed ? nil : limit
         return .camera(
             id: camera.alertID,
-            title: camera.kind.displayName,
+            title: camera.checksSpeedAndRed ? camera.name : camera.kind.displayName,
             detail: limit.map { "\(distance), limit \($0)" } ?? distance,
             icon: camera.kind.icon
         )

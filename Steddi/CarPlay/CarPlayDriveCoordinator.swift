@@ -138,6 +138,7 @@ final class CarPlayDriveCoordinator {
             if case .guiding(let id) = stage {
                 showArrival(id, at: session.drive?.context.destinationName ?? "your destination")
             }
+            if case .arrival = stage, let engine = session.drive?.engine { keepSpeed(engine) }
         case .betweenLegs:
             holdBetweenLegs()
         case .idle, .routing:
@@ -194,14 +195,7 @@ final class CarPlayDriveCoordinator {
         let reason = CarPlayGuidance.pause(
             engine: engine.guidanceState, session: session.guidance, locationProblem: problem
         )
-        speedWarning.update(
-            speedMph: engine.currentSpeedMph, limitMph: engine.speedLimitMph, isEstimated: engine.speedLimitIsEstimated,
-            at: engine.navPose?.fixTimestamp ?? now()
-        )
-        let speed = problem == nil ? CarPlaySpeed(
-            mph: engine.currentSpeedMph, limitMph: engine.speedLimitMph, isEstimated: engine.speedLimitIsEstimated,
-            level: speedWarning.level, unit: unit
-        ) : nil
+        let speed = problem == nil ? readSpeed(engine) : nil
         if reason == nil, paused != nil {
             paused = nil
             maneuvers = next
@@ -221,6 +215,27 @@ final class CarPlayDriveCoordinator {
             surface?.updateTrip(trip, speed: speed)
         }
         if let reason { hold(reason) }
+    }
+
+    private func readSpeed(_ engine: NavigationEngine) -> CarPlaySpeed {
+        speedWarning.update(
+            speedMph: engine.currentSpeedMph, limitMph: engine.speedLimitMph, isEstimated: engine.speedLimitIsEstimated,
+            at: engine.navPose?.fixTimestamp ?? now()
+        )
+        return CarPlaySpeed(
+            mph: engine.currentSpeedMph, limitMph: engine.speedLimitMph, isEstimated: engine.speedLimitIsEstimated,
+            level: speedWarning.level, unit: unit()
+        )
+    }
+
+    /// The car may still be rolling when it has arrived.
+    private func keepSpeed(_ engine: NavigationEngine) {
+        let speed = locationProblem() == nil ? readSpeed(engine) : nil
+        guard speed != speedShown else { return }
+        speedShown = speed
+        surface?.updateTrip(
+            CarPlayEstimate(meters: 0, seconds: 0, unit: unit(), now: now(), isTrip: true), speed: speed
+        )
     }
 
     private func show(

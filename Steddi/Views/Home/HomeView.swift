@@ -54,6 +54,7 @@ struct HomeView: View {
     @State private var showRoadConditionReconfirm = false
 
     @State private var preview: DrivePreview?
+    @State private var afterDriveHold = AfterDriveHold()
     // Camera state
     @State private var is3DNav = true
 
@@ -148,6 +149,16 @@ struct HomeView: View {
             }
         }
         .animation(TransitionKit.standardEntrance, value: session.isDriving)
+        .animation(TransitionKit.standardEntrance, value: navStateManager.phoneHasMap)
+        .task(id: navStateManager.isCarPlayActive && session.isDriving) { await watchCarMap() }
+        .task(id: afterDriveHold.until) {
+            guard let until = afterDriveHold.until else { return }
+            try? await Task.sleep(for: .seconds(max(0, until.timeIntervalSinceNow)))
+            if !Task.isCancelled { afterDriveHold.finish() }
+        }
+        .onChange(of: session.isDriving) { _, isDriving in
+            if !isDriving, !UIAccessibility.isVoiceOverRunning { afterDriveHold.start(at: Date()) }
+        }
         .onAppear {
             locationService.startUpdating()
             migrateExistingPinsToCategories()
@@ -337,8 +348,25 @@ struct HomeView: View {
         }
     }
 
+    /// Another app or a call can cover the map in the car, and then the phone shows it.
+    private func watchCarMap() async {
+        navStateManager.phoneHasMap = false
+        guard navStateManager.isCarPlayActive, session.isDriving else { return }
+        var cover = CarMapCover()
+        while !Task.isCancelled {
+            let engine = session.drive?.engine
+            let speed = (engine?.currentSpeedMph ?? 0) / 2.23694
+            let toTurn: Double? = engine.flatMap { $0.stepDistance.isEmpty || speed < 1 ? nil : $0.stepDistanceRaw / speed }
+            cover.update(isCovered: CarScreens.shared.isMapCovered, secondsToTurn: toTurn, at: Date())
+            if navStateManager.phoneHasMap != cover.isPhoneShowingMap {
+                navStateManager.phoneHasMap = cover.isPhoneShowingMap
+            }
+            try? await Task.sleep(for: .seconds(0.5))
+        }
+    }
+
     /// While CarPlay shows the map, the phone lists the turns instead.
-    private var showsCompanion: Bool { navStateManager.isCarPlayActive && session.isDriving }
+    private var showsCompanion: Bool { navStateManager.carHasMap && session.isDriving }
 
     private var mainScreen: some View {
         ZStack(alignment: .bottom) {
@@ -670,6 +698,7 @@ struct HomeView: View {
                 }
                 bottomSheet
             }
+            .ignoresTouchesAfterDrive($afterDriveHold)
             .padding(.bottom, isLandscape ? 0 : 34) // keep sheet above home indicator in portrait only
         }
     }
@@ -807,6 +836,7 @@ struct HomeView: View {
                         .id(sheetTab)
                         .transition(.opacity)
                     }
+                    .ignoresTouchesAfterDrive($afterDriveHold)
                 }
             }
             .frame(width: 280)
@@ -829,7 +859,7 @@ struct HomeView: View {
                         .frame(maxWidth: .infinity, alignment: .trailing)
                 }
                 if !showSearch, let trip = resumableTrip {
-                    resumeTripBanner(trip).frame(maxWidth: 440)
+                    resumeTripBanner(trip).frame(maxWidth: 440).ignoresTouchesAfterDrive($afterDriveHold)
                 }
             }
             .padding(.trailing, NavScreen.live(size: .zero).insets.trailing)
