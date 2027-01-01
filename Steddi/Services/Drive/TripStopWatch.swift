@@ -31,6 +31,7 @@ struct TripStopWatch {
     private var nearest = Double.greatestFiniteMagnitude
     private var hasSlowed: Bool
     private var onRoadSince: Date?
+    private var lastFixAt: Date?
 
     init(
         place: CLLocationCoordinate2D, position: CLLocationCoordinate2D, notice: TripArrivalNotice,
@@ -46,6 +47,12 @@ struct TripStopWatch {
     }
 
     mutating func note(_ fix: CLLocation, lastRolledAt rolled: Date?) {
+        if let change = ClockChange.seconds(from: lastFixAt, to: fix.timestamp) {
+            since = since.addingTimeInterval(change)
+            lastRolledAt = lastRolledAt?.addingTimeInterval(change)
+            onRoadSince = onRoadSince?.addingTimeInterval(change)
+        }
+        lastFixAt = fix.timestamp
         if let rolled { lastRolledAt = rolled }
         if fix.horizontalAccuracy >= 0, fix.horizontalAccuracy <= FixGate.weakAccuracyMeters {
             meters = RouteGeometry.haversineDistance(from: fix.coordinate, to: place)

@@ -11,10 +11,15 @@ struct DriveRest {
     private(set) var isResting = false
     private var stoodAt: CLLocation?
     private var stoodSince: Date?
+    private var lastFixAt: Date?
     private var wasAway = false
     private var emergencyWasOpened = false
 
     mutating func note(_ fix: CLLocation) {
+        if let change = ClockChange.seconds(from: lastFixAt, to: fix.timestamp) {
+            stoodSince = stoodSince?.addingTimeInterval(change)
+        }
+        lastFixAt = fix.timestamp
         guard let stoodAt else {
             stand(at: fix)
             return
