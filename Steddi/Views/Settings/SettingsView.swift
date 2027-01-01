@@ -185,6 +185,11 @@ struct SettingsView: View {
                 // MARK: - Music & Audio
                 Section {
                     Toggle("Show what's playing", isOn: $showNowPlayingBar)
+                    if showNowPlayingBar, let gap = SongCardService.shared.lastGap {
+                        Text(gap.text)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
                     Toggle("Lower music for directions", isOn: $voiceNavDuckingEnabled)
                     Toggle("Lower music for alerts", isOn: $alertDuckingEnabled)
                     if SpotifyAccount.shared.isOffered { SpotifySettingsRows() }

@@ -251,19 +251,12 @@ final class CarPlaySongCardSlot {
 
     func refresh() { view.show(songs.song, at: now()) }
 
-    private static func noRoom(_ size: CGSize, safeArea: UIEdgeInsets) -> String {
-        let numbers = [size.width, size.height, safeArea.left, safeArea.top].map { "\(Int($0))" }
-        return "The car's screen had no room for the song (\(numbers.joined(separator: ", ")))."
-    }
-
     func layout(in container: UIView, room: SongCardLayout.Room) {
         let placement = SongCardLayout.placement(
             in: container.bounds, safeArea: container.safeAreaInsets, room: room
         )
         if isDriving, room.isFree {
-            songs.noteCarRoom(
-                placement == nil ? Self.noRoom(container.bounds.size, safeArea: container.safeAreaInsets) : nil
-            )
+            songs.noteCarRoom(placement != nil, container.bounds.size, safeArea: container.safeAreaInsets)
         }
         if let placement {
             if view.frame != placement.frame { view.frame = placement.frame }

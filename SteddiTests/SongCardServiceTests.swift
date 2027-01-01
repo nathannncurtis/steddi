@@ -79,6 +79,9 @@ struct SongCardServiceTests {
         var musicPosition: TimeInterval = 0
         var isConnected = true
         var isWanted = true
+        var isMusicAllowed = true
+        var whyNoSpotify = SongGap.spotifyNotConnected
+        let store = UserDefaults(suiteName: "song-card-tests-\(UUID().uuidString)")!
         var answer: Result<SpotifyPlayback?, SpotifyProblem> = .success(nil)
         var asked = 0
         var isObserving = false
@@ -100,6 +103,9 @@ struct SongCardServiceTests {
             loadArtwork: { [unowned self] _ in self.cover },
             observeMusic: { [unowned self] in self.isObserving = $0 },
             isWanted: { [unowned self] in self.isWanted },
+            whyNoSpotify: { [unowned self] in self.whyNoSpotify },
+            isMusicAllowed: { [unowned self] in self.isMusicAllowed },
+            store: store,
             now: { [clock] in clock.now }
         )
 
@@ -195,7 +201,6 @@ struct SongCardServiceTests {
         await world.second()
         #expect(world.asked == 1)
         #expect(world.service.song == nil)
-        #expect(world.service.problem?.contains("another device") == true)
         world.answer = .success(playback(isPlaying: false))
         await world.seconds(6)
         #expect(world.asked == 2)
@@ -330,6 +335,74 @@ struct SongCardServiceTests {
         world.isWanted = false
         await world.second()
         #expect(world.service.song == nil)
+    }
+
+    /// A drive of this many seconds, after which the screens are gone.
+    private func drive(_ seconds: Int, then more: () async -> Void = {}) async {
+        world.service.start(isOnScreen: { false })
+        await world.seconds(seconds)
+        await more()
+        world.service.stop()
+        world.clock.advance(3600)
+    }
+
+    @Test("After a drive without a song, the reason that lasted longest is kept, also for the next launch")
+    func lastDriveReason() async {
+        world.playOtherApp()
+        world.answer = .success(playback(isOnPhone: false))
+        await drive(60)
+        #expect(world.service.lastGap == .otherDevice)
+        #expect(world.store.string(forKey: SongCardService.gapKey) == SongGap.otherDevice.rawValue)
+
+        world.answer = .failure(.unavailable)
+        await drive(60)
+        #expect(world.service.lastGap == .noAnswer)
+
+        world.isConnected = false
+        await drive(60)
+        #expect(world.service.lastGap == .spotifyNotConnected)
+        world.whyNoSpotify = .spotifyEnded
+        await drive(60)
+        #expect(world.service.lastGap == .spotifyEnded)
+        world.whyNoSpotify = .otherApp
+        world.isMusicAllowed = false
+        await drive(60)
+        #expect(world.service.lastGap == .musicNotAllowed)
+    }
+
+    @Test("Spotify says nothing is playing: only the second answer in a row names another app")
+    func nothingTwice() async {
+        world.playOtherApp()
+        await drive(4)
+        #expect(world.service.lastGap == nil)
+        await drive(40)
+        #expect(world.service.lastGap == .otherApp)
+    }
+
+    @Test("A drive that showed its songs leaves no reason, also when it ends in silence")
+    func goodDriveClears() async {
+        world.playOtherApp()
+        world.answer = .success(playback(isOnPhone: false))
+        await drive(60)
+        #expect(world.service.lastGap != nil)
+        world.answer = .success(playback(elapsed: 0, duration: 600))
+        await drive(60) {
+            world.source = .none
+            world.isOtherAudio = false
+            await world.seconds(60)
+        }
+        #expect(world.service.lastGap == nil)
+        #expect(world.store.string(forKey: SongCardService.gapKey) == nil)
+    }
+
+    @Test("A song the car had no room for is not a song shown")
+    func noRoomInTheCar() async {
+        world.playAppleMusic("Night Drive", duration: 600)
+        await drive(5) {
+            world.service.noteCarRoom(false, CGSize(width: 400, height: 240), safeArea: .zero)
+            await world.seconds(60)
+        }
+        #expect(world.service.lastGap == .noRoom)
     }
 
     @Test("The phone and the car follow the song on their own")

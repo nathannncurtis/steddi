@@ -1,6 +1,10 @@
 import Foundation
+import MediaPlayer
 import Observation
 import UIKit
+import os
+
+private let songLog = Logger(subsystem: "to.nathancurtis.steddi", category: "Songs")
 
 /// The song on the car's map and on the phone's driving screen.
 struct CardSong: Equatable {
@@ -116,17 +120,24 @@ final class SongCardService {
                 } else {
                     NowPlayingService.shared.stopObserving(for: .car)
                 }
-            }
+            },
+            whyNoSpotify: { account.status == .accessLost ? .spotifyEnded : account.isOffered ? .spotifyNotConnected : .otherApp },
+            isMusicAllowed: { MPMediaLibrary.authorizationStatus() == .authorized },
+            store: .standard
         )
     }()
 
     /// How often Apple Music's own position is read, to follow a jump within the song.
     static let musicCheck: TimeInterval = 5
 
+    static let gapKey = "steddi.lastDriveSongGap"
+    /// The car and the phone hand the song over during a drive. A longer break is another drive.
+    static let handOver: TimeInterval = 60
+    private static let savesEvery = 30
+
     private(set) var song: CardSong?
-    /// Why Spotify's song did not show on the last drive, for Settings.
-    private(set) var problem: String?
-    private(set) var roomProblem: String?
+    /// Why the last drive showed no song, for Settings.
+    private(set) var lastGap: SongGap?
 
     @ObservationIgnored private let heard: @MainActor () -> HeardAudio
     @ObservationIgnored private let musicPosition: @MainActor () -> TimeInterval
@@ -135,8 +146,18 @@ final class SongCardService {
     @ObservationIgnored private let loadArtwork: @MainActor (URL) async -> UIImage?
     @ObservationIgnored private let observeMusic: @MainActor (Bool) -> Void
     @ObservationIgnored private let isWanted: @MainActor () -> Bool
+    @ObservationIgnored private let whyNoSpotify: @MainActor () -> SongGap
+    @ObservationIgnored private let isMusicAllowed: @MainActor () -> Bool
+    @ObservationIgnored private let store: UserDefaults?
     @ObservationIgnored private let now: () -> Date
 
+    @ObservationIgnored private var tally = SongTally()
+    @ObservationIgnored private var counted = 0
+    @ObservationIgnored private var stoppedAt: Date?
+    @ObservationIgnored private var carHasRoom = true
+    /// What Spotify's answers say, nil until they say something.
+    @ObservationIgnored private var spotifyGap: SongGap?
+    @ObservationIgnored private var emptyAnswers = 0
     @ObservationIgnored private var pacing = SpotifyPacing()
     @ObservationIgnored private var wasOtherAppHeard = false
     @ObservationIgnored private var artworkURL: URL?
@@ -155,6 +176,9 @@ final class SongCardService {
         isWanted: @escaping @MainActor () -> Bool = {
             UserDefaults.standard.object(forKey: "steddi.showNowPlayingBar") as? Bool ?? true
         },
+        whyNoSpotify: @escaping @MainActor () -> SongGap = { .spotifyNotConnected },
+        isMusicAllowed: @escaping @MainActor () -> Bool = { true },
+        store: UserDefaults? = nil,
         now: @escaping () -> Date = { Date() }
     ) {
         self.heard = heard
@@ -164,7 +188,11 @@ final class SongCardService {
         self.loadArtwork = loadArtwork
         self.observeMusic = observeMusic
         self.isWanted = isWanted
+        self.whyNoSpotify = whyNoSpotify
+        self.isMusicAllowed = isMusicAllowed
+        self.store = store
         self.now = now
+        lastGap = store?.string(forKey: Self.gapKey).flatMap(SongGap.init)
     }
 
     // MARK: - Drive
@@ -178,8 +206,10 @@ final class SongCardService {
     func start(for screen: Screen = .car, isOnScreen: @escaping @MainActor () -> Bool) {
         screens[screen] = isOnScreen
         guard ticking == nil else { return }
-        problem = nil
-        roomProblem = nil
+        if stoppedAt.map({ now().timeIntervalSince($0) > Self.handOver }) ?? true {
+            tally = SongTally()
+            carHasRoom = true
+        }
         observeMusic(true)
         ticking = Task { [weak self] in
             while !Task.isCancelled {
@@ -190,10 +220,14 @@ final class SongCardService {
     }
 
     func stop(for screen: Screen = .car) {
-        guard screens.removeValue(forKey: screen) != nil, screens.isEmpty else { return }
+        guard screens.removeValue(forKey: screen) != nil else { return }
+        if screen == .car { carHasRoom = true }
+        guard screens.isEmpty else { return }
         ticking?.cancel()
         ticking = nil
         observeMusic(false)
+        stoppedAt = now()
+        keepVerdict()
         clear()
     }
 
@@ -204,6 +238,8 @@ final class SongCardService {
 
     private func dropSpotify() {
         wasOtherAppHeard = false
+        spotifyGap = nil
+        emptyAnswers = 0
         pacing.stop()
         asking?.cancel()
         asking = nil
@@ -226,14 +262,46 @@ final class SongCardService {
             followSpotify(heard, at: now)
         case .otherApp, .none:
             clear()
-            if heard.source == .none, isSpotifyConnected(), problem == nil {
-                problem = "On the last drive, Steddi heard no sound from another app."
-            }
+        }
+        count(heard)
+    }
+
+    // MARK: - Why no song showed
+
+    private func count(_ heard: HeardAudio) {
+        guard heard.isOtherAudio || heard.isMusicPlaying else { return }
+        if song != nil, carHasRoom {
+            tally.showed()
+        } else {
+            tally.missed(song == nil ? gap(heard) : .noRoom)
+        }
+        counted += 1
+        // iOS can close the app before the drive ends.
+        if counted.isMultiple(of: Self.savesEvery) { keepVerdict() }
+    }
+
+    /// The system does not name the app that plays, so this is the likeliest one.
+    private func gap(_ heard: HeardAudio) -> SongGap? {
+        if heard.isMusicPlaying { return isMusicAllowed() ? nil : .musicNotAllowed }
+        let gap = isSpotifyConnected() ? spotifyGap : whyNoSpotify()
+        switch gap {
+        case .otherApp, .spotifyNotConnected: return isMusicAllowed() ? gap : .musicNotAllowed
+        default: return gap
         }
     }
 
-    func noteCarRoom(_ text: String?) {
-        if roomProblem != text { roomProblem = text }
+    private func keepVerdict() {
+        let verdict = tally.verdict
+        if lastGap != verdict { lastGap = verdict }
+        store?.set(verdict?.rawValue, forKey: Self.gapKey)
+    }
+
+    func noteCarRoom(_ hasRoom: Bool, _ size: CGSize, safeArea: UIEdgeInsets) {
+        guard carHasRoom != hasRoom else { return }
+        carHasRoom = hasRoom
+        let numbers = [size.width, size.height, safeArea.left, safeArea.top, safeArea.right, safeArea.bottom]
+            .map { "\(Int($0))" }.joined(separator: " ")
+        songLog.notice("Room for the song: \(hasRoom), width height left top right bottom \(numbers, privacy: .public)")
     }
 
     private func showMusic(_ heard: HeardAudio, at now: Date) {
@@ -271,41 +339,42 @@ final class SongCardService {
                 show(playback, at: now())
             } else {
                 song = nil
-                problem = Self.problem(with: playback)
+                noteNothing(playback)
                 pacing.foundNothing(at: now())
             }
         } catch {
             guard !Task.isCancelled else { return }
             asking = nil
-            problem = Self.problem(error)
+            emptyAnswers = 0
             switch error as? SpotifyProblem {
             case .wait(let seconds):
+                spotifyGap = .noAnswer
                 pacing.toldToWait(seconds, at: now())
             case .accessLost, .notConnected, .notAllowed:
                 song = nil
+                spotifyGap = error as? SpotifyProblem == .notAllowed ? .spotifyRefused : nil
                 pacing.stop()
             case .unavailable, nil:
+                spotifyGap = .noAnswer
                 pacing.foundNothing(at: now())
             }
         }
     }
 
-    static func problem(with playback: SpotifyPlayback?) -> String {
-        guard let playback, playback.isPlaying else { return "On the last drive, Spotify said nothing was playing." }
-        return "On the last drive, Spotify said the song was playing on another device (\(playback.deviceType ?? "unknown"))."
-    }
-
-    private static func problem(_ error: Error) -> String? {
-        switch error as? SpotifyProblem {
-        case .wait: return "On the last drive, Spotify asked Steddi to wait."
-        case .notAllowed: return "On the last drive, Spotify refused to share this account's songs."
-        case .accessLost, .notConnected: return nil
-        case .unavailable, nil: return "On the last drive, Spotify didn't answer."
+    /// Spotify can hear of a start late, so one empty answer says nothing yet.
+    private func noteNothing(_ playback: SpotifyPlayback?) {
+        if let playback, playback.isPlaying {
+            emptyAnswers = 0
+            spotifyGap = .otherDevice
+        } else {
+            emptyAnswers += 1
+            spotifyGap = emptyAnswers >= 2 ? .otherApp : nil
         }
     }
 
     private func show(_ playback: SpotifyPlayback, at now: Date) {
-        problem = nil
+        spotifyGap = nil
+        emptyAnswers = 0
         let isSameArtwork = playback.artworkURL == artworkURL
         song = CardSong(
             source: .spotify, title: playback.title, artist: playback.artist,
