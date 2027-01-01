@@ -398,7 +398,10 @@ struct LiveActivityDisplayTests {
     @Test("Off the route the card says what the driving screen says")
     func offRouteText() {
         var offRoute = state(.offRoute)
+        offRoute.isRerouting = true
+        offRoute.offRouteText = NavDisplay.offRouteText(.rerouting, isWrongWay: false)
         #expect(offRoute.display(isStale: false).detail == "Finding a new way")
+        offRoute.isRerouting = false
         offRoute.offRouteText = NavDisplay.offRouteText(.offRoute, isWrongWay: false)
         #expect(offRoute.display(isStale: false).detail == "Follow the road for now")
     }
