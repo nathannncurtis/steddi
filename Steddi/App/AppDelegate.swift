@@ -121,14 +121,6 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
             SpeedCameraService.shared.configure(container: modelContainer)
             SpeedCameraService.shared.sweepExpiredReports()
 
-            // Reap any Live Activity left over from a prior session at launch,
-            // regardless of which scene type brings the process up. HomeView.onAppear
-            // also calls this, but a CarPlay-first cold launch never creates HomeView,
-            // so the launch-time sweep is what makes the documented guarantee true on
-            // that path. Self-guards on an empty activity set; a true cold launch has
-            // no in-memory active nav, so it can't end a legitimately-live activity.
-            LiveActivityService.shared.cleanupOrphanedActivities()
-
             // Same backstop for the home-screen widget: an OOM/watchdog kill
             // mid-drive leaves the App Group's kIsNavigating stuck true, so the
             // widget shows a phantom live nav. At launch we're not in a live
@@ -137,6 +129,10 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
             NavigationStateManager.shared.reconcileWidgetSessionAtLaunch()
 
             driveSession.attach()
+            // iOS may have brought the app back by itself after closing it mid-drive, with no screen
+            // to follow. The drive goes on with the Lock Screen card it had; any other card left is old.
+            LiveActivityService.shared.adoptLeftover()
+            if !driveSession.resumeAtLaunch() { LiveActivityService.shared.cleanupOrphanedActivities() }
             tripRoads.registerBackgroundTask()
         }
 

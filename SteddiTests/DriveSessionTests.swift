@@ -802,16 +802,122 @@ struct DriveSessionTests {
         #expect(relaunched.session.drive?.plan.polyline.count == 101)
         #expect(relaunched.session.drive?.plan.steps.count == 5)
         #expect(relaunched.session.drive?.context.destinationName == "Work")
-        #expect(relaunched.spoken == ["Resuming navigation to Work."])
+        #expect(relaunched.spoken.isEmpty && relaunched.guidanceSpeech.texts.isEmpty)
 
         #expect(relaunched.records.isEmpty)
 
-        relaunched.drive(from: 793, to: 1_040)
+        relaunched.drive(from: 793, to: 793)
+        #expect(relaunched.guidanceSpeech.texts.count == 1)
+        #expect(relaunched.guidanceSpeech.texts.first?.contains("Street 2") == true)
+        relaunched.drive(from: 806, to: 1_040)
         let ended = relaunched.session.end(.userEnded)
         #expect(ended?.points.count == 81)
         #expect(relaunched.records.count == 1)
         #expect(relaunched.records.first?.id == driveID)
         #expect(relaunched.records.first?.rawGPSPoints.count == 81)
+    }
+
+    @Test("Picked up again while standing: near the door it ends as arrived, elsewhere it goes on, both without a word", arguments: [9_800.0, 793])
+    func resumedStanding(east: Double) async {
+        let first = await startedHarness()
+        first.drive(from: 0, to: 780)
+
+        let relaunched = DriveHarness(relaunching: first)
+        relaunched.clock.now = first.clock.now.addingTimeInterval(900)
+        relaunched.session.resumeInterruptedDrive()
+        for _ in 0..<15 {
+            relaunched.clock.advance(1)
+            relaunched.session.ingest(DriveTestRoad.fix(east: east, speed: 0, at: relaunched.clock.now))
+        }
+        let isAtDoor = east > 9_000
+        #expect(relaunched.session.phase == (isAtDoor ? .idle : .active))
+        #expect(relaunched.activity.last == (isAtDoor ? "end:arrived" : "start:Work"))
+        #expect(relaunched.records.count == (isAtDoor ? 1 : 0))
+        #expect(relaunched.spoken.isEmpty && relaunched.guidanceSpeech.texts.isEmpty)
+    }
+
+    @Test("Picked up again with no position: after ten seconds the drive goes on without a word")
+    func resumedWithoutPosition() async {
+        let first = await startedHarness()
+        first.drive(from: 0, to: 780)
+        let relaunched = DriveHarness(relaunching: first)
+        relaunched.clock.now = first.clock.now.addingTimeInterval(60)
+        relaunched.session.resumeInterruptedDrive()
+        relaunched.clock.advance(11)
+        relaunched.session.housekeep()
+        relaunched.drive(from: 793, to: 832)
+        #expect(relaunched.session.phase == .active)
+        #expect(relaunched.guidanceSpeech.texts.isEmpty)
+    }
+
+    @Test("Brought back by iOS, a drive goes on by itself twice in ten minutes, then only when the app is opened")
+    func restartsAreLimited() async {
+        var last = await startedHarness()
+        last.drive(from: 0, to: 780)
+        for attempt in 1...3 {
+            let next = DriveHarness(relaunching: last)
+            next.clock.now = last.clock.now.addingTimeInterval(60)
+            #expect(next.session.resumeAtLaunch() == (attempt < 3))
+            last = next
+        }
+        #expect(last.session.phase == .idle)
+        last.session.resumeInterruptedDrive()
+        #expect(last.session.phase == .active)
+    }
+
+    @Test("App closed with the car connected: opened within ten minutes the drive goes on, later it is over", arguments: [300.0, 660])
+    func closedInTheCar(seconds: Double) async {
+        let first = await startedHarness()
+        first.drive(from: 0, to: 780)
+        first.mirror.isCarPlayActive = true
+        first.session.carConnectionChanged()
+        first.session.appWasClosed(.now)
+        #expect(first.archive.load() != nil)
+
+        let relaunched = DriveHarness(relaunching: first)
+        relaunched.clock.now = first.clock.now.addingTimeInterval(seconds)
+        #expect(!relaunched.session.resumeAtLaunch())
+        relaunched.session.resumeInterruptedDrive()
+        #expect(relaunched.session.phase == (seconds < 600 ? .active : .idle))
+        #expect(relaunched.records.count == (seconds < 600 ? 0 : 1))
+    }
+
+    @Test("The car's screen can go a moment before the app hears that it was closed")
+    func closedJustAfterTheCarWent() async {
+        let first = await startedHarness()
+        first.drive(from: 0, to: 780)
+        first.mirror.isCarPlayActive = true
+        first.session.carConnectionChanged()
+        first.mirror.isCarPlayActive = false
+        first.session.carConnectionChanged()
+
+        let relaunched = DriveHarness(relaunching: first)
+        relaunched.clock.now = first.clock.now.addingTimeInterval(120)
+        relaunched.session.resumeInterruptedDrive()
+        relaunched.session.appWasClosed(.beforeThisLaunch)
+        #expect(relaunched.session.phase == .active)
+        relaunched.session.end(.userEnded)
+        #expect(relaunched.archive.load() == nil)
+    }
+
+    @Test("Time spent parked after tapping Go does not count against the usual time")
+    func usualCountsFromDrivingOff() async {
+        func delta(parkedSeconds: Int) async -> Int? {
+            let h = DriveHarness()
+            h.useSavedCommute()
+            h.placeFreshFix()
+            h.store.usual = 300
+            _ = await h.session.start(.commute(id: nil, direction: .originToDestination))
+            for _ in 0..<parkedSeconds {
+                h.clock.advance(1)
+                h.session.ingest(DriveTestRoad.fix(east: 0, speed: 0, at: h.clock.now))
+            }
+            h.drive(from: 0, to: 130)
+            return h.usualDelta
+        }
+        let atOnce = await delta(parkedSeconds: 0) ?? 0
+        let late = await delta(parkedSeconds: 600) ?? 0
+        #expect(abs(late - atOnce) <= 1)
     }
 
     @Test("App swiped away while it runs: the drive ends and is saved")

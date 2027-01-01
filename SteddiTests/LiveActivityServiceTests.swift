@@ -99,6 +99,18 @@ struct LiveActivityServiceTests {
         #expect(client.log == ["request", "update", "end"])
     }
 
+    @Test("App back by itself with the phone locked: the drive goes on with the card that is still up")
+    func leftoverIsAdopted() async {
+        client.activities = [FakeActivity(client: client), FakeActivity(client: client)]
+        client.refusesRequests = true
+        service.adoptLeftover()
+        service.startActivity(destinationName: "Office", engine: engine)
+        await service.drain()
+        #expect(client.log == ["end", "update"])
+        #expect(client.existing.count == 1)
+        #expect(client.shown.last?.instruction == "Turn left onto Main St")
+    }
+
     @Test("An update submitted AFTER an end is dropped — never resurrects the activity")
     func lateUpdateAfterEndIsDropped() async {
         service.startActivity(destinationName: "Office", engine: engine)

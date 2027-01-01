@@ -208,6 +208,15 @@ final class LiveActivityService {
         requestActivity()
     }
 
+    /// The card a closed app left behind, kept for the drive about to be picked up: with the phone
+    /// locked a new one could not be shown.
+    func adoptLeftover() {
+        guard activity == nil else { return }
+        let existing = client.existing
+        activity = existing.first { $0.status == .running }
+        endLeftovers(existing.filter { $0 !== activity })
+    }
+
     /// End everything on screen that no running drive owns.
     func cleanupOrphanedActivities() {
         handoffTask?.cancel()

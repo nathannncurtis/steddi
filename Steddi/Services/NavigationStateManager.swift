@@ -82,13 +82,21 @@ final class NavigationStateManager {
         didSet { if holdsSuggestions { rerouteSuggestion = nil } }
     }
 
-    /// When the waiting suggestion ends, for every screen that shows it.
+    /// When the waiting suggestion ends, for every screen that shows it. Far off while the car is still parked.
     private(set) var suggestionExpiresAt: Date?
 
     @ObservationIgnored
     var suggestionLifetime: Duration = .seconds(RerouteCardView.displaySeconds)
     @ObservationIgnored
     private(set) var suggestionExpiryTask: Task<Void, Never>?
+    @ObservationIgnored
+    var clock: () -> Date = Date.init
+    /// A faster route found this long ago is checked again before the driver is asked.
+    private static let oldOfferSeconds: TimeInterval = 180
+    @ObservationIgnored
+    private var offerWaitingSince: Date?
+    @ObservationIgnored
+    private var reroutePause: Task<Void, Never>?
 
     /// The id of the route the driver is actually navigating, set at session
     /// start. The reroute loop excludes THIS route from candidates by identity
@@ -363,7 +371,9 @@ final class NavigationStateManager {
                         delay = retryInterval
                     }
                     isFirstCycle = false
-                    try? await Task.sleep(for: delay)
+                    let pause = Task { _ = try? await Task.sleep(for: delay) }
+                    self.reroutePause = pause
+                    await withTaskCancellationHandler { await pause.value } onCancel: { pause.cancel() }
                     guard !Task.isCancelled else { break }
                     guard !self.hasArrived else { break }
 
@@ -917,15 +927,33 @@ final class NavigationStateManager {
     private func scheduleSuggestionExpiry() {
         suggestionExpiryTask?.cancel()
         suggestionExpiryTask = nil
+        offerWaitingSince = nil
         guard rerouteSuggestion != nil else {
             suggestionExpiresAt = nil
             return
         }
-        suggestionExpiresAt = Date().addingTimeInterval(suggestionLifetime / Duration.seconds(1))
+        if let activeEngine, activeEngine.isNavigating, !activeEngine.isUnderWay {
+            offerWaitingSince = clock()
+            suggestionExpiresAt = .distantFuture
+            return
+        }
+        suggestionExpiresAt = clock().addingTimeInterval(suggestionLifetime / Duration.seconds(1))
         suggestionExpiryTask = Task { [weak self, suggestionLifetime] in
             try? await Task.sleep(for: suggestionLifetime)
             guard !Task.isCancelled else { return }
             self?.expireRerouteSuggestion()
+        }
+    }
+
+    /// The car left its parking place. A driver still looking for the keys could not answer, so the
+    /// time to do so starts now.
+    func droveOff() {
+        guard let offerWaitingSince, rerouteSuggestion != nil else { return }
+        if clock().timeIntervalSince(offerWaitingSince) > Self.oldOfferSeconds {
+            expireRerouteSuggestion()
+            reroutePause?.cancel()
+        } else {
+            scheduleSuggestionExpiry()
         }
     }
 

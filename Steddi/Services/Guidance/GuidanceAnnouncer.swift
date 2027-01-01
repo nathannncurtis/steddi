@@ -74,6 +74,7 @@ struct GuidanceAnnouncer {
     }
 
     static let longStretchMeters = 8000.0
+    static let departMeters = 150.0
     static let freewayEarlyMeters = 3200.0
     static let freewayNearMeters = 800.0
     static let freewayNowMeters = 150.0
@@ -176,19 +177,9 @@ struct GuidanceAnnouncer {
 
         guard level != .silent else { return [] }
 
-        let atStart = input.along < 150
-        if isFirst, !input.isRestart, atStart, level == .full, let depart = maneuvers.first {
+        if isFirst, level == .full, let line = departLine(target, limits, input) {
             started = true
-            var body = depart.spoken
-            if distance <= limits.near, distance > limits.now, target.kind != .arrive, !Self.isSilent(target),
-               let amount = SpokenText.distanceAmount(meters: distance) {
-                body += ", then in \(amount) \(SpokenText.midSentence(target.spoken))"
-                mark(target.id, .near)
-            }
-            return [Announcement(
-                maneuverID: depart.id, tier: .confirmation, body: body, distanceToAlong: nil,
-                validUntilAlong: input.along + 150, hapticTaps: 0
-            )]
+            return [line]
         }
 
         // Staying on the road is not something to act on; the banner shows it and the voice stays quiet.
@@ -267,6 +258,35 @@ struct GuidanceAnnouncer {
         ))
         return out
     }
+
+    /// The way out of the starting place, with the first turn when it is close. Nil further along.
+    private mutating func departLine(_ target: Maneuver, _ limits: Thresholds, _ input: Input) -> Announcement? {
+        guard !input.isRestart, input.along < Self.departMeters, let depart = input.route.maneuvers.first else { return nil }
+        let distance = input.distanceToTarget
+        var body = depart.spoken
+        if distance <= limits.near, distance > limits.now, target.kind != .arrive, !Self.isSilent(target),
+           let amount = SpokenText.distanceAmount(meters: distance) {
+            body += ", then in \(amount) \(SpokenText.midSentence(target.spoken))"
+            mark(target.id, .near)
+        }
+        return Announcement(
+            maneuverID: depart.id, tier: .confirmation, body: body, distanceToAlong: nil,
+            validUntilAlong: input.along + Self.departMeters, hapticTaps: 0
+        )
+    }
+
+    /// The drive's first line once more, as it reads from where the car is now.
+    mutating func openingAgain(_ input: Input) -> Announcement? {
+        let maneuvers = input.route.maneuvers
+        guard maneuvers.indices.contains(input.targetIndex) else { return nil }
+        let target = maneuvers[input.targetIndex]
+        if policy.level(for: target, in: input.route) == .full,
+           let line = departLine(target, Self.thresholds(speed: input.speed, for: target), input) { return line }
+        return nextTurn(input)
+    }
+
+    /// The driver has been on this route for a while, so there is no first line to give.
+    mutating func skipOpening() { started = true }
 
     /// Seconds until the target's next prompt at the present speed. Nil when stopped or nothing more is coming.
     func secondsUntilNextPrompt(_ input: Input) -> TimeInterval? {

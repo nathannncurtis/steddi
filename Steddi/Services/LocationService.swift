@@ -85,6 +85,8 @@ final class LocationService {
     private let locationManager: CLLocationManager
     private let access: LocationAccess
     @ObservationIgnored private var isNavigationMode = false
+    @ObservationIgnored private var backgroundActivity: CLBackgroundActivitySession?
+    @ObservationIgnored private var liveUpdates: Task<Void, Never>?
     @ObservationIgnored private var hasAskedPermission = false
     @ObservationIgnored private var askedForFullAccuracyAt: Date?
     nonisolated(unsafe) private var orientationObserver: NSObjectProtocol?
@@ -176,7 +178,20 @@ final class LocationService {
         isNavigationMode = true
         locationManager.desiredAccuracy = kCLLocationAccuracyBestForNavigation
         locationManager.allowsBackgroundLocationUpdates = true
+        askForRelaunch()
         Task { await askForFullAccuracy() }
+    }
+
+    /// With these two running, iOS starts the app again when it closes mid-drive. The positions
+    /// themselves still come from the location manager.
+    private func askForRelaunch() {
+        guard backgroundActivity == nil else { return }
+        backgroundActivity = CLBackgroundActivitySession()
+        liveUpdates = Task {
+            do {
+                for try await _ in CLLocationUpdate.liveUpdates(.automotiveNavigation) {}
+            } catch {}
+        }
     }
 
     /// Approximate positions are off by kilometers. One start asks once, however many steps need a position.
@@ -206,6 +221,10 @@ final class LocationService {
         isNavigationMode = false
         locationManager.desiredAccuracy = kCLLocationAccuracyHundredMeters
         locationManager.allowsBackgroundLocationUpdates = false
+        liveUpdates?.cancel()
+        liveUpdates = nil
+        backgroundActivity?.invalidate()
+        backgroundActivity = nil
     }
 
     // MARK: - Fix Quality

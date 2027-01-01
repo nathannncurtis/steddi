@@ -96,6 +96,37 @@ struct GuidanceProgressReplayTests {
         #expect(MeasurementUnit.kilometers.formatManeuverDistance(meters: 1500) == "1.5 km")
     }
 
+    /// Stands at the start for a while, then drives off. Returns how often the first line was given.
+    private func openings(parkedSeconds: Int, carAfter: Int? = nil, cutByCar: Bool = false, drivesOff: Bool = true) -> Int {
+        let line = TestGeometry.path(legs: [(0, 3000)])
+        let (engine, speech, clock) = DriveReplay.makeEngine()
+        engine.startNavigation(polyline: line, steps: [])
+        let replay = DriveReplay(polyline: line)
+        for second in 0...parkedSeconds {
+            DriveReplay.feed([replay.fix(at: 0, speed: 0, time: clock.now.addingTimeInterval(1))], to: engine, clock: clock)
+            if second == carAfter {
+                engine.carConnected()
+                if cutByCar, let key = speech.prompts.first?.key { speech.onPromptLost?(key) }
+            }
+        }
+        if drivesOff {
+            DriveReplay.feed(replay.fixes(speed: 10, to: 600, startingAt: clock.now.addingTimeInterval(1)), to: engine, clock: clock)
+        }
+        engine.stopNavigation()
+        return speech.texts.filter { $0.hasPrefix("Head") }.count
+    }
+
+    @Test("The first line is given again when the driver takes a while to get to the car, and only once")
+    func openingIsRepeated() {
+        #expect(openings(parkedSeconds: 20) == 1)
+        #expect(openings(parkedSeconds: 60) == 2)
+        #expect(openings(parkedSeconds: 60, drivesOff: false) == 1)
+        #expect(openings(parkedSeconds: 70, carAfter: 60, drivesOff: false) == 2)
+        #expect(openings(parkedSeconds: 70, carAfter: 60) == 2)
+        #expect(openings(parkedSeconds: 20, carAfter: 10) == 1)
+        #expect(openings(parkedSeconds: 20, carAfter: 10, cutByCar: true, drivesOff: false) == 2)
+    }
+
     @Test("On the last stretch the distance left is the number on the turn card, also at a red light")
     func oneNumberOnTheLastStretch() {
         let line = TestGeometry.path(legs: [(0, 1000)])

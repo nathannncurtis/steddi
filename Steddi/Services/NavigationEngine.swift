@@ -168,6 +168,11 @@ final class NavigationEngine {
     @ObservationIgnored private var fixGate = FixGate()
 
     @ObservationIgnored private var isRestart = false
+    /// The car has driven fast enough for its heading to be trusted, so it is no longer parked at the start.
+    @ObservationIgnored private(set) var isUnderWay = false
+    @ObservationIgnored private var opening = OpeningLine()
+    /// Nothing is said while it is unclear what a drive picked up again should say.
+    @ObservationIgnored private var isVoiceHeld = false
     @ObservationIgnored private var offRouteGrace: TimeInterval = NavigationEngine.offRouteGraceSeconds
     @ObservationIgnored private var firstFixTime: Date?
     @ObservationIgnored private var lastFixTime: Date?
@@ -276,6 +281,11 @@ final class NavigationEngine {
         fixGate.reset()
 
         isRestart = preservingAlerts
+        if !preservingAlerts {
+            isUnderWay = false
+            opening = OpeningLine()
+            isVoiceHeld = false
+        }
         self.offRouteGrace = offRouteGrace ?? (preservingAlerts ? Self.restartGraceSeconds : Self.offRouteGraceSeconds)
         firstFixTime = nil
         lastFixTime = nil
@@ -304,7 +314,7 @@ final class NavigationEngine {
         navPose = nil
         snappedCoordinate = nil
 
-        speech.onPromptLost = { [weak self] key in _ = self?.lostPromptKeys.insert(key) }
+        speech.onPromptLost = { [weak self] key in self?.promptLost(key) }
         speech.onSpeechResumed = { [weak self] in self?.rearmLostPrompts() }
         speech.onPromptFinished = { [weak self] key in self?.announcer.finished(key: key) }
         speech.onNextTurnWanted = { [weak self] seconds in self?.announceNextTurn(unlessDueWithin: seconds) }
@@ -501,6 +511,7 @@ final class NavigationEngine {
 
     /// Keep the ETA honest between fixes: time passes even when no fix arrives.
     func tick(now: Date? = nil) {
+        repeatOpeningIfDue(now: now ?? clock())
         guard isNavigating, !hasArrived, let received = lastFixReceivedAt else { return }
         let gap = (now ?? clock()).timeIntervalSince(received)
         guard gap > 1.5 else { return }
@@ -555,6 +566,10 @@ final class NavigationEngine {
         let course: Double? = location.course >= 0 && location.courseAccuracy >= 0 ? location.course : nil
         let movement = speed ?? lastPreciseFix.flatMap { Self.speed(from: $0, to: location) }
         lastPreciseFix = location
+        if !isUnderWay, let movement, movement >= Self.courseMinimumSpeedMPS {
+            isUnderWay = true
+            opening.droveOff(at: now)
+        }
 
         let projection = projector?.project(
             location.coordinate, course: course, speed: speedMPS,
@@ -1114,11 +1129,45 @@ final class NavigationEngine {
         )
         promptInput = input
         speech.noteProgress(along: along, speed: smoothedSpeed)
+        guard !isVoiceHeld else { return }
         let announcements = announcer.update(input)
         for announcement in announcements {
             speech.announce(announcement.request)
             HapticService.shared.fire(.turnApproaching, taps: announcement.hapticTaps)
         }
+        if let first = announcements.first, !isRestart { opening.said(first.key, at: clock()) }
+        repeatOpeningIfDue(now: clock())
+    }
+
+    private func promptLost(_ key: String) {
+        lostPromptKeys.insert(key)
+        opening.lost(key, at: clock(), isUnderWay: isUnderWay)
+    }
+
+    /// The car's screen came on, and with it the speakers the driver will hear.
+    func carConnected() {
+        guard isNavigating else { return }
+        opening.carConnected(at: clock(), isUnderWay: isUnderWay)
+    }
+
+    private func repeatOpeningIfDue(now: Date) {
+        guard !hasArrived, guidanceState == .onRoute, let promptInput, opening.takeDue(at: now) else { return }
+        if let due = secondsUntilNextPrompt, due <= OpeningLine.nextTurnSeconds { return }
+        guard let line = announcer.openingAgain(promptInput) else { return }
+        speech.announce(line.request)
+    }
+
+    /// For a drive picked up again: nothing is said until `releaseVoice`.
+    func holdVoice() {
+        isVoiceHeld = true
+        opening.isOver = true
+    }
+
+    func releaseVoice(sayingNextTurn: Bool) {
+        guard isVoiceHeld else { return }
+        isVoiceHeld = false
+        announcer.skipOpening()
+        if sayingNextTurn { announceNextTurn(unlessDueWithin: 0) }
     }
 
     private var secondsUntilNextPrompt: TimeInterval? {
@@ -1128,6 +1177,7 @@ final class NavigationEngine {
 
     private func announceNextTurn(unlessDueWithin seconds: TimeInterval) {
         guard !hasArrived, guidanceState == .onRoute, let promptInput else { return }
+        opening.isOver = true
         if let due = secondsUntilNextPrompt, due <= seconds { return }
         guard let announcement = announcer.nextTurn(promptInput) else { return }
         speech.announce(announcement.request)

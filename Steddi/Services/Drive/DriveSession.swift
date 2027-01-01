@@ -32,6 +32,14 @@ final class DriveSession {
     static let snapshotSeconds: TimeInterval = 10
     static let timeRefreshSeconds: TimeInterval = 5 * 60
     static let resumeWindow: TimeInterval = 30 * 60
+    /// How long a drive can be picked up again after the app was closed with the car connected.
+    static let closedWindow: TimeInterval = 10 * 60
+    static let restartWindow: TimeInterval = 10 * 60
+    static let maxRestarts = 2
+    /// How long a drive picked up again waits for a position before it goes on without a word.
+    static let resumeLookSeconds: TimeInterval = 10
+    /// 800 feet.
+    static let resumeDoorMeters: Double = 244
     static let arrivedAutoEndSeconds: TimeInterval = 10 * 60
     static let arrivedLeaveMeters: Double = 150
     static let feedSilenceSeconds: TimeInterval = 5
@@ -93,6 +101,7 @@ final class DriveSession {
     @ObservationIgnored private var feedFloor = Date.distantPast
     @ObservationIgnored private var lastFixStamp: Date?
     @ObservationIgnored private var lastFixSeenAt: Date?
+    @ObservationIgnored private var wasUnderWay = false
     @ObservationIgnored private var arrivedAt: Date?
     @ObservationIgnored private var arrivedCoordinate: CLLocationCoordinate2D?
     @ObservationIgnored private var routingToken: UUID?
@@ -103,6 +112,11 @@ final class DriveSession {
     @ObservationIgnored private(set) var pendingStartTask: Task<Void, Never>?
     @ObservationIgnored private var didCheckResume = false
     @ObservationIgnored private var resumedDriveID: UUID?
+    /// A drive picked up again after the app was closed in the car, which closing it does not end.
+    @ObservationIgnored private var outlivesClosing = false
+    @ObservationIgnored private var resumeLookUntil: Date?
+    @ObservationIgnored private var restarts: [Date] = []
+    @ObservationIgnored private var carLeftAt: Date?
     @ObservationIgnored private var isAttached = false
 
     init(_ dependencies: Dependencies) {
@@ -389,6 +403,7 @@ final class DriveSession {
         feedFloor = effects.now().addingTimeInterval(-5)
         lastTouchAt = nil
         arrivedAt = nil
+        wasUnderWay = false
 
         observe()
         activity.start(
@@ -447,7 +462,8 @@ final class DriveSession {
 
     private func usualDeltaMinutes(of drive: ActiveDrive) -> Int? {
         guard let usual = drive.usualSeconds, drive.engine.etaSeconds > 0 else { return nil }
-        let expected = effects.now().timeIntervalSince(drive.startedAt) + drive.engine.etaSeconds
+        let driven = drive.underWayAt.map { effects.now().timeIntervalSince($0) } ?? 0
+        let expected = driven + drive.engine.etaSeconds
         return Int(((expected - usual) / 60).rounded())
     }
 
@@ -477,7 +493,14 @@ final class DriveSession {
 
         switch phase {
         case .active:
+            let found = placeOfResumedDrive(fix)
+            if found == .atDoor {
+                endAtDoor(fix)
+                return
+            }
             engine.updateLocation(fix, road: roads.read(fix))
+            if let found { goOnAfterResume(found) }
+            noteUnderWay(engine)
             recorder.append(fix)
             if engine.hasArrived {
                 handleArrival(on: fix)
@@ -499,6 +522,15 @@ final class DriveSession {
         case .idle, .routing:
             break
         }
+    }
+
+    private func noteUnderWay(_ engine: NavigationEngine) {
+        guard engine.isUnderWay, !wasUnderWay else { return }
+        wasUnderWay = true
+        mirror.droveOff()
+        guard drive?.underWayAt == nil else { return }
+        drive?.underWayAt = effects.now()
+        persistSnapshot()
     }
 
     private func touchArchive() {
@@ -964,6 +996,8 @@ final class DriveSession {
         savedDrive = nil
         zoneWarning = nil
         arrivedAt = nil
+        resumeLookUntil = nil
+        restarts = []
     }
 
     /// The offer was shown, so the reminder that would repeat it is dropped.
@@ -1029,6 +1063,7 @@ final class DriveSession {
         }
         switch phase {
         case .active:
+            if let resumeLookUntil, now >= resumeLookUntil { goOnAfterResume(.standing) }
             if now.timeIntervalSince(lastTimeRefreshAt) >= Self.timeRefreshSeconds,
                guidance == .onRoute, locationHealth == .ok {
                 lastTimeRefreshAt = now
@@ -1083,7 +1118,7 @@ final class DriveSession {
 
     // MARK: - Resume after a kill
 
-    private func persistSnapshot() {
+    private func persistSnapshot(wasClosed: Bool = false) {
         guard let drive else { return }
         archive.save(DriveSnapshot(
             driveID: drive.id,
@@ -1102,7 +1137,12 @@ final class DriveSession {
             destinationLongitude: drive.context.destination?.longitude,
             lacksLiveTraffic: lacksLiveTraffic,
             avoidsTolls: drive.context.preferences?.avoidsTolls,
-            avoidsHighways: drive.context.preferences?.avoidsHighways
+            avoidsHighways: drive.context.preferences?.avoidsHighways,
+            underWayAt: drive.underWayAt,
+            isCarConnected: mirror.isCarPlayActive,
+            carLeftAt: carLeftAt,
+            wasClosed: wasClosed,
+            restarts: restarts
         ))
     }
 
@@ -1112,18 +1152,89 @@ final class DriveSession {
         case beforeThisLaunch
     }
 
-    /// The driver swiped the app away, which ends the drive. A drive started since that swipe goes on.
+    /// The car's screen came on or went away. The drive goes on either way.
+    func carConnectionChanged() {
+        if mirror.isCarPlayActive {
+            carLeftAt = nil
+            drive?.engine.carConnected()
+        } else {
+            carLeftAt = effects.now()
+        }
+        if phase == .active { persistSnapshot() }
+    }
+
+    private var isCarInUse: Bool {
+        mirror.isCarPlayActive
+            || carLeftAt.map { effects.now().timeIntervalSince($0) <= DriveSnapshot.carGoneSeconds } ?? false
+    }
+
+    /// The driver swiped the app away, which ends the drive, unless the car is showing it: then it can
+    /// be picked up again for a while. A drive started since that swipe goes on.
     func appWasClosed(_ close: AppClose) {
         switch close {
         case .now:
-            if phase != .idle { _ = end(.userEnded) }
+            if phase == .active, isCarInUse {
+                persistSnapshot(wasClosed: true)
+                activity.end(.cancelled)
+            } else if phase != .idle {
+                _ = end(.userEnded)
+            }
         case .beforeThisLaunch:
             if let drive {
-                if drive.id == resumedDriveID { _ = end(.userEnded) }
-            } else {
+                if drive.id == resumedDriveID, !outlivesClosing { _ = end(.userEnded) }
+            } else if let snapshot = archive.load(), !mayOutliveClosing(snapshot) {
                 archive.clear()
             }
         }
+    }
+
+    private func mayOutliveClosing(_ snapshot: DriveSnapshot) -> Bool {
+        snapshot.endedInCar && effects.now().timeIntervalSince(snapshot.lastFixAt) <= Self.closedWindow
+    }
+
+    private func isRecent(_ snapshot: DriveSnapshot) -> Bool {
+        let window = snapshot.wasClosed == true ? Self.closedWindow : Self.resumeWindow
+        return effects.now().timeIntervalSince(snapshot.lastFixAt) <= window
+    }
+
+    private func recentRestarts(of snapshot: DriveSnapshot) -> [Date] {
+        (snapshot.restarts ?? []).filter { effects.now().timeIntervalSince($0) < Self.restartWindow }
+    }
+
+    /// iOS closed the app mid-drive, or it crashed, and it is back, maybe with the phone locked.
+    /// - Returns: false when no drive goes on by itself. Opening the app can still pick one up.
+    func resumeAtLaunch() -> Bool {
+        guard phase == .idle, pendingStartTask == nil, let snapshot = archive.load(), isRecent(snapshot),
+              snapshot.wasClosed != true, recentRestarts(of: snapshot).count < Self.maxRestarts else { return false }
+        resumeInterruptedDrive()
+        return phase == .active
+    }
+
+    private enum ResumedPlace {
+        case moving
+        case standing
+        case atDoor
+    }
+
+    /// What the first good position says about a drive picked up again. Nil while it says nothing.
+    private func placeOfResumedDrive(_ fix: CLLocation) -> ResumedPlace? {
+        guard resumeLookUntil != nil, fix.speed >= 0, fix.horizontalAccuracy <= Self.startAccuracy else { return nil }
+        if fix.speed >= NavigationEngine.courseMinimumSpeedMPS { return .moving }
+        guard let door = drive?.context.destination ?? drive?.plan.polyline.last,
+              DriveGeometry.meters(fix.coordinate, door) <= Self.resumeDoorMeters else { return .standing }
+        return .atDoor
+    }
+
+    private func goOnAfterResume(_ place: ResumedPlace) {
+        resumeLookUntil = nil
+        drive?.engine.releaseVoice(sayingNextTurn: place == .moving)
+    }
+
+    private func endAtDoor(_ fix: CLLocation) {
+        resumeLookUntil = nil
+        recorder.append(fix)
+        handleArrival(on: fix)
+        if phase == .arrived { end(.arrivedAndLeft) }
     }
 
     /// Picks an interrupted drive back up. Runs once per launch, from the
@@ -1136,9 +1247,8 @@ final class DriveSession {
         guard phase == .idle, let snapshot = archive.load() else { return }
         let direction = snapshot.directionRaw.flatMap(CommuteDirection.init(rawValue:))
         let polyline = PolylineEncoder.decode(snapshot.encodedPolyline, precision: 6)
-        let isRecent = effects.now().timeIntervalSince(snapshot.lastFixAt) <= Self.resumeWindow
 
-        guard snapshot.version == DriveSnapshot.currentVersion, isRecent,
+        guard snapshot.version == DriveSnapshot.currentVersion, isRecent(snapshot),
               polyline.count >= 2, !snapshot.steps.isEmpty else {
             archive.clear()
             return
@@ -1173,9 +1283,14 @@ final class DriveSession {
         recovery.reset(keepingBudget: false)
         activeTripID = tripID
         resumedDriveID = snapshot.driveID
+        outlivesClosing = mayOutliveClosing(snapshot)
+        restarts = recentRestarts(of: snapshot) + [effects.now()]
         install(plan: plan, context: context, id: snapshot.driveID, startedAt: snapshot.startedAt)
+        drive?.underWayAt = snapshot.underWayAt
+        drive?.engine.holdVoice()
+        resumeLookUntil = effects.now().addingTimeInterval(Self.resumeLookSeconds)
+        persistSnapshot()
         if snapshot.lacksLiveTraffic == true { beginLiveCheck() }
         warnOfZones(on: plan, isNewRoute: false)
-        effects.speak("Resuming navigation to \(snapshot.destinationName).")
     }
 }

@@ -1329,6 +1329,31 @@ struct NavigationStateManagerRerouteDismissTests {
         #expect(manager.isRerouteSuppressed(routeID: routeID, savingsSeconds: 5 * 60) == false)
     }
 
+    @Test("Parked, a faster route stays up; its time starts on driving off, unless it is old by then", arguments: [60.0, 240])
+    func offerWaitsForDrivingOff(parkedSeconds: Double) {
+        let line = TestGeometry.path(legs: [(0, 3000)])
+        let (engine, _, clock) = DriveReplay.makeEngine()
+        engine.startNavigation(polyline: line, steps: [])
+        let manager = NavigationStateManager()
+        manager.clock = { clock.now }
+        manager.startObserving(engine: engine)
+        manager.rerouteSuggestion = NavigationStateManager.RerouteSuggestionSnapshot(
+            routeID: UUID(), routeName: "Faster", savingsMinutes: 5, savingsPercentage: 0.2)
+        #expect(manager.suggestionExpiryTask == nil)
+
+        clock.now = clock.now.addingTimeInterval(parkedSeconds)
+        DriveReplay.feed([DriveReplay(polyline: line).fix(at: 5, speed: 5, time: clock.now)], to: engine, clock: clock)
+        manager.droveOff()
+        if parkedSeconds < 180 {
+            #expect(manager.rerouteSuggestion != nil)
+            #expect(manager.suggestionExpiresAt == clock.now.addingTimeInterval(RerouteCardView.displaySeconds))
+        } else {
+            #expect(manager.rerouteSuggestion == nil)
+        }
+        manager.stopObserving()
+        engine.stopNavigation()
+    }
+
     @Test("The card counts down to the moment the suggestion itself ends, however late it is first seen")
     func cardSharesTheDeadline() throws {
         let manager = NavigationStateManager()

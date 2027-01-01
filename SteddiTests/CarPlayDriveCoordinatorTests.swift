@@ -430,6 +430,7 @@ struct CarPlayDriveCoordinatorTests {
         let car = coordinator(h)
         car.start()
         let faster = UUID()
+        h.drive(from: 0, to: 65)
         h.mirror.suggestionLifetime = .milliseconds(10)
         suggest(h, faster)
         car.refresh()

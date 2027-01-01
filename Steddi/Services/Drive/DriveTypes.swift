@@ -111,6 +111,8 @@ struct ActiveDrive {
     /// Value copies: a zone deleted mid-drive must not be read.
     var zones: ZoneAvoidanceService
     let startedAt: Date
+    /// When the car first drove, which can be minutes after the start was tapped.
+    var underWayAt: Date?
     /// What this commute direction usually takes; nil until enough days are known.
     var usualSeconds: TimeInterval?
 }
@@ -276,6 +278,22 @@ struct DriveSnapshot: Codable {
     /// The choices made for this drive. Nil when it goes by the saved settings, and in older snapshots.
     var avoidsTolls: Bool?
     var avoidsHighways: Bool?
+    /// Missing from older snapshots, like everything below.
+    var underWayAt: Date?
+    var isCarConnected: Bool?
+    var carLeftAt: Date?
+    /// The driver closed the app with the car connected.
+    var wasClosed: Bool?
+    /// When this drive was picked up again lately.
+    var restarts: [Date]?
+
+    /// Closing the app takes the car's screen down too, sometimes a moment before the app hears of it.
+    static let carGoneSeconds: TimeInterval = 5
+
+    /// Whether the car's screen was on when the app was last heard of.
+    var endedInCar: Bool {
+        isCarConnected == true || carLeftAt.map { lastFixAt.timeIntervalSince($0) <= Self.carGoneSeconds } ?? false
+    }
 }
 
 @MainActor
