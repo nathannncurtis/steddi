@@ -59,6 +59,7 @@ final class CommuteNotificationService {
     private let fetchWeather: WeatherFetch
     // Runs off the main actor, so it returns a plain coordinate rather than reading LocationService.
     private let locationProvider: @Sendable () -> CLLocationCoordinate2D?
+    private let storedPosition: @Sendable () -> StoredPosition?
     private let defaults: UserDefaults
     private let baseline: CommuteETABaseline
     private let departureLog: DepartureLog
@@ -78,6 +79,7 @@ final class CommuteNotificationService {
         fetchETA: ETAFetch? = nil,
         fetchWeather: WeatherFetch? = nil,
         locationProvider: @escaping @Sendable () -> CLLocationCoordinate2D? = { nil },
+        storedPosition: @escaping @Sendable () -> StoredPosition? = { StoredPosition.load() },
         defaults: UserDefaults = .standard,
         isNavigating: @escaping @MainActor @Sendable () -> Bool = {
             NavigationStateManager.shared.isNavigating
@@ -102,6 +104,7 @@ final class CommuteNotificationService {
             self.fetchWeather = { await weather.condition(for: $0, until: $1) }
         }
         self.locationProvider = locationProvider
+        self.storedPosition = storedPosition
         self.defaults = defaults
         self.baseline = CommuteETABaseline(defaults: defaults)
         self.departureLog = DepartureLog(defaults: defaults)
@@ -368,10 +371,10 @@ final class CommuteNotificationService {
 
     /// The last position survives the app, so a check on a trip far from home knows about it.
     private func isAway(from snapshot: DirectionSnapshot, now: Date) -> Bool {
-        guard let last = StoredPosition.load(from: defaults),
+        guard let last = storedPosition(),
               now.timeIntervalSince(last.at) < Self.awayPositionMaxAge,
               let start = snapshot.start, let end = snapshot.end else { return false }
-        let here = CLLocation(latitude: last.coordinate.latitude, longitude: last.coordinate.longitude)
+        let here = CLLocation(latitude: last.latitude, longitude: last.longitude)
         return [start, end].allSatisfy {
             here.distance(from: CLLocation(latitude: $0.latitude, longitude: $0.longitude)) > Self.awayMeters
         }

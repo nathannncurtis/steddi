@@ -247,6 +247,7 @@ struct ServiceAlertTests {
         _ container: ModelContainer,
         etaMinutes: Double = 40,
         location: CLLocationCoordinate2D? = nil,
+        storedPosition: StoredPosition? = nil,
         isNavigating: Bool = false,
         onSavedRoads: Bool = true,
         requests: ETARequests = ETARequests(),
@@ -261,6 +262,7 @@ struct ServiceAlertTests {
             },
             fetchWeather: { _, _ in .clear },
             locationProvider: { location },
+            storedPosition: { storedPosition },
             defaults: defaults,
             isNavigating: { isNavigating },
             closeFinishedDrive: {},
@@ -354,19 +356,29 @@ struct ServiceAlertTests {
     func onATrip() async throws {
         let container = try inMemoryContainer()
         try scheduled(container)
-        let defaults = freshDefaults()
         let now = try at(hour: 7)
         func count(hoursAgo: Double, latitude: Double) async -> Int {
-            defaults.removeObject(forKey: StoredPosition.key)
-            StoredPosition.save(
+            let last = StoredPosition(
                 CLLocationCoordinate2D(latitude: latitude, longitude: -100.0),
-                at: now.addingTimeInterval(-hoursAgo * 3600), in: defaults
+                at: now.addingTimeInterval(-hoursAgo * 3600)
             )
-            return await service(container, defaults: defaults).alerts(now: now).count
+            return await service(container, storedPosition: last).alerts(now: now).count
         }
         #expect(await count(hoursAgo: 40, latitude: 42.0) == 0)
         #expect(await count(hoursAgo: 49, latitude: 42.0) == 1)
         #expect(await count(hoursAgo: 40, latitude: 40.3) == 1)
+    }
+
+    @Test("The last position comes back from its file as it was saved")
+    func storedPositionFile() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        #expect(StoredPosition.load(from: folder) == nil)
+        let position = StoredPosition(
+            CLLocationCoordinate2D(latitude: 40.689, longitude: -74.045), at: Date(timeIntervalSince1970: 1_750_000_000)
+        )
+        position.save(in: folder)
+        #expect(StoredPosition.load(from: folder) == position)
     }
 
     @Test("Weather is asked for up to when the driver would arrive, and no further")
@@ -386,7 +398,7 @@ struct ServiceAlertTests {
                 await asked.note(until)
                 return .clear
             },
-            defaults: defaults, isNavigating: { false }, closeFinishedDrive: {}, idleETASink: { _ in }
+            storedPosition: { nil }, defaults: defaults, isNavigating: { false }, closeFinishedDrive: {}, idleETASink: { _ in }
         )
         _ = await service.alerts(now: try at(hour: 7))
         let arrival = try minutesPast(30, hour: 9)

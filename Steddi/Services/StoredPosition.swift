@@ -2,19 +2,33 @@ import CoreLocation
 import Foundation
 
 /// The phone's last position and when it was there, kept for checks that run before any new fix.
-enum StoredPosition {
-    static let key = "steddi.lastPosition"
-    private static let saveSeconds: TimeInterval = 60
+struct StoredPosition: Codable, Equatable {
+    static let folder = URL.applicationSupportDirectory.appending(path: "LastPosition", directoryHint: .isDirectory)
+    static let saveSeconds: TimeInterval = 60
+    private static let file = "position.json"
 
-    static func save(_ coordinate: CLLocationCoordinate2D, at date: Date, in defaults: UserDefaults = .standard) {
-        if let last = load(from: defaults), abs(date.timeIntervalSince(last.at)) < saveSeconds { return }
-        defaults.set([coordinate.latitude, coordinate.longitude, date.timeIntervalSince1970], forKey: key)
+    var latitude: Double
+    var longitude: Double
+    var at: Date
+
+    init(_ coordinate: CLLocationCoordinate2D, at date: Date) {
+        latitude = coordinate.latitude
+        longitude = coordinate.longitude
+        at = date
     }
 
-    static func load(from defaults: UserDefaults = .standard) -> (coordinate: CLLocationCoordinate2D, at: Date)? {
-        guard let values = defaults.array(forKey: key) as? [Double], values.count == 3 else { return nil }
-        return (
-            CLLocationCoordinate2D(latitude: values[0], longitude: values[1]), Date(timeIntervalSince1970: values[2])
+    /// Encrypted until the phone is first unlocked after a restart; commute checks run on a locked phone.
+    func save(in folder: URL = Self.folder) {
+        guard let data = try? JSONEncoder().encode(self) else { return }
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try? data.write(
+            to: folder.appending(path: Self.file),
+            options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
         )
+    }
+
+    static func load(from folder: URL = Self.folder) -> StoredPosition? {
+        guard let data = try? Data(contentsOf: folder.appending(path: file)) else { return nil }
+        return try? JSONDecoder().decode(StoredPosition.self, from: data)
     }
 }

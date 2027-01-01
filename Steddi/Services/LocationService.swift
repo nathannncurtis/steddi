@@ -83,6 +83,7 @@ final class LocationService {
     private let refreshWeather: @MainActor (CLLocation) -> Void
     private let refreshColors: @MainActor () -> Void
     @ObservationIgnored private var sunPlace: SunPlace?
+    @ObservationIgnored private var positionSavedAt: Date?
     private let locationManager: CLLocationManager
     private let access: LocationAccess
     @ObservationIgnored private var isNavigationMode = false
@@ -306,11 +307,18 @@ final class LocationService {
         }
 
         LastKnownLocation.update(newest.coordinate)
-        StoredPosition.save(newest.coordinate, at: newest.timestamp)
+        storePosition(newest)
         Self.latestFix.withLock { $0 = newest }
         if let driven = fixes.last(where: Self.showsDirection) { Self.latestDrivenFix.withLock { $0 = driven } }
         rememberForSunset(newest.coordinate)
         refreshWeather(newest)
+    }
+
+    private func storePosition(_ fix: CLLocation) {
+        if let saved = positionSavedAt,
+           abs(fix.timestamp.timeIntervalSince(saved)) < StoredPosition.saveSeconds { return }
+        positionSavedAt = fix.timestamp
+        StoredPosition(fix.coordinate, at: fix.timestamp).save()
     }
 
     /// Once per launch and again after a long way, because whole degrees are all the sun needs.

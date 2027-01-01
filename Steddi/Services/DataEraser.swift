@@ -28,7 +28,6 @@ struct DataEraser {
     static let personalKeys = [
         "steddi.commuteNotificationLastSchedule",
         PendingRouteSaveStore.key,
-        StoredPosition.key,
         UnfinishedDrive.key,
         RouteSaveAnswers.key,
         PlaceTimeZones.key,
@@ -76,6 +75,7 @@ struct DataEraser {
                 DriveTraceStore.folder,
                 RoadAheadCache.folder,
                 SunPlace.folder,
+                StoredPosition.folder,
                 caches.appending(path: "RoadFiles"),
                 caches.appending(path: "SteadyRouteCache"),
                 caches.appending(path: "SpeedLimits"),
