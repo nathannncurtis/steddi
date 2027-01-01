@@ -37,7 +37,7 @@ struct CarPlayCommuteRow: Equatable {
         case .confident(let direction, let target):
             let start = commute.startPlace(for: direction)?.name ?? origin.name
             detail = [
-                "\(start) \u{2192} \(target)", Self.minutes(commute, direction),
+                "\(start) \u{2192} \(target)", Self.minutes(commute, direction, now: now),
             ].compactMap { $0 }.joined(separator: ", ")
             tap = .start(direction)
         case .ambiguous:
@@ -45,19 +45,19 @@ struct CarPlayCommuteRow: Equatable {
             tap = .ask([
                 Choice(
                     direction: .originToDestination, title: "To \(destination.name)",
-                    detail: Self.minutes(commute, .originToDestination)
+                    detail: Self.minutes(commute, .originToDestination, now: now)
                 ),
                 Choice(
                     direction: .destinationToOrigin, title: "To \(origin.name)",
-                    detail: Self.minutes(commute, .destinationToOrigin)
+                    detail: Self.minutes(commute, .destinationToOrigin, now: now)
                 ),
             ])
         }
     }
 
-    private static func minutes(_ commute: Commute, _ direction: CommuteDirection) -> String? {
-        commute.preferredRoute(for: direction)?.typicalDurationSeconds.map {
-            "about " + NavigationAttributes.ContentState.duration(minutes: NavigationAttributes.ContentState.minutes(seconds: $0))
+    private static func minutes(_ commute: Commute, _ direction: CommuteDirection, now: Date) -> String? {
+        commute.preferredRoute(for: direction).flatMap {
+            UsualTime.estimate(for: $0, in: commute.modelContext, now: now)?.text
         }
     }
 
