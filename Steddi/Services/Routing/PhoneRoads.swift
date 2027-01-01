@@ -70,7 +70,7 @@ struct PhoneRoads: Sendable {
         var tiles = Set<RoadTile>()
         var bytes = 0
         for (file, _) in wanted {
-            guard Date() < deadline, pile.nodeCount < maxNodes, bytes + file.bytes <= maxFileBytes else { break }
+            guard !Task.isCancelled, Date() < deadline, pile.nodeCount < maxNodes, bytes + file.bytes <= maxFileBytes else { break }
             guard let roads = cache.roads(in: file) else { continue }
             bytes += file.bytes
             pile.add(roads, sideStreetsWhere: thins ? { trip.isNearEnd($0) } : nil)
