@@ -16,6 +16,9 @@ struct LiveRoadMatcher: Sendable {
         let costs: [Double]
         let best: RoadNet.Candidate
         let confidence: Double
+        /// The latest fix while the car stays at this place, and the longest wait between two of them.
+        var last: RoadMatcher.Sample
+        var quiet = 0.0
     }
 
     private struct Key: Sendable, Equatable {
@@ -71,8 +74,11 @@ struct LiveRoadMatcher: Sendable {
 
         var costs = fresh
         if let held, !(RoadMatcher.elapsed(from: held.sample, to: sample).map { $0 > Self.restartSeconds } ?? false) {
+            let quiet = max(held.quiet, RoadMatcher.elapsed(from: held.last, to: sample) ?? 0)
             let moved = held.sample.point.distance(to: sample.point)
             if moved < max(Self.holdMeters, Self.holdPerAccuracy * max(sample.accuracy, held.sample.accuracy)) {
+                self.held?.last = sample
+                self.held?.quiet = quiet
                 // Too close to the last fix to say anything new about which road this is.
                 var spot = held.best
                 if let same = candidates.first(where: { $0.edge == held.best.edge }), same.fraction >= held.best.fraction {
@@ -82,7 +88,7 @@ struct LiveRoadMatcher: Sendable {
             }
             let step = RoadMatcher.transitions(
                 from: held.sample, held.candidates, to: sample, candidates,
-                quiet: RoadMatcher.elapsed(from: held.sample, to: sample) ?? 0, favored: nil, in: net
+                quiet: quiet, favored: nil, in: net
             )
             var next = [Double](repeating: .infinity, count: candidates.count)
             for j in candidates.indices {
@@ -99,7 +105,7 @@ struct LiveRoadMatcher: Sendable {
         guard let index = costs.indices.min(by: { costs[$0] < costs[$1] }) else { return nil }
         let best = candidates[index]
         let confidence = RoadMatcher.confidence(in: best, at: index, among: candidates, costs: costs, in: net)
-        held = Held(sample: sample, candidates: candidates, costs: costs, best: best, confidence: confidence)
+        held = Held(sample: sample, candidates: candidates, costs: costs, best: best, confidence: confidence, last: sample)
         return RoadMatcher.position(best, confidence: confidence, in: net)
     }
 }
