@@ -167,8 +167,8 @@ struct HomeView: View {
         .onChange(of: session.drive?.plan.savedRouteID) { _, _ in
             syncDrivePresentation()
         }
-        .task(id: session.tripArrival?.id) {
-            guard let notice = session.tripArrival, notice.tripCompleted else { return }
+        .task(id: session.isParked ? session.tripArrival?.id : nil) {
+            guard session.isParked, let notice = session.tripArrival, notice.tripCompleted else { return }
             try? await Task.sleep(for: .seconds(3.5))
             guard !Task.isCancelled else { return }
             withAnimation(.easeOut(duration: 0.3)) { session.dismissTripArrival() }
@@ -293,7 +293,6 @@ struct HomeView: View {
             }
         }
         .sheet(item: itemAfterEmergency($postArrivalDrive), onDismiss: {
-            session.clearRouteSaveOffer()
             presentRoadConditionReconfirmIfNeeded()
         }) { drive in
             let commute = drive.associatedCommute
@@ -486,7 +485,10 @@ struct HomeView: View {
             syncedDriveID = nil
             activeRoadConditions = []
             is3DNav = true
-            if Self.asksAboutRoad(phase: session.phase, saveSheetIsUp: presentRouteSave()) {
+            let saveSheetIsUp = presentRouteSave()
+            // After a drive that closed by itself, the road is asked about the next time the driver passes.
+            if !session.wasEndedByDriver { drivenSavedRouteID = nil }
+            if Self.asksAboutRoad(phase: session.phase, saveSheetIsUp: saveSheetIsUp) {
                 presentRoadConditionReconfirmIfNeeded()
             }
             return
@@ -510,16 +512,26 @@ struct HomeView: View {
         }
     }
 
-    /// The offer from the drive that just ended, or the one a tapped notification names.
+    /// The offer from the drive that just ended, or the one a tapped notification names. A tap counts once.
     /// True while the save-route sheet is up or coming.
     @discardableResult
     private func presentRouteSave() -> Bool {
-        guard postArrivalDrive == nil else { return true }
-        guard session.phase == .idle || session.phase == .arrived else { return false }
         let tapped = PendingRouteSaveStore.shared.consume()
-        guard let id = tapped ?? session.routeSaveOffer?.recordID, let drive = record(of: id) else { return false }
-        postArrivalDrive = drive
+        guard let id = Self.routeSaveDrive(
+            tapped: tapped, offered: session.routeSaveOffer?.recordID, shown: postArrivalDrive?.id, phase: session.phase
+        ) else { return false }
+        if id != postArrivalDrive?.id {
+            guard let drive = record(of: id) else { return postArrivalDrive != nil }
+            postArrivalDrive = drive
+        }
+        session.clearRouteSaveOffer()
         return true
+    }
+
+    /// The drive the save-route sheet should be about, nil for no sheet.
+    static func routeSaveDrive(tapped: UUID?, offered: UUID?, shown: UUID?, phase: DrivePhase) -> UUID? {
+        guard phase == .idle || phase == .arrived else { return nil }
+        return tapped ?? shown ?? offered
     }
 
     private func record(of id: UUID) -> DriveRecord? {
@@ -1438,6 +1450,13 @@ struct HomeView: View {
 
     /// Leg counter + trip-aware remaining summary for the nav overlay.
     private func tripNavContext(engine: NavigationEngine) -> TripNavContext? {
+        // The trip has already moved on; the screen is still about the stop just reached.
+        if engine.hasArrived, let context = session.drive?.context, let leg = context.leg {
+            return TripNavContext(
+                tripName: leg.tripName, legIndex: leg.legIndex, totalLegs: leg.totalLegs,
+                nextStopName: context.destinationName, remainingSummary: nil
+            )
+        }
         guard let trip = activeTrip, let stop = trip.currentStop else { return nil }
         return TripNavContext(
             tripName: trip.name,

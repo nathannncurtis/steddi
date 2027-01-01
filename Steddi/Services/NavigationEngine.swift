@@ -108,6 +108,8 @@ final class NavigationEngine {
     /// Which way the road the car is drawn on runs, nil while it is drawn elsewhere.
     @ObservationIgnored private(set) var placedBearing: Double?
     var hasArrived: Bool = false
+    /// Arrived because the car stood still near the destination, without reaching it.
+    var hasArrivedByStopping: Bool { hasArrived && arrival.isByStopping }
 
     var routePolylineCoordinates: [CLLocationCoordinate2D] = []
 

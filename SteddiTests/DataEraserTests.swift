@@ -295,6 +295,7 @@ struct CommuteEditingTests {
         _ = await h.session.start(.commute(id: nil, direction: .originToDestination))
         h.drive(from: 0, to: 950)
         h.arrive(lengthMeters: 1_000)
+        _ = h.session.end(.userEnded)
         let context = h.container.mainContext
         let work = roadCommute(in: context)
         work.id = try #require(h.session.routeSaveOffer?.commuteID)

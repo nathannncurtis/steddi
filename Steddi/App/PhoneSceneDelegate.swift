@@ -96,6 +96,11 @@ class PhoneSceneDelegate: UIResponder, UIWindowSceneDelegate {
         handleURL(url)
     }
 
+    /// A drive that ran out while iOS had the app asleep closes before Home is seen.
+    func sceneWillEnterForeground(_ scene: UIScene) {
+        (UIApplication.shared.delegate as? AppDelegate)?.driveSession.housekeep()
+    }
+
     func sceneDidBecomeActive(_ scene: UIScene) {
         (UIApplication.shared.delegate as? AppDelegate)?.phoneSceneDidBecomeActive()
     }

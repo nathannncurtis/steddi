@@ -9,6 +9,7 @@ class CarPlayDashboardDelegate: UIResponder, CPTemplateApplicationDashboardScene
         enum Kind: Equatable {
             case shortcuts
             case driving(instruction: String, eta: String, distance: String)
+            case arrived(place: String)
         }
         let kind: Kind
         let accent: String
@@ -106,7 +107,7 @@ class CarPlayDashboardDelegate: UIResponder, CPTemplateApplicationDashboardScene
         guard let controller, let session else { return }
         if session.phase == .active, let drive = session.drive {
             map?.startNavigation(routeCoords: drive.plan.polyline)
-        } else if session.drive == nil || session.phase == .arrived {
+        } else if session.drive == nil || session.isParked {
             map?.stopNavigation()
         }
         let next = Self.buttons(
@@ -118,6 +119,9 @@ class CarPlayDashboardDelegate: UIResponder, CPTemplateApplicationDashboardScene
     }
 
     static func buttons(for session: DriveSession, accent: String, locationProblem: LocationProblem?) -> Buttons {
+        if let drive = session.drive, drive.engine.hasArrived, !session.isParked {
+            return Buttons(kind: .arrived(place: drive.context.destinationName), accent: accent)
+        }
         guard session.phase == .active, let engine = session.drive?.engine else {
             return Buttons(kind: .shortcuts, accent: accent)
         }
@@ -140,6 +144,10 @@ class CarPlayDashboardDelegate: UIResponder, CPTemplateApplicationDashboardScene
             return [button("location.fill", [instruction, "Navigating"], [eta, distance]) {
                 $0.openMainScreen(.showNavigation)
             }]
+        case .arrived(let place):
+            return [button(
+                NavigationAttributes.arrivalSymbol, ["Arrived at \(place)", "Arrived"], [place]
+            ) { $0.openMainScreen(.showNavigation) }]
         case .shortcuts:
             return [
                 button("car.fill", ["Start Commute", "Commute"], ["Tap to navigate", "Go"]) { $0.startCommute() },

@@ -193,7 +193,6 @@ enum DriveEndReason: Equatable {
     case userEnded
     case arrivedAndLeft
     case superseded
-    case tripCompleted
     case tripPaused
     case tripDeleted
     case systemCancelled

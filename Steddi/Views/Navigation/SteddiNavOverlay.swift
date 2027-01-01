@@ -84,7 +84,7 @@ struct SteddiNavOverlay: View {
             hasWeather: WeatherKitService.shared.getCachedCondition()?.symbol != nil,
             badges: RoutePreferences.resolve(commute: commute)
                 .labels(for: session?.drive?.plan, lacksLiveTraffic: session?.lacksLiveTraffic == true),
-            isDone: readout.hasArrived && tripContext == nil
+            isDone: readout.hasArrived && session?.phase == .arrived
         )
     }
 

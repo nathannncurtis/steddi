@@ -207,7 +207,7 @@ struct PhoneCompanionView: View {
     // MARK: - Bottom bar
 
     private func bottomBar(_ readout: NavReadout, _ screen: NavScreen) -> some View {
-        let isDone = readout.hasArrived && session?.drive?.context.tripID == nil
+        let isDone = readout.hasArrived && session?.phase == .arrived
         return HStack {
             NavSpeedometer(
                 readout: readout, gps: gps, size: min(screen.speedometer, 64), highContrast: highContrast

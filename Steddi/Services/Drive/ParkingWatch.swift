@@ -3,6 +3,7 @@ import CoreLocation
 
 /// Tells a parked car from one that only waits. The phone, the car and the voice all go by it.
 /// "Not driving" allows for walking and creeping; "standing" is a car that does not move at all.
+/// Stopped is standing for a few seconds near the door, and parked is standing for a minute there.
 struct ParkingWatch {
 
     enum Verdict: Equatable {
@@ -19,6 +20,12 @@ struct ParkingWatch {
     static let rollingSeconds: TimeInterval = 5
     /// Longer than this without a speed, and the run before it says nothing about now.
     static let speedGapSeconds: TimeInterval = 30
+
+    static let standingSpeed = ArrivalDetector.stoppedSpeed
+    static let stoppedSeconds = ArrivalDetector.parkedSeconds
+    static let stoppedMeters = ArrivalDetector.parkedRadiusMeters
+    /// Long enough to outlast most red lights.
+    static let parkedSeconds: TimeInterval = 60
 
     static let carLeftMeters = 500.0
     static let carLeftSpeed = 3.13
@@ -45,9 +52,10 @@ struct ParkingWatch {
     /// Set once the car has driven since the watch began, or since `forgetDriving()`.
     private(set) var lastDroveAt: Date?
 
+    private(set) var position: CLLocationCoordinate2D?
+    private var standingSince: Date?
     private var start: CLLocationCoordinate2D?
     private var clockStart: Date
-    private var position: CLLocationCoordinate2D?
     private var lastGoodAt: Date?
     private var lastGoodSpeed = 0.0
     private var lastSpeed = 0.0
@@ -84,6 +92,7 @@ struct ParkingWatch {
             rollingSince = nil
             drivingSince = nil
         }
+        standingSince = fix.speed < Self.standingSpeed ? standingSince ?? fix.timestamp : nil
         lastSpeed = fix.speed
         lastSpeedAt = fix.timestamp
 
@@ -118,6 +127,14 @@ struct ParkingWatch {
     mutating func forgetDriving() {
         lastDroveAt = nil
         drivingSince = nil
+    }
+
+    /// Nil before the first position.
+    var metersToDoor: Double? { position.map(distanceToDoor(from:)) }
+
+    /// How long the car has not moved at all. Zero while it moves.
+    func standingSeconds(at now: Date) -> TimeInterval {
+        standingSince.map { now.timeIntervalSince($0) } ?? 0
     }
 
     /// How long the car has not been driven, with no car screen to say that someone is in it.

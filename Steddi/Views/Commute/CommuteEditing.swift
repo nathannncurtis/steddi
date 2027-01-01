@@ -147,7 +147,7 @@ enum CommuteEditing {
         }
         removeDownloads(routeIDs, from: downloads)
         notifications.forget(commuteId: id)
-        if let session, session.routeSaveOffer?.commuteID == id { session.clearRouteSaveOffer() }
+        session?.commuteWasDeleted(id: id)
     }
 
     static func defaultName(from origin: String?, to destination: String?) -> String {
