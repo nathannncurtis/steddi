@@ -1294,6 +1294,7 @@ final class DriveSession {
 
     func ingest(_ fix: CLLocation) {
         guard let drive, fix.timestamp != lastFixStamp else { return }
+        noteClock(effects.now())
         guard fix.horizontalAccuracy >= 0, fix.timestamp >= feedFloor else { return }
         lastFixStamp = fix.timestamp
         lastFixSeenAt = effects.now()
@@ -1359,6 +1360,23 @@ final class DriveSession {
         case .idle, .routing:
             break
         }
+    }
+
+    /// After the phone's clock is set back, the times kept so far would hold everything up until it catches up.
+    private func noteClock(_ now: Date) {
+        guard now < max(feedFloor, lastFixSeenAt ?? .distantPast) else { return }
+        feedFloor = now.addingTimeInterval(-5)
+        lastTouchAt = nil
+        liveTime.askSoon()
+        if nextLiveCheck != nil { nextLiveCheck = now }
+        nextTurnLookup = .distantPast
+        nextLegLookAt = .distantPast
+        nextWayBackAt = .distantPast
+        guard let lastFixSeenAt, now < lastFixSeenAt else { return }
+        let change = now.timeIntervalSince(lastFixSeenAt)
+        arrivedAt = arrivedAt?.addingTimeInterval(change)
+        standingSince = standingSince?.addingTimeInterval(change)
+        drive?.underWayAt = drive?.underWayAt?.addingTimeInterval(change)
     }
 
     private func noteUnderWay(_ engine: NavigationEngine) {
