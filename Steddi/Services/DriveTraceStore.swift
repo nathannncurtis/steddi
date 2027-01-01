@@ -14,11 +14,24 @@ struct DriveTrace {
     let header: Header
     var points: [GPSPoint] = []
     var arrivedAt: Date?
+    /// The car was parked from here on, so what came after is not part of the drive.
+    var parkedAt: Date?
     /// Nil once the drive has used more than one route.
     var routeID: UUID?
+    var place: DrivePlace?
     /// Fixes too loose to draw a line through, kept because they still say roughly where the car was.
     var coarse: [GPSPoint] = []
     var motion: [RoadMotion] = []
+
+    /// The drive without the time it stood parked at the end.
+    var kept: DriveTrace {
+        guard let parkedAt else { return self }
+        var kept = self
+        kept.points.removeAll { $0.timestamp > parkedAt }
+        kept.coarse.removeAll { $0.timestamp > parkedAt }
+        kept.motion.removeAll { $0.timestamp > parkedAt }
+        return kept
+    }
 }
 
 /// What a drive recorded besides its good fixes, kept for building its road line later.
@@ -52,7 +65,10 @@ final class DriveTraceStore {
     private struct Entry: Codable {
         var point: GPSPoint?
         var arrivedAt: Date?
+        var parkedAt: Date?
+        var reopened: Bool?
         var switchedRoute: Bool?
+        var place: DrivePlace?
         var coarse: GPSPoint?
         var motion: RoadMotion?
     }
@@ -174,6 +190,27 @@ final class DriveTraceStore {
         motionSource?.stop()
     }
 
+    func setPlace(_ place: DrivePlace) {
+        guard current != nil, current?.place != place else { return }
+        current?.place = place
+        write(Entry(place: place))
+    }
+
+    func trim(to date: Date) {
+        guard current != nil else { return }
+        current?.parkedAt = date
+        write(Entry(parkedAt: date))
+    }
+
+    /// The car drove on after it was taken for parked, so the same recording goes on.
+    func reopen() {
+        guard let trace = current, trace.arrivedAt != nil || trace.parkedAt != nil else { return }
+        current?.arrivedAt = nil
+        current?.parkedAt = nil
+        write(Entry(reopened: true))
+        if trace.arrivedAt != nil { recordMotion() }
+    }
+
     /// Stores the running drive. The file is removed only after the record is safely saved.
     @discardableResult
     func finish(in context: ModelContext) throws -> DriveRecord? {
@@ -208,7 +245,8 @@ final class DriveTraceStore {
 
     // MARK: - Private
 
-    private func store(_ trace: DriveTrace, in context: ModelContext) throws -> DriveRecord? {
+    private func store(_ whole: DriveTrace, in context: ModelContext) throws -> DriveRecord? {
+        let trace = whole.kept
         let id = trace.header.id
         guard trace.points.count >= 2, let first = trace.points.first, let last = trace.points.last else {
             try? FileManager.default.removeItem(at: fileURL(id))
@@ -235,13 +273,24 @@ final class DriveTraceStore {
                 commute: record.associatedCommute,
                 direction: trace.header.direction,
                 routeID: trace.routeID,
-                arrived: trace.arrivedAt != nil
+                arrived: trace.arrivedAt != nil,
+                place: trace.place
             )
+            try setFirstTime(from: record, in: context)
         }
         try context.save()
         keepEvidence(of: trace, from: first.timestamp, to: last.timestamp)
         try? FileManager.default.removeItem(at: fileURL(id))
         return record
+    }
+
+    /// A route planned with no traffic answer has no time until it has been driven.
+    private func setFirstTime(from record: DriveRecord, in context: ModelContext) throws {
+        guard record.completed == true, let routeID = record.routeID,
+              let seconds = record.movingDurationSeconds, seconds > 0,
+              let route = try context.fetch(FetchDescriptor<Route>(predicate: #Predicate { $0.id == routeID })).first,
+              route.typicalDurationSeconds == nil else { return }
+        route.typicalDurationSeconds = seconds
     }
 
     private var evidenceDirectory: URL {
@@ -290,7 +339,13 @@ final class DriveTraceStore {
             if let coarse = entry.coarse { trace.coarse.append(coarse) }
             if let motion = entry.motion { trace.motion.append(motion) }
             if let arrivedAt = entry.arrivedAt { trace.arrivedAt = arrivedAt }
+            if let parkedAt = entry.parkedAt { trace.parkedAt = parkedAt }
+            if entry.reopened == true {
+                trace.arrivedAt = nil
+                trace.parkedAt = nil
+            }
             if entry.switchedRoute == true { trace.routeID = nil }
+            if let place = entry.place { trace.place = place }
         }
         return trace
     }

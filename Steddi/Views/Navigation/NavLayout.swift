@@ -147,6 +147,8 @@ enum NavControlsShape: Equatable {
 struct CompanionPlan: Equatable {
     var titleLines = 3
     var showsToward = true
+    /// The line with the leg of the trip, the first to step aside.
+    var showsTrip = false
     var showsCamera = true
     var offerNameLines = 2
     var used = 0.0
@@ -257,6 +259,13 @@ enum NavLayout {
         return shape == .column ? max(buttons, cards) : buttons + cards
     }
 
+    /// From the bottom bar up to the top of the cards, while the faster route card is one of them. Upright only.
+    static func rerouteCover(_ content: NavContent, _ plan: NavPlan, on screen: NavScreen) -> Double {
+        guard content.hasReroute else { return 0 }
+        let buttons = plan.buttons == .column ? 0 : buttonsHeight(plan.buttons, on: screen) + 8
+        return controlGap / 2 + buttons + cardsHeight(content, nameLines: plan.rerouteNameLines, on: screen)
+    }
+
     static func cardWidth(beside shape: NavControlsShape, on screen: NavScreen) -> Double {
         shape == .column ? screen.bannerWidth - screen.buttonSize - controlGap : screen.bannerWidth
     }
@@ -269,7 +278,7 @@ enum NavLayout {
     /// Upright only; sideways the cards have a column to themselves. The next turn is never covered or pushed off:
     /// the camera card goes first, because the car's screen shows that camera too.
     static func companion(_ content: NavContent, on screen: NavScreen) -> CompanionPlan {
-        var plan = CompanionPlan()
+        var plan = CompanionPlan(showsTrip: content.hasTrip)
         guard !screen.isLandscape else { return plan }
         let room = screen.height - Double(screen.insets.top) - Double(screen.insets.bottom)
         let times = 24 + max(30, screen.line(.card) + 2 + 12 * screen.typeScale * 1.2) + 8 + screen.line(.street)
@@ -278,11 +287,16 @@ enum NavLayout {
             var cards = content
             if !plan.showsCamera { cards.ahead = nil }
             let toward = content.hasToward && plan.showsToward ? screen.line(.detail) + 6 : 0
-            plan.used = 16 + bannerHeight(content, titleLines: plan.titleLines, on: screen) + toward
+            let trip = plan.showsTrip ? 12 + screen.line(.street) : 0
+            plan.used = 16 + bannerHeight(content, titleLines: plan.titleLines, on: screen) + toward + trip
                 + 12 + cardsHeight(cards, nameLines: plan.offerNameLines, on: screen) + 12 + times + 12 + bar
             return plan.used <= room
         }
         if fits() { return plan }
+        if plan.showsTrip {
+            plan.showsTrip = false
+            if fits() { return plan }
+        }
         if content.hasReroute {
             plan.offerNameLines = 1
             if fits() { return plan }

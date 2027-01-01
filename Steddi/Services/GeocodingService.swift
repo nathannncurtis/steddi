@@ -48,22 +48,39 @@ final class GeocodingService {
             return (result: geocodingResult, apiRank: index)
         }
 
-        return Self.rank(parsed, proximity: proximity, limit: limit)
+        return Self.rank(parsed, proximity: proximity, limit: limit, query: query)
     }
 
     /// Combined proximity + relevance ranking, applied over the FULL parsed
     /// window and truncated to `limit` only AFTER sorting — so a nearer result
-    /// ranked just outside the relevance cut can still survive. Pure and static
+    /// ranked just outside the relevance cut can still survive. Apple's first answer
+    /// always stays, and a name typed exactly goes to the top. Pure and static
     /// so the ordering is unit-testable without MKLocalSearch.
     static func rank(
         _ parsed: [(result: GeocodingResult, apiRank: Int)],
         proximity: CLLocationCoordinate2D?,
-        limit: Int
+        limit: Int,
+        query: String = ""
     ) -> [GeocodingResult] {
-        // No proximity to bias toward: keep relevance order, truncate to `limit`.
-        guard let prox = proximity else {
-            return parsed.prefix(limit).map(\.result)
+        let ordered = nearestFirst(parsed, to: proximity)
+        let typed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        func isExact(_ name: String) -> Bool {
+            !typed.isEmpty && name.compare(typed, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame
         }
+        let exact = ordered.filter { isExact($0.result.name) }
+        var kept = Array((exact + ordered.filter { !isExact($0.result.name) }).prefix(limit))
+        if let first = parsed.min(by: { $0.apiRank < $1.apiRank }), !kept.isEmpty,
+           !kept.contains(where: { $0.apiRank == first.apiRank }) {
+            kept[kept.count - 1] = first
+        }
+        return kept.map(\.result)
+    }
+
+    private static func nearestFirst(
+        _ parsed: [(result: GeocodingResult, apiRank: Int)], to proximity: CLLocationCoordinate2D?
+    ) -> [(result: GeocodingResult, apiRank: Int)] {
+        // No proximity to bias toward: keep relevance order.
+        guard let prox = proximity else { return parsed }
 
         let userLocation = CLLocation(latitude: prox.latitude, longitude: prox.longitude)
         let denominator = max(Double(parsed.count), 1.0)
@@ -86,16 +103,28 @@ final class GeocodingService {
             let scoreB = distScoreB * 0.6 + relevanceB * 0.4
 
             return scoreA < scoreB
-        }.prefix(limit).map(\.result)
+        }
     }
 
 }
 
 struct GeocodingResult: Identifiable, Hashable {
-    let id = UUID()
+    /// The same place keeps its id from one answer to the next.
+    let id: String
     let name: String
     let address: String
     let coordinate: CLLocationCoordinate2D
+
+    init(name: String, address: String, coordinate: CLLocationCoordinate2D) {
+        self.name = name
+        self.address = address
+        self.coordinate = coordinate
+        id = "\(name)|" + String(format: "%.4f,%.4f", coordinate.latitude, coordinate.longitude)
+    }
+
+    init(_ place: PinnedLocation) {
+        self.init(name: place.name, address: place.address ?? "", coordinate: place.coordinate)
+    }
 
     static func == (lhs: GeocodingResult, rhs: GeocodingResult) -> Bool {
         lhs.id == rhs.id

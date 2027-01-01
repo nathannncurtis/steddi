@@ -11,7 +11,7 @@ private func at(day: Int = 8, hour: Int, minute: Int = 0) throws -> Date {
 }
 
 /// A baseline input: notifications on, 15 min lead, no quiet hours, a learned
-/// 7am departure, 20-min typical drive, clear weather, never notified, "now"
+/// 7am departure, 20 min usual drive, clear weather, nothing said yet, "now"
 /// inside the departure window (6:50am). Override fields per test.
 private func baseInput(
     notificationsEnabled: Bool = true,
@@ -24,7 +24,8 @@ private func baseInput(
     typicalDuration: TimeInterval? = 20 * 60,
     weather: WeatherCondition = .clear,
     weatherSensitivity: WeatherSensitivity = .harsh,
-    lastNotificationTime: Date? = nil,
+    basis: DelayBasis = .usual,
+    earlier: EarlierNews? = nil,
     now: Date,
     destinationName: String = "Work"
 ) -> CommuteNotificationDecisionEngine.Input {
@@ -40,12 +41,18 @@ private func baseInput(
         departures: departures,
         currentETA: currentETA,
         typicalDuration: typicalDuration,
+        basis: basis,
         weather: weather,
         weatherSensitivity: weatherSensitivity,
-        lastNotificationTime: lastNotificationTime,
+        earlier: earlier,
         now: now,
         destinationName: destinationName
     )
+}
+
+private func evaluated(_ input: CommuteNotificationDecisionEngine.Input) -> CommuteAdvice? {
+    guard case .notify(let advice) = CommuteNotificationDecisionEngine.evaluate(input) else { return nil }
+    return advice
 }
 
 // MARK: - Master Switches
@@ -114,40 +121,49 @@ struct DecisionEngineQuietHoursTests {
     }
 }
 
-// MARK: - Cooldown
+// MARK: - After an alert went out
 
-@Suite("DecisionEngine cooldown")
-struct DecisionEngineCooldownTests {
+@Suite("DecisionEngine follow-ups")
+struct DecisionEngineFollowUpTests {
 
-    @Test("Within 2h cooldown skips")
-    func withinCooldown() throws {
+    @Test("An alert stays while there is still a delay, and goes when the traffic clears")
+    func staysThenGoes() throws {
         let now = try at(hour: 6, minute: 50)
-        let lastHour = try at(hour: 5, minute: 30)  // 80 min ago, same day
-        let input = baseInput(currentETA: 40 * 60, lastNotificationTime: lastHour, now: now)
-        guard case .skip(let reason) = CommuteNotificationDecisionEngine.evaluate(input) else {
-            Issue.record("expected skip"); return
-        }
-        #expect(reason.contains("cooldown"))
+        let shrunk = baseInput(currentETA: 24 * 60, earlier: .traffic, now: now)
+        #expect(evaluated(shrunk)?.delayMinutes == 4)
+        let cleared = baseInput(currentETA: 22 * 60, earlier: .traffic, now: now)
+        #expect(CommuteNotificationDecisionEngine.evaluate(cleared) == .eased)
+        let unknown = baseInput(currentETA: nil, earlier: .traffic, now: now)
+        #expect(CommuteNotificationDecisionEngine.evaluate(unknown) != .eased)
     }
 
-    @Test("Past 2h cooldown allows notify")
-    func pastCooldown() throws {
-        let now = try at(hour: 6, minute: 50)
-        let longAgo = try at(hour: 3, minute: 0)  // >2h ago, same day
-        let input = baseInput(currentETA: 40 * 60, lastNotificationTime: longAgo, now: now)
-        guard case .notify = CommuteNotificationDecisionEngine.evaluate(input) else {
-            Issue.record("expected notify"); return
-        }
+    @Test("A weather alert goes when the forecast clears")
+    func weatherClears() throws {
+        let input = baseInput(currentETA: nil, earlier: .weather, now: try at(hour: 6, minute: 50))
+        #expect(CommuteNotificationDecisionEngine.evaluate(input) == .eased)
+    }
+}
+
+// MARK: - Before the usual time is known
+
+@Suite("DecisionEngine saved time")
+struct DecisionEngineSavedTimeTests {
+
+    @Test("A rush hour that is 40% over the route's saved time is no news")
+    func ordinaryRushHour() throws {
+        let input = baseInput(
+            currentETA: 42 * 60, typicalDuration: 30 * 60, basis: .saved, now: try at(hour: 6, minute: 50)
+        )
+        #expect(evaluated(input) == nil)
     }
 
-    @Test("Cooldown resets across midnight — yesterday's late ping doesn't suppress today")
-    func cooldownResetsAtMidnight() throws {
-        let now = try at(day: 9, hour: 6, minute: 50)            // Tuesday morning
-        let lastNight = try at(day: 8, hour: 23, minute: 30)     // Monday night, <2h clock gap but different day
-        let input = baseInput(currentETA: 40 * 60, lastNotificationTime: lastNight, now: now)
-        guard case .notify = CommuteNotificationDecisionEngine.evaluate(input) else {
-            Issue.record("expected notify across day boundary"); return
-        }
+    @Test("Traffic far over the saved time is told with the plain time and no \"usual\"")
+    func heavyTraffic() throws {
+        let now = try at(hour: 6, minute: 50)
+        let input = baseInput(currentETA: 41 * 60, typicalDuration: 24 * 60, basis: .saved, now: now)
+        let text = try #require(evaluated(input)).words.text(at: now)
+        #expect(text.title == "Heavy traffic to Work")
+        #expect(text.body == "About 41 min right now.")
     }
 }
 
@@ -229,31 +245,51 @@ struct DecisionEngineTrafficTests {
     func heavyTrafficNotifies() throws {
         // 20 min typical, 40 min ETA => 100% delay, 20 min over floor.
         let input = baseInput(currentETA: 40 * 60, now: try at(hour: 6, minute: 50))
-        guard case .notify(_, let action, let lead) = CommuteNotificationDecisionEngine.evaluate(input) else {
-            Issue.record("expected notify"); return
+        let advice = try #require(evaluated(input))
+        #expect(advice.actionType == .leaveEarly)
+        #expect(advice.minutesEarly == 20)
+    }
+
+    @Test("The alert says what time to leave by, and when that has passed, when the driver would get there")
+    func leaveBy() throws {
+        func text(now: Date) throws -> (title: String, body: String) {
+            try #require(evaluated(baseInput(currentETA: 31 * 60, now: now))).words.text(at: now)
         }
-        #expect(action == .leaveEarly)
-        #expect(lead == 20)
+        let early = try text(now: try at(hour: 6, minute: 20))
+        let leaveBy = try at(hour: 6, minute: 45).formatted(date: .omitted, time: .shortened)
+        #expect(early.title == "Leave by \(leaveBy) for Work")
+        #expect(early.body == "About 11 min slower than usual.")
+
+        let late = try text(now: try at(hour: 6, minute: 50))
+        let arrival = try at(hour: 7, minute: 21).formatted(date: .omitted, time: .shortened)
+        #expect(late.title == "Leave now for Work")
+        #expect(late.body == "About 11 min slower than usual. You would arrive around \(arrival).")
+    }
+
+    @Test("With set hours and no exact time, the alert gives the delay and not a time to leave")
+    func setHours() throws {
+        let now = try at(hour: 7)
+        var input = baseInput(currentETA: 31 * 60, now: now)
+        input.departures = [DepartureWindow(opens: try at(hour: 6), closes: try at(hour: 10))]
+        let words = try #require(evaluated(input)).words
+        #expect(words.leaveBy == nil)
+        #expect(words.text(at: now).title == "11 min slower to Work right now")
+        #expect(words.text(at: now).body == "The drive takes about 31 min.")
     }
 
     @Test("A delay over an hour reads in hours and minutes")
     func longDelay() throws {
         let input = baseInput(currentETA: 95 * 60, now: try at(hour: 6, minute: 50))
-        guard case .notify(let message, _, _) = CommuteNotificationDecisionEngine.evaluate(input) else {
-            Issue.record("expected notify"); return
-        }
-        #expect(message.hasPrefix("About 1 hr 15 min slower than usual to Work."))
+        #expect(evaluated(input)?.words.detail == "About 1 hr 15 min slower than usual.")
     }
 
     @Test("An 8 minute delay says 10 minutes early even with a 60 minute lead")
     func leadIsNotTheAdvice() throws {
         let input = baseInput(leadMinutes: 60, currentETA: 38 * 60, typicalDuration: 30 * 60, now: try at(hour: 6))
-        guard case .notify(let message, _, let minutesEarly) = CommuteNotificationDecisionEngine.evaluate(input) else {
-            Issue.record("expected notify"); return
-        }
-        #expect(minutesEarly == 10)
-        let leaveBy = try at(hour: 6, minute: 50).formatted(date: .omitted, time: .shortened)
-        #expect(message.contains(leaveBy))
+        let advice = try #require(evaluated(input))
+        #expect(advice.minutesEarly == 10)
+        let leaveBy = try at(hour: 6, minute: 50)
+        #expect(advice.words.leaveBy == leaveBy)
     }
 
     @Test("Delay below percentage threshold skips")
@@ -293,11 +329,17 @@ struct DecisionEngineWeatherTests {
     func harshWeatherNoETA() throws {
         let weather = WeatherCondition(severity: .harsh, summary: "Snow expected", available: true)
         let input = baseInput(currentETA: nil, weather: weather, now: try at(hour: 6, minute: 50))
-        guard case .notify(let msg, let action, _) = CommuteNotificationDecisionEngine.evaluate(input) else {
-            Issue.record("expected notify"); return
-        }
-        #expect(action == .harshWeather)
-        #expect(msg.contains("Snow"))
+        let advice = try #require(evaluated(input))
+        #expect(advice.actionType == .harshWeather)
+        #expect(advice.words.title == "Heads up before you head out")
+        #expect(advice.words.detail == "Snow expected at Work.")
+    }
+
+    @Test("A weather alert also gives a delay too small for an alert of its own")
+    func weatherWithSmallDelay() throws {
+        let weather = WeatherCondition(severity: .harsh, summary: "Heavy rain", available: true)
+        let input = baseInput(currentETA: 24 * 60, weather: weather, now: try at(hour: 6, minute: 50))
+        #expect(evaluated(input)?.words.detail == "Heavy rain at Work. About 4 min slower than usual.")
     }
 
     @Test("Harsh weather but ETA shows no slowdown skips")
@@ -329,10 +371,7 @@ struct DecisionEngineWeatherTests {
             currentETA: nil, weather: weather, weatherSensitivity: .moderate,
             now: try at(hour: 6, minute: 50)
         )
-        guard case .notify(_, let action, _) = CommuteNotificationDecisionEngine.evaluate(input) else {
-            Issue.record("expected notify"); return
-        }
-        #expect(action == .harshWeather)
+        #expect(evaluated(input)?.actionType == .harshWeather)
     }
 
     @Test("Unavailable weather ignored — no traffic means skip")
@@ -346,10 +385,7 @@ struct DecisionEngineWeatherTests {
     @Test("Unavailable weather still allows traffic-only notify")
     func unavailableWeatherTrafficStillWorks() throws {
         let input = baseInput(currentETA: 40 * 60, weather: .unavailable, now: try at(hour: 6, minute: 50))
-        guard case .notify(_, let action, _) = CommuteNotificationDecisionEngine.evaluate(input) else {
-            Issue.record("expected traffic notify"); return
-        }
-        #expect(action == .leaveEarly)
+        #expect(evaluated(input)?.actionType == .leaveEarly)
     }
 }
 
@@ -362,22 +398,17 @@ struct DecisionEngineCombinedTests {
     func combined() throws {
         let weather = WeatherCondition(severity: .harsh, summary: "Heavy snow", available: true)
         let input = baseInput(leadMinutes: 20, currentETA: 40 * 60, weather: weather, now: try at(hour: 6, minute: 40))
-        guard case .notify(let msg, let action, let lead) = CommuteNotificationDecisionEngine.evaluate(input) else {
-            Issue.record("expected notify"); return
-        }
-        #expect(action == .combinedDelay)
-        #expect(lead == 20)
-        #expect(msg.lowercased().contains("snow"))
+        let advice = try #require(evaluated(input))
+        #expect(advice.actionType == .combinedDelay)
+        #expect(advice.minutesEarly == 20)
+        #expect(advice.words.detail.contains("Heavy snow"))
     }
 
     @Test("A long lead still gives advice sized to the delay")
     func combinedLongLead() throws {
         let weather = WeatherCondition(severity: .harsh, summary: "Snow", available: true)
         let input = baseInput(leadMinutes: 120, currentETA: 60 * 60, weather: weather, now: try at(hour: 4, minute: 30))
-        guard case .notify(_, _, let lead) = CommuteNotificationDecisionEngine.evaluate(input) else {
-            Issue.record("expected notify"); return
-        }
-        #expect(lead == 40)
+        #expect(evaluated(input)?.minutesEarly == 40)
     }
 }
 
@@ -439,41 +470,6 @@ struct DecisionEngineAdversarialTests {
         }
     }
 
-    @Test("Cooldown at exactly 2h boundary is NOT suppressed")
-    func cooldownExactBoundary() throws {
-        // 7am departure; place 'now' late enough that the 2h-ago timestamp still
-        // falls inside the approaching-departure window.
-        let now = try at(hour: 7, minute: 0)
-        let exactly2hAgo = now.addingTimeInterval(-CommuteNotificationDecisionEngine.cooldownSeconds)
-        let input = baseInput(currentETA: 40 * 60, lastNotificationTime: exactly2hAgo, now: now)
-        // Strict `<` cooldown means exactly 2h elapsed is allowed through.
-        guard case .notify = CommuteNotificationDecisionEngine.evaluate(input) else {
-            Issue.record("expected notify at the exact 2h cooldown boundary"); return
-        }
-    }
-
-    @Test("Cooldown one second under 2h IS suppressed")
-    func cooldownJustUnderBoundary() throws {
-        let now = try at(hour: 7, minute: 0)
-        let justUnder = now.addingTimeInterval(-(CommuteNotificationDecisionEngine.cooldownSeconds - 1))
-        let input = baseInput(currentETA: 40 * 60, lastNotificationTime: justUnder, now: now)
-        guard case .skip(let reason) = CommuteNotificationDecisionEngine.evaluate(input) else {
-            Issue.record("expected skip just under the cooldown boundary"); return
-        }
-        #expect(reason.contains("cooldown"))
-    }
-
-    @Test("Future-dated lastNotification (clock skew) treated as within cooldown")
-    func futureLastNotificationSuppresses() throws {
-        let now = try at(hour: 6, minute: 50)
-        let future = try at(hour: 6, minute: 55)  // same day, ahead of now
-        let input = baseInput(currentETA: 40 * 60, lastNotificationTime: future, now: now)
-        guard case .skip(let reason) = CommuteNotificationDecisionEngine.evaluate(input) else {
-            Issue.record("expected skip for a future-dated last notification"); return
-        }
-        #expect(reason.contains("cooldown"))
-    }
-
     @Test("Second of multiple departure hours can put us in window")
     func multipleDepartureHoursSecondMatches() throws {
         // Departures at 7 and 17. now 16:40 is in the 17:00 window (15 lead + 30 slack opens 16:15).
@@ -502,14 +498,9 @@ struct DecisionEngineAdversarialTests {
         let input = baseInput(
             leadMinutes: 20, currentETA: 38 * 60, weather: weather,
             now: try at(hour: 6, minute: 40), destinationName: "Downtown")
-        guard case .notify(let msg, let action, _) = CommuteNotificationDecisionEngine.evaluate(input) else {
-            Issue.record("expected combined notify"); return
-        }
-        #expect(action == .combinedDelay)
-        #expect(msg.contains("18"))           // delay minutes
-        #expect(msg.contains("Downtown"))     // destination
-        #expect(msg.lowercased().contains("snow"))
-        #expect(!msg.contains("-"))           // never a negative minute
+        let advice = try #require(evaluated(input))
+        #expect(advice.actionType == .combinedDelay)
+        #expect(advice.words.detail == "About 18 min slower than usual. Heavy snow at Downtown.")
     }
 
     @Test("Combined with empty weather summary falls back to 'rough weather'")
@@ -517,21 +508,16 @@ struct DecisionEngineAdversarialTests {
         // Harsh severity but blank summary (defensive: shouldn't happen, but copy must not break).
         let weather = WeatherCondition(severity: .harsh, summary: "", available: true)
         let input = baseInput(leadMinutes: 15, currentETA: 40 * 60, weather: weather, now: try at(hour: 6, minute: 50))
-        guard case .notify(let msg, let action, _) = CommuteNotificationDecisionEngine.evaluate(input) else {
-            Issue.record("expected combined notify"); return
-        }
-        #expect(action == .combinedDelay)
-        #expect(msg.lowercased().contains("rough weather"))
+        let advice = try #require(evaluated(input))
+        #expect(advice.actionType == .combinedDelay)
+        #expect(advice.words.detail.contains("Rough weather at Work."))
     }
 
     @Test("Traffic exactly at the 20% threshold and 6-min floor notifies")
     func trafficExactlyAtThreshold() throws {
         // 30 min typical, 36 min ETA => exactly 20% and exactly 6 min over.
         let input = baseInput(currentETA: 36 * 60, typicalDuration: 30 * 60, now: try at(hour: 6, minute: 50))
-        guard case .notify(_, let action, _) = CommuteNotificationDecisionEngine.evaluate(input) else {
-            Issue.record("expected notify at the exact traffic threshold"); return
-        }
-        #expect(action == .leaveEarly)
+        #expect(evaluated(input)?.actionType == .leaveEarly)
     }
 
     @Test("Traffic at 20% but exactly one minute under the floor skips")
@@ -557,9 +543,8 @@ struct DecisionEngineAdversarialTests {
     func weatherHasNoMinutes() throws {
         let weather = WeatherCondition(severity: .harsh, summary: "Snow expected", available: true)
         let input = baseInput(leadMinutes: 5, currentETA: nil, weather: weather, now: try at(hour: 6, minute: 50))
-        guard case .notify(_, _, let lead) = CommuteNotificationDecisionEngine.evaluate(input) else {
-            Issue.record("expected weather notify"); return
-        }
-        #expect(lead == nil)
+        let advice = try #require(evaluated(input))
+        #expect(advice.minutesEarly == nil)
+        #expect(!advice.words.detail.contains("min"))
     }
 }

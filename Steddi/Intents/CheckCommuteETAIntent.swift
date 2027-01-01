@@ -36,12 +36,18 @@ struct CheckCommuteETAIntent: AppIntent {
         }
 
         guard !commutes.isEmpty else {
-            return respond("You haven't set up any commutes yet.")
+            return respond(Self.noCommuteReply(in: context))
         }
 
         // Models are tied to this context's thread, so everything is copied out before the first await.
         let snapshots = commutes.compactMap { CommuteETASnapshot(commute: $0) }
-        guard let snapshot = Self.nextCommute(in: snapshots) else {
+        let asked = Date()
+        let unfinished = UnfinishedDrive.current(now: asked)
+        let candidates = commutes.compactMap { CommutePicker.Candidate($0, now: asked, unfinished: unfinished) }
+        let likely = commutes.reduce(into: [UUID: CommuteDirection]()) {
+            $0[$1.id] = CommuteDirectionResolver.directionAway(commute: $1, now: asked, unfinished: unfinished)
+        }
+        guard !snapshots.isEmpty else {
             return respond("Your commute isn't fully set up yet. Open Steddi to add its locations.")
         }
 
@@ -49,7 +55,13 @@ struct CheckCommuteETAIntent: AppIntent {
         // An approximate position can be miles off, so it says nothing about direction or drive time.
         var currentLocation: CLLocation?
         if problem == nil { currentLocation = await OneShotLocation.current() }
-        let direction = Self.resolveDirection(snapshot: snapshot, currentLocation: currentLocation)
+        let picked = CommutePicker.pick(candidates, at: currentLocation, now: Date())
+        guard let snapshot = snapshots.first(where: { $0.commuteID == picked }) else {
+            return respond("Your commute isn't fully set up yet. Open Steddi to add its locations.")
+        }
+        let direction = Self.resolveDirection(
+            snapshot: snapshot, currentLocation: currentLocation, likely: likely[snapshot.commuteID]
+        )
 
         let endpoints = snapshot.endpoints(for: direction)
         let startCoordinate = currentLocation?.coordinate ?? endpoints.startCoordinate
@@ -61,24 +73,23 @@ struct CheckCommuteETAIntent: AppIntent {
                 savedLine: endpoints.savedLine
             )
             let eta = answer.duration
-            // The usual time covers the whole saved route, so it only compares with a time for all of it.
-            let isWholeCommute = answer.isPathAware
+            // The usual time covers the whole commute on the same roads, so it only compares with a time for that.
+            let isWholeCommute = (answer.isPathAware || endpoints.savedLine == nil)
                 && (currentLocation.map { snapshot.proximityDirection(currentLocation: $0) != nil } ?? true)
             return respond(Self.etaReply(
                 destination: endpoints.destinationName,
                 start: currentLocation == nil ? endpoints.startName : nil,
                 seconds: eta,
-                typicalSeconds: isWholeCommute ? endpoints.typicalDurationSeconds : nil,
+                usualSeconds: isWholeCommute ? snapshot.usualSeconds(for: direction, now: Date()) : nil,
                 arrivalTime: NavigationEngine.formatArrivalTime(eta),
                 problem: problem
             ))
         } catch {
-            // Live traffic unavailable — fall back to the route's typical time.
-            if let typical = endpoints.typicalDurationSeconds, typical > 0 {
-                let minutes = NavigationAttributes.ContentState.minutes(seconds: typical)
-                return respond("I couldn't get live traffic, but your drive to \(endpoints.destinationName) is typically about \(Self.spokenDuration(minutes: minutes)).")
-            }
-            return respond("I couldn't calculate your commute ETA right now. Open Steddi for details.")
+            return respond(Self.offlineReply(
+                destination: endpoints.destinationName,
+                usualSeconds: snapshot.usualSeconds(for: direction, now: Date()),
+                savedSeconds: endpoints.typicalDurationSeconds
+            ))
         }
     }
 
@@ -112,15 +123,19 @@ struct CheckCommuteETAIntent: AppIntent {
         return "You're \(spokenDuration(minutes: etaMinutes)) from \(place)\(arrival)."
     }
 
+    static func noCommuteReply(in context: ModelContext) -> String {
+        Commute.areAllPaused(in: context) ? DriveStartFailure.pausedMessage : "You haven't set up any commutes yet."
+    }
+
     /// `start` is named when the driver's own position is not known and the commute's start stands in for it.
     static func etaReply(
-        destination: String, start: String? = nil, seconds: TimeInterval, typicalSeconds: TimeInterval?,
+        destination: String, start: String? = nil, seconds: TimeInterval, usualSeconds: TimeInterval?,
         arrivalTime: String, problem: LocationProblem? = nil
     ) -> String {
         let minutes = NavigationAttributes.ContentState.minutes(seconds: seconds)
         var comparison = ""
-        if let typicalSeconds, typicalSeconds > 0 {
-            let difference = minutes - NavigationAttributes.ContentState.minutes(seconds: typicalSeconds)
+        if let usualSeconds, usualSeconds > 0 {
+            let difference = minutes - NavigationAttributes.ContentState.minutes(seconds: usualSeconds)
             if abs(difference) >= 5 {
                 comparison = ", \(spokenDuration(minutes: abs(difference))) \(difference > 0 ? "longer" : "shorter") than usual"
             }
@@ -131,6 +146,19 @@ struct CheckCommuteETAIntent: AppIntent {
             + (problem.map { " \($0.message)" } ?? "")
     }
 
+    /// "Usually" is kept for a time learned from traffic on earlier days.
+    static func offlineReply(
+        destination: String, usualSeconds: TimeInterval?, savedSeconds: TimeInterval?
+    ) -> String {
+        guard let seconds = usualSeconds ?? savedSeconds, seconds > 0 else {
+            return "I couldn't calculate your commute ETA right now. Open Steddi for details."
+        }
+        let time = spokenDuration(minutes: NavigationAttributes.ContentState.minutes(seconds: seconds))
+        return usualSeconds != nil
+            ? "I couldn't get live traffic, but your drive to \(destination) usually takes about \(time) at this hour."
+            : "I couldn't get live traffic. Your saved route to \(destination) takes about \(time)."
+    }
+
     static func spokenDuration(minutes: Int) -> String {
         func count(_ value: Int, _ unit: String) -> String { "\(value) \(unit)\(value == 1 ? "" : "s")" }
         guard minutes >= 60 else { return count(minutes, "minute") }
@@ -138,27 +166,18 @@ struct CheckCommuteETAIntent: AppIntent {
         return count(minutes / 60, "hour") + (rest == 0 ? "" : " \(count(rest, "minute"))")
     }
 
-    /// The commute whose window is open now, else the one that starts soonest, else the first.
-    static func nextCommute(in snapshots: [CommuteETASnapshot], now: Date = Date()) -> CommuteETASnapshot? {
-        if let current = snapshots.first(where: { $0.schedule.scheduledDirection(now: now) != nil }) {
-            return current
-        }
-        let upcoming = snapshots.compactMap { snapshot in
-            snapshot.schedule.nextScheduledWindow(now: now).map { (snapshot: snapshot, start: $0.start) }
-        }
-        return upcoming.min { $0.start < $1.start }?.snapshot ?? snapshots.first
-    }
-
-    /// Where the driver is standing decides, then the open window, then the next one.
+    /// Where the driver is standing decides, then the way they are likely going, then the next set hours.
     static func resolveDirection(
         snapshot: CommuteETASnapshot,
         currentLocation: CLLocation?,
+        likely: CommuteDirection? = nil,
         now: Date = Date()
     ) -> CommuteDirection {
         if let currentLocation,
            let proximity = snapshot.proximityDirection(currentLocation: currentLocation) {
             return proximity
         }
+        if let likely { return likely }
         if let scheduled = snapshot.schedule.scheduledDirection(now: now) {
             return scheduled
         }
@@ -172,6 +191,9 @@ struct CheckCommuteETAIntent: AppIntent {
 /// What the intent needs from a commute, copied out before the first `await` because the model
 /// may only be read on its context's thread.
 struct CommuteETASnapshot: Sendable {
+    let commuteID: UUID
+    let toDestinationRouteID: UUID?
+    let toOriginRouteID: UUID?
     /// Captured schedule rules (proximity-independent direction resolution).
     let schedule: CommuteScheduleSnapshot
     let toDestinationLine: String?
@@ -200,31 +222,38 @@ struct CommuteETASnapshot: Sendable {
         guard let origin = commute.origin, let destination = commute.destination else {
             return nil
         }
+        let toDestination = commute.preferredRoute(for: .originToDestination)
+        let toOrigin = commute.preferredRoute(for: .destinationToOrigin)
+        self.commuteID = commute.id
+        self.toDestinationRouteID = toDestination?.id
+        self.toOriginRouteID = toOrigin?.id
         self.schedule = CommuteScheduleSnapshot(commute: commute)
-        self.toDestinationLine = commute.preferredRoute(for: .originToDestination)?.encodedPolyline
-        self.toOriginLine = commute.preferredRoute(for: .destinationToOrigin)?.encodedPolyline
+        self.toDestinationLine = toDestination?.encodedPolyline
+        self.toOriginLine = toOrigin?.encodedPolyline
         self.originCoordinate = origin.coordinate
         self.destinationCoordinate = destination.coordinate
         self.originName = origin.name
         self.destinationName = destination.name
-        self.toDestinationTypicalSeconds = commute.preferredRoute(for: .originToDestination)?.typicalDurationSeconds
-        self.toOriginTypicalSeconds = commute.preferredRoute(for: .destinationToOrigin)?.typicalDurationSeconds
+        self.toDestinationTypicalSeconds = toDestination?.typicalDurationSeconds
+        self.toOriginTypicalSeconds = toOrigin?.typicalDurationSeconds
     }
 
-    /// Same rule as `CommuteDirectionResolver`: at one end, or within 600 m of it with the other
-    /// end more than four times as far.
+    /// Traffic on earlier days at this hour, the same numbers the leave alerts use.
+    func usualSeconds(
+        for direction: CommuteDirection, now: Date, baseline: CommuteETABaseline = CommuteETABaseline()
+    ) -> TimeInterval? {
+        let isOutbound = direction == .originToDestination
+        return baseline.usualSeconds(
+            commuteId: commuteID, direction: direction, route: isOutbound ? toDestinationRouteID : toOriginRouteID,
+            from: isOutbound ? originCoordinate : destinationCoordinate,
+            to: isOutbound ? destinationCoordinate : originCoordinate, now: now
+        )
+    }
+
     func proximityDirection(currentLocation: CLLocation) -> CommuteDirection? {
-        let atEnd: Double = 152
-        let nearEnd: Double = 600
-        let toOrigin = currentLocation.distance(
-            from: CLLocation(latitude: originCoordinate.latitude, longitude: originCoordinate.longitude)
+        CommuteDirectionResolver.directionLeaving(
+            from: currentLocation, origin: originCoordinate, destination: destinationCoordinate
         )
-        let toDestination = currentLocation.distance(
-            from: CLLocation(latitude: destinationCoordinate.latitude, longitude: destinationCoordinate.longitude)
-        )
-        let near = min(toOrigin, toDestination), far = max(toOrigin, toDestination)
-        guard far >= atEnd, near < atEnd || (near < nearEnd && far > near * 4) else { return nil }
-        return toOrigin < toDestination ? .originToDestination : .destinationToOrigin
     }
 
     /// Endpoints (start, destination, name, typical duration) for a direction.
@@ -299,7 +328,6 @@ struct CommuteScheduleSnapshot: Sendable {
         nextScheduledWindow(now: now)?.direction
     }
 
-    /// Value-copy mirror of `CommuteDirectionResolver.nextScheduledDirection`.
     func nextScheduledWindow(now: Date = Date()) -> (start: Date, direction: CommuteDirection)? {
         let cal = Calendar.current
         let rules: [(days: String?, startHour: Int?, direction: CommuteDirection)] = [

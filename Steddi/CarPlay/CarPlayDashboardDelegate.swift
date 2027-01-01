@@ -11,6 +11,7 @@ class CarPlayDashboardDelegate: UIResponder, CPTemplateApplicationDashboardScene
             case shortcuts(CarPlayCommuteRow.Choice?)
             case finding
             case driving(instruction: String, eta: String, distance: String)
+            case arrived(place: String)
         }
         let kind: Kind
         let accent: String
@@ -143,7 +144,7 @@ class CarPlayDashboardDelegate: UIResponder, CPTemplateApplicationDashboardScene
         guard let controller, let session else { return }
         if session.phase == .active, let drive = session.drive {
             map?.startNavigation(routeCoords: drive.plan.polyline)
-        } else if session.drive == nil || session.phase == .arrived {
+        } else if session.drive == nil || session.isParked {
             map?.stopNavigation()
         }
         let next = Self.buttons(
@@ -159,6 +160,9 @@ class CarPlayDashboardDelegate: UIResponder, CPTemplateApplicationDashboardScene
         for session: DriveSession, accent: String, locationProblem: LocationProblem?,
         commute: CarPlayCommuteRow.Choice? = nil
     ) -> Buttons {
+        if let drive = session.drive, drive.engine.hasArrived, !session.isParked {
+            return Buttons(kind: .arrived(place: drive.context.destinationName), accent: accent)
+        }
         if session.phase == .routing { return Buttons(kind: .finding, accent: accent) }
         guard session.phase == .active, let engine = session.drive?.engine else {
             return Buttons(kind: .shortcuts(commute), accent: accent)
@@ -183,6 +187,10 @@ class CarPlayDashboardDelegate: UIResponder, CPTemplateApplicationDashboardScene
             return [button("location.fill", [instruction, "Navigating"], [eta, distance]) {
                 $0.openMainScreen(.showNavigation)
             }]
+        case .arrived(let place):
+            return [button(
+                NavigationAttributes.arrivalSymbol, ["Arrived at \(place)", "Arrived"], [place]
+            ) { $0.openMainScreen(.showNavigation) }]
         case .finding:
             return [button("car.fill", ["Finding the route", "Finding"], ["One moment"]) { _ in }, places()]
         case .shortcuts(let commute):

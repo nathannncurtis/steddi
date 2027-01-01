@@ -176,7 +176,7 @@ struct CarPlayGuidanceTests {
         #expect(text(.off) == LocationProblem.off.message)
         #expect(text(.notAsked) == LocationProblem.notAsked.message)
         #expect(text(nil) == LocationProblem.waiting.message)
-        let noRoute = CarPlayBrowser.messages(for: .noRoute(.noRoadsHere, to: "Library"), name: "Work", access: nil)
+        let noRoute = CarPlayBrowser.messages(for: .noRoute(.noRoadsHere, .offline, to: "Library"), name: "Work", access: nil)
         #expect(noRoute.last == "No route to Library. Try again later.")
         #expect(noRoute.count == 2)
     }
@@ -340,14 +340,14 @@ struct CarPlayCommuteRowTests {
         #expect(CarPlayCommuteRow.first(in: context, location: location(east: 25_000))?.id == oldest.id)
     }
 
-    @Test("Two commutes from the same place: the one on its schedule starts, and with none the car asks")
-    func picksByScheduleOrAsks() throws {
-        let (container, _) = try makeCommute()
+    @Test("Two commutes from the same place: the one on its schedule starts, and with none the oldest")
+    func picksByScheduleOrAge() throws {
+        let (container, oldest) = try makeCommute()
         defer { withExtendedLifetime(container) {} }
         let gym = add("Gym", from: 0, to: 20_000, in: container)
         let context = container.mainContext
         let noon = try #require(Calendar.current.date(from: DateComponents(year: 2026, month: 6, day: 8, hour: 12)))
-        #expect(CarPlayCommuteRow.first(in: context, location: location(east: 0), now: noon) == nil)
+        #expect(CarPlayCommuteRow.first(in: context, location: location(east: 0), now: noon)?.id == oldest.id)
         gym.scheduleToDestDays = "2"
         gym.scheduleToDestStartHour = 11
         gym.scheduleToDestEndHour = 13

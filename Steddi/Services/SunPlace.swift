@@ -3,8 +3,9 @@ import Foundation
 
 /// Roughly where the phone was last, rounded to whole degrees. Only for working out sunrise and sunset
 /// before there is a position.
-struct SunPlace: Equatable {
-    static let key = "steddi.sunPlace"
+struct SunPlace: Codable, Equatable {
+    static let folder = URL.applicationSupportDirectory.appending(path: "SunPlace", directoryHint: .isDirectory)
+    private static let file = "place.json"
 
     var latitude: Int
     var longitude: Int
@@ -21,21 +22,24 @@ struct SunPlace: Equatable {
         CLLocationCoordinate2D(latitude: Double(latitude), longitude: Double(longitude))
     }
 
-    func save(to defaults: UserDefaults = .standard) {
-        defaults.set("\(latitude) \(longitude) \(timeZone)", forKey: Self.key)
+    /// Encrypted until the phone is first unlocked after a restart; it must stay readable on a locked phone.
+    func save(in folder: URL = Self.folder) {
+        guard let data = try? JSONEncoder().encode(self) else { return }
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try? data.write(
+            to: folder.appending(path: Self.file),
+            options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
+        )
     }
 
-    static func load(from defaults: UserDefaults = .standard, timeZone: TimeZone = .current) -> SunPlace? {
-        guard let stored = defaults.string(forKey: key) else { return nil }
-        let parts = stored.split(separator: " ", maxSplits: 2).map(String.init)
-        guard parts.count == 3, parts[2] == timeZone.identifier,
-              let latitude = Int(parts[0]), let longitude = Int(parts[1]),
-              abs(latitude) <= 90, abs(longitude) <= 180 else {
-            defaults.removeObject(forKey: key)
+    static func load(from folder: URL = Self.folder, timeZone: TimeZone = .current) -> SunPlace? {
+        let url = folder.appending(path: file)
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        guard let place = try? JSONDecoder().decode(SunPlace.self, from: data), place.timeZone == timeZone.identifier,
+              abs(place.latitude) <= 90, abs(place.longitude) <= 180 else {
+            try? FileManager.default.removeItem(at: url)
             return nil
         }
-        return SunPlace(
-            CLLocationCoordinate2D(latitude: Double(latitude), longitude: Double(longitude)), timeZone: timeZone
-        )
+        return place
     }
 }

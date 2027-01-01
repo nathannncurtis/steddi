@@ -94,12 +94,17 @@ enum CommuteRouteCheck {
         return kept
     }
 
-    /// True when at least a tenth of the drive ran more than 75 m from the saved line.
-    static func differs(_ points: [GPSPoint], from line: [CLLocationCoordinate2D]) -> Bool {
-        guard line.count >= 2, !points.isEmpty else { return true }
-        let step = max(1, points.count / 100)
-        let sample = stride(from: 0, to: points.count, by: step).map { points[$0].coordinate }
-        let away = sample.filter { distance(from: $0, to: line) > 75 }.count
+    /// True when at least a tenth of the drive ran more than 75 m from every one of the lines.
+    static func differs(_ points: [GPSPoint], from lines: [[CLLocationCoordinate2D]]) -> Bool {
+        differs(points.map(\.coordinate), from: lines)
+    }
+
+    static func differs(_ drive: [CLLocationCoordinate2D], from lines: [[CLLocationCoordinate2D]]) -> Bool {
+        let lines = lines.filter { $0.count >= 2 }
+        guard !lines.isEmpty, !drive.isEmpty else { return true }
+        let step = max(1, drive.count / 100)
+        let sample = stride(from: 0, to: drive.count, by: step).map { drive[$0] }
+        let away = sample.filter { point in lines.allSatisfy { distance(from: point, to: $0) > 75 } }.count
         return Double(away) >= Double(sample.count) * 0.1
     }
 
@@ -107,8 +112,15 @@ enum CommuteRouteCheck {
     static func shouldOfferSave(points: [GPSPoint], commute: Commute, direction: CommuteDirection) -> Bool {
         let drive = trimmed(points, target: commute.targetPlace(for: direction)?.coordinate)
         guard verdict(points: drive, commute: commute, direction: direction) == .complete else { return false }
-        guard let saved = commute.preferredRoute(for: direction) else { return true }
-        return differs(drive, from: PolylineEncoder.decode(saved.encodedPolyline, precision: 6))
+        return differs(
+            drive, from: commute.drivableRoutes(for: direction).map { PolylineEncoder.decode($0.encodedPolyline, precision: 6) }
+        )
+    }
+
+    static func canBecomeRoute(_ drive: DriveRecord) -> Bool {
+        guard drive.completed == true, let commute = drive.associatedCommute, !commute.needsPlace,
+              let direction = drive.direction else { return false }
+        return shouldOfferSave(points: drive.rawGPSPoints, commute: commute, direction: direction)
     }
 
     static func distance(from point: CLLocationCoordinate2D, to line: [CLLocationCoordinate2D]) -> Double {

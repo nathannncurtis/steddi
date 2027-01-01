@@ -51,13 +51,14 @@ final class LiveActivityService {
     }
 
     nonisolated static let staleAfter: TimeInterval = 60
+    /// An arrival stays true for as long as the card is up.
+    nonisolated static let arrivedStaleAfter: TimeInterval = 11 * 60
     nonisolated static let minimumTextInterval: TimeInterval = 5
     nonisolated static let staleRenewal: TimeInterval = 20
     nonisolated static let arrivalLinger: TimeInterval = 5 * 60
 
     private let client: any LiveActivityClient
     private let now: () -> Date
-    private let legHandoffTimeout: Duration
 
     private var activity: (any LiveActivityHandle)?
     private var isSessionActive = false
@@ -65,7 +66,6 @@ final class LiveActivityService {
     private var tripContext: TripActivityContext?
     private var latest: (state: NavigationAttributes.ContentState, staleDate: Date)?
     private var lastPush: Push?
-    private var handoffTask: Task<Void, Never>?
 
     /// ActivityKit calls run one at a time in submission order.
     private var lifecycleTail: Task<Void, Never>?
@@ -75,12 +75,10 @@ final class LiveActivityService {
 
     init(
         client: any LiveActivityClient,
-        now: @escaping () -> Date = { Date() },
-        legHandoffTimeout: Duration = .seconds(60)
+        now: @escaping () -> Date = { Date() }
     ) {
         self.client = client
         self.now = now
-        self.legHandoffTimeout = legHandoffTimeout
         Self.mirrorAccentToAppGroup()
         accentObserver = NotificationCenter.default.addObserver(
             forName: .steddiAccentColorChanged,
@@ -115,8 +113,6 @@ final class LiveActivityService {
         engine: NavigationEngine? = nil,
         tripContext: TripActivityContext? = nil
     ) {
-        handoffTask?.cancel()
-        handoffTask = nil
         self.destinationName = destinationName
         self.tripContext = tripContext
         let isSameDrive = isSessionActive
@@ -139,7 +135,7 @@ final class LiveActivityService {
 
     /// Call on every accepted fix, and every second while none comes in; redundant pushes are dropped here.
     func updateActivity(engine: NavigationEngine, isOffRoute: Bool = false, usualDeltaMinutes: Int? = nil) {
-        guard isSessionActive, handoffTask == nil, engine.isNavigating else { return }
+        guard isSessionActive, engine.isNavigating else { return }
 
         var state = makeState(engine: engine, isOffRoute: isOffRoute)
         state.usualDeltaMinutes = usualDeltaMinutes
@@ -161,27 +157,28 @@ final class LiveActivityService {
         push(state, staleDate: staleDate)
     }
 
-    /// A trip stop was reached and the next leg is on its way. The activity stays up, since the
-    /// next leg could not start another one with the phone locked, and closes if no leg follows.
-    func holdForNextLeg() {
+    /// The car has parked, but it may still drive on. The card says so until the drive ends.
+    func holdArrived(engine: NavigationEngine) {
+        guard isSessionActive else { return }
+        let state = makeState(engine: engine, isOffRoute: false)
+        let staleDate = now().addingTimeInterval(Self.arrivedStaleAfter)
+        latest = (state, staleDate)
+        if activity != nil { push(state, staleDate: staleDate) }
+    }
+
+    /// A trip stop was reached. The activity stays up, since the next leg could not start another
+    /// one with the phone locked.
+    func holdForNextLeg(nextStop: String?) {
         guard isSessionActive, var state = latest?.state else { return }
         state.phase = .stopReached
+        state.nextStopName = nextStop
         let staleDate = now().addingTimeInterval(Self.staleAfter)
         latest = (state, staleDate)
         if activity != nil { push(state, staleDate: staleDate) }
-
-        handoffTask?.cancel()
-        handoffTask = Task { [weak self, legHandoffTimeout] in
-            try? await Task.sleep(for: legHandoffTimeout)
-            guard !Task.isCancelled else { return }
-            self?.endActivity(reason: .cancelled)
-        }
     }
 
     /// Only an arrival says so and lingers; a cancelled drive clears at once.
     func endActivity(reason: EndReason) {
-        handoffTask?.cancel()
-        handoffTask = nil
         isSessionActive = false
         tripContext = nil
         lastPush = nil
@@ -213,8 +210,6 @@ final class LiveActivityService {
 
     /// End everything on screen that no running drive owns.
     func cleanupOrphanedActivities() {
-        handoffTask?.cancel()
-        handoffTask = nil
         isSessionActive = false
         activity = nil
         latest = nil
@@ -224,7 +219,6 @@ final class LiveActivityService {
 
     /// Termination path only: blocks briefly so the end request lands before the process dies.
     func endActivityImmediately() {
-        handoffTask?.cancel()
         isSessionActive = false
         activity = nil
         client.endAllBlocking(timeout: 2)

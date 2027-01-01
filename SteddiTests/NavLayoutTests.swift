@@ -185,13 +185,36 @@ struct NavLayoutTests {
         for hasNotice in [false, true] {
             for hasReroute in [false, true] {
                 let content = NavContent(
-                    hasToward: true, hasNotice: hasNotice, ahead: Self.camera, hasReroute: hasReroute
+                    hasToward: true, hasNotice: hasNotice, hasTrip: true, ahead: Self.camera, hasReroute: hasReroute
                 )
                 let plan = NavLayout.companion(content, on: screen)
                 #expect(plan.used <= room)
                 #expect(plan.showsCamera || hasReroute)
             }
         }
+    }
+
+    @Test("Beside the car's screen the leg of a trip shows, and is the first line to make room")
+    func companionTrip() {
+        var content = NavContent(hasToward: true, hasTrip: true)
+        #expect(NavLayout.companion(content, on: Self.phones[2]).showsTrip)
+        content.ahead = Self.camera
+        content.hasReroute = true
+        var small = Self.phones[0]
+        small.typeScale = 1.35
+        #expect(!NavLayout.companion(content, on: small).showsTrip)
+    }
+
+    @Test("The map makes room for the faster route card only while it is up, and for the camera card with it")
+    func rerouteCover() {
+        let screen = Self.phones[2]
+        func cover(_ content: NavContent) -> Double {
+            NavLayout.rerouteCover(content, NavLayout.plan(content, on: screen), on: screen)
+        }
+        let offer = cover(NavContent(hasReroute: true))
+        #expect(cover(NavContent(ahead: Self.camera)) == 0)
+        #expect(offer > 150)
+        #expect(cover(NavContent(ahead: Self.camera, hasReroute: true)) > offer)
     }
 
     @Test("On a small phone with large text beside the car the camera card gives way to the faster route")

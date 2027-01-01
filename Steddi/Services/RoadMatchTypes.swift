@@ -85,6 +85,9 @@ struct RoadMatch: Sendable {
     let uncertainMeters: Double
     let offRoadMeters: Double
     let confidence: Double
+    /// Where along `line`, in meters, the filled stretches run, and which of them are in doubt.
+    var filledSpans: [ClosedRange<Double>] = []
+    var uncertainSpans: [ClosedRange<Double>] = []
 }
 
 /// One second of what the phone felt, recorded through a drive.

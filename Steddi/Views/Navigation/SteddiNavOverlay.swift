@@ -2,6 +2,8 @@ import SwiftUI
 import CoreLocation
 import UIKit
 
+private let navScreenSpace = "nav.screen"
+
 /// The driving screen's controls and readouts, drawn over the map.
 /// What each piece says is decided in `NavDisplay`, what fits in `NavLayout`.
 struct SteddiNavOverlay: View {
@@ -14,6 +16,8 @@ struct SteddiNavOverlay: View {
     var commute: Commute? = nil
     var direction: CommuteDirection? = nil
     var tripContext: TripNavContext? = nil
+    /// Told how much of the map the bar and the cards on it cover.
+    var onCover: (MapCover) -> Void = { _ in }
 
     @AppStorage("accentColor") private var accentColor = "lavender"
     @AppStorage("steddi.voiceGuidanceEnabled") var isVoiceOn: Bool = true
@@ -47,6 +51,7 @@ struct SteddiNavOverlay: View {
     @State private var toastCount = 0
     @State private var hiddenCameras: Set<String> = []
     @State private var floatingButtonsAppeared = false
+    @State private var barTop: CGFloat = 0
 
     @GestureState private var isTouchingMusic = false
 
@@ -96,9 +101,9 @@ struct SteddiNavOverlay: View {
                 zoneWarning: session?.zoneWarning,
                 simplified: DisplayModeService.shared.useSimplifiedInstructions
             ),
-            ahead: readout.hasArrived ? nil : NavDisplay.ahead(
+            ahead: NavDisplay.ahead(
                 camera: camera, condition: engine.approachingRoadCondition, position: engine.currentCoordinate,
-                saved: savedReport
+                saved: savedReport, hasArrived: readout.hasArrived, isParked: session?.isParked == true
             ),
             suggestion: readout.hasArrived ? nil : navState.rerouteSuggestion,
             isFreeLook: mapState.isFreeLook,
@@ -107,7 +112,7 @@ struct SteddiNavOverlay: View {
             badges: RoutePreferences.resolve(commute: commute)
                 .labels(for: session?.drive?.plan, lacksLiveTraffic: session?.lacksLiveTraffic == true),
             isQuiet: engine.isNearTurn,
-            isDone: readout.hasArrived && tripContext == nil,
+            isDone: readout.hasArrived && session?.phase == .arrived,
             signChange: NavSignChange.to(readout, lastFollowOn: lastFollowOn)
         )
     }
@@ -228,7 +233,8 @@ struct SteddiNavOverlay: View {
     // MARK: - Portrait
 
     private func portrait(_ moment: Moment, _ content: NavContent, _ plan: NavPlan, _ screen: NavScreen) -> some View {
-        VStack(spacing: 0) {
+        let card = CGFloat(NavLayout.rerouteCover(content, plan, on: screen))
+        return VStack(spacing: 0) {
             GlassEffectContainer(spacing: 6) {
                 VStack(spacing: NavLayout.gap) {
                     banner(moment, plan, screen)
@@ -269,12 +275,18 @@ struct SteddiNavOverlay: View {
                     .padding(.bottom, lift)
             }
             .padding(.vertical, NavLayout.controlGap / 2)
+            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(navScreenSpace)).maxY } action: { top in
+                barTop = max(0, CGFloat(screen.height) - top)
+                onCover(MapCover(bottom: barTop, card: card))
+            }
+            .onChange(of: card) { _, card in onCover(MapCover(bottom: barTop, card: card)) }
 
             bottomBar(moment, screen)
                 .padding(.horizontal, -16)
         }
         .padding(.top, screen.top)
         .padding(.horizontal, 16)
+        .coordinateSpace(.named(navScreenSpace))
     }
 
     /// Beside or above the round buttons, which stay where they are while cards come and go.
@@ -304,6 +316,9 @@ struct SteddiNavOverlay: View {
                 }
                 Spacer(minLength: 0)
                 controls(.row, screen)
+                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(navScreenSpace)).minY } action: { top in
+                        onCover(.besideDrive(on: screen, controlsTop: top))
+                    }
                 bottomBar(moment, screen)
                     .overlay(alignment: .top) { toastView(screen) }
             }
@@ -346,6 +361,7 @@ struct SteddiNavOverlay: View {
         .padding(.bottom, screen.bottom)
         .padding(.leading, screen.leading)
         .padding(.trailing, screen.trailing)
+        .coordinateSpace(.named(navScreenSpace))
     }
 
     // MARK: - Banners
@@ -622,6 +638,8 @@ struct SteddiNavOverlay: View {
                         .legibleOverMap()
                         .lineLimit(2)
                         .minimumScaleFactor(0.7)
+                } else if moment.readout.hasArrived {
+                    Color.clear.frame(height: 1)
                 } else {
                     tripSummary(NavDisplay.trip(moment.readout), screen)
                         .opacity(moment.readout.isTimeOld ? 0.6 : 1)

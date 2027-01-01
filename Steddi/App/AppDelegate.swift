@@ -70,6 +70,8 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         CommuteNotificationCenter.registerAllCategories()
         ArrivalNotificationService.shared.setupDelegate()
 
+        _ = NetworkReturns.shared
+
         // Finish any out-of-band tip (consumable) transactions so they don't sit
         // in the StoreKit queue and re-deliver on every launch.
         TipTransactionObserver.start()
@@ -92,11 +94,9 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         Task {
             // Categories are already registered synchronously above via
             // CommuteNotificationCenter.registerAllCategories(); here we only arm
-            // the first refresh if the user granted permission in a prior session.
+            // the first refresh, which the widget needs whether or not alerts are allowed.
             await commuteNotificationService.refreshAuthorizationStatus()
-            if commuteNotificationService.authorizationStatus == .authorized {
-                commuteNotificationService.scheduleBackgroundRefresh()
-            }
+            commuteNotificationService.scheduleBackgroundRefresh()
         }
 
         _ = NavigationStateManager.shared

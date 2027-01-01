@@ -113,7 +113,7 @@ struct NavReadout {
         guidance = NavDisplay.guidance(engine: engine.guidanceState, session: session)
         isWrongWay = engine.isWrongWay
         hasArrived = engine.hasArrived
-        if engine.hasArrived { arrivalSide = engine.upcomingManeuvers.last?.side ?? .none }
+        arrivalSide = engine.arrivalSide
         etaMinutes = engine.etaMinutes
         isTimeOld = engine.isTripTimeOld
         distanceRemaining = engine.distanceRemaining
@@ -327,7 +327,7 @@ enum NavDisplay {
     ) -> NavBanner {
         if readout.hasArrived {
             let place = destination ?? ""
-            let side = readout.arrivalSide == .left ? "On the left" : readout.arrivalSide == .right ? "On the right" : nil
+            let side = readout.arrivalSide.words
             return NavBanner(
                 symbol: NavigationAttributes.arrivalSymbol, headline: "You have arrived", title: place, side: side,
                 spoken: spoken(["You have arrived", place, side])
@@ -508,12 +508,14 @@ enum NavDisplay {
     // MARK: - Cameras and road conditions
 
     /// One card at a time. A camera goes first when both are close, and a report just made, which
-    /// shows only once, goes before a road condition.
+    /// shows only once, goes before a road condition. Cameras still chime while the car rolls on
+    /// after arriving, so their card stays until it parks.
     static func ahead(
         camera: SpeedCameraAlert?, condition: RoadConditionSnapshot?, position: CLLocationCoordinate2D?,
-        saved: SpeedCameraAlert? = nil
+        saved: SpeedCameraAlert? = nil, hasArrived: Bool = false, isParked: Bool = false
     ) -> NavAhead? {
-        if let camera { return .camera(camera) }
+        if let camera, !isParked { return .camera(camera) }
+        guard !hasArrived else { return nil }
         if let saved { return .saved(saved) }
         guard let condition, let position else { return nil }
         return .condition(
@@ -570,9 +572,9 @@ enum NavDisplay {
 
     static func upcomingRows(
         _ maneuvers: [Maneuver], instruction: String, stepDistance: String,
-        guidance: GuidanceState, unit: MeasurementUnit = .current
+        guidance: GuidanceState, hasArrived: Bool = false, unit: MeasurementUnit = .current
     ) -> [NavUpcomingRow] {
-        guard guidance == .onRoute, let first = maneuvers.first else { return [] }
+        guard guidance == .onRoute, !hasArrived, let first = maneuvers.first else { return [] }
         // On a long stretch the banner says which road to stay on, so the turn itself heads the list.
         let bannerShowsFirst = first.display == instruction
         return maneuvers.dropFirst(bannerShowsFirst ? 1 : 0).map { maneuver in

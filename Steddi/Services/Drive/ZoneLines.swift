@@ -44,6 +44,12 @@ extension ZoneAvoidanceService {
             return route
         }
     }
+
+    /// The zones a marked route goes around.
+    func avoided(by route: FetchedRoute) -> [ZoneSnapshot] {
+        guard let note = route.zoneNote, note.isAvoided else { return [] }
+        return zones.filter { note.zoneIDs.contains($0.id) }
+    }
 }
 
 /// What has been said about no-go zones on each commute, so the same line is not heard every morning.

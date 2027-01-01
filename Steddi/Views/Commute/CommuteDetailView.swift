@@ -26,6 +26,8 @@ struct CommuteDetailView: View {
     @State private var problem: String?
     /// Reading a commute after its delete is saved crashes, so the page stops drawing it first.
     @State private var isDeleted = false
+    @State private var usualTimes: [UUID: UsualTime.Estimate] = [:]
+    @State private var memory = CommuteSwitchMemory()
 
     private struct PlaceChange {
         let endpoint: CommuteEnd
@@ -71,6 +73,8 @@ struct CommuteDetailView: View {
         .navigationTitle(commute.name)
         .navigationBarTitleDisplayMode(.inline)
         .onDisappear(perform: saveAndRearmAlerts)
+        .onChange(of: commute.scheduleKey) { commute.scheduleChangedAt = Date() }
+        .task(id: commute.orderedRoutes.map(\.id)) { findUsualTimes() }
         .task { await notificationService?.refreshAuthorizationStatus() }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
             Task { await notificationService?.refreshAuthorizationStatus() }
@@ -89,7 +93,7 @@ struct CommuteDetailView: View {
             Button("Change Place and Keep Routes") { apply(change, deletingRoutes: false) }
             Button("Cancel", role: .cancel) {}
         } message: { change in
-            Text("They lead to the old place. Keep them only if they still work for \(change.place.name).")
+            Text(CommuteEditing.movedPlaceMessage(for: commute, to: change.place.name))
         }
         .alert(
             "That didn't work",
@@ -178,14 +182,15 @@ struct CommuteDetailView: View {
     @ViewBuilder
     private func routesSection(_ direction: CommuteDirection) -> some View {
         let routes = commute.orderedRoutes(for: direction)
+        let drivable = commute.drivableRoutes(for: direction).map(\.id)
         Section {
             if routes.isEmpty {
-                Text("No saved route. Steddi uses the fastest one.")
+                Text("No saved route. Steddi uses the fastest one. One drive with Steddi is enough to save a route.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
-            ForEach(Array(routes.enumerated()), id: \.element.id) { index, route in
-                routeRow(route, position: index)
+            ForEach(routes, id: \.id) { route in
+                routeRow(route, position: drivable.firstIndex(of: route.id), direction: direction)
                     .swipeActions(allowsFullSwipe: false) {
                         Button("Delete") {
                             routeDeletion = CommuteEditing.deletionRequest(
@@ -201,8 +206,8 @@ struct CommuteDetailView: View {
         } header: {
             Text("Routes to \(placeName(for: direction))")
         } footer: {
-            if routes.count > 1 {
-                Text("Steddi drives the starred route and suggests the others when they save enough time. Drag to change the order.")
+            if drivable.count > 1 {
+                Text("Steddi guides you along the starred route and suggests the others when they save enough time. Drag to change the order.")
             }
         }
     }
@@ -217,7 +222,8 @@ struct CommuteDetailView: View {
         }
     }
 
-    private func routeRow(_ route: Route, position: Int) -> some View {
+    /// - Parameter position: among the routes Steddi can use, nil for one that leads elsewhere.
+    private func routeRow(_ route: Route, position: Int?, direction: CommuteDirection) -> some View {
         let isDownloaded = offlineCacheService.downloadedRouteIDs.contains(route.id)
         return HStack {
             Group {
@@ -225,7 +231,7 @@ struct CommuteDetailView: View {
                     Image(systemName: "star.fill")
                         .foregroundStyle(SteddiTheme.amberText)
                         .accessibilityLabel("Preferred")
-                } else {
+                } else if let position {
                     Text("#\(position + 1)")
                         .foregroundStyle(.secondary)
                 }
@@ -234,8 +240,13 @@ struct CommuteDetailView: View {
             .frame(width: 24)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(route.name ?? "Route \(position + 1)")
+                Text(route.label)
                     .font(.body)
+                if position == nil, !commute.needsPlace {
+                    Text("Does not go to \(placeName(for: direction)) anymore")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
                 HStack(spacing: 8) {
                     badge(
                         route.source == .recorded ? "Recorded" : "Planned",
@@ -247,8 +258,9 @@ struct CommuteDetailView: View {
                     if isDownloaded {
                         badge("Offline", text: SteddiTheme.onAccent, fill: SteddiTheme.accentBrand)
                     }
-                    if let duration = route.typicalDurationSeconds {
-                        Text("Usually \(NavigationAttributes.ContentState.duration(minutes: NavigationAttributes.ContentState.minutes(seconds: duration)))")
+                    if let usual = usualTimes[route.id]?.text {
+                        let sentence: String = usual.prefix(1).uppercased() + usual.dropFirst()
+                        Text(sentence)
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -268,6 +280,13 @@ struct CommuteDetailView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(isDownloaded ? "Remove offline copy" : "Save for offline use")
+        }
+    }
+
+    private func findUsualTimes() {
+        let now = Date()
+        usualTimes = commute.orderedRoutes.reduce(into: [:]) { times, route in
+            times[route.id] = UsualTime.estimate(for: route, in: modelContext, now: now)
         }
     }
 
@@ -325,10 +344,7 @@ struct CommuteDetailView: View {
         return Section {
             Toggle("Same as Settings", isOn: Binding(
                 get: { followsSettings },
-                set: { follow in
-                    commute.thresholdPercentage = follow ? RerouteDefaults.followsSettings : defaultPercentage
-                    commute.hardMinuteFloor = follow ? nil : defaultFloorMinutes
-                }
+                set: { memory.followSettings($0, in: commute, settings: settings) }
             ))
             if followsSettings {
                 RerouteExamplesView(settings: settings)
@@ -355,14 +371,7 @@ struct CommuteDetailView: View {
     private var usesSchedule: Binding<Bool> {
         Binding(
             get: { commute.scheduleToDestDays != nil || commute.scheduleToOriginDays != nil },
-            set: { isOn in
-                commute.scheduleToDestDays = isOn ? "2,3,4,5,6" : nil
-                commute.scheduleToDestStartHour = isOn ? 6 : nil
-                commute.scheduleToDestEndHour = isOn ? 10 : nil
-                commute.scheduleToOriginDays = isOn ? "2,3,4,5,6" : nil
-                commute.scheduleToOriginStartHour = isOn ? 15 : nil
-                commute.scheduleToOriginEndHour = isOn ? 19 : nil
-            }
+            set: { memory.useSchedule($0, in: commute) }
         )
     }
 
@@ -409,7 +418,9 @@ struct CommuteDetailView: View {
                 get: { CommuteEditing.days(from: days.wrappedValue) },
                 set: { days.wrappedValue = CommuteEditing.stored($0) }
             ))
-            hourRange(start: start, end: end, fallback: fallback)
+            if !CommuteEditing.days(from: days.wrappedValue).isEmpty {
+                hourRange(start: start, end: end, fallback: fallback)
+            }
         }
         .padding(.vertical, 4)
     }
@@ -462,7 +473,7 @@ struct CommuteDetailView: View {
                 LabeledContent("Next departure", value: nextDepartureText ?? "Not known yet")
 
                 Stepper(
-                    "Check from \(commute.notificationLeadMinutes) min before",
+                    CommuteEditing.checkingStarts(leadMinutes: commute.notificationLeadMinutes),
                     value: $commute.notificationLeadMinutes,
                     in: 15...120,
                     step: 5
@@ -498,7 +509,8 @@ struct CommuteDetailView: View {
             alertsOn: commute.notificationsEnabled,
             onInSettings: alertsEnabledInSettings,
             permission: notificationService?.authorizationStatus,
-            knowsDeparture: nextDepartureText != nil
+            knowsDeparture: nextDepartureText != nil,
+            canCheckInBackground: UIApplication.shared.backgroundRefreshStatus == .available
         )
     }
 
@@ -515,25 +527,20 @@ struct CommuteDetailView: View {
     private var useQuietHours: Binding<Bool> {
         Binding(
             get: { commute.quietHoursStart != nil && commute.quietHoursEnd != nil },
-            set: { isOn in
-                commute.quietHoursStart = isOn ? 22 : nil
-                commute.quietHoursEnd = isOn ? 7 : nil
-            }
+            set: { memory.useQuietHours($0, in: commute) }
         )
     }
 
     // MARK: - Saving
 
     private func saveAndRearmAlerts() {
-        if !isDeleted, commute.name.trimmingCharacters(in: .whitespaces).isEmpty {
-            commute.name = CommuteEditing.defaultName(from: commute.origin?.name, to: commute.destination?.name)
-        }
+        if !isDeleted, commute.hasAutomaticName { commute.useAutomaticName() }
         do {
             try modelContext.save()
         } catch {
             return
         }
-        notificationService?.scheduleBackgroundRefresh()
+        notificationService?.commutesChanged()
     }
 
     private func deleteCommute() {

@@ -6,6 +6,8 @@ final class Route {
     var id: UUID
     var rank: Int                    // 0 = preferred, 1 = fallback 1, etc.
     var name: String?                // Optional user label, e.g. "Back roads", "Bridge way"
+    /// Made from its roads by `RouteNames`; shown only while `name` is empty.
+    var autoName: String?
     var encodedPolyline: String      // Encoded polyline geometry from Map Matching
     var encodedSteps: String?        // JSON-encoded turn-by-turn steps (saved at planning time)
     var distanceMeters: Double?
@@ -57,6 +59,9 @@ final class Route {
     /// Cascade-deletes with the route: forgetting a route forgets its conditions.
     @Relationship(deleteRule: .cascade, inverse: \RoadCondition.route)
     var roadConditions: [RoadCondition]?
+
+    /// `WayAround`s as JSON: parts of this route the driver has been going around.
+    var waysAroundData: Data?
 
     /// Whether this route overrides global no-go zones
     var overridesGlobalNoGoZones: Bool = false
@@ -177,6 +182,10 @@ extension Route {
         encode(directionsSteps.map { SavedStep(from: $0) })
     }
 
+    static func encodeNavSteps(_ steps: [NavStep]) -> String? {
+        encode(steps.map(SavedStep.init(_:)))
+    }
+
     static func encodeRoadTurns(_ maneuvers: [Maneuver]) -> String? {
         encode(maneuvers.map {
             var step = SavedStep($0.navStep)
@@ -190,6 +199,7 @@ extension Route {
         guard let encoded = Self.encodeRoadTurns(turns) else { return }
         let previous = encodedSteps
         encodedSteps = encoded
+        if autoName == nil, let commute { RouteNames.refresh(commute, direction) }
         do {
             try modelContext?.save()
         } catch {
@@ -322,4 +332,8 @@ enum RouteSource: String, Codable {
 enum CommuteDirection: String, Codable {
     case originToDestination
     case destinationToOrigin
+
+    var opposite: CommuteDirection {
+        self == .originToDestination ? .destinationToOrigin : .originToDestination
+    }
 }

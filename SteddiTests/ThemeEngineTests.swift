@@ -260,18 +260,17 @@ struct SunAndCloudsTests {
 
     @Test("The rough place is whole degrees, and another time zone forgets it")
     func sunPlace() throws {
-        let name = "sun-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: name))
-        defer { defaults.removePersistentDomain(forName: name) }
+        let folder = URL.temporaryDirectory.appending(path: "sun-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: folder) }
         let eastern = try #require(TimeZone(identifier: "America/New_York"))
         let central = try #require(TimeZone(identifier: "America/Chicago"))
 
-        #expect(SunPlace.load(from: defaults, timeZone: eastern) == nil)
-        SunPlace(CLLocationCoordinate2D(latitude: 40.689, longitude: -74.045), timeZone: eastern).save(to: defaults)
-        let place = try #require(SunPlace.load(from: defaults, timeZone: eastern))
+        #expect(SunPlace.load(from: folder, timeZone: eastern) == nil)
+        SunPlace(CLLocationCoordinate2D(latitude: 40.689, longitude: -74.045), timeZone: eastern).save(in: folder)
+        let place = try #require(SunPlace.load(from: folder, timeZone: eastern))
         #expect(place.latitude == 41 && place.longitude == -74)
-        #expect(SunPlace.load(from: defaults, timeZone: central) == nil)
-        #expect(SunPlace.load(from: defaults, timeZone: eastern) == nil)
+        #expect(SunPlace.load(from: folder, timeZone: central) == nil)
+        #expect(SunPlace.load(from: folder, timeZone: eastern) == nil)
     }
 
     @Test("A calm moment is standing still, or a turn far ahead with the last one behind")

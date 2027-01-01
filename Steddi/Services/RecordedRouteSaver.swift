@@ -53,6 +53,7 @@ enum RecordedRouteSaver {
             route.commute = commute
             if commute.routes == nil { commute.routes = [] }
             commute.routes?.append(route)
+            RouteNames.refresh(commute, direction)
         }
 
         record.matchedPolyline = matched.encodedPolyline

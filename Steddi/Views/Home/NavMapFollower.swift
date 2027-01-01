@@ -46,6 +46,9 @@ final class NavMapFollower {
     private(set) weak var timingScreen: UIScreen?
     var onFollowingChanged: (@MainActor () -> Void)?
     var onNewFix: (@MainActor () -> Void)?
+    /// Asked on every frame with whether the driver moved the map by hand, the meters to the next turn
+    /// and the time. True when the margins, and so the map's middle, have moved.
+    var movesMiddle: (@MainActor (Bool, Double?, TimeInterval) -> Bool)?
     /// The way this map faces, in degrees.
     var onHeading: (@MainActor (Double) -> Void)?
 
@@ -71,6 +74,7 @@ final class NavMapFollower {
     private var pinch: (center: CLLocationCoordinate2D, began: TimeInterval, zooms: Bool)?
 
     private var puck: SteddiPuckAnnotation?
+    private(set) var destinationMark: DestinationAnnotation?
     private weak var renderer: NavRouteRenderer?
     private var fading: (overlay: MKPolyline, renderer: NavRouteRenderer, since: TimeInterval)?
     private var traceStart: TimeInterval?
@@ -171,6 +175,7 @@ final class NavMapFollower {
         hideLine()
         if let puck { map.removeAnnotation(puck) }
         puck = nil
+        markDestination(at: nil)
         map.view(for: map.userLocation)?.isHidden = false
         freeLook.end()
         if publishesState {
@@ -205,7 +210,8 @@ final class NavMapFollower {
         self.pinch = nil
         guard pinch.zooms, now - pinch.began >= Self.shortestPinch else { return }
         let start = map.convert(pinch.center, toPointTo: map)
-        let shift = hypot(start.x - map.bounds.midX, start.y - map.bounds.midY)
+        let room = map.bounds.inset(by: map.layoutMargins)
+        let shift = hypot(start.x - room.midX, start.y - room.midY)
         let zoom = map.camera.centerCoordinateDistance / rig.standardDistance
         guard shift <= min(map.bounds.width, map.bounds.height) * Self.adjustedCenterShare,
               Self.adjustedZoomRange.contains(zoom) else { return }
@@ -287,6 +293,7 @@ final class NavMapFollower {
             fadeLine(at: now)
             showLine(engineRoute)
         }
+        markDestination(at: engine.destinationMark)
         advanceFade(at: now)
 
         if let fix = NavFix(engine: engine, mapLocation: map.userLocation.location),
@@ -309,6 +316,7 @@ final class NavMapFollower {
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        if movesMiddle?(freeLook.isActive, metersToTurn(engine, frame), now) == true { gate.reset() }
         movePuck(to: frame.coordinate)
         lostView.update(isLost: engine.isOffRoute, car: frame.coordinate, route: engineRoute, at: now)
         approachView.update(
@@ -344,10 +352,19 @@ final class NavMapFollower {
         return NavTurnView(along: along, turns: Array(turns))
     }
 
+    private func nextTurn(_ engine: NavigationEngine, _ frame: NavDisplayFrame) -> Maneuver? {
+        guard engine.guidanceState == .onRoute, let along = frame.distanceAlongRoute else { return nil }
+        return engine.upcomingManeuvers.first { $0.kind != .continueOn && $0.along > along }
+    }
+
+    private func metersToTurn(_ engine: NavigationEngine, _ frame: NavDisplayFrame) -> Double? {
+        guard let along = frame.distanceAlongRoute else { return nil }
+        return nextTurn(engine, frame).map { $0.along - along }
+    }
+
     /// From where the voice makes its near call.
     private func isNearTurn(_ engine: NavigationEngine, _ frame: NavDisplayFrame) -> Bool {
-        guard freeLook.isActive, engine.guidanceState == .onRoute, let along = frame.distanceAlongRoute,
-              let turn = engine.upcomingManeuvers.first(where: { $0.kind != .continueOn && $0.along > along })
+        guard freeLook.isActive, let along = frame.distanceAlongRoute, let turn = nextTurn(engine, frame)
         else { return false }
         return turn.along - along <= GuidanceAnnouncer.thresholds(
             speed: frame.speedMPS, kind: turn.kind, leadDistance: turn.leadDistance
@@ -393,6 +410,14 @@ final class NavMapFollower {
         if RouteGeometry.haversineDistance(from: puck.coordinate, to: coordinate) > 0.02 {
             puck.coordinate = coordinate
         }
+    }
+
+    private func markDestination(at coordinate: CLLocationCoordinate2D?) {
+        let shown = destinationMark?.coordinate
+        guard shown?.latitude != coordinate?.latitude || shown?.longitude != coordinate?.longitude else { return }
+        if let destinationMark { map.removeAnnotation(destinationMark) }
+        destinationMark = coordinate.map(DestinationAnnotation.init(coordinate:))
+        if let destinationMark { map.addAnnotation(destinationMark) }
     }
 
     /// A drive can begin before this map has a window, and so before its screen is known.
@@ -538,12 +563,14 @@ final class NavMapFollower {
     /// Pick up an accent or map style change without replacing the line.
     func refreshColors() {
         if let puck { map.view(for: puck)?.image = SteddiMapContainer.makePuckImage() }
+        if let destinationMark { map.view(for: destinationMark)?.image = DestinationAnnotation.image() }
         guard let renderer else { return }
         renderer.strokeColor = RouteLook.line(onDarkMap: map.isDark)
         renderer.setNeedsDisplay()
     }
 
-    func puckView(for annotation: MKAnnotation) -> MKAnnotationView? {
+    func annotationView(for annotation: MKAnnotation) -> MKAnnotationView? {
+        if annotation is DestinationAnnotation { return destinationView(for: annotation) }
         guard annotation is SteddiPuckAnnotation else { return nil }
         let identifier = "SteddiNavPuck"
         let view = map.dequeueReusableAnnotationView(withIdentifier: identifier)
@@ -553,6 +580,20 @@ final class NavMapFollower {
         view.canShowCallout = false
         view.centerOffset = .zero
         view.zPriority = .max
+        return view
+    }
+
+    private func destinationView(for annotation: MKAnnotation) -> MKAnnotationView {
+        let identifier = "SteddiDestination"
+        let view = map.dequeueReusableAnnotationView(withIdentifier: identifier)
+            ?? MKAnnotationView(annotation: annotation, reuseIdentifier: identifier)
+        view.annotation = annotation
+        let image = DestinationAnnotation.image()
+        view.image = image
+        view.canShowCallout = false
+        view.displayPriority = .required
+        // The foot of the pin stands on the place.
+        view.centerOffset = CGPoint(x: 0, y: -(image?.size.height ?? 0) * 0.35)
         return view
     }
 }
@@ -572,6 +613,24 @@ private final class FollowerLinkProxy: NSObject {
             return
         }
         follower.tick(link)
+    }
+}
+
+/// Marks the place being driven to.
+final class DestinationAnnotation: NSObject, MKAnnotation {
+    let coordinate: CLLocationCoordinate2D
+
+    init(coordinate: CLLocationCoordinate2D) {
+        self.coordinate = coordinate
+        super.init()
+    }
+
+    @MainActor
+    static func image() -> UIImage? {
+        UIImage(
+            systemName: NavigationAttributes.arrivalSymbol,
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 32, weight: .semibold)
+        )?.withTintColor(SteddiTheme.accentUIColor, renderingMode: .alwaysOriginal)
     }
 }
 

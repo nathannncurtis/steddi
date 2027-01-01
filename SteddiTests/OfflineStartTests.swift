@@ -1,6 +1,7 @@
 import Testing
 import Foundation
 import CoreLocation
+import MapKit
 @testable import Steddi
 
 /// An invented town on `DriveTestRoad`'s line. Main Street runs east; the way north to the depot is
@@ -69,6 +70,7 @@ struct OfflineStartTests {
         let h = DriveHarness()
         h.placeFreshFix()
         h.fetcher.fails = true
+        h.fetcher.error = URLError(.notConnectedToInternet)
         town?.save(in: h.savedRoads)
         return h
     }
@@ -78,7 +80,7 @@ struct OfflineStartTests {
     }
 
     private func gap(_ h: DriveHarness) -> PhoneRouteGap? {
-        guard case .noRoute(let gap, _)? = h.session.failedStart?.failure else { return nil }
+        guard case .noRoute(let gap, _, _)? = h.session.failedStart?.failure else { return nil }
         return gap
     }
 
@@ -116,14 +118,27 @@ struct OfflineStartTests {
         await h.session.pendingStartTask?.value
         #expect(h.session.phase == .active)
         #expect(h.session.lacksLiveTraffic)
-        #expect(h.store.loggedStarts == 1)
+        #expect(h.clearedAlerts.count == 1)
     }
 
-    @Test("A commute that asks for a preview drives off at once, as there is only one route to show")
-    func previewIsSkipped() async {
+    @Test("Tapping a place with no signal still shows the route first; Start then drives it and says there is no live traffic")
+    func previewOfPhoneRoute() async {
         let h = offline()
         let outcome = await h.session.start(toDepot(), preview: .always)
-        #expect(outcome.didStart)
+        guard case .needsPreview(let preview) = outcome else {
+            Issue.record("expected the route screen")
+            return
+        }
+        #expect(h.session.phase == .idle)
+        #expect(h.spoken.isEmpty)
+        #expect(preview.labels(for: 0) == ["No live traffic"])
+        #expect(CarPlayScreen.details(of: preview.routes[0], labels: preview.labels(for: 0), distance: "5 mi")
+            == ["5 mi, No live traffic", "5 mi"])
+
+        h.session.begin(plan: preview.routes[0].adhocPlan, context: preview.context)
+        #expect(h.session.phase == .active)
+        #expect(h.session.lacksLiveTraffic)
+        #expect(h.spoken == ["No live traffic. This route comes from the roads saved on your phone."])
     }
 
     private func leg(to destination: CLLocationCoordinate2D) -> TripLeg {
@@ -250,6 +265,34 @@ struct OfflineStartTests {
         #expect(h.session.phase == .idle)
         #expect(!h.session.isCalculatingRoute)
         #expect(h.activity.isEmpty)
+    }
+
+    @Test("With a connection the signal is not blamed, and each reason has its own words")
+    func reasonWithSignal() async {
+        func message(_ error: Error) async -> String {
+            let h = offline(nil)
+            h.fetcher.error = error
+            _ = await h.session.start(toDepot())
+            return h.session.failedStart?.failure.message ?? ""
+        }
+        #expect(await message(MKError(.directionsNotFound)) == "Apple Maps found no road to Depot.")
+        #expect(await message(URLError(.networkConnectionLost)).contains("when you have a signal"))
+    }
+
+    @Test("What Apple Maps says decides between no road, busy and no signal")
+    func appleTrouble() {
+        #expect(AppleMapsTrouble(MKError(.directionsNotFound), isOnline: true) == .nothingFound)
+        #expect(AppleMapsTrouble(MKError(.loadingThrottled), isOnline: true) == .busy)
+        #expect(AppleMapsTrouble(MKError(.serverFailure), isOnline: true) == .busy)
+        #expect(AppleMapsTrouble(nil, isOnline: true) == .busy)
+        #expect(AppleMapsTrouble(nil, isOnline: false) == .offline)
+        #expect(AppleMapsTrouble(MKError(.serverFailure), isOnline: false) == .offline)
+        #expect(AppleMapsTrouble(URLError(.timedOut), isOnline: true) == .busy)
+        #expect(AppleMapsTrouble(URLError(.notConnectedToInternet), isOnline: true) == .offline)
+        for gap in [PhoneRouteGap.noRoadsHere, .notJoined, .tooSlow] {
+            #expect(gap.message(to: "Depot", after: .busy) == "No route to Depot right now. Try again in a moment.")
+            #expect(gap.message(to: "Depot", after: .offline).hasSuffix("Try again when you have a signal."))
+        }
     }
 
     @Test("Roads saved only at this end: it names the destination as the missing part")
@@ -401,7 +444,7 @@ struct OfflineStartTests {
         }
     }
 
-    @Test("Signal returns: Apple's time replaces the phone's, and the notice goes")
+    @Test("Signal returns: the live time replaces the phone's, and the notice goes")
     func signalReturns() async throws {
         let h = offline()
         _ = await h.session.start(toDepot())
@@ -410,6 +453,7 @@ struct OfflineStartTests {
         #expect(h.session.lacksLiveTraffic)
 
         h.fetcher.fails = false
+        h.liveSeconds = 500
         h.fetcher.respond = { origin, _ in
             let ahead = [origin] + line.filter { $0.longitude > origin.longitude }
             return [FetchedRoute(

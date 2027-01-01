@@ -131,6 +131,11 @@ final class LocationService {
         isReducedAccuracy = access.isReducedAccuracy()
     }
 
+    /// What keeps the precise position from Steddi, or nil when it may be used.
+    var accessProblem: LocationProblem? {
+        LocationProblem.access(authorizationStatus, isReducedAccuracy: isReducedAccuracy)
+    }
+
     var wasNeverAsked: Bool { authorizationStatus == .notDetermined }
 
     private var isAllowed: Bool {
@@ -282,6 +287,7 @@ final class LocationService {
         }
 
         LastKnownLocation.update(newest.coordinate)
+        StoredPosition.save(newest.coordinate, at: newest.timestamp)
         Self.latestFix.withLock { $0 = newest }
         if let driven = fixes.last(where: Self.showsDirection) { Self.latestDrivenFix.withLock { $0 = driven } }
         rememberForSunset(newest.coordinate)

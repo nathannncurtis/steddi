@@ -67,6 +67,36 @@ struct UsualTimeTests {
         #expect(try estimate(late, minute: 10)?.basis == .sameDayClass)
     }
 
+    @Test("A commute's route learns from its stored drives; until then its saved time is not called usual")
+    func fromStoredDrives() throws {
+        let container = try ModelContainer(
+            for: ModelStoreLocator.schema, configurations: [ModelConfiguration(isStoredInMemoryOnly: true)]
+        )
+        let context = ModelContext(container)
+        let route = Route(
+            rank: 0, encodedPolyline: "", typicalDurationSeconds: 24 * 60, direction: .originToDestination
+        )
+        context.insert(route)
+        let now = Date(timeIntervalSince1970: 1_780_000_000)
+        func addDrive(daysAgo: Double, completed: Bool = true, routeID: UUID) {
+            let record = DriveRecord(startedAt: now.addingTimeInterval(-86_400 * daysAgo))
+            record.routeID = routeID
+            record.directionRaw = CommuteDirection.originToDestination.rawValue
+            record.completed = completed
+            record.movingDurationSeconds = 35 * 60
+            context.insert(record)
+        }
+        addDrive(daysAgo: 1, routeID: route.id)
+        addDrive(daysAgo: 2, routeID: route.id)
+        addDrive(daysAgo: 3, completed: false, routeID: route.id)
+        addDrive(daysAgo: 3, routeID: UUID())
+        try context.save()
+        #expect(UsualTime.estimate(for: route, in: context, now: now)?.text == "about 24 min")
+        addDrive(daysAgo: 4, routeID: route.id)
+        try context.save()
+        #expect(UsualTime.estimate(for: route, in: context, now: now)?.text == "usually 35 min")
+    }
+
     @Test("Drives saved before outcomes were stored still load and are ignored")
     func oldRecords() throws {
         #expect(UsualTime.Drive(DriveRecord()) == nil)

@@ -22,26 +22,8 @@ struct TripPlannerView: View {
         (ThemeModeEx(rawValue: themeModeEx) ?? .dynamic).colorScheme
     }
 
-    /// Draft stop being assembled before save.
-    struct DraftStop: Identifiable, Equatable {
-        let id = UUID()
-        var name: String
-        var coordinate: CLLocationCoordinate2D
-
-        static func == (lhs: DraftStop, rhs: DraftStop) -> Bool {
-            lhs.id == rhs.id
-                && lhs.name == rhs.name
-                && lhs.coordinate.latitude == rhs.coordinate.latitude
-                && lhs.coordinate.longitude == rhs.coordinate.longitude
-        }
-    }
-
-    @State private var tripName = ""
-    @State private var draftStops: [DraftStop] = []
-    @State private var flowMode: TripFlowMode = .continuous
-    @State private var useCustomPreferences = false
-    @State private var avoidsTolls = false
-    @State private var avoidsHighways = false
+    @State private var draft = TripDraft()
+    @State private var asksToDiscard = false
     @State private var plannerMapView: MKMapView?
     @State private var saveFailed = false
     @Environment(\.verticalSizeClass) private var verticalSizeClass
@@ -53,10 +35,8 @@ struct TripPlannerView: View {
         ZStack {
             TripPlannerMap(
                 initialCenter: locationService.currentLocation?.coordinate,
-                stops: draftStops.map(\.coordinate),
-                onTapMap: { coord in
-                    draftStops.append(DraftStop(name: "Stop \(draftStops.count + 1)", coordinate: coord))
-                },
+                stops: draft.stops.map(\.coordinate),
+                onTapMap: { draft.add($0) },
                 mapViewRef: $plannerMapView
             )
             .ignoresSafeArea()
@@ -85,7 +65,9 @@ struct TripPlannerView: View {
                     // tap) — these float over the tap-to-add-stop map, so a sub-44pt
                     // near-miss would otherwise fall through and drop an unwanted
                     // stop. Matches this view's own 44pt zoom buttons / NoGoZone.
-                    Button("Cancel") { dismiss() }
+                    Button("Cancel") {
+                        if draft.isWorthKeeping { asksToDiscard = true } else { dismiss() }
+                    }
                         .font(.body.weight(.medium))
                         .foregroundStyle(SteddiTheme.textPrimary)
                         .padding(10)
@@ -114,7 +96,7 @@ struct TripPlannerView: View {
 
                     Button("Save") { saveTrip() }
                         .font(.body.weight(.semibold))
-                        .foregroundStyle(canSave ? SteddiTheme.accent : SteddiTheme.textMuted)
+                        .foregroundStyle(draft.canSave ? SteddiTheme.accent : SteddiTheme.textMuted)
                         .padding(10)
                         // Theme-aware over-map scrim behind the glass (same shape) so
                         // the Save label stays legible over a dark map in DARK theme.
@@ -122,10 +104,22 @@ struct TripPlannerView: View {
                         .steddiGlass(interactive: true, in: Capsule())
                         .frame(minWidth: 44, minHeight: 44)
                         .contentShape(Capsule())
-                        .disabled(!canSave)
+                        .disabled(!draft.canSave)
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
+
+                if !draft.stops.isEmpty, draft.trimmedName.isEmpty {
+                    Text("Name the trip to save it.")
+                        .font(SteddiTheme.body(13))
+                        .foregroundStyle(SteddiTheme.textPrimary)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .mapGlassScrim(in: Capsule())
+                        .steddiGlass(in: Capsule())
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                        .padding(.horizontal, 16)
+                }
 
                 Spacer()
             }
@@ -135,11 +129,18 @@ struct TripPlannerView: View {
         } message: {
             Text("Steddi couldn't save it. Try again.")
         }
+        .confirmationDialog("Discard this trip?", isPresented: $asksToDiscard, titleVisibility: .visible) {
+            Button("Discard Trip", role: .destructive) { dismiss() }
+            Button("Keep Planning", role: .cancel) {}
+        } message: {
+            Text("You have placed \(draft.stops.count) stops.")
+        }
+        .task(id: draft.unnamed?.id) {
+            guard let stop = draft.unnamed else { return }
+            let found = await PlaceLookup.name(at: stop.coordinate)
+            if !Task.isCancelled { draft.answer(found, for: stop.id) }
+        }
         .preferredColorScheme(resolvedColorScheme)
-    }
-
-    private var canSave: Bool {
-        !tripName.trimmingCharacters(in: .whitespaces).isEmpty && !draftStops.isEmpty
     }
 
     private func zoomButton(_ symbol: String, action: @escaping () -> Void) -> some View {
@@ -175,12 +176,12 @@ struct TripPlannerView: View {
 
     private var bottomCard: some View {
         VStack(spacing: 12) {
-            TextField("Trip name", text: $tripName)
+            TextField("Trip name", text: $draft.name)
                 .font(SteddiTheme.body(15))
                 .padding(10)
                 .background(SteddiTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: SteddiTheme.radiusSmall))
 
-            if draftStops.isEmpty {
+            if draft.stops.isEmpty {
                 Text("Tap the map to add stops in order")
                     .font(SteddiTheme.body(13))
                     .foregroundStyle(SteddiTheme.textMuted)
@@ -194,7 +195,7 @@ struct TripPlannerView: View {
                     .font(SteddiTheme.body(14))
                     .foregroundStyle(SteddiTheme.textPrimary)
                 Spacer()
-                Picker("Flow mode", selection: $flowMode) {
+                Picker("Flow mode", selection: $draft.flowMode) {
                     Text("Continuous").tag(TripFlowMode.continuous)
                     Text("Manual").tag(TripFlowMode.manual)
                 }
@@ -208,18 +209,20 @@ struct TripPlannerView: View {
                     .font(SteddiTheme.body(14))
                     .foregroundStyle(SteddiTheme.textPrimary)
                 Spacer()
-                Toggle("", isOn: $useCustomPreferences)
+                Toggle("", isOn: Binding(
+                    get: { draft.hasOwnPreferences }, set: { draft.setOwnPreferences($0) }
+                ))
                     .tint(SteddiTheme.accent)
                     .labelsHidden()
             }
 
-            if useCustomPreferences {
+            if draft.hasOwnPreferences {
                 HStack(spacing: 16) {
-                    Toggle(isOn: $avoidsTolls) {
+                    Toggle(isOn: $draft.avoidsTolls) {
                         Text("Avoid tolls").font(SteddiTheme.body(13))
                     }
                     .tint(SteddiTheme.accent)
-                    Toggle(isOn: $avoidsHighways) {
+                    Toggle(isOn: $draft.avoidsHighways) {
                         Text("Avoid highways").font(SteddiTheme.body(13))
                     }
                     .tint(SteddiTheme.accent)
@@ -242,71 +245,65 @@ struct TripPlannerView: View {
         .floatingShadow(rising: true)
     }
 
+    private static let rowHeight: CGFloat = 48
+
     /// Draggable, editable stop list — order here is trip order.
     private var stopList: some View {
         List {
-            ForEach($draftStops) { $stop in
+            ForEach(Array(draft.stops.enumerated()), id: \.element.id) { index, stop in
                 HStack(spacing: 10) {
+                    // At the far side from the drag handle, so reaching for one cannot hit the other.
+                    Button {
+                        draft.remove(stop.id)
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.body)
+                            .foregroundStyle(SteddiTheme.textMuted)
+                            .frame(width: 44, height: Self.rowHeight - 4)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Remove \(draft.name(at: index))")
+
                     // Numbered stop badge — on-fill digit pairs onAccent with the
                     // raw brand hue (accentBrand), the AA-clearing on-fill pairing.
                     // White on the surface-adaptive text-safe accent was a
                     // dark-on-darkened ~3:1 mispairing in the light theme.
-                    Text("\((draftStops.firstIndex(of: stop) ?? 0) + 1)")
+                    Text("\(index + 1)")
                         .font(SteddiTheme.mono(12))
                         .foregroundStyle(SteddiTheme.onAccent)
                         .frame(width: 22, height: 22)
                         .background(SteddiTheme.accentBrand, in: Circle())
 
-                    TextField("Stop name", text: $stop.name)
+                    TextField("Stop name", text: Binding(
+                        get: { draft.stops.indices.contains(index) ? draft.name(at: index) : "" },
+                        set: { draft.type($0, for: stop.id) }
+                    ))
                         .font(SteddiTheme.body(14))
                         .foregroundStyle(SteddiTheme.textPrimary)
-
-                    Button {
-                        draftStops.removeAll { $0.id == stop.id }
-                    } label: {
-                        // Compact glyph, 44pt hit region (contentShape so the
-                        // padding takes the tap) — Apple's minimum tap target.
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.body)
-                            .foregroundStyle(SteddiTheme.textMuted)
-                            .frame(minWidth: 44, minHeight: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
                 }
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
                 .listRowInsets(EdgeInsets(top: 2, leading: 0, bottom: 2, trailing: 0))
             }
             .onMove { source, destination in
-                draftStops.move(fromOffsets: source, toOffset: destination)
+                draft.move(from: source, to: destination)
             }
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .environment(\.editMode, .constant(.active)) // always show drag handles
-        .frame(height: min(CGFloat(draftStops.count) * 44 + 8, isLandscape ? 88 : 176))
+        .environment(\.defaultMinListRowHeight, Self.rowHeight)
+        .frame(height: CGFloat(min(draft.stops.count, isLandscape ? 2 : 4)) * Self.rowHeight + 8)
     }
 
     // MARK: - Save
 
     private func saveTrip() {
-        let trip = Trip(name: tripName.trimmingCharacters(in: .whitespaces), flowMode: flowMode)
-        if useCustomPreferences {
-            trip.avoidsTolls = avoidsTolls
-            trip.avoidsHighways = avoidsHighways
-        }
-
+        let (trip, stops) = draft.makeTrip()
         modelContext.insert(trip)
         if trip.stops == nil { trip.stops = [] }
-        for (index, draft) in draftStops.enumerated() {
-            let stop = TripStop(
-                order: index,
-                name: draft.name.trimmingCharacters(in: .whitespaces).isEmpty
-                    ? "Stop \(index + 1)" : draft.name,
-                latitude: draft.coordinate.latitude,
-                longitude: draft.coordinate.longitude
-            )
+        for stop in stops {
             modelContext.insert(stop)
             trip.stops?.append(stop)
         }
@@ -346,8 +343,7 @@ struct TripPlannerMap: UIViewRepresentable {
             )
         }
 
-        let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleTap(_:)))
-        mapView.addGestureRecognizer(tap)
+        mapView.addSingleTap(context.coordinator, action: #selector(Coordinator.handleTap(_:)))
         context.coordinator.mapView = mapView
 
         DispatchQueue.main.async { mapViewRef = mapView }
@@ -392,29 +388,7 @@ struct TripPlannerMap: UIViewRepresentable {
                 ?? MKAnnotationView(annotation: stop, reuseIdentifier: identifier)
             view.annotation = stop
 
-            // Numbered circle pin in the accent color
-            let size: CGFloat = 26
-            let renderer = UIGraphicsImageRenderer(size: CGSize(width: size, height: size))
-            view.image = renderer.image { ctx in
-                let rect = CGRect(x: 0, y: 0, width: size, height: size)
-                ctx.cgContext.setFillColor(SteddiTheme.accentUIColor.cgColor)
-                ctx.cgContext.fillEllipse(in: rect)
-
-                StopRing.stroke(in: rect, context: ctx.cgContext)
-
-                let text = "\(stop.number)" as NSString
-                let attributes: [NSAttributedString.Key: Any] = [
-                    .font: UIFont.monospacedDigitSystemFont(ofSize: 13, weight: .bold),
-                    // The pin fills with the (light pastel) brand accent, so a
-                    // white digit washes out — use the on-accent contrasting color.
-                    .foregroundColor: SteddiTheme.onAccentRGB.uiColor
-                ]
-                let textSize = text.size(withAttributes: attributes)
-                text.draw(
-                    at: CGPoint(x: (size - textSize.width) / 2, y: (size - textSize.height) / 2),
-                    withAttributes: attributes
-                )
-            }
+            view.image = NumberedPin.image(stop.number)
             view.centerOffset = .zero
             return view
         }

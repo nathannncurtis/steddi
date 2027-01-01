@@ -551,13 +551,49 @@ struct NavigationStateManagerWidgetSyncTests {
         let manager = NavigationStateManager()
         #expect(manager.isNavigating == false)
 
-        manager.updateIdleCommuteETA(commuteName: "Work", destinationName: "Office", etaMinutes: 27)
+        manager.updateIdleCommuteETA(idleETA("Work", to: "Office", minutes: 27))
 
         #expect(defaults.integer(forKey: "widget.etaMinutes") == 27)
         #expect(defaults.string(forKey: "widget.commuteName") == "Work")
         #expect(defaults.string(forKey: "widget.destinationName") == "Office")
         #expect(defaults.bool(forKey: "widget.isNavigating") == false)
         #expect(defaults.double(forKey: "widget.etaUpdatedAt") > 0)
+        #expect(defaults.bool(forKey: "widget.etaIsSaved"))
+    }
+
+    private func idleETA(_ name: String, to place: String, minutes: Int) -> IdleCommuteETA {
+        IdleCommuteETA(
+            commuteName: name, destinationName: place, etaMinutes: minutes, isLive: false,
+            leaving: DateInterval(start: .now, duration: 3600)
+        )
+    }
+
+    @Test("Deleting or pausing the last commute clears the widget")
+    func lastCommuteGoes() throws {
+        let defaults = try #require(UserDefaults(suiteName: Self.widgetSuite))
+        let manager = NavigationStateManager()
+        manager.updateIdleCommuteETA(idleETA("Work", to: "Office", minutes: 27))
+        manager.updateIdleCommuteETA(nil)
+        for key in ["widget.commuteName", "widget.destinationName", "widget.etaMinutes", "widget.leavingFrom"] {
+            #expect(defaults.object(forKey: key) == nil, "\(key) is still there")
+        }
+    }
+
+    @Test("The time of the drive back stays on the widget after the drive that arrived is closed")
+    func wayBackStays() throws {
+        let defaults = try #require(UserDefaults(suiteName: Self.widgetSuite))
+        let engine = startedEngine(etaMinutes: 1)
+        let manager = NavigationStateManager()
+        manager.startObserving(engine: engine, destinationName: "Office")
+        engine.hasArrived = true
+        manager.syncFromEngine(engine, reload: { _ in })
+        manager.hasArrived = true
+        manager.updateIdleCommuteETA(idleETA("Work", to: "Home", minutes: 31))
+        manager.syncFromEngine(engine, reload: { _ in })
+        manager.stopObserving()
+        #expect(defaults.integer(forKey: "widget.etaMinutes") == 31)
+        #expect(defaults.string(forKey: "widget.destinationName") == "Home")
+        engine.stopNavigation()
     }
 
     /// The idle push must never clobber a live ETA mid-drive.
@@ -568,7 +604,7 @@ struct NavigationStateManagerWidgetSyncTests {
         let manager = NavigationStateManager()
         manager.isNavigating = true
 
-        manager.updateIdleCommuteETA(commuteName: "X", destinationName: "Y", etaMinutes: 5)
+        manager.updateIdleCommuteETA(idleETA("X", to: "Y", minutes: 5))
 
         #expect(defaults.integer(forKey: "widget.etaMinutes") == 99)
 
@@ -583,7 +619,7 @@ struct NavigationStateManagerWidgetSyncTests {
         defaults.set(42, forKey: "widget.etaMinutes")
         let manager = NavigationStateManager()
 
-        manager.updateIdleCommuteETA(commuteName: "X", destinationName: "Y", etaMinutes: 0)
+        manager.updateIdleCommuteETA(idleETA("X", to: "Y", minutes: 0))
 
         #expect(defaults.integer(forKey: "widget.etaMinutes") == 42)
     }
