@@ -25,7 +25,9 @@ struct CostWeights: Sendable, Equatable {
         1.0,  // 9 link
     ]
     var avoidHighwayMultiplier: Double = 4
+    /// Charged once, where a toll road begins.
     var tollPenalty: Double = 600
+    var tollSecondsPerMile: Double = 60
     var destinationOnlyPenalty: Double = 1200
     var rushHourMultiplier: Double = 1.35
     var softZoneTimeMultiplier: Double = 6
@@ -245,7 +247,7 @@ struct DefaultCostModel: SearchCost {
         }
 
         if context.avoidsHighways &&
-            (edge.attrs.contains(.isMotorway) || edge.roadClass == .motorway || edge.roadClass == .trunk || edge.attrs.contains(.link)) {
+            (edge.attrs.contains(.isMotorway) || edge.roadClass == .motorway || edge.roadClass == .trunk || edge.attrs.contains(.highwayRamp)) {
             time *= weights.avoidHighwayMultiplier
         }
 
@@ -259,7 +261,7 @@ struct DefaultCostModel: SearchCost {
         }
 
         if context.avoidsTolls && edge.attrs.contains(.toll) {
-            time += weights.tollPenalty
+            time += Double(edge.lengthMeters) / 1609.344 * weights.tollSecondsPerMile
         }
 
         if edge.controls.contains(.signalAlong) { time += weights.trafficSignalPenalty }
@@ -272,7 +274,9 @@ struct DefaultCostModel: SearchCost {
     }
 
     func turnCost(from incoming: GraphEdge?, to outgoing: GraphEdge, at node: GraphNode, in graph: RoadGraph) -> Double {
-        guard let incoming else { return 0 }   // origin: no maneuver
+        let startsToll = context.avoidsTolls && outgoing.attrs.contains(.toll) && incoming?.attrs.contains(.toll) != true
+        let toll = startsToll ? weights.tollPenalty : 0
+        guard let incoming else { return toll }   // origin: no maneuver
         let turn = Self.classifyTurn(from: incoming, to: outgoing, in: graph)
 
         var cost: Double
@@ -295,7 +299,7 @@ struct DefaultCostModel: SearchCost {
             cost += weights.stopSignPenalty
         }
         if node.barrier == .gate { cost += Self.gatePenalty }
-        return cost
+        return cost + toll
     }
 
     /// High enough that a gate is passed only when the trip starts or ends behind it.
