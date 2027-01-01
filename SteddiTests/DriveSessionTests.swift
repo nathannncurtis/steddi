@@ -87,23 +87,67 @@ struct DriveSessionTests {
         #expect(h.fetcher.calls.isEmpty)
     }
 
-    @Test("Traffic builds up: the arrival time follows a fresh time for the same road, not one for another road")
-    func timeIsRefreshed() async {
-        let h = await startedHarness()
-        h.drive(from: 0, to: 4_000)
-        h.fetcher.respond = { origin, target in
-            var other = DriveTestRoad.fetched(from: origin, to: target, seconds: 60)
-            other.polyline = [origin, DriveTestRoad.point(east: 7_000, north: 3_000), target]
-            return [other, DriveTestRoad.fetched(from: origin, to: target, seconds: 1_190)]
+    /// Drives like `DriveHarness.drive`, letting each answer about the live time come in.
+    private func driveAnswered(_ h: DriveHarness, from start: Double, to end: Double) async {
+        for east in stride(from: start, through: end, by: 13) {
+            h.drive(from: east, to: east)
+            await h.session.timeRefreshTask?.value
         }
-        h.session.housekeep()
-        await h.session.timeRefreshTask?.value
-        #expect(h.fetcher.calls.count == 1)
-        #expect(abs(h.engine.etaSeconds - 1_190) < 5)
-        #expect((19...20).contains(h.engine.etaMinutes))
+    }
 
-        h.session.housekeep()
-        #expect(h.fetcher.calls.count == 1)
+    @Test("Heavy traffic on a saved commute: the live time along the same road is in from the first fix")
+    func liveTimeAtStart() async throws {
+        let h = await startedHarness()
+        h.liveSeconds = 1_800
+        await driveAnswered(h, from: 0, to: 13)
+        #expect(abs(h.engine.etaSeconds - 1_800) < 5)
+        #expect(!h.session.lacksLiveTraffic)
+        let asked = try #require(h.liveAsks.first)
+        #expect(asked.line.last?.longitude == h.session.drive?.plan.polyline.last?.longitude)
+        #expect(h.fetcher.calls.isEmpty)
+    }
+
+    @Test("With a live time in, it is asked for again every five minutes, and under a minute of change moves nothing")
+    func liveTimeIsRefreshed() async {
+        let h = await startedHarness()
+        h.liveSeconds = 770
+        await driveAnswered(h, from: 0, to: 3_887)
+        #expect(h.liveAsks.count == 1)
+        let before = h.engine.etaSeconds
+        h.liveSeconds = before + 45
+        await driveAnswered(h, from: 3_900, to: 3_900)
+        #expect(h.liveAsks.count == 2)
+        #expect(h.engine.etaSeconds < before + 10)
+
+        h.liveSeconds = 600
+        await driveAnswered(h, from: 3_913, to: 7_800)
+        #expect(h.liveAsks.count == 3)
+        #expect(abs(h.engine.etaSeconds - 600) < 5)
+    }
+
+    @Test("No live time: the label comes after ten seconds, and it is asked for after 15 and 30 seconds, then every minute")
+    func noLiveTime() async throws {
+        let h = await startedHarness()
+        await driveAnswered(h, from: 0, to: 117)
+        #expect(!h.session.lacksLiveTraffic)
+        await driveAnswered(h, from: 130, to: 130)
+        #expect(h.session.lacksLiveTraffic)
+        await driveAnswered(h, from: 143, to: 1_950)
+        let first = try #require(h.liveAsks.first?.at)
+        #expect(h.liveAsks.map { Int($0.at.timeIntervalSince(first).rounded()) } == [0, 15, 30, 90, 150])
+
+        h.liveSeconds = 1_500
+        await driveAnswered(h, from: 1_963, to: 2_900)
+        #expect(!h.session.lacksLiveTraffic)
+        #expect(h.liveAsks.count == 6)
+    }
+
+    @Test("Reopened on a saved route that had no live time: the route is not compared with others")
+    func resumedSavedRouteIsNotChecked() async {
+        let first = await startedHarness()
+        await driveAnswered(first, from: 0, to: 300)
+        #expect(first.session.lacksLiveTraffic)
+        #expect(first.archive.snapshot?.lacksLiveTraffic == false)
     }
 
     @Test("A fix from where the app was last open is not fed into a new drive")
@@ -246,13 +290,35 @@ struct DriveSessionTests {
         known.placeFreshFix()
         known.store.usual = 300
         _ = await known.session.start(.commute(id: nil, direction: .originToDestination))
-        known.drive(from: 0, to: 130)
-        #expect((known.usualDelta ?? 0) >= 5)
+        await driveAnswered(known, from: 0, to: 130)
+        #expect(known.usualDelta == nil)
+        known.liveSeconds = 1_200
+        await driveAnswered(known, from: 143, to: 300)
+        #expect((known.usualDelta ?? 0) >= 14)
 
         let unknown = await startedHarness()
         unknown.drive(from: 0, to: 130)
         #expect(unknown.activityUpdates > 0)
         #expect(unknown.usualDelta == nil)
+    }
+
+    @Test("Switching to another saved route compares with that route's usual time, or with none")
+    func usualTimeFollowsTheRoute() async throws {
+        let h = DriveHarness()
+        h.useSavedCommute()
+        h.placeFreshFix()
+        h.liveSeconds = 1_200
+        let routeID = try #require(h.store.commute?.savedPlan?.savedRouteID)
+        h.store.usualByRoute[routeID] = 300
+        _ = await h.session.start(outbound)
+        await driveAnswered(h, from: 0, to: 52)
+        #expect(h.usualDelta != nil)
+
+        let other = UUID()
+        h.store.savedPlans[other] = DriveTestRoad.savedPlan(routeID: other)
+        #expect(h.session.switchRoute(to: other))
+        await driveAnswered(h, from: 65, to: 117)
+        #expect(h.usualDelta == nil)
     }
 
     @Test("Reopened mid-commute: the usual time is looked up from where the drive began")

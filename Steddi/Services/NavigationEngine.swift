@@ -193,6 +193,7 @@ final class NavigationEngine {
     @ObservationIgnored private var headingFollowsCourse = false
     @ObservationIgnored private var maneuversShown: Set<Int> = []
     @ObservationIgnored private var lostPromptKeys: Set<String> = []
+    @ObservationIgnored private var hasLiveTime = false
     @ObservationIgnored private var navigationToken = UUID()
     @ObservationIgnored private var tickTask: Task<Void, Never>?
 
@@ -245,6 +246,7 @@ final class NavigationEngine {
         isNavigating = true
         hasArrived = false
         navigationToken = UUID()
+        hasLiveTime = false
         if !preservingAlerts {
             alertedConditionIDs.removeAll()
             alertedCameraIDs.removeAll()
@@ -470,17 +472,25 @@ final class NavigationEngine {
         speech.announce(SpeechRequest(priority: .rerouteStatus, body: text))
     }
 
-    /// A fresher estimate of the time left from the current position replaces the plan's.
-    func refreshRemainingTravelTime(_ seconds: TimeInterval) {
-        guard isNavigating, seconds > 0, let along = lastAlong else { return }
+    /// A live change smaller than this leaves the arrival time alone.
+    nonisolated static let liveTimeChangeSeconds: TimeInterval = 60
+
+    /// The live time left from the current position replaces the plan's. False when there is no
+    /// position on the route to apply it to.
+    @discardableResult
+    func refreshRemainingTravelTime(_ seconds: TimeInterval) -> Bool {
+        guard isNavigating, seconds > 0, let along = lastAlong else { return false }
         let driven = route.plan.seconds(at: along)
         let total = route.plan.total
-        guard total > driven, driven >= 0 else { return }
+        guard total > driven, driven >= 0 else { return false }
+        hasLiveTime = true
+        guard abs(seconds - etaSeconds) >= Self.liveTimeChangeSeconds else { return true }
         // Scale so the part still ahead takes `seconds`.
         let scale = seconds / (total - driven)
         tripETA = TripETA(plan: route.plan.rescaled(total: total * scale))
         originalExpectedTravelTime = total * scale
         publishDistanceAndETA(along: along, eta: tripETA.remaining(along: along))
+        return true
     }
 
     /// Keep the ETA honest between fixes: time passes even when no fix arrives.
@@ -1157,7 +1167,7 @@ final class NavigationEngine {
         let derived = GuidanceRoute(polyline: route.polyline, steps: steps, expectedTravelTime: nil).plan.total
         Task { [weak self] in
             guard let direct = try? await DirectionsService().fetchDirectETA(from: origin, to: destination) else { return }
-            guard let self, self.isNavigating, self.navigationToken == token else { return }
+            guard let self, self.isNavigating, self.navigationToken == token, !self.hasLiveTime else { return }
             let sane = Self.sanitizedExpectedTravelTime(saved: saved, directEstimate: direct, distanceDerived: derived)
             guard sane != saved else { return }
             self.tripETA.setPlannedTotal(sane)

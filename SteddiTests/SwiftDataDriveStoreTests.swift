@@ -122,16 +122,16 @@ struct SwiftDataDriveStoreTests {
             offline: OfflineCacheService(directory: temporaryDirectory(), turnFinder: { _ in nil }),
             baseline: baseline
         )
-        func record(daysAgo: Int) {
+        func record(daysAgo: Int, route: UUID? = nil) {
             baseline.record(
-                seconds: 900, commuteId: commute.id, direction: .originToDestination,
+                seconds: 900, commuteId: commute.id, direction: .originToDestination, route: route,
                 from: DriveTestRoad.point(east: 0), to: DriveTestRoad.point(east: 10_000),
                 now: now.addingTimeInterval(-86_400 * Double(daysAgo))
             )
         }
-        func usual(from east: Double) -> TimeInterval? {
+        func usual(from east: Double, route: UUID? = nil) -> TimeInterval? {
             store.usualSeconds(
-                commuteID: commute.id, direction: .originToDestination,
+                commuteID: commute.id, direction: .originToDestination, routeID: route,
                 startingAt: DriveTestRoad.point(east: east), now: now
             )
         }
@@ -142,6 +142,11 @@ struct SwiftDataDriveStoreTests {
         record(daysAgo: 1)
         #expect(usual(from: 0) == 900)
         #expect(usual(from: 5_000) == nil)
+
+        let saved = UUID()
+        for day in 1...3 { record(daysAgo: day, route: saved) }
+        #expect(usual(from: 0, route: saved) == 900)
+        #expect(usual(from: 0) == nil)
     }
 
     @Test("Only a drive that went the whole way is offered as the commute's route")

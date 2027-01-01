@@ -383,7 +383,7 @@ struct OfflineStartTests {
         }
     }
 
-    @Test("Signal returns: Apple's time replaces the phone's, and the notice goes")
+    @Test("Signal returns: the live time replaces the phone's, and the notice goes")
     func signalReturns() async throws {
         let h = offline()
         _ = await h.session.start(toDepot())
@@ -392,6 +392,7 @@ struct OfflineStartTests {
         #expect(h.session.lacksLiveTraffic)
 
         h.fetcher.fails = false
+        h.liveSeconds = 500
         h.fetcher.respond = { origin, _ in
             let ahead = [origin] + line.filter { $0.longitude > origin.longitude }
             return [FetchedRoute(

@@ -23,6 +23,7 @@ final class DriveSession {
         var uiRoutes: PendingUIRouteStore
         var roads: DriveRoadSource
         var phoneRoutes: PhoneRouteFinding
+        var liveTime: LiveTimeAsk
         var makeEngine: () -> NavigationEngine
     }
 
@@ -30,7 +31,6 @@ final class DriveSession {
     static let startAccuracy: CLLocationAccuracy = 100
     static let weakFixAccuracy: Double = 65
     static let snapshotSeconds: TimeInterval = 10
-    static let timeRefreshSeconds: TimeInterval = 5 * 60
     static let resumeWindow: TimeInterval = 30 * 60
     static let arrivedAutoEndSeconds: TimeInterval = 10 * 60
     static let arrivedLeaveMeters: Double = 150
@@ -50,7 +50,7 @@ final class DriveSession {
     private(set) var activeTripID: UUID?
     private(set) var routeSaveOffer: EndedDrive?
     private(set) var failedStart: FailedStart?
-    /// The time on screen comes from speed limits alone, until Apple's replaces it.
+    /// The time on screen has no live traffic in it: a saved one, or one from speed limits alone.
     private(set) var lacksLiveTraffic = false
     /// A start waiting for the driver to say which way; Siri and notifications have no screen of their own to ask on.
     private(set) var directionQuestion: DriveDirectionQuestion?
@@ -71,13 +71,14 @@ final class DriveSession {
     @ObservationIgnored private let mirror: NavigationStateManager
     @ObservationIgnored private let commuteStarts: PendingCommuteStartStore
     @ObservationIgnored private let uiRoutes: PendingUIRouteStore
+    @ObservationIgnored private let askLiveTime: LiveTimeAsk
     @ObservationIgnored private let makeEngine: () -> NavigationEngine
     @ObservationIgnored let recovery: OffRouteRecoveryController
     @ObservationIgnored let roads: DriveRoads
 
     @ObservationIgnored private var savedDrive: EndedDrive?
     @ObservationIgnored private var lastTouchAt: Date?
-    @ObservationIgnored private var lastTimeRefreshAt = Date.distantPast
+    @ObservationIgnored private var liveTime = LiveTimeSchedule()
     /// Changes with every new route, so a fetch started for the old one is dropped.
     @ObservationIgnored private var routeToken = UUID()
     @ObservationIgnored private var lastFix: CLLocation?
@@ -118,6 +119,7 @@ final class DriveSession {
         mirror = dependencies.mirror
         commuteStarts = dependencies.commuteStarts
         uiRoutes = dependencies.uiRoutes
+        askLiveTime = dependencies.liveTime
         makeEngine = dependencies.makeEngine
         roads = DriveRoads(source: dependencies.roads)
         recovery = OffRouteRecoveryController(
@@ -379,8 +381,7 @@ final class DriveSession {
             zones: store.zones(for: context, routeID: plan.savedRouteID), startedAt: startedAt
         )
         recordRoute()
-        let usual = usualSeconds(for: context, startedAt: startedAt)
-        drive?.usualSeconds = usual
+        findUsualTime()
         location.startUpdating()
         location.enableNavigationMode()
         guide(engine, on: plan, isNewDrive: true)
@@ -420,7 +421,9 @@ final class DriveSession {
             checksSavedTime: plan.isSaved
         )
         routeToken = UUID()
-        lastTimeRefreshAt = effects.now()
+        timeRefreshTask?.cancel()
+        timeRefreshTask = nil
+        liveTime = LiveTimeSchedule()
         roads.follow(plan.polyline)
         routeNeedingTurns = nil
         newTurns = nil
@@ -438,15 +441,24 @@ final class DriveSession {
     }
 
     /// A resumed drive began where its recording does, not where the app came back.
-    private func usualSeconds(for context: DriveContext, startedAt: Date) -> TimeInterval? {
-        guard let commuteID = context.commuteID, let direction = context.direction, context.tripID == nil,
+    private func findUsualTime() {
+        guard let drive, let commuteID = drive.context.commuteID, let direction = drive.context.direction,
+              drive.context.tripID == nil,
               let start = recorder.points.first?.coordinate ?? location.currentLocation?.coordinate
-        else { return nil }
-        return store.usualSeconds(commuteID: commuteID, direction: direction, startingAt: start, now: startedAt)
+        else {
+            self.drive?.usualSeconds = nil
+            return
+        }
+        let usual = store.usualSeconds(
+            commuteID: commuteID, direction: direction, routeID: drive.plan.savedRouteID,
+            startingAt: start, now: drive.startedAt
+        )
+        self.drive?.usualSeconds = usual
     }
 
+    /// The usual time was measured with traffic, so only a time with traffic is held against it.
     private func usualDeltaMinutes(of drive: ActiveDrive) -> Int? {
-        guard let usual = drive.usualSeconds, drive.engine.etaSeconds > 0 else { return nil }
+        guard let usual = drive.usualSeconds, liveTime.hasLiveTime, drive.engine.etaSeconds > 0 else { return nil }
         let expected = effects.now().timeIntervalSince(drive.startedAt) + drive.engine.etaSeconds
         return Int(((expected - usual) / 60).rounded())
     }
@@ -488,6 +500,7 @@ final class DriveSession {
                 if zoneWarning != nil, !engine.isOffRoute,
                    let along = engine.navPose?.distanceAlongRoute, along > zonesEndAt { zoneWarning = nil }
                 tendRoute(engine)
+                tendLiveTime(engine)
                 activity.update(engine, usualDeltaMinutes(of: drive))
                 touchArchive()
             }
@@ -636,7 +649,7 @@ final class DriveSession {
             nextLiveCheck = effects.now().addingTimeInterval(wait)
         case .keep:
             endLiveCheck()
-            refreshRemainingTime()
+            liveTime.askSoon()
         case .switchTo(let index):
             let savedRouteID = drive.plan.savedRouteID
             restart(engine, on: routes[index].adhocPlan, saying: "Rerouting")
@@ -744,28 +757,24 @@ final class DriveSession {
 
     // MARK: - Live time
 
-    /// Apple's traffic-aware time replaces the plan's, but only from a route that follows the
-    /// one being driven.
-    private func refreshRemainingTime() {
-        guard let drive, phase == .active, let position = drive.engine.currentCoordinate else { return }
-        let engine = drive.engine
-        let token = routeToken
+    private func tendLiveTime(_ engine: NavigationEngine) {
+        let now = effects.now()
+        if !lacksLiveTraffic, liveTime.isMissing(at: now) { lacksLiveTraffic = true }
+        guard liveTime.isDue(at: now), guidance == .onRoute, locationHealth == .ok,
+              let drive, let pose = engine.navPose, let position = engine.currentCoordinate else { return }
         let ahead = DirectionsService.remainingPolyline(
-            of: drive.plan.polyline, from: position, distanceAlongRoute: engine.navPose?.distanceAlongRoute
+            of: drive.plan.polyline, from: position, distanceAlongRoute: pose.distanceAlongRoute
         )
-        guard let end = ahead.last else { return }
-        let preferences = routePreferences(of: drive)
-        let asked = effects.now()
-        timeRefreshTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            let routes = (try? await self.fetcher.routes(
-                from: position, to: end, preferences: preferences, alternates: true
-            )) ?? []
-            guard self.isLive(engine, token: token), !engine.isOffRoute,
-                  let same = routes.first(where: { DriveRouteChoice.follows($0.polyline, ahead) }) else { return }
-            engine.refreshRemainingTravelTime(
-                same.expectedTravelTime - self.effects.now().timeIntervalSince(asked)
-            )
+        guard ahead.count >= 2 else { return }
+        let token = routeToken
+        liveTime.asked(at: now)
+        timeRefreshTask = Task { @MainActor [weak self, askLiveTime] in
+            let seconds = try? await askLiveTime(position, ahead)
+            guard let self, self.isLive(engine, token: token) else { return }
+            guard self.liveTime.answered(now), let seconds, !engine.isOffRoute,
+                  engine.refreshRemainingTravelTime(seconds - self.effects.now().timeIntervalSince(now))
+            else { return }
+            self.liveTime.hasLiveTime = true
             self.lacksLiveTraffic = false
         }
     }
@@ -904,6 +913,7 @@ final class DriveSession {
         wiring.wire(drive.engine, savedRouteID: routeID)
         warnOfZones(on: plan)
         recordRoute()
+        findUsualTime()
         observe()
         persistSnapshot()
         return true
@@ -1029,11 +1039,7 @@ final class DriveSession {
         }
         switch phase {
         case .active:
-            if now.timeIntervalSince(lastTimeRefreshAt) >= Self.timeRefreshSeconds,
-               guidance == .onRoute, locationHealth == .ok {
-                lastTimeRefreshAt = now
-                refreshRemainingTime()
-            }
+            tendLiveTime(drive.engine)
         case .arrived:
             if let arrivedAt, now.timeIntervalSince(arrivedAt) >= Self.arrivedAutoEndSeconds {
                 end(.arrivedAndLeft)
@@ -1100,7 +1106,7 @@ final class DriveSession {
             destinationName: drive.context.destinationName,
             destinationLatitude: drive.context.destination?.latitude,
             destinationLongitude: drive.context.destination?.longitude,
-            lacksLiveTraffic: lacksLiveTraffic
+            lacksLiveTraffic: nextLiveCheck != nil
         ))
     }
 

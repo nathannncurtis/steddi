@@ -246,6 +246,7 @@ extension DriveSession {
             uiRoutes: .shared,
             roads: RoadAheadCache.shared,
             phoneRoutes: PhoneRouteFinder.shared,
+            liveTime: { try await AppleDriveTimes.shared.seconds(from: $0, along: $1) },
             makeEngine: { NavigationEngine() }
         ))
     }

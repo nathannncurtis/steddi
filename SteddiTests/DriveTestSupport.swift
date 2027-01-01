@@ -198,6 +198,8 @@ final class FakeStore: DriveDataStore {
     var legIndex = 0
     var pausedTrips = 0
     var usual: TimeInterval?
+    /// Usual times known for single saved routes; `usual` stands for the rest.
+    var usualByRoute: [UUID: TimeInterval] = [:]
     private(set) var usualStarts: [CLLocationCoordinate2D] = []
 
     func commuteStart(id: UUID?, direction: CommuteDirection?, location: CLLocation?, now: Date) -> CommuteStart? {
@@ -211,10 +213,11 @@ final class FakeStore: DriveDataStore {
     }
     func commuteName(id: UUID) -> String? { "Work" }
     func usualSeconds(
-        commuteID: UUID, direction: CommuteDirection, startingAt start: CLLocationCoordinate2D, now: Date
+        commuteID: UUID, direction: CommuteDirection, routeID: UUID?,
+        startingAt start: CLLocationCoordinate2D, now: Date
     ) -> TimeInterval? {
         usualStarts.append(start)
-        return usual
+        return routeID.flatMap { usualByRoute[$0] } ?? usual
     }
     func savedPlan(routeID: UUID) -> RoutePlan? { savedPlans[routeID] }
     var routesNeedingTurns: Set<UUID> = []
@@ -310,6 +313,10 @@ final class DriveHarness {
     let commuteStarts = PendingCommuteStartStore()
     let uiRoutes = PendingUIRouteStore()
 
+    /// Apple's live time along the route ahead; nil when it gives none.
+    var liveSeconds: TimeInterval?
+    private(set) var liveAsks: [(at: Date, line: [CLLocationCoordinate2D])] = []
+
     private(set) var spoken: [String] = []
     private(set) var haptics: [HapticEvent] = []
     private(set) var screenAwake: [Bool] = []
@@ -371,6 +378,10 @@ final class DriveHarness {
             uiRoutes: uiRoutes,
             roads: roads,
             phoneRoutes: PhoneRouteFinder(directory: savedRoads),
+            liveTime: { [unowned self] _, line in
+                self.liveAsks.append((clock.now, line))
+                return self.liveSeconds
+            },
             makeEngine: { NavigationEngine(speech: guidanceSpeech, clock: { clock.now }) }
         ))
     }

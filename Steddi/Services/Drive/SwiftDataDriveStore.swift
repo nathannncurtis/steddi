@@ -76,7 +76,8 @@ final class SwiftDataDriveStore: DriveDataStore {
     }
 
     func usualSeconds(
-        commuteID: UUID, direction: CommuteDirection, startingAt start: CLLocationCoordinate2D, now: Date
+        commuteID: UUID, direction: CommuteDirection, routeID: UUID?,
+        startingAt start: CLLocationCoordinate2D, now: Date
     ) -> TimeInterval? {
         guard let commute = commute(id: commuteID),
               let origin = commute.origin, let destination = commute.destination else { return nil }
@@ -85,7 +86,9 @@ final class SwiftDataDriveStore: DriveDataStore {
         let to = (isOutbound ? destination : origin).coordinate
         guard NavigationEngine.haversineDistance(from: start, to: from)
             <= CommuteNotificationService.nearStartMeters else { return nil }
-        return baseline.usualSeconds(commuteId: commuteID, direction: direction, from: from, to: to, now: now)
+        return baseline.usualSeconds(
+            commuteId: commuteID, direction: direction, route: routeID, from: from, to: to, now: now
+        )
     }
 
     func logCommuteStart(commuteID: UUID, direction: CommuteDirection) {

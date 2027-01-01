@@ -113,7 +113,7 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
 
     func updateTrip(_ estimate: CarPlayEstimate, speed: CarPlaySpeed?) {
         guard let trip else { return }
-        mapTemplate.update(Self.estimates(estimate, speed: speed), for: trip, with: .green)
+        mapTemplate.update(Self.estimates(estimate, speed: speed), for: trip, with: .default)
     }
 
     func pause(_ reason: CarPlayPause) {

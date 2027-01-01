@@ -271,7 +271,8 @@ struct DriveSnapshot: Codable {
     var destinationName: String
     var destinationLatitude: Double?
     var destinationLongitude: Double?
-    /// The time in it has no live traffic. Missing from snapshots saved by older versions.
+    /// The route was found on the phone and not yet checked against live traffic. Missing from
+    /// snapshots saved by older versions.
     var lacksLiveTraffic: Bool?
 }
 
@@ -349,7 +350,8 @@ protocol DriveDataStore: AnyObject {
     func commuteName(id: UUID) -> String?
     /// Nil until enough days are known, and for a drive that did not begin near its usual start.
     func usualSeconds(
-        commuteID: UUID, direction: CommuteDirection, startingAt start: CLLocationCoordinate2D, now: Date
+        commuteID: UUID, direction: CommuteDirection, routeID: UUID?,
+        startingAt start: CLLocationCoordinate2D, now: Date
     ) -> TimeInterval?
     func savedPlan(routeID: UUID) -> RoutePlan?
     /// Whether a saved route's turns did not yet come from the roads it runs on.
@@ -365,6 +367,11 @@ protocol DriveDataStore: AnyObject {
     func pauseTrip(id: UUID, now: Date)
     func models(for context: DriveContext) -> (commute: Commute?, trip: Trip?)
 }
+
+/// The time with live traffic along a line from the car, or nil when Apple can't be held to its roads.
+typealias LiveTimeAsk = @MainActor (
+    _ from: CLLocationCoordinate2D, _ along: [CLLocationCoordinate2D]
+) async throws -> TimeInterval?
 
 @MainActor
 struct DriveActivity {
@@ -430,23 +437,6 @@ enum DriveRouteChoice {
             if back.a != back.b { return !back.a }
             return a.expectedTravelTime < b.expectedTravelTime
         }
-    }
-
-    /// Whether `route` is the same drive as `line`: about as long, and never far from it.
-    static func follows(_ route: [CLLocationCoordinate2D], _ line: [CLLocationCoordinate2D]) -> Bool {
-        guard route.count >= 2, line.count >= 2 else { return false }
-        let cumulative = RouteGeometry.cumulativeDistances(line)
-        guard let length = cumulative.last, length > 0 else { return false }
-        let other = RouteGeometry.cumulativeDistances(route).last ?? 0
-        guard abs(other - length) <= max(200, length * 0.05) else { return false }
-        let samples = 50
-        let near = (0...samples).filter { index in
-            let along = length * Double(index) / Double(samples)
-            guard let point = RouteGeometry.coordinate(atDistance: along, polyline: line, cumulative: cumulative)
-            else { return false }
-            return CommuteRouteCheck.distance(from: point, to: route) <= 60
-        }
-        return near.count >= samples - 2
     }
 }
 
