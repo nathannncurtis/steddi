@@ -28,6 +28,7 @@ final class NavMapFollower {
     private static let adjustedCenterShare: CGFloat = 0.2
     private static let shortestPinch: TimeInterval = 0.1
     private static let lineWidth: CGFloat = 8
+    private static let longestGlide: Double = 5_000
     private static let traveledInterval: TimeInterval = 0.15
     /// Redrawing the line takes a moment, so it is cut where the car will be by then.
     private static let traveledLead: TimeInterval = 0.2
@@ -130,7 +131,7 @@ final class NavMapFollower {
         traceProgress = traceStart == nil ? 1 : 0
         showLine(route)
         if let coordinate = engine()?.snappedCoordinate ?? engine()?.currentCoordinate { movePuck(to: coordinate) }
-        glide()
+        if isNearby(map.userLocation.location?.coordinate ?? route[0]) { glide() } else { gate.reset() }
         startLink()
 
         if publishesState {
@@ -250,6 +251,12 @@ final class NavMapFollower {
         }
         if publishesState { NavDisplayState.shared.isFreeLook = freeLook.isActive }
         onFollowingChanged?()
+    }
+
+    /// A new map starts with a whole continent in view, and flying in from there takes the eyes off the road.
+    private func isNearby(_ car: CLLocationCoordinate2D) -> Bool {
+        map.camera.centerCoordinateDistance < Self.longestGlide
+            && RouteGeometry.haversineDistance(from: map.camera.centerCoordinate, to: car) < Self.longestGlide
     }
 
     private func glide() {

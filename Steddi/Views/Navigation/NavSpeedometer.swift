@@ -6,8 +6,6 @@ struct NavSpeedometer: View {
     let gps: NavGPS
     let size: CGFloat
     let highContrast: Bool
-    /// Set where the dial sits on a card of its own instead of the theme's glass.
-    var card: PanelColors?
 
     @Environment(\.glassRevision) private var glassRevision
     @State private var warning = SpeedWarning()
@@ -23,7 +21,7 @@ struct NavSpeedometer: View {
 
     private var gaugeColor: Color {
         switch level {
-        case .none: return plainText
+        case .none: return SteddiTheme.textPrimary
         case .over: return SteddiTheme.warningAmber
         case .wellOver: return SteddiTheme.warmRed
         }
@@ -31,7 +29,7 @@ struct NavSpeedometer: View {
 
     private var textColor: Color {
         switch level {
-        case .none: return plainText
+        case .none: return SteddiTheme.textPrimary
         case .over: return panel?.legible(SteddiTheme.warningAmberRGB).color ?? SteddiTheme.amberText
         case .wellOver: return red
         }
@@ -39,14 +37,13 @@ struct NavSpeedometer: View {
 
     private var panel: PanelColors? {
         _ = glassRevision
-        return card ?? PanelColors.overMap
+        return PanelColors.overMap
     }
 
-    private var plainText: Color { card?.text.color ?? SteddiTheme.textPrimary }
     private var red: Color { panel?.legible(SteddiTheme.warmRedRGB).color ?? SteddiTheme.warmRedText }
     private var solidSurface: Color { panel?.surface.color ?? SteddiTheme.surfacePrimary }
-    private var unitText: Color { card?.secondaryText.color ?? SteddiTheme.textSecondary(highContrast: highContrast) }
-    private var limitRing: Color { card?.secondaryText.color ?? SteddiTheme.textMuted(highContrast: highContrast) }
+    private var unitText: Color { SteddiTheme.textSecondary(highContrast: highContrast) }
+    private var limitRing: Color { SteddiTheme.textMuted(highContrast: highContrast) }
 
     var body: some View {
         let speed = NavSpeed.display(readout, gps: gps, level: level)
@@ -100,8 +97,6 @@ struct NavSpeedometer: View {
             // Solid, so the warning never loses contrast to the map behind it.
             Circle().fill(solidSurface)
                 .overlay(Circle().fill(SteddiTheme.warmRedSubtle))
-        } else if let card {
-            Circle().fill(card.surface.color)
         } else {
             Circle().fill(.clear)
                 .mapGlassScrim(in: .circle)
@@ -113,7 +108,7 @@ struct NavSpeedometer: View {
         let side = 28 * scale
         return Text(limit)
             .font(.system(size: 14 * scale, weight: .bold, design: .rounded))
-            .foregroundStyle(level == .none ? plainText : red)
+            .foregroundStyle(level == .none ? SteddiTheme.textPrimary : red)
             .lineLimit(1)
             .minimumScaleFactor(0.5)
             .padding(.horizontal, 2)

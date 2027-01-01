@@ -60,7 +60,7 @@ struct SettingsView: View {
     }
 
     private static var musicFooter: String {
-        let phone = "Music and podcasts get quieter instead of pausing. Once Apple Music is on, its songs show titles, artwork and a play button."
+        let phone = "Music gets quieter for spoken directions, and podcasts pause. Once Apple Music is on, its songs show titles, artwork and a play button."
         let car = SpotifyAccount.shared.isOffered
             ? "Spotify shows its songs once connected. Other apps show a plain Now Playing bar, and nothing in CarPlay."
             : "Other apps show a plain Now Playing bar, and nothing in CarPlay."
@@ -219,6 +219,11 @@ struct SettingsView: View {
                 // MARK: - Music & Audio
                 Section {
                     Toggle("Show what's playing", isOn: $showNowPlayingBar)
+                    if showNowPlayingBar, let gap = SongCardService.shared.lastGap {
+                        Text(gap.text)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
                     Toggle("Lower music for directions", isOn: $voiceNavDuckingEnabled)
                     Toggle("Lower music for alerts", isOn: $alertDuckingEnabled)
                     if showNowPlayingBar { AppleMusicSettingsRow() }
@@ -263,6 +268,7 @@ struct SettingsView: View {
                 Section {
                     NavigationLink {
                         EmergencyContactView()
+                            .keepsPageOpen()
                     } label: {
                         LabeledContent("Emergency contact") {
                             VStack(alignment: .trailing, spacing: 2) {

@@ -21,10 +21,10 @@ struct OnboardingMusicView: View {
     private var message: String {
         switch (musicStep, isConnected) {
         case (.done, true): return "The song you play in Apple Music or Spotify shows on the map while you drive."
-        case (.done, false): return "Your Apple Music songs show on the map while you drive. You can connect Spotify too."
+        case (.done, false): return "Your Apple Music songs show on the map while you drive. You can connect Spotify too. Other music apps show no song in the car."
         case (_, true): return "The song you play in Spotify shows on the map while you drive."
         case (.openSettings, false): return "Apple Music is off. You can turn it on later in Settings, and connect Spotify here."
-        case (.ask, false): return "Steddi can show your song while you drive, also in CarPlay. You can do this later in Settings."
+        case (.ask, false): return "Steddi can show your song while you drive, also in CarPlay. You can do this later in Settings. Other music apps show no song in the car."
         }
     }
 
@@ -36,7 +36,7 @@ struct OnboardingMusicView: View {
                 .accessibilityHidden(true)
 
             VStack(spacing: 10) {
-                Text(isReady ? "Your music is on the map" : "Your music on the map")
+                Text(isReady ? "Your music is on the map" : "Your music while you drive")
                     .font(.title2.weight(.bold))
                     .multilineTextAlignment(.center)
                     .foregroundStyle(SteddiTheme.onboardingTextPrimary)

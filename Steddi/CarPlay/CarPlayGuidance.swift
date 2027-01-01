@@ -3,12 +3,15 @@ import CoreLocation
 
 /// One maneuver as CarPlay needs it.
 struct CarPlayManeuver: Equatable {
+    /// Below zero for "Continue on", which asks for nothing.
     let id: Int
     /// Longest first; the car picks the longest that fits.
     let instructions: [String]
     let symbol: String
     let leadMeters: Double
     let leadSeconds: TimeInterval
+
+    var isCruise: Bool { id < 0 }
 }
 
 struct CarPlayEstimate: Equatable {
@@ -85,6 +88,9 @@ enum CarPlayPause: Equatable {
         case .waitingForGPS: return "Waiting for GPS"
         }
     }
+
+    /// The turn card has room for what to do about it; the split view's button does not.
+    var explanation: String { self == .offRoute ? "Off route. Follow the road for now" : text }
 }
 
 enum CarPlayAlert: Equatable {
@@ -244,7 +250,7 @@ enum CarPlayGuidance {
         return .camera(
             id: camera.alertID,
             title: camera.kind.displayName,
-            detail: limit.map { "\(distance), limit \($0)" } ?? distance,
+            detail: limit.flatMap { camera.kind == .redLightCamera ? nil : "\(distance), limit \($0)" } ?? distance,
             icon: camera.kind.icon
         )
     }

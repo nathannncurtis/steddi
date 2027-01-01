@@ -74,6 +74,7 @@ class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate {
         map.songs = .shared
         map.location = { [weak phoneLocation] in phoneLocation }
         map.lacksLiveTraffic = { [weak session] in session?.lacksLiveTraffic ?? false }
+        map.lastPosition = { [weak phoneLocation] in phoneLocation?.currentLocation }
         window.rootViewController = map
         // UIKit loads the view at the next layout pass; loading it now draws an active route at once.
         map.loadViewIfNeeded()
@@ -89,11 +90,12 @@ class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate {
             savedDataIsClosed: app.savedDataIsClosed,
             location: { [weak map] in map?.currentUserLocation },
             locationProblem: locationProblem,
-            showPreview: { [weak screen] in screen?.showPreview($0) }
+            showPreview: { [weak screen] in screen?.showPreview($0, onCancel: $1) }
         )
         screen.coordinator = coordinator
         screen.onCommutes = { [weak browser] in browser?.showCommutes() }
         screen.onPlaces = { [weak browser] in browser?.showPlaces() }
+        screen.onPosition = { [weak browser] in browser?.positionArrived() }
         screen.onStartPreviewed = { [weak session] plan, context in session?.begin(plan: plan, context: context) }
 
         carWindow = window

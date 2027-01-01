@@ -11,8 +11,8 @@ struct NowPlayingJudge {
 
     /// The system still reports other audio for a moment after Apple Music pauses.
     static let musicTail: TimeInterval = 2
-    /// A podcast can pause while Steddi speaks. The bar stays up for that long.
-    static let otherAppPause: TimeInterval = 10
+    /// A song paused at a drive-through is still the driver's song.
+    static let otherAppPause: TimeInterval = 60
 
     private var wasMusicPlaying = false
     private var musicHeardAt: Date?
@@ -31,7 +31,8 @@ struct NowPlayingJudge {
             return .otherApp
         }
         if let otherHeardAt, now.timeIntervalSince(otherHeardAt) < Self.otherAppPause { return .otherApp }
-        return hasTrack ? .appleMusic : .none
+        // After another app, Play must not start the track Apple Music still holds.
+        return hasTrack && otherHeardAt == nil ? .appleMusic : .none
     }
 }
 
@@ -115,6 +116,7 @@ final class NowPlayingService {
     @ObservationIgnored private var loadedPlayer: MPMusicPlayerController?
     @ObservationIgnored private var isFollowingPlayer = false
     @ObservationIgnored private var judge = NowPlayingJudge()
+    @ObservationIgnored private var stoppedAt: Date?
     @ObservationIgnored private var source = NowPlayingJudge.Source.none
     @ObservationIgnored private var isRegistered = false
     @ObservationIgnored private var isMusicPlaying = false
@@ -178,12 +180,14 @@ final class NowPlayingService {
         let isFirst = observers.isEmpty
         observers.insert(observer)
         guard isFirst else { return }
+        if let stoppedAt, Date().timeIntervalSince(stoppedAt) > SongCardService.handOver { judge = NowPlayingJudge() }
         refresh()
     }
 
     /// Stop observing. Call when the nav UI disappears.
     func stopObserving(for observer: Observer = .phone) {
         guard observers.remove(observer) != nil, observers.isEmpty else { return }
+        stoppedAt = Date()
         followPlayer()
     }
 

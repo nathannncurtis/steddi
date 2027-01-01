@@ -48,7 +48,7 @@ struct CarPlayGuidanceTests {
         #expect(shown.count == 1)
         #expect(shown.first?.instructions.first == "Continue on Highway 9")
         #expect(shown.first?.symbol == "arrow.up")
-        #expect(shown.first?.id != 3)
+        #expect(shown.first?.isCruise == true)
     }
 
     @Test("A turn comes with the one after it only when that follows at once")
@@ -58,6 +58,7 @@ struct CarPlayGuidanceTests {
         let far = maneuver("Take exit 12", kind: .exit, side: .right, id: 2, along: 40_000)
         let shown = CarPlayGuidance.maneuvers(from: [first, close], cruising: nil)
         #expect(shown.map(\.id) == [1, 2])
+        #expect(shown.map(\.isCruise) == [false, false])
         #expect(shown.first?.leadMeters == 500)
         #expect(shown.first?.leadSeconds == 40)
         #expect(CarPlayGuidance.maneuvers(from: [first, far], cruising: nil).map(\.id) == [1])
@@ -118,6 +119,54 @@ struct CarPlayGuidanceTests {
         }
     }
 
+    @Test("End asks once in the car, and ignores a tap that was meant for the map arrows")
+    func endButton() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        var button = CarPlayEndButton()
+        func tap(_ seconds: Double, arrived: Bool = false) -> Bool {
+            button.tap(at: now.addingTimeInterval(seconds), hasArrived: arrived)
+        }
+        button.arrowsClosed(at: now)
+        let late = tap(1)
+        #expect(!late)
+        #expect(button.title == "End")
+        let first = tap(2)
+        #expect(!first)
+        #expect(button.title == "End?")
+        let second = tap(4)
+        #expect(second)
+
+        let again = tap(10)
+        #expect(!again)
+        button.disarm()
+        #expect(button.title == "End")
+        let arrived = tap(20, arrived: true)
+        #expect(arrived)
+    }
+
+    @Test("The buttons that start a drive hide only on the move, and come back at a stop")
+    func idleBar() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        var bar = CarPlayIdleBar()
+        func drive(_ mph: Double, _ seconds: ClosedRange<Int>) {
+            for second in seconds { bar.update(mph: mph, at: now.addingTimeInterval(Double(second))) }
+        }
+        drive(0, 0...100)
+        #expect(!bar.hides)
+        drive(25, 101...130)
+        #expect(!bar.hides)
+        drive(25, 131...131)
+        #expect(bar.hides)
+        drive(10, 132...200)
+        #expect(bar.hides)
+        drive(0, 201...205)
+        #expect(bar.hides)
+        drive(0, 206...206)
+        #expect(!bar.hides)
+        drive(25, 207...210)
+        #expect(!bar.hides)
+    }
+
     @Test("A failed start says why: trying again is offered only for a real wait")
     @MainActor
     func startFailures() {
@@ -154,6 +203,29 @@ struct CarPlayGuidanceTests {
         #expect(CarPlayGuidance.limitText(mph: 35, isEstimated: true, unit: .miles) == "~35 mph")
         #expect(CarPlayGuidance.limitText(mph: 35, isEstimated: false, unit: .miles) == "35 mph")
         #expect(CarPlayGuidance.limitText(mph: nil, isEstimated: true, unit: .miles) == nil)
+    }
+
+    @Test("A camera panel says ahead, has a short version, and leaves the limit out for a red light camera")
+    @MainActor
+    func cameraWords() {
+        func text(_ kind: CameraReportKind) -> (titles: [String], subtitles: [String]) {
+            CarPlayScreen.text(for: CarPlayGuidance.cameraAlert(
+                SpeedCameraAlert(
+                    alertID: "osm-1", kind: kind, coordinate: DriveTestRoad.point(east: 0), distanceMeters: 644
+                ),
+                limit: "35 mph", unit: .miles
+            ))
+        }
+        let speed = text(.speedCamera)
+        #expect(speed.titles == ["Speed Camera ahead", "Speed Camera"])
+        #expect(speed.subtitles == ["In 0.4 mi, limit 35 mph", "In 0.4 mi"])
+        #expect(text(.redLightCamera).subtitles.allSatisfy { !$0.contains("limit") })
+    }
+
+    @Test("Off the route, the turn card says what to do")
+    func offRouteWords() {
+        #expect(CarPlayPause.offRoute.explanation == "Off route. Follow the road for now")
+        #expect(CarPlayPause.rerouting.explanation == "Rerouting")
     }
 
     @Test("Looking up slides the map down; looking right slides it left")
@@ -243,6 +315,66 @@ struct CarPlayCommuteRowTests {
         }
         #expect(choices.map(\.title) == ["To Work", "To Home"])
         #expect(choices.map(\.direction) == [.originToDestination, .destinationToOrigin])
+    }
+
+    private func add(_ name: String, from: Double, to: Double, in container: ModelContainer) -> Commute {
+        func place(_ name: String, _ east: Double) -> PinnedLocation {
+            let point = DriveTestRoad.point(east: east)
+            return PinnedLocation(name: name, latitude: point.latitude, longitude: point.longitude)
+        }
+        let commute = Commute(name: name, origin: place("\(name) start", from), destination: place("\(name) end", to))
+        commute.createdAt = Date().addingTimeInterval(60)
+        container.mainContext.insert(commute)
+        return commute
+    }
+
+    @Test("Two commutes: the button starts the one the car is at an end of, not the oldest")
+    func picksTheCommuteHere() throws {
+        let (container, oldest) = try makeCommute()
+        defer { withExtendedLifetime(container) {} }
+        oldest.createdAt = Date()
+        let gym = add("Gym", from: 40_000, to: 50_000, in: container)
+        let context = container.mainContext
+        #expect(CarPlayCommuteRow.first(in: context, location: location(east: 50_000))?.id == gym.id)
+        #expect(CarPlayCommuteRow.first(in: context, location: location(east: 50_000))?.known?.title == "To Gym start")
+        #expect(CarPlayCommuteRow.first(in: context, location: location(east: 25_000))?.id == oldest.id)
+    }
+
+    @Test("Two commutes from the same place: the one on its schedule starts, and with none the car asks")
+    func picksByScheduleOrAsks() throws {
+        let (container, _) = try makeCommute()
+        defer { withExtendedLifetime(container) {} }
+        let gym = add("Gym", from: 0, to: 20_000, in: container)
+        let context = container.mainContext
+        let noon = try #require(Calendar.current.date(from: DateComponents(year: 2026, month: 6, day: 8, hour: 12)))
+        #expect(CarPlayCommuteRow.first(in: context, location: location(east: 0), now: noon) == nil)
+        gym.scheduleToDestDays = "2"
+        gym.scheduleToDestStartHour = 11
+        gym.scheduleToDestEndHour = 13
+        #expect(CarPlayCommuteRow.first(in: context, location: location(east: 0), now: noon)?.id == gym.id)
+        #expect(CarPlayCommuteRow.first(in: context, location: nil, now: noon)?.id == gym.id)
+    }
+
+    @Test("A commute that lost a place is skipped, and the next one starts")
+    func skipsBrokenCommute() throws {
+        let (container, oldest) = try makeCommute()
+        defer { withExtendedLifetime(container) {} }
+        oldest.createdAt = Date()
+        oldest.destination = nil
+        let gym = add("Gym", from: 0, to: 20_000, in: container)
+        #expect(CarPlayCommuteRow.first(in: container.mainContext, location: nil)?.id == gym.id)
+    }
+
+    @Test("Places come in the order set on the phone, and the oldest first when none was set")
+    func placesInOrder() throws {
+        let (container, commute) = try makeCommute()
+        defer { withExtendedLifetime(container) {} }
+        let home = try #require(commute.origin), work = try #require(commute.destination)
+        home.createdAt = Date()
+        work.createdAt = Date().addingTimeInterval(60)
+        #expect(CarPlayBrowser.places(in: container.mainContext).map(\.name) == ["Home", "Work"])
+        home.sortOrder = 1
+        #expect(CarPlayBrowser.places(in: container.mainContext).map(\.name) == ["Work", "Home"])
     }
 
     @Test("A commute whose place was deleted cannot be started")

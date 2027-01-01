@@ -19,6 +19,27 @@ struct CarPlayRoutePreviewTests {
         )
     }
 
+    @Test("More Routes says how much slower each road is")
+    func moreRoutes() {
+        func detail(_ index: Int, _ seconds: [TimeInterval]) -> String {
+            CarPlayRoutePreview.detail(index, seconds: seconds, distance: "12 mi")
+        }
+        #expect(detail(0, [600, 840, 640]) == "Fastest, 12 mi")
+        #expect(detail(1, [600, 840, 640]) == "4 min slower, 12 mi")
+        #expect(detail(2, [600, 840, 640]) == "Same time, 12 mi")
+        #expect(detail(0, [840, 600]) == "4 min slower, 12 mi")
+        #expect(detail(1, [600, 0]) == "12 mi")
+        #expect(detail(0, [600]) == "12 mi")
+    }
+
+    @Test("The route card closes half a mile away from every road on it")
+    func leftTheRoute() {
+        let routes = [DriveTestRoad.line(lengthMeters: 5_000), DriveTestRoad.line(lengthMeters: 5_000, north: 1_000)]
+        #expect(!CarPlayRoutePreview.hasLeft(routes, at: DriveTestRoad.point(east: 2_000, north: 1_700)))
+        #expect(!CarPlayRoutePreview.hasLeft(routes, at: DriveTestRoad.point(east: 2_000, north: -700)))
+        #expect(CarPlayRoutePreview.hasLeft(routes, at: DriveTestRoad.point(east: 2_000, north: 1_900)))
+    }
+
     @Test("The minutes are the live-traffic ones, not the route's planned time")
     func liveMinutes() async {
         var asked: [CLLocationCoordinate2D] = []

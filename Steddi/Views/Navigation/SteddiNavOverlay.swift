@@ -80,7 +80,7 @@ struct SteddiNavOverlay: View {
             ),
             suggestion: readout.hasArrived ? nil : navState.rerouteSuggestion,
             isFreeLook: mapState.isFreeLook,
-            hasNowPlaying: showNowPlayingBar && nowPlaying.hasNowPlaying,
+            hasNowPlaying: showNowPlayingBar && nowPlaying.hasNowPlaying && !SongCardService.shared.isExpecting,
             hasWeather: WeatherKitService.shared.getCachedCondition()?.symbol != nil,
             badges: RoutePreferences.resolve(commute: commute)
                 .labels(for: session?.drive?.plan, lacksLiveTraffic: session?.lacksLiveTraffic == true),
@@ -260,6 +260,12 @@ struct SteddiNavOverlay: View {
                 if plan.showsTrip, let tripContext { tripLeg(tripContext, screen) }
                 if plan.showsBadge { badge(moment.badges, screen) }
                 if plan.showsWeather { weather(screen) }
+                if plan.showsNowPlaying {
+                    NowPlayingMiniBar(
+                        service: nowPlaying, compact: true, textScale: DisplayModeService.shared.textScale,
+                        highContrast: highContrast
+                    )
+                }
                 Spacer(minLength: 0)
                 if moment.isFreeLook { recenterPill(screen).padding(.trailing, 56) }
                 if let ahead = moment.ahead, let card = moment.aheadCard { aheadCard(ahead, card, screen) }

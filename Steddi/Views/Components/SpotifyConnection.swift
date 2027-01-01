@@ -32,11 +32,11 @@ struct SpotifyLogo: View {
 /// Spotify in Settings: connect, see that it is connected, and disconnect.
 struct SpotifySettingsRows: View {
     var account: SpotifyAccount = .shared
-    var songs: SongCardService = .shared
 
     @Environment(\.webAuthenticationSession) private var webAuthenticationSession
     @State private var couldNotDisconnect = false
     @AppStorage("steddi.showNowPlayingBar") private var showsSongs = true
+    @State private var asksToDisconnect = false
 
     var body: some View {
         HStack {
@@ -54,15 +54,16 @@ struct SpotifySettingsRows: View {
         }
 
         if account.status == .connected {
-            ForEach([songs.problem, songs.roomProblem].compactMap { $0 }, id: \.self) { reason in
-                Text(reason)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-            }
-            Button("Disconnect Spotify", role: .destructive) {
-                couldNotDisconnect = !account.disconnect()
-            }
-            .foregroundStyle(SteddiTheme.warmRedText)
+            Button("Disconnect Spotify", role: .destructive) { asksToDisconnect = true }
+                .confirmationDialog(
+                    "Disconnect Spotify?", isPresented: $asksToDisconnect, titleVisibility: .visible
+                ) {
+                    Button("Disconnect", role: .destructive) { couldNotDisconnect = !account.disconnect() }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text("Your Spotify songs stop showing while you drive.")
+                }
+                .foregroundStyle(SteddiTheme.warmRedText)
         } else {
             Button(account.isConnecting ? "Connecting" : "Connect Spotify") {
                 Task { await account.connect(with: webAuthenticationSession) }
@@ -74,7 +75,11 @@ struct SpotifySettingsRows: View {
     private var statusText: String {
         switch account.status {
         case .notConnected: return "Not connected"
-        case .connected: return showsSongs ? "Connected" : "Connected, songs hidden"
+        case .connected:
+            guard showsSongs else { return "Connected, songs hidden" }
+            return account.connectedUntil.map {
+                "Connected until \($0.formatted(.dateTime.month(.wide).day()))"
+            } ?? "Connected"
         case .accessLost: return "Connection ended"
         }
     }
@@ -84,6 +89,6 @@ struct SpotifySettingsRows: View {
             return couldNotDisconnect ? "Spotify couldn't be disconnected. Try again." : nil
         }
         if let connectProblem = account.connectProblem { return connectProblem }
-        return account.status == .accessLost ? "Connect again to see Spotify songs in the car." : nil
+        return account.status == .accessLost ? "Connect again to see Spotify songs." : nil
     }
 }

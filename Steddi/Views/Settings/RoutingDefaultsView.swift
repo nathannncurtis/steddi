@@ -85,6 +85,7 @@ struct RoutingDefaultsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showNoGoEditor) {
             NoGoZoneEditorView()
+                .keepsPageOpen()
         }
         .sheet(item: $editedZone) { NoGoZoneEditorView(editing: $0) }
         .confirmsDeletion(of: $deletion, delete: deleteZone)

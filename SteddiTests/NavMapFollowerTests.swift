@@ -378,6 +378,21 @@ struct CarPlayMapControllerTests {
         #expect(makeController().trafficNote == nil)
     }
 
+    @Test("With no route running, the map follows again ten seconds after the last touch, once the car moves")
+    func followsAgainWithoutRoute() {
+        let controller = makeController()
+        var returned = 0
+        controller.onFreeLookChanged = { if !$0 { returned += 1 } }
+        let now = CACurrentMediaTime()
+        #expect(!controller.followAgain(speedMPS: 15, at: now + 60))
+        controller.panMap(translation: CGPoint(x: 0, y: 100))
+        #expect(!controller.followAgain(speedMPS: 15, at: now + 5))
+        #expect(!controller.followAgain(speedMPS: 0, at: now + 60))
+        #expect(controller.followAgain(speedMPS: 15, at: now + 60))
+        #expect(!controller.followAgain(speedMPS: 15, at: now + 90))
+        #expect(returned == 1)
+    }
+
     @Test("Zoom buttons keep following the car")
     func zoomButtons() {
         let controller = makeController()
@@ -394,6 +409,41 @@ struct CarPlayMapControllerTests {
         #expect(controller.follower?.zoom == 2 && controller.follower?.isFreeLook == false)
         controller.recenter()
         #expect(controller.follower?.zoom == 1)
+    }
+
+    @Test("With no drive running the car's map opens where the phone last was, if that is recent")
+    func opensAtLastPosition() {
+        let place = TestGrid.at(0, 0)
+        func opened(secondsAgo: TimeInterval) -> Double {
+            let controller = CarPlayMapController()
+            controller.engine = { nil }
+            controller.lastPosition = {
+                CLLocation(
+                    coordinate: place, altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5,
+                    timestamp: Date().addingTimeInterval(-secondsAgo)
+                )
+            }
+            controller.loadViewIfNeeded()
+            return controller.openedAt.map { TestGrid.meters($0, place) } ?? .infinity
+        }
+        #expect(opened(secondsAgo: 10) < 1)
+        #expect(opened(secondsAgo: 300) == .infinity)
+    }
+
+    @Test("The live minutes do not move the route card's map, and driving off makes it follow the car")
+    func previewKeepsStill() throws {
+        let controller = makeController()
+        controller.engine = { nil }
+        let routes = [[TestGrid.at(0, 0), TestGrid.at(0, 500)], [TestGrid.at(0, 0), TestGrid.at(500, 500)]]
+        controller.showPreview(routes: routes, selected: 0)
+        let first = try #require(controller.previewLines.first)
+        controller.showPreview(routes: routes, selected: 0)
+        #expect(controller.previewLines.first === first)
+        #expect(!controller.followsInPreview)
+        controller.followPreview()
+        #expect(controller.followsInPreview)
+        controller.clearPreview()
+        #expect(!controller.followsInPreview)
     }
 
     @Test("Before iOS 27 the car's map shows the speed, only during a drive, and the small dashboard map never does")
@@ -460,7 +510,7 @@ struct CarPlayMapControllerTests {
         #expect(controller.follower?.puckCoordinate != nil)
     }
 
-    @Test("The compass shows the direction in the top right corner, only during a drive")
+    @Test("The compass shows in the top right corner during a drive, once the direction is known")
     func compass() throws {
         #expect(makeController().compass == nil)
         let controller = CarPlayMapController()
@@ -471,22 +521,45 @@ struct CarPlayMapControllerTests {
         let compass = try #require(controller.compass)
         #expect(compass.isHidden)
         controller.startNavigation(routeCoords: [TestGrid.at(0, 0), TestGrid.at(0, 500)])
-        defer { controller.stopNavigation() }
         controller.view.layoutIfNeeded()
-        #expect(!compass.isHidden)
-        #expect(compass.frame.minX > 700 && compass.frame.maxY < 100)
+        #expect(compass.isHidden)
+        #expect(compass.frame == CGRect(x: 760, y: 4, width: 36, height: 36))
         controller.follower?.onHeading?(268)
+        #expect(!compass.isHidden)
         #expect(compass.text == "W")
         controller.follower?.onHeading?(2)
         #expect(compass.text == "N")
+
+        controller.stopNavigation()
+        controller.startNavigation(routeCoords: [TestGrid.at(0, 0), TestGrid.at(0, 500)])
+        defer { controller.stopNavigation() }
+        #expect(compass.isHidden)
+        controller.follower?.onHeading?(2)
+        #expect(!compass.isHidden)
+        #expect(compass.text == "N")
     }
 
-    @Test("Apple's label sits in the corner by the arrival card, and the map keeps its middle")
-    func labelPlace() {
-        let onCard = CarPlayMapController.mapMargins(isFullScreen: true, showsSpeed: false)
-        let onMap = CarPlayMapController.mapMargins(isFullScreen: true, showsSpeed: true)
-        #expect(onCard.leading == 8)
-        #expect(onCard.trailing - onCard.leading == onMap.trailing - onMap.leading)
+    @Test("Apple's label sits at the bottom right, clear of the car's buttons, and is never hidden")
+    func labelPlace() async throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 775, height: 291)
+        defer { window.isHidden = true }
+        let controller = CarPlayMapController()
+        controller.engine = { nil }
+        controller.isFullScreen = true
+        window.rootViewController = controller
+        window.isHidden = false
+        controller.view.layoutIfNeeded()
+        let map = try #require(controller.view.subviews.compactMap { $0 as? CarPlayMapView }.first)
+        map.layoutIfNeeded()
+        let names = map.subviews.map { "\(type(of: $0)) \($0.frame)" }.joined(separator: ", ")
+        #expect(!map.labelParts.isEmpty, "\(names)")
+        for part in map.labelParts {
+            #expect(part.frame.minX > 500 && part.frame.maxX <= 735, "\(names)")
+            #expect(part.frame.minY > 200 && part.frame.maxY <= 291, "\(names)")
+            #expect(!part.isHidden && part.alpha > 0)
+        }
     }
 
     @Test("The Dynamic theme follows the car's day and night setting")

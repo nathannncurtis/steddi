@@ -80,7 +80,7 @@ struct HomeView: View {
     @State private var reconfirmConditions: [RoadCondition] = []
     @State private var showRoadConditionReconfirm = false
 
-    @State private var preview: DrivePreview?
+    private var preview: DrivePreview? { session.openPreview?.preview }
     // Camera state
     @State private var is3DNav = true
 
@@ -113,6 +113,11 @@ struct HomeView: View {
     @State private var emergency = DriveEmergencyScreen.shared
     /// True from when Emergency slides in until it has slid out again.
     @State private var emergencyIsOnScreen = false
+
+    @State private var forms = OpenForms.shared
+    /// True from when Settings or a list slides in until it has slid out again.
+    @State private var pageIsUp = false
+    @State private var closesPagesAfterForm = false
 
     private var isEmergencyShowing: Bool { emergency.visit != nil || emergencyIsOnScreen }
 
@@ -165,6 +170,11 @@ struct HomeView: View {
 
     var body: some View {
         let _ = accentColor // force SwiftUI re-render on accent change
+        withRoutePages
+    }
+
+    /// One chain with every page takes the compiler too long, so it comes in parts.
+    private var screens: some View {
         ZStack {
             mainScreen
                 // Under a part-height Emergency the map and the turn card are there to be seen, not touched.
@@ -177,6 +187,16 @@ struct HomeView: View {
             }
         }
         .animation(TransitionKit.standardEntrance, value: session.isDriving)
+        .animation(TransitionKit.standardEntrance, value: showsCompanion)
+        .modifier(ClearsPagesForDrive(close: closePages))
+        .modifier(SpotifyReconnectQuestion(isBlocked: { isBusy }))
+        .onChange(of: forms.isOpen) { _, isOpen in
+            if !isOpen, closesPagesAfterForm { closePages() }
+        }
+    }
+
+    private var withWatchers: some View {
+        screens
         .onAppear {
             locationService.startUpdating()
             migrateExistingPinsToCategories()
@@ -202,13 +222,17 @@ struct HomeView: View {
             guard !Task.isCancelled else { return }
             withAnimation(.easeOut(duration: 0.3)) { session.dismissTripArrival() }
         }
-        .modifier(FailedStartAlert(isHidden: { session.awaitingNextLeg || isEmergencyShowing }) { run($0, preview: $1) })
+        .modifier(FailedStartAlert(isHidden: { session.awaitingNextLeg || isEmergencyShowing || pageIsUp }) { run($0, preview: $1) })
+    }
+
+    private var withRouteChoice: some View {
+        withWatchers
         .confirmationDialog(
             session.directionQuestion?.commuteName ?? "",
             isPresented: afterEmergency(Binding(
                 get: { session.directionQuestion != nil },
                 set: { if !$0 { session.dismissDirectionQuestion() } }
-            )),
+            )).waiting(while: { pageIsUp }),
             titleVisibility: .visible,
             presenting: session.directionQuestion
         ) { question in
@@ -221,24 +245,30 @@ struct HomeView: View {
         }
         .fullScreenCover(isPresented: afterEmergency(Binding(
             get: { preview != nil },
-            set: { if !$0 { preview = nil } }
+            set: { if !$0 { session.closePreview() } }
         ))) {
             if let preview, !preview.routes.isEmpty {
                 RoutePreviewView(
                     routes: preview.routes,
                     destinationName: preview.context.destinationName,
                     preferences: preview.preferences,
+                    onSelect: { session.selectPreviewed($0) },
                     onStart: { selected in
                         beginPreviewed(selected, from: preview)
                     },
                     onCancel: {
-                        self.preview = nil
+                        session.closePreview()
                     }
                 )
             }
         }
-        .sheet(isPresented: afterEmergency($showSettings)) {
+    }
+
+    private var withPages: some View {
+        withRouteChoice
+        .sheet(isPresented: afterEmergency($showSettings), onDismiss: pageClosed) {
             SettingsView()
+                .onAppear { pageIsUp = true }
         }
         .sheet(isPresented: afterEmergency($showMilestoneDonation), onDismiss: {
             milestoneDonationDismissCount += 1
@@ -259,20 +289,27 @@ struct HomeView: View {
             )
             .presentationDetents([.medium, .large])
         }
-        .sheet(item: itemAfterEmergency($openedList)) { list in
-            switch list {
-            case .commutes: NavigationStack { CommuteListView() }
-            case .newCommute: NewCommuteSheet()
-            case .trips: NavigationStack { TripListView() }
-            case .trip(let id):
-                if let trip = trips.first(where: { $0.id == id }) {
-                    NavigationStack { TripEditorView(trip: trip, showsDone: true) }
+        .sheet(item: itemAfterEmergency($openedList), onDismiss: pageClosed) { list in
+            Group {
+                switch list {
+                case .commutes: NavigationStack { CommuteListView() }
+                case .newCommute: NewCommuteSheet().keepsPageOpen()
+                case .trips: NavigationStack { TripListView() }
+                case .trip(let id):
+                    if let trip = trips.first(where: { $0.id == id }) {
+                        NavigationStack { TripEditorView(trip: trip, showsDone: true) }
+                    }
                 }
             }
+            .onAppear { pageIsUp = true }
         }
         .fullScreenCover(isPresented: afterEmergency($showTripPlanner)) {
             TripPlannerView()
         }
+    }
+
+    private var withTripPages: some View {
+        withPages
         .sheet(isPresented: afterEmergency(Binding(
             get: { session.awaitingNextLeg },
             set: { if !$0, session.awaitingNextLeg { _ = session.end(.tripPaused) } }
@@ -320,6 +357,10 @@ struct HomeView: View {
                 Button("Cancel", role: .cancel) {}
             }
         }
+    }
+
+    private var withRoutePages: some View {
+        withTripPages
         .sheet(item: itemAfterEmergency($postArrivalDrive), onDismiss: {
             session.clearRouteSaveOffer()
             presentRoadConditionReconfirmIfNeeded()
@@ -485,11 +526,36 @@ struct HomeView: View {
 
     // MARK: - Navigation
 
+    /// A drive, a page or a question of its own is up, or the car moves.
+    private var isBusy: Bool {
+        if session.phase != .idle || session.drive != nil { return true }
+        if session.tripArrival != nil || session.failedStart != nil || session.directionQuestion != nil { return true }
+        if isEmergencyShowing || pageIsUp || preview != nil || postArrivalDrive != nil { return true }
+        return (locationService.currentLocation?.speed ?? 0) > 1
+    }
+
+    /// Nothing may lie over a drive that starts, except a form that is half filled in.
+    private func closePages() {
+        showSearch = false
+        searchSeedQuery = ""
+        showDirectionPicker = false
+        showMilestoneDonation = false
+        closesPagesAfterForm = forms.isOpen
+        guard !closesPagesAfterForm else { return }
+        showSettings = false
+        openedList = nil
+    }
+
+    private func pageClosed() {
+        pageIsUp = false
+        closesPagesAfterForm = false
+    }
+
     private func run(_ request: DriveStartRequest, preview policy: DrivePreviewPolicy) {
         Task {
             switch await session.start(request, preview: policy) {
             case .needsPreview(let routes):
-                preview = routes
+                session.showPreview(routes)
             case .started, .busy, .needsDirection, .failed:
                 break
             }
@@ -509,7 +575,7 @@ struct HomeView: View {
     }
 
     private func beginPreviewed(_ chosen: FetchedRoute, from preview: DrivePreview) {
-        self.preview = nil
+        session.closePreview()
         var context = preview.context
         context.preferences = preview.preferences
         let isPicked = preview.routes.first?.mkRoute !== chosen.mkRoute

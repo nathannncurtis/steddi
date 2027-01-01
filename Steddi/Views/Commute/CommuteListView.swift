@@ -69,6 +69,7 @@ struct CommuteListView: View {
         }
         .sheet(isPresented: $showNewCommute) {
             NewCommuteSheet()
+                .keepsPageOpen()
         }
         .confirmsDeletion(of: $deletion, delete: deleteCommute)
         .alert("The commute wasn't deleted", isPresented: $deleteFailed) {
