@@ -103,7 +103,7 @@ final class TunnelDetectionService {
             weakFixes = 0
             weakSince = nil
             if location.speed >= 0 { lastGoodSpeed = location.speed }
-            anchor = hit.perpendicularDistance <= Tuning.insideRadiusMeters ? (along, location.timestamp) : nil
+            anchor = hit.perpendicularDistance <= Tuning.insideRadiusMeters ? (along: along, at: location.timestamp) : nil
         }
 
         if !dimming.isDark, let weakSince,

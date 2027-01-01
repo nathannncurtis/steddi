@@ -325,8 +325,8 @@ extension ButtonStyle where Self == SteddiPrimaryButtonStyle {
     /// A prominent primary CTA with a non-accent fill, for the rare case one is
     /// needed. Defaults to `accentBrand`, so `.steddiPrimary` and
     /// `.steddiPrimary(tint:)` agree.
-    static func steddiPrimary(tint: Color = SteddiTheme.accentBrand, label: Color? = nil) -> SteddiPrimaryButtonStyle {
-        .init(tint: tint, label: label)
+    static func steddiPrimary(tint: Color = SteddiTheme.accentBrand) -> SteddiPrimaryButtonStyle {
+        .init(tint: tint)
     }
 }
 

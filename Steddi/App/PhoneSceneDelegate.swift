@@ -63,7 +63,7 @@ class PhoneSceneDelegate: UIResponder, UIWindowSceneDelegate {
             self?.applyThemeRevision()
         }
         tintObservers = [
-            .steddiAccentColorChanged, UIAccessibility.darkerSystemColorsStatusDidChangeNotification
+            Notification.Name.steddiAccentColorChanged, UIAccessibility.darkerSystemColorsStatusDidChangeNotification
         ].map { name in
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 self?.applyTint()

@@ -103,7 +103,9 @@ struct RerouteCardView: View {
                 } label: {
                     buttonLabel("Switch", screen: screen)
                 }
-                .buttonStyle(wearsAccent ? .steddiPrimary(tint: onCard, label: SteddiTheme.accentBrand) : .steddiPrimary)
+                .buttonStyle(wearsAccent
+                    ? SteddiPrimaryButtonStyle(tint: onCard, label: SteddiTheme.accentBrand)
+                    : SteddiPrimaryButtonStyle())
             }
         }
         .padding(14)
