@@ -97,6 +97,8 @@ struct DataEraser {
                 _ = PendingUIRouteStore.shared.consume()
                 _ = PendingRouteSaveStore.shared.consume()
                 SpeedCameraService.shared.loadOSMCameras([], routeKey: "")
+                // The addresses of saved web answers hold the places that were asked about.
+                URLCache.shared.removeAllCachedResponses()
                 WidgetCenter.shared.reloadAllTimelines()
             },
             stopWork: { await (UIApplication.shared.delegate as? AppDelegate)?.tripRoads.stopAndWait() }

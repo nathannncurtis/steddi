@@ -17,6 +17,7 @@ enum ModelStoreLocator {
     static let appGroupIdentifier = "group.to.nathancurtis.steddi"
     static let storeFilename = "Steddi.store"
     static let legacyStoreFilename = "default.store"
+    private static let stagingPrefix = ".store-migration-"
 
     /// Set once the group store has opened successfully (post-migration). After
     /// this, the group store is the single source of truth: a later group-open
@@ -147,7 +148,7 @@ enum ModelStoreLocator {
         try fileManager.createDirectory(at: destinationDir, withIntermediateDirectories: true)
 
         let staging = destinationDir.appendingPathComponent(
-            ".store-migration-\(UUID().uuidString)",
+            "\(stagingPrefix)\(UUID().uuidString)",
             isDirectory: true
         )
         try fileManager.createDirectory(at: staging, withIntermediateDirectories: true)
@@ -343,7 +344,7 @@ enum ModelStoreLocator {
     }
 
     /// Every store file on disk that is not open right now: the store from before the
-    /// move to the App Group, and set-aside copies of a store that would not open.
+    /// move to the App Group, set-aside copies of a store that would not open, and a move cut short.
     static func unusedStoreFiles(
         activeStores: [URL],
         groupURL: URL? = groupStoreURL(),
@@ -359,7 +360,8 @@ enum ModelStoreLocator {
                 at: groupURL.deletingLastPathComponent(), includingPropertiesForKeys: nil
             )) ?? []
             files += siblings.filter {
-                $0.lastPathComponent.hasPrefix(groupURL.lastPathComponent)
+                $0.lastPathComponent.hasPrefix(stagingPrefix)
+                    || $0.lastPathComponent.hasPrefix(groupURL.lastPathComponent)
                     && $0.lastPathComponent.contains(".quarantine-")
             }
         }

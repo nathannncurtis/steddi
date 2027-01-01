@@ -619,6 +619,8 @@ struct NoGoZoneEditorView: View {
         searchQuery = ""
         search.clear()
         if draft.mode == .circlePin {
+            cancelSnap()
+            dropRoadSearchName()
             _ = draft.tap(result.coordinate)
         }
         if let mv = mapViewRef {
