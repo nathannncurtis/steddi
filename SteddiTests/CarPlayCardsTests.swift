@@ -222,11 +222,13 @@ final class CarProcess {
     let window: UIWindow
     private let template: CPMapTemplate
     private static var isEntitled = false
+    private static var canShare = false
 
-    init?(for template: CPMapTemplate, size: CGSize = CGSize(width: 775, height: 291)) {
+    init?(for template: CPMapTemplate, canShare: Bool, size: CGSize = CGSize(width: 775, height: 291)) {
         dlopen("/System/Library/PrivateFrameworks/CarPlaySupport.framework/CarPlaySupport", RTLD_NOW)
         Self.entitle()
         self.template = template
+        Self.canShare = canShare
         guard let type = NSClassFromString("CPSTemplateInstance") as? NSObject.Type,
               let blank = (type as AnyObject).perform(NSSelectorFromString("alloc"))?.takeUnretainedValue() else { return nil }
         var built: NSObject?
@@ -283,10 +285,50 @@ final class CarProcess {
             + " bundle=\(String(describing: CarPlayCardHost.value("bundleIdentifier", of: environment)))"
     }
 
+    /// The car's process promises these protocols; the simulator's framework has no code for whether the car takes a destination.
+    private static func fillGaps() {
+        guard let type = NSClassFromString("CPSTemplateInstance") else { return }
+        let share: @convention(block) (AnyObject) -> Bool = { _ in
+            print("CARDS asked whether the car takes a destination: \(canShare)")
+            return canShare
+        }
+        print("CARDS filled sharing \(class_addMethod(type, NSSelectorFromString("vehicleSupportsDestinationSharing"), imp_implementationWithBlock(share), "B@:"))")
+        for name in ["CPSTemplateInstance", "CPSTemplateEnvironment", "CPSApplicationStateMonitor", "CPSOverlayViewController",
+                     "CPSBannerSource", "CPSMapTemplateViewController", "CPSNavigator", "CPNavigationManager"] {
+            guard let type = NSClassFromString(name) else { print("CARDS no class \(name)"); continue }
+            for gap in gaps(type) { print("CARDS gap -[\(name) \(gap)]") }
+            AnswerMissing(type)
+        }
+    }
+
+    private static func gaps(_ type: AnyClass) -> [String] {
+        var found: [String] = []
+        var seen: Set<String> = ["NSObject"]
+        func walk(_ next: Protocol) {
+            guard seen.insert(NSStringFromProtocol(next)).inserted else { return }
+            var count: UInt32 = 0
+            if let list = protocol_copyMethodDescriptionList(next, true, true, &count) {
+                for index in 0..<Int(count) {
+                    guard let name = list[index].name, class_getInstanceMethod(type, name) == nil else { continue }
+                    found.append("\(name) of \(NSStringFromProtocol(next))")
+                }
+                free(list)
+            }
+            count = 0
+            guard let parents = protocol_copyProtocolList(next, &count) else { return }
+            for index in 0..<Int(count) { walk(parents[index]) }
+        }
+        var count: UInt32 = 0
+        guard let list = class_copyProtocolList(type, &count) else { return [] }
+        for index in 0..<Int(count) { walk(list[index]) }
+        return found
+    }
+
     /// The simulator's signature carries no entitlements that a connection can read, so the two the car asks for are answered here.
     private static func entitle() {
         guard !isEntitled else { return }
         isEntitled = true
+        fillGaps()
         let selector = NSSelectorFromString("valueForEntitlement:")
         guard let method = class_getInstanceMethod(NSXPCConnection.self, selector) else { return print("CARDS no entitlement lookup") }
         typealias Call = @convention(c) (AnyObject, Selector, NSString) -> Unmanaged<AnyObject>?
@@ -532,7 +574,7 @@ struct CarPlayCardsTests {
     @Test func startedWithoutPosition() async throws { try await realDrive("real-lost", lostAtFirst: true) }
 
     private func carDrive(
-        _ name: String, h: DriveHarness, startsFirst: Bool, from first: Double, continues: Bool = false
+        _ name: String, h: DriveHarness, startsFirst: Bool, from first: Double, continues: Bool = false, canShare: Bool = false
     ) async throws {
         #if DEBUG
         print("\(name) CARDS built for debug")
@@ -541,7 +583,7 @@ struct CarPlayCardsTests {
         #endif
         let interface = (CPInterfaceController.self as NSObject.Type).init() as! CPInterfaceController
         let screen = CarPlayScreen(interfaceController: interface, map: CarPlayMapController())
-        let process = try #require(CarProcess(for: screen.mapTemplate))
+        let process = try #require(CarProcess(for: screen.mapTemplate, canShare: canShare))
         let clock = h.clock
         let car = CarPlayDriveCoordinator(
             session: h.session, mirror: h.mirror, surface: screen, locationProblem: { nil },
@@ -600,6 +642,10 @@ struct CarPlayCardsTests {
 
     @Test func pushedThenDriven() async throws { try await carDrive("push-first", h: commute(), startsFirst: false, from: 0) }
     @Test func drivenThenPushed() async throws { try await carDrive("push-late", h: commute(), startsFirst: true, from: 0) }
+
+    @Test func carTakesDestinations() async throws {
+        try await carDrive("push-share", h: commute(), startsFirst: false, from: 0, canShare: true)
+    }
 
     /// The cable comes out and goes back in during one drive.
     @Test func pluggedInAgain() async throws {
