@@ -238,7 +238,7 @@ final class DriveSession {
     }
 
     /// Newer routes for a choice that has been open a while. Nil when they do not come soon.
-    func lookAgain(_ old: DrivePreview) async -> DrivePreview? {
+    func newerPreview(than old: DrivePreview) async -> DrivePreview? {
         guard phase == .idle else { return nil }
         let newer = await TimeLimit.value(within: Self.lookAgainSeconds) { [weak self] () -> DrivePreview? in
             guard let self, let fix = await self.freshFix(timeout: Self.lookAgainSeconds) else { return nil }

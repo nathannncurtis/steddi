@@ -236,7 +236,7 @@ struct HomeView: View {
                         self.preview = nil
                     },
                     onReturn: { picked in
-                        guard let newer = await session.lookAgain(preview), self.preview != nil else { return nil }
+                        guard let newer = await session.newerPreview(than: preview), self.preview != nil else { return nil }
                         self.preview = newer
                         return newer.index(of: preview.routes[picked])
                     }

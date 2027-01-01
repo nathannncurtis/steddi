@@ -60,12 +60,12 @@ struct RouteChoiceTests {
         h.clock.advance(1)
         #expect(old.isOld(at: h.clock.now))
         h.placeFreshFix()
-        let newer = try #require(await h.session.lookAgain(old))
+        let newer = try #require(await h.session.newerPreview(than: old))
         #expect(!newer.isOld(at: h.clock.now))
         #expect(newer.address == old.address)
         #expect(h.session.phase == .idle)
         h.fetcher.fails = true
-        #expect(await h.session.lookAgain(old) == nil)
+        #expect(await h.session.newerPreview(than: old) == nil)
     }
 
     @Test("Starting an old route checks the traffic at once; a new one waits its five minutes")
