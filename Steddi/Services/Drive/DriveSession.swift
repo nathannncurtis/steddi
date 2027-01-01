@@ -499,6 +499,10 @@ final class DriveSession {
             id: drive.id, commuteID: drive.context.commuteID, direction: drive.context.direction,
             routeID: drive.plan.savedRouteID, at: drive.startedAt
         )
+        recorder.setPlace(DrivePlace(
+            name: drive.context.destinationName,
+            latitude: drive.context.destination?.latitude, longitude: drive.context.destination?.longitude
+        ))
     }
 
     /// A resumed drive began where its recording does, not where the app came back.

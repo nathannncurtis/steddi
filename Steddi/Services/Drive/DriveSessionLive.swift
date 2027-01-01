@@ -161,6 +161,7 @@ final class DriveRecorder: DriveRecording {
 
     func resume(id: UUID) { trace.resume(id: id) }
     func append(_ fix: CLLocation) { trace.append(fix) }
+    func setPlace(_ place: DrivePlace) { trace.setPlace(place) }
     func markArrived(at date: Date) { trace.markArrived(at: date) }
     func trim(to date: Date) { trace.trim(to: date) }
     func reopen() { trace.reopen() }

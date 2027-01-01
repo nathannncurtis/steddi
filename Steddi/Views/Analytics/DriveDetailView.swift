@@ -3,17 +3,19 @@ import SwiftData
 import Charts
 import MapKit
 
-/// Per-drive deep dive: speed-vs-time chart with traffic shading, a
-/// speed-colored route thumbnail, and stat cards.
-///
-/// The GPS blob is decoded once, lazily, in `.task` — never on list render —
-/// and the decoded payload dies with this view's @State on dismissal.
+/// One drive: where, when and how long at once, then its speed chart and map once the recording is read.
 struct DriveDetailView: View {
     let record: DriveRecord
     let onDelete: () -> Void
 
+    private static let chartHeight: CGFloat = 220
+    private static let mapHeight: CGFloat = 200
+
+    @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
-    @State private var confirmDelete = false
+    @State private var deletion: DeletionRequest?
+    /// Reading a drive after its delete is saved crashes, so the page stops drawing it first.
+    @State private var isDeleted = false
     @State private var detail: DriveDetail?
     @AppStorage("steddi.units") private var unitsRaw: String = MeasurementUnit.miles.rawValue
 
@@ -22,16 +24,20 @@ struct DriveDetailView: View {
     }
 
     var body: some View {
+        if isDeleted {
+            Color.clear
+        } else {
+            page
+        }
+    }
+
+    private var page: some View {
         ScrollView {
             VStack(spacing: 20) {
-                if let detail {
-                    header(detail)
-                    statsGrid(detail)
-                    speedChartSection(detail)
-                    mapSection(detail)
-                } else {
-                    loadingState
-                }
+                header
+                statsGrid
+                speedChartSection
+                mapSection
             }
             .padding()
         }
@@ -41,40 +47,32 @@ struct DriveDetailView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button("Delete Drive", systemImage: "trash", role: .destructive) {
-                    confirmDelete = true
+                    deletion = record.deletionRequest
                 }
             }
         }
-        .confirmationDialog("Delete this drive?", isPresented: $confirmDelete, titleVisibility: .visible) {
-            Button("Delete Drive", role: .destructive) {
-                dismiss()
-                onDelete()
-            }
-        } message: {
-            Text("It will no longer count toward your averages and trends.")
+        .confirmsDeletion(of: $deletion) { _ in
+            isDeleted = true
+            dismiss()
+            onDelete()
         }
         .task {
             guard detail == nil else { return }
-            // Capture the record into a Sendable snapshot ON the MainActor (this
-            // touches the @Model), then decode/resample the GPS blob OFF the
-            // MainActor in a detached task. The `.task` body inherits MainActor
-            // isolation, so without the detach the blob decode would run inline
-            // on the main thread and hitch the push transition for long traces.
-            let snapshot = AnalyticsService.snapshot(of: record)
-            detail = await Task.detached(priority: .userInitiated) {
-                AnalyticsService.buildDriveDetail(from: snapshot)
-            }.value
+            detail = await AnalyticsService.driveDetail(id: record.id, container: modelContext.container)
         }
     }
 
     // MARK: - Header
 
-    private func header(_ detail: DriveDetail) -> some View {
+    private var header: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(detail.title)
+            Text(record.title)
                 .font(SteddiTheme.heading(24))
                 .foregroundStyle(SteddiTheme.textPrimary)
-            Text(detail.startedAt.formatted(date: .complete, time: .shortened))
+            Text(record.startedAt.formatted(date: .complete, time: .omitted))
+                .font(SteddiTheme.body(14))
+                .foregroundStyle(SteddiTheme.textSecondary)
+            Text(record.endedEarly == true ? "\(timesText) \u{00B7} ended early" : timesText)
                 .font(SteddiTheme.body(14))
                 .foregroundStyle(SteddiTheme.textSecondary)
             SteadyLine()
@@ -83,49 +81,75 @@ struct DriveDetailView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    private var timesText: String {
+        guard let end = record.endedAt, end > record.startedAt else {
+            return record.startedAt.formatted(date: .omitted, time: .shortened)
+        }
+        return (record.startedAt..<end).formatted(.interval.hour().minute())
+    }
+
     // MARK: - Stats
 
-    private func statsGrid(_ detail: DriveDetail) -> some View {
+    private var statsGrid: some View {
         let columns = [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
-        return LazyVGrid(columns: columns, spacing: 12) {
-            StatCard(
-                value: AnalyticsFormat.duration(seconds: detail.durationSeconds),
-                label: "Duration", icon: "clock"
-            )
-            StatCard(
-                value: AnalyticsFormat.duration(seconds: detail.trafficSeconds),
-                label: "In traffic", icon: "car.rear.waves.up",
-                // Value is drawn AS TEXT on a surface, so use the surface-adaptive
-                // legible variants (not the raw fill hues, which fail AA in
-                // light/grey) — matches AggregateStatsCards and StatCard's preview.
-                tint: detail.trafficSeconds > 0 ? SteddiTheme.warmRedText : SteddiTheme.sageText
-            )
-            StatCard(
-                value: detail.averageSpeedMps.map { AnalyticsFormat.speedValue(mps: $0, unit: units) } ?? "—",
-                label: "Avg speed", unit: AnalyticsFormat.speedUnit(units), icon: "gauge.with.needle"
-            )
-            StatCard(
-                value: detail.maxSpeedMps.map { AnalyticsFormat.speedValue(mps: $0, unit: units) } ?? "—",
-                label: "Top speed", unit: AnalyticsFormat.speedUnit(units), icon: "speedometer"
-            )
+        let slow = record.trafficDurationSeconds ?? 0
+        let isHeavy = DriveMeasure.isHeavy(slow: slow, driving: record.drivingSeconds)
+        return VStack(alignment: .leading, spacing: 12) {
+            LazyVGrid(columns: columns, spacing: 12) {
+                StatCard(
+                    value: AnalyticsFormat.duration(seconds: record.drivingSeconds),
+                    label: "Driving", icon: "clock"
+                )
+                if slow >= AggregateStatsCards.leastSlowSeconds {
+                    StatCard(
+                        value: AnalyticsFormat.duration(seconds: slow),
+                        label: "Slow or stopped", icon: "car.rear.waves.up",
+                        tint: isHeavy ? SteddiTheme.warmRedText : SteddiTheme.textPrimary
+                    )
+                }
+                StatCard(
+                    value: speedText(record.averageSpeedMps),
+                    label: "Avg speed", unit: AnalyticsFormat.speedUnit(units), icon: "gauge.with.needle"
+                )
+                StatCard(
+                    value: speedText(record.maxSpeedMps),
+                    label: "Top speed", unit: AnalyticsFormat.speedUnit(units), icon: "speedometer"
+                )
+            }
+            if let detail, detail.stoppedSeconds > 0 {
+                Text("plus \(AnalyticsFormat.duration(seconds: detail.stoppedSeconds)) stopped")
+                    .font(SteddiTheme.body(14))
+                    .foregroundStyle(SteddiTheme.textSecondary)
+            }
         }
+    }
+
+    private func speedText(_ mps: Double?) -> String {
+        mps.map { AnalyticsFormat.speedValue(mps: $0, unit: units) } ?? AggregateStatsCards.dash
     }
 
     // MARK: - Speed Chart
 
-    private func speedChartSection(_ detail: DriveDetail) -> some View {
+    private var speedChartSection: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Speed")
                 .font(SteddiTheme.heading(18))
                 .foregroundStyle(SteddiTheme.textPrimary)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-            Group {
-                if detail.speedPoints.count >= 2 {
-                    speedChart(detail)
-                } else {
-                    chartPlaceholder
+            VStack(alignment: .leading, spacing: 8) {
+                Group {
+                    if let detail {
+                        if detail.speedPoints.count >= 2 { speedChart(detail) } else { chartPlaceholder }
+                    } else {
+                        ProgressView().tint(SteddiTheme.accent)
+                    }
                 }
+                .frame(maxWidth: .infinity)
+                .frame(height: Self.chartHeight)
+                ChartKey(color: SteddiTheme.warmRed.opacity(0.4), label: "Slow or stopped")
+                    .opacity(detail?.slowRanges.isEmpty == false ? 1 : 0)
+                    .accessibilityHidden(detail?.slowRanges.isEmpty != false)
             }
             .padding(16)
             .background {
@@ -137,8 +161,7 @@ struct DriveDetailView: View {
 
     private func speedChart(_ detail: DriveDetail) -> some View {
         Chart {
-            // Traffic shading: full-height bands where the drive crawled.
-            ForEach(Array(detail.trafficRanges.enumerated()), id: \.offset) { _, range in
+            ForEach(Array(detail.slowRanges.enumerated()), id: \.offset) { _, range in
                 RectangleMark(
                     xStart: .value("From", range.lowerBound / 60),
                     xEnd: .value("To", max(range.upperBound, range.lowerBound + 10) / 60)
@@ -193,7 +216,6 @@ struct DriveDetailView: View {
                 AxisValueLabel().foregroundStyle(SteddiTheme.textSecondary)
             }
         }
-        .frame(height: 220)
     }
 
     private var chartPlaceholder: some View {
@@ -201,12 +223,10 @@ struct DriveDetailView: View {
             Image(systemName: "waveform.slash")
                 .font(.system(size: 28))
                 .foregroundStyle(SteddiTheme.textMuted)
-            Text("No GPS trace for this drive")
+            Text("Nothing was recorded on this drive")
                 .font(SteddiTheme.body(14))
                 .foregroundStyle(SteddiTheme.textSecondary)
         }
-        .frame(maxWidth: .infinity)
-        .frame(height: 160)
     }
 
     private func displaySpeed(_ mps: Double) -> Double {
@@ -219,8 +239,8 @@ struct DriveDetailView: View {
     // MARK: - Route Map
 
     @ViewBuilder
-    private func mapSection(_ detail: DriveDetail) -> some View {
-        if detail.routeSamples.count >= 2 {
+    private var mapSection: some View {
+        if detail == nil || (detail?.routeSamples.count ?? 0) >= 2 {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(alignment: .firstTextBaseline) {
                     Text("Route")
@@ -229,43 +249,26 @@ struct DriveDetailView: View {
                     Spacer()
                     speedLegend
                 }
-                SpeedColoredRouteMap(samples: detail.routeSamples)
-                    .frame(height: 200)
-                    .clipShape(RoundedRectangle(cornerRadius: SteddiTheme.radiusCard))
-                    .allowsHitTesting(false)
+                Group {
+                    if let detail {
+                        SpeedColoredRouteMap(samples: detail.routeSamples)
+                    } else {
+                        SteddiTheme.surfaceSecondary.overlay { ProgressView().tint(SteddiTheme.accent) }
+                    }
+                }
+                .frame(height: Self.mapHeight)
+                .clipShape(RoundedRectangle(cornerRadius: SteddiTheme.radiusCard))
+                .allowsHitTesting(false)
             }
         }
     }
 
     private var speedLegend: some View {
         HStack(spacing: 10) {
-            legendDot(color: SteddiTheme.warmRed, label: "Slow")
-            legendDot(color: SteddiTheme.accent, label: "Moving")
-            legendDot(color: SteddiTheme.sage, label: "Fast")
+            ChartKey(color: SteddiTheme.warmRed, label: "Slow")
+            ChartKey(color: SteddiTheme.accent, label: "Moving")
+            ChartKey(color: SteddiTheme.sage, label: "Fast")
         }
-    }
-
-    private func legendDot(color: Color, label: String) -> some View {
-        HStack(spacing: 4) {
-            Circle().fill(color).frame(width: 7, height: 7)
-            Text(label)
-                .font(.system(size: 11))
-                .foregroundStyle(SteddiTheme.textSecondary)
-        }
-    }
-
-    // MARK: - Loading
-
-    private var loadingState: some View {
-        VStack(spacing: 12) {
-            ProgressView()
-                .tint(SteddiTheme.accent)
-            Text("Reading drive trace…")
-                .font(SteddiTheme.body(14))
-                .foregroundStyle(SteddiTheme.textSecondary)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.top, 120)
     }
 }
 
@@ -276,8 +279,6 @@ struct DriveDetailView: View {
 private struct SpeedColoredRouteMap: UIViewRepresentable {
     let samples: [DriveDetail.RouteSample]
 
-    /// Below this is slow/stopped (~10 mph).
-    static let slowThresholdMps = 4.5
     /// Above this is free flow (~35 mph).
     static let fastThresholdMps = 15.6
 
@@ -334,6 +335,10 @@ private struct SpeedColoredRouteMap: UIViewRepresentable {
         }
         flush()
 
+        if let start = samples.first?.coordinate, let end = samples.last?.coordinate {
+            mapView.addAnnotations([RouteEnd(.start, at: start), RouteEnd(.end, at: end)])
+        }
+
         if !boundingRect.isNull {
             mapView.setVisibleMapRect(
                 boundingRect,
@@ -344,12 +349,39 @@ private struct SpeedColoredRouteMap: UIViewRepresentable {
     }
 
     static func band(for speedMps: Double) -> Int {
-        if speedMps < slowThresholdMps { return 0 }
+        if speedMps < DriveMeasure.slowSpeed { return 0 }
         if speedMps < fastThresholdMps { return 1 }
         return 2
     }
 
+    private final class RouteEnd: NSObject, MKAnnotation {
+        enum Kind { case start, end }
+        let kind: Kind
+        let coordinate: CLLocationCoordinate2D
+        var title: String? { kind == .start ? "Start" : "End" }
+
+        init(_ kind: Kind, at coordinate: CLLocationCoordinate2D) {
+            self.kind = kind
+            self.coordinate = coordinate
+            super.init()
+        }
+    }
+
     final class Coordinator: NSObject, MKMapViewDelegate {
+        func mapView(_ mapView: MKMapView, viewFor annotation: MKAnnotation) -> MKAnnotationView? {
+            guard let mark = annotation as? RouteEnd else { return nil }
+            let view = MKAnnotationView(annotation: mark, reuseIdentifier: nil)
+            let symbol = mark.kind == .start ? "circle.circle.fill" : NavigationAttributes.arrivalSymbol
+            view.image = UIImage(
+                systemName: symbol,
+                withConfiguration: UIImage.SymbolConfiguration(pointSize: mark.kind == .start ? 15 : 24, weight: .semibold)
+            )?.withTintColor(.label, renderingMode: .alwaysOriginal)
+            view.displayPriority = .required
+            if mark.kind == .end { view.centerOffset = CGPoint(x: 0, y: -(view.image?.size.height ?? 0) * 0.35) }
+            view.accessibilityLabel = mark.title
+            return view
+        }
+
         func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
             guard let polyline = overlay as? MKPolyline else {
                 return MKOverlayRenderer(overlay: overlay)

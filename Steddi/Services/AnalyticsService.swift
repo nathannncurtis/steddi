@@ -25,6 +25,24 @@ enum AnalyticsTimeWindow: String, CaseIterable, Identifiable {
         }
     }
 
+    /// "the last 4 weeks"; nil for everything.
+    var spokenName: String? {
+        switch self {
+        case .fourWeeks: return "the last 4 weeks"
+        case .threeMonths: return "the last 3 months"
+        case .oneYear: return "the last year"
+        case .all: return nil
+        }
+    }
+
+    /// The traffic chart's bars: a year of days would be too thin to read.
+    var chartUnit: Calendar.Component {
+        switch self {
+        case .fourWeeks, .threeMonths: return .day
+        case .oneYear, .all: return .weekOfYear
+        }
+    }
+
     /// Inclusive lower bound for the window, or nil for `.all`.
     func startDate(now: Date = Date(), calendar: Calendar = .current) -> Date? {
         switch self {
@@ -38,27 +56,28 @@ enum AnalyticsTimeWindow: String, CaseIterable, Identifiable {
 
 // MARK: - Value Types
 
-/// Lightweight, Sendable snapshot of a completed drive used by the pure
-/// trend/aggregation math. Built from DriveRecord summary fields — never
-/// from the GPS blob.
+/// One direction of one commute.
+struct DriveWay: Hashable, Sendable {
+    let commuteID: UUID
+    let direction: CommuteDirection
+
+    var key: String { "\(commuteID.uuidString)-\(direction.rawValue)" }
+}
+
+/// The numbers of one stored drive, without its recording.
 struct DriveSample: Sendable, Equatable {
+    var id = UUID()
     let startedAt: Date
     let durationSeconds: Double
     let trafficSeconds: Double
+    /// Nil for an errand.
+    var way: DriveWay?
+    var place: String?
+    /// A commute that ended early says nothing about how long the commute takes.
+    var isFinished = true
 
     var durationMinutes: Double { durationSeconds / 60 }
     var trafficMinutes: Double { trafficSeconds / 60 }
-}
-
-/// A finished drive of a saved commute in a known direction.
-struct CommuteDrive: Sendable, Equatable {
-    let commuteId: UUID
-    let direction: CommuteDirection
-    /// Shown in trends, e.g. "Drive to Office".
-    let label: String
-    let sample: DriveSample
-
-    var groupID: String { "\(commuteId.uuidString)-\(direction.rawValue)" }
 }
 
 /// A human-readable trend with sentiment and supporting sparkline data.
@@ -85,191 +104,132 @@ struct SpeedTrendPoint: Identifiable, Equatable, Sendable {
     let speedMps: Double
 
     var id: Double { offsetSeconds }
-    var speedMph: Double { speedMps * 2.23694 }
-    var inTraffic: Bool { speedMps < DriveRecord.trafficSpeedThresholdMps }
 }
 
-/// Time-in-traffic for one drive, plotted over calendar time.
+/// Slow or stopped time in one day or week.
 struct TrafficTimePoint: Identifiable, Equatable {
     let date: Date
     let trafficMinutes: Double
-    let totalMinutes: Double
 
     var id: Date { date }
 }
 
-/// Window-level aggregate statistics for the stat cards and weekday chart.
 struct AggregateStats: Equatable {
-    let driveCount: Int
-    let totalDrivingSeconds: Double
-    let totalTrafficSeconds: Double
-    let averageDurationSeconds: Double
-    let medianDurationSeconds: Double
-    let p90DurationSeconds: Double
-    let weekdayAverages: [WeekdayAverage]
-
-    static let empty = AggregateStats(
-        driveCount: 0, totalDrivingSeconds: 0, totalTrafficSeconds: 0,
-        averageDurationSeconds: 0, medianDurationSeconds: 0,
-        p90DurationSeconds: 0, weekdayAverages: []
-    )
+    var driveCount = 0
+    var totalDrivingSeconds = 0.0
+    var totalTrafficSeconds = 0.0
+    var ways: [WayStats] = []
+    var weekdayBars: [WeekdayBar] = []
 }
 
-/// Average drive duration for one weekday. `weekdayIndex` 0 = Sunday.
-struct WeekdayAverage: Identifiable, Equatable {
-    let weekdayIndex: Int
+/// What one direction of a commute usually takes, and what a slow day takes.
+struct WayStats: Identifiable, Equatable {
+    let id: String
     let label: String
+    let typicalSeconds: Double
+    let slowSeconds: Double
+    let driveCount: Int
+}
+
+/// The average of one direction on one day of the week.
+struct WeekdayBar: Identifiable, Equatable {
+    /// Counts from Sunday = 1, as `Calendar` does.
+    let weekday: Int
+    /// 0 or 1: the most-driven direction, and the second.
+    let wayIndex: Int
+    let wayLabel: String
     let averageMinutes: Double
     let driveCount: Int
 
-    var id: Int { weekdayIndex }
+    var id: String { "\(weekday)-\(wayIndex)" }
 }
 
-/// Sendable snapshot of one DriveRecord, captured on the MainActor before
-/// the heavy GPS-blob decode is handed to a detached, off-main task. Holds
-/// only value types (the GPS array is a Codable struct array), so it crosses
-/// the actor boundary without touching the non-Sendable @Model off-actor.
-struct DriveRecordSnapshot: Sendable {
-    let id: UUID
-    let title: String
-    let startedAt: Date
-    let durationSeconds: Double
-    let trafficSeconds: Double
-    let maxSpeedMps: Double?
-    let averageSpeedMps: Double?
-    let points: [GPSPoint]
-}
-
-/// Everything DriveDetailView needs, built once from a single record's GPS
-/// blob (the only place the blob is decoded) and discarded on dismissal.
+/// What a drive's own page draws from its recording.
 struct DriveDetail: Sendable {
     struct RouteSample: Sendable {
         let coordinate: CLLocationCoordinate2D
         let speedMps: Double
     }
 
-    let id: UUID
-    let title: String
-    let startedAt: Date
-    let durationSeconds: Double
-    let trafficSeconds: Double
-    let maxSpeedMps: Double?
-    let averageSpeedMps: Double?
-    /// Resampled speed-vs-time points (bounded count).
     let speedPoints: [SpeedTrendPoint]
-    /// Offset ranges (seconds) where the drive was stopped/crawling —
-    /// rendered as shading behind the speed chart.
-    let trafficRanges: [ClosedRange<Double>]
-    /// Simplified route trace with per-point speed for the colored polyline.
+    /// Slow or stopped, in seconds from the start of the chart.
+    let slowRanges: [ClosedRange<Double>]
     let routeSamples: [RouteSample]
+    let stoppedSeconds: Double
 }
 
 // MARK: - Analytics Service
 
-/// Drives the analytics screens. Aggregation reads DriveRecord summary
-/// fields (computed on write) and the CommuteAnalyticsAggregate cache —
-/// the raw GPS blob is only decoded for a single drive in the detail view,
-/// or once per legacy record during backfill.
+/// Drives the history page. Every number comes from the stored fields of the drives, read once off the main
+/// thread; a recording is read only for a drive's own page.
 @Observable
 @MainActor
 final class AnalyticsService {
 
-    private(set) var aggregateStats: AggregateStats = .empty
+    /// Nil until the drives have been counted once.
+    private(set) var aggregateStats: AggregateStats?
     private(set) var trendInsights: [TrendInsight] = []
     private(set) var trafficTimeData: [TrafficTimePoint] = []
     private(set) var recentDrives: [DriveRecord] = []
-    private(set) var isLoading = false
+    private(set) var hasMoreDrives = false
     /// Shown in place of trends when the window has too little data.
     private(set) var trendGateMessage: String?
+    /// The newest drive in any window.
+    private(set) var lastDriveAt: Date?
 
-    /// The window/clock AND the view's `ModelContext` the most recent load ran
-    /// with, so a background backfill can re-aggregate into the SAME context the
-    /// view owns once it finishes draining legacy records — keeping `recentDrives`
-    /// bound to the view's context rather than a throwaway one. MainActor-isolated
-    /// and only ever read/written on the MainActor, so holding the (non-Sendable)
-    /// context here never crosses an actor boundary.
+    private var samples: [DriveSample]?
+    private var shownDrives = AnalyticsService.drivePage
+    /// A count that started before a drive was deleted still has it.
+    private var deletedIDs: Set<UUID> = []
     private var lastLoad: (window: AnalyticsTimeWindow, context: ModelContext, now: Date)?
-    /// Guards against spawning overlapping backfill passes when loadAnalytics is
-    /// called repeatedly (appear + window changes) before the first one drains.
-    private var backfillInFlight = false
-    /// Guards against spawning overlapping weekly-aggregate rebuilds when the
-    /// 1Y/All window is (re)loaded repeatedly before a rebuild finishes.
-    private var rebuildInFlight = false
+    @ObservationIgnored private(set) var countTask: Task<Void, Never>?
 
-    /// How many drives the list section shows.
-    static let recentDriveLimit = 50
-    /// Regression and traffic charts operate on at most this many recent
-    /// drives, regardless of window size.
-    nonisolated static let trendSampleLimit = 120
-    nonisolated static let commuteTrendDriveLimit = 400
+    nonisolated static let drivePage = 50
+    /// The next page is read while this many rows are still below the finger.
+    nonisolated static let pageAhead = 10
     /// Both directions of the main commute.
-    nonisolated static let maxTrendGroups = 2
-    /// Time-in-traffic chart caps at this many bars.
-    nonisolated static let trafficChartLimit = 60
-    /// Drives longer than this are recording glitches, not commutes.
-    nonisolated static let maxPlausibleDurationSeconds: Double = 5 * 3600
+    nonisolated static let maxWays = 2
+    nonisolated static let minDrivesForWay = 5
+    /// Bars for one lucky Tuesday would say nothing about Tuesdays.
+    nonisolated static let minDaysForWeekdayChart = 3
+    nonisolated static let minDrivesPerDay = 2
 
     // MARK: Loading
 
-    /// Loads stats, trends, and the recent-drive list for a window.
-    ///
-    /// Small windows (4w/3m) aggregate raw summary fields directly — a
-    /// bounded, scalar-only fetch. Large windows (1y/all) go cache-first
-    /// through CommuteAnalyticsAggregate weekly buckets, rebuilding only
-    /// buckets that are stale or whose drive count changed.
+    /// Counts the drives and shows a window. What was counted before stays up until the new count is done.
     func loadAnalytics(window: AnalyticsTimeWindow, context: ModelContext, now: Date = Date()) {
-        isLoading = true
-        defer { isLoading = false }
-
-        lastLoad = (window, context, now)
-        aggregate(window: window, context: context, now: now)
-
-        // Legacy records (saved before the summary fields existed) decode their
-        // entire GPS blob to backfill summaries — far too heavy for the MainActor
-        // on the hottest analytics path. Drain that batch on a background context
-        // and re-aggregate when it lands, so the first paint is never blocked.
-        scheduleBackfill(container: context.container)
-    }
-
-    /// Builds and publishes every window aggregate from the cached summary
-    /// fields. Pure with respect to the GPS blob — never decodes it.
-    private func aggregate(window: AnalyticsTimeWindow, context: ModelContext, now: Date) {
-        let calendar = Calendar.current
-        let windowStart = window.startDate(now: now, calendar: calendar)
-
-        switch window {
-        case .fourWeeks, .threeMonths:
-            let samples = Self.fetchSamples(context: context, from: windowStart)
-            aggregateStats = Self.computeAggregateStats(samples: samples, calendar: calendar)
-            trafficTimeData = Self.buildTrafficChart(samples: Array(samples.suffix(Self.trafficChartLimit)))
-
-        case .oneYear, .all:
-            // The weekly-aggregate rebuild does an unbounded historical fetch +
-            // context.save() — too heavy for the MainActor on the hottest
-            // analytics path. When the cache is stale, drain the rebuild on a
-            // background ModelContext and re-aggregate when it lands (mirrors
-            // scheduleBackfill); paint cache-first NOW with whatever buckets
-            // already exist so the first frame is never blocked. The cache-first
-            // read self-corrects once the background rebuild re-aggregates.
-            if Self.aggregatesNeedRebuild(context: context, now: now, calendar: calendar) {
-                scheduleRebuild(container: context.container)
-            }
-            aggregateStats = Self.cacheFirstStats(
-                context: context, windowStart: windowStart, now: now, calendar: calendar
-            )
-            let trendSamples = Self.fetchSamples(
-                context: context, from: windowStart, newestFirstLimit: Self.trendSampleLimit
-            )
-            trafficTimeData = Self.buildTrafficChart(samples: Array(trendSamples.suffix(Self.trafficChartLimit)))
+        show(window, context: context, now: now)
+        guard countTask == nil else { return }
+        let container = context.container
+        countTask = Task { [weak self] in
+            let counted = await Task.detached(priority: .userInitiated) {
+                let recounted = DriveRecount.run(container)
+                return (recounted: recounted, samples: Self.fetchSamples(context: ModelContext(container)))
+            }.value
+            guard let self else { return }
+            self.countTask = nil
+            self.samples = counted.samples.filter { !self.deletedIDs.contains($0.id) }
+            guard let last = self.lastLoad else { return }
+            if counted.recounted > 0 { Self.refreshFromStore(last.context) }
+            self.show(last.window, context: last.context, now: last.now)
         }
-
-        applyTrends(Self.commuteTrends(
-            Self.fetchCommuteDrives(context: context, from: windowStart), now: now, calendar: calendar
-        ))
-        recentDrives = fetchRecentDrives(from: windowStart, context: context)
     }
 
-    /// Deletes one drive and refreshes every number that included it.
+    func show(_ window: AnalyticsTimeWindow, context: ModelContext, now: Date = Date()) {
+        if lastLoad?.window != window { shownDrives = Self.drivePage }
+        lastLoad = (window, context, now)
+        fetchDrives()
+        publish()
+    }
+
+    /// Called as rows come on screen.
+    func loadMore(after drive: DriveRecord) {
+        guard hasMoreDrives, recentDrives.suffix(Self.pageAhead).contains(where: { $0.id == drive.id }) else { return }
+        shownDrives += Self.drivePage
+        fetchDrives()
+    }
+
+    /// Deletes one drive and takes it out of every number that included it.
     func delete(_ drive: DriveRecord, context: ModelContext) throws {
         let id = drive.id
         context.delete(drive)
@@ -280,87 +240,41 @@ final class AnalyticsService {
             throw error
         }
         DriveTraceStore.shared.forgetEvidence(of: id)
+        deletedIDs.insert(id)
+        samples?.removeAll { $0.id == id }
+        fetchDrives()
+        publish()
+    }
+
+    private func publish() {
+        guard let samples, let last = lastLoad else { return }
+        let calendar = Calendar.current
+        let start = last.window.startDate(now: last.now, calendar: calendar) ?? .distantPast
+        let shown = samples.filter { $0.startedAt >= start }
+        aggregateStats = Self.computeAggregateStats(samples: shown, calendar: calendar)
+        trafficTimeData = Self.buildTrafficChart(samples: shown, unit: last.window.chartUnit, calendar: calendar)
+        let trends = Self.commuteTrends(shown, calendar: calendar)
+        trendInsights = trends.insights
+        trendGateMessage = trends.gateMessage
+        lastDriveAt = samples.last?.startedAt
+    }
+
+    /// Only the stored fields the rows show are read; a start that went nowhere has no driving time.
+    private func fetchDrives() {
         guard let last = lastLoad else { return }
-        aggregate(window: last.window, context: context, now: last.now)
-    }
-
-    /// Drains the legacy-summary backfill on a detached background context, then
-    /// re-aggregates the current window on the MainActor if any record was
-    /// finalized. At most one pass runs at a time; if more legacy records remain
-    /// after a full batch, another pass is queued so the backlog drains across a
-    /// few cycles without ever touching the main thread.
-    private func scheduleBackfill(container: ModelContainer) {
-        guard !backfillInFlight else { return }
-        backfillInFlight = true
-
-        Task.detached(priority: .utility) {
-            let backfilled = Self.backfillMissingSummaries(container: container)
-
-            await MainActor.run {
-                self.backfillInFlight = false
-                guard backfilled > 0, let last = self.lastLoad else { return }
-                // The background context finalized these records in the store,
-                // but the view's (main) context still holds them registered with
-                // their pre-backfill cached values (totalDurationSeconds == nil),
-                // so a plain re-fetch would hand back the SAME stale objects and
-                // the freshly-written durations wouldn't appear until next launch.
-                // Drop the stale registered state first so the re-aggregate reads
-                // the just-persisted rows from the store.
-                Self.refreshFromStore(last.context)
-                // Newly-finalized records now qualify for aggregation. Re-aggregate
-                // into the SAME context the view passed to `loadAnalytics` (stashed
-                // in `lastLoad`), so `recentDrives` stays bound to the view's
-                // context — not a throwaway one a detail/edit/delete flow would then
-                // read from a different context than the rest of the app. Safe to
-                // reuse here: this block runs on the MainActor, the same actor that
-                // wrote `lastLoad`, so the non-Sendable context never crosses actors.
-                self.aggregate(window: last.window, context: last.context, now: last.now)
-                // A full batch likely means more legacy records remain — keep
-                // draining until the backlog is empty.
-                if backfilled >= Self.backfillBatchSize {
-                    self.scheduleBackfill(container: container)
-                }
-            }
-        }
-    }
-
-    /// Rebuilds the stale weekly aggregate buckets on a detached background
-    /// context, then re-aggregates the current window on the MainActor so the
-    /// cache-first stats pick up the freshly-written buckets. At most one
-    /// rebuild runs at a time; repeated 1Y/All loads while one is in flight are
-    /// coalesced. The heavy unbounded fetch + save never touches the main thread.
-    private func scheduleRebuild(container: ModelContainer) {
-        guard !rebuildInFlight else { return }
-        rebuildInFlight = true
-
-        // Pin the rebuild clock to the load that triggered it, so the open-week
-        // boundary the background rebuild uses matches the cache-first read.
-        let clock = lastLoad?.now ?? Date()
-        Task.detached(priority: .utility) {
-            // Fresh background context on the same container — NOT the view's
-            // MainActor context — so the unbounded historical fetch + save runs
-            // entirely off the main thread. Mirrors backfillMissingSummaries.
-            let ctx = ModelContext(container)
-            Self.rebuildAggregates(context: ctx, now: clock)
-
-            await MainActor.run {
-                self.rebuildInFlight = false
-                guard let last = self.lastLoad else { return }
-                // The background context wrote/deleted weekly buckets in the
-                // store, but the view's (main) context still holds the old
-                // bucket objects registered with their pre-rebuild driveCount /
-                // totals, so a plain re-fetch would merge stale values. Drop the
-                // stale registered state first so cache-first read sees the
-                // freshly-persisted buckets.
-                Self.refreshFromStore(last.context)
-                // Re-aggregate into the SAME context the view passed to
-                // loadAnalytics (stashed in lastLoad), which now sees the buckets
-                // persisted by the background context. Safe to reuse the
-                // non-Sendable context here: this block runs on the MainActor, the
-                // same actor that wrote lastLoad, so it never crosses actors.
-                self.aggregate(window: last.window, context: last.context, now: last.now)
-            }
-        }
+        let start = last.window.startDate(now: last.now) ?? .distantPast
+        var descriptor = FetchDescriptor<DriveRecord>(
+            predicate: #Predicate { $0.startedAt >= start && ($0.movingDurationSeconds ?? 1) > 0 },
+            sortBy: [SortDescriptor(\.startedAt, order: .reverse)]
+        )
+        descriptor.fetchLimit = shownDrives + 1
+        descriptor.propertiesToFetch = [
+            \.id, \.startedAt, \.endedAt, \.totalDurationSeconds, \.movingDurationSeconds,
+            \.trafficDurationSeconds, \.placeName, \.endedEarly, \.wasConverted,
+        ]
+        let found = (try? last.context.fetch(descriptor)) ?? []
+        hasMoreDrives = found.count > shownDrives
+        recentDrives = Array(found.prefix(shownDrives))
     }
 
     /// Drops the view context's in-memory registered/cached object state so the
@@ -412,87 +326,88 @@ final class AnalyticsService {
         context.rollback()
     }
 
-    private func applyTrends(_ result: (insights: [TrendInsight], gateMessage: String?)) {
-        trendInsights = result.insights
-        trendGateMessage = result.gateMessage
+    /// Reads one drive's recording and draws it up, off the main thread.
+    nonisolated static func driveDetail(id: UUID, container: ModelContainer) async -> DriveDetail {
+        await Task.detached(priority: .userInitiated) {
+            let context = ModelContext(container)
+            let record = try? context.fetch(FetchDescriptor<DriveRecord>(predicate: #Predicate { $0.id == id })).first
+            return buildDriveDetail(points: record?.rawGPSPoints ?? [])
+        }.value
     }
 
-    /// Captures everything `buildDriveDetail` needs from a (non-Sendable)
-    /// DriveRecord into a Sendable snapshot. MUST run on the MainActor — it
-    /// faults the GPS blob and the `associatedCommute` relationship — so the
-    /// detached decode never touches the @Model off-actor.
-    @MainActor
-    static func snapshot(of record: DriveRecord) -> DriveRecordSnapshot {
-        DriveRecordSnapshot(
-            id: record.id,
-            title: record.associatedCommute?.name ?? "Drive",
-            startedAt: record.startedAt,
-            durationSeconds: record.totalDurationSeconds
-                ?? record.endedAt.map { $0.timeIntervalSince(record.startedAt) } ?? 0,
-            trafficSeconds: record.trafficDurationSeconds ?? 0,
-            maxSpeedMps: record.maxSpeedMps,
-            averageSpeedMps: record.averageSpeedMps,
-            points: record.rawGPSPoints
-        )
-    }
-
-    /// Builds the detail payload for one drive from a Sendable snapshot. The
-    /// only code path that decodes a GPS blob on behalf of the UI — heavy
-    /// (resamples the full trace twice), so callers run it OFF the MainActor
-    /// (see DriveDetailView.task) on the snapshot captured by `snapshot(of:)`.
-    nonisolated static func buildDriveDetail(from snapshot: DriveRecordSnapshot) -> DriveDetail {
-        let speedPoints = buildSpeedChart(points: snapshot.points)
-        return DriveDetail(
-            id: snapshot.id,
-            title: snapshot.title,
-            startedAt: snapshot.startedAt,
-            durationSeconds: snapshot.durationSeconds,
-            trafficSeconds: snapshot.trafficSeconds,
-            maxSpeedMps: snapshot.maxSpeedMps,
-            averageSpeedMps: snapshot.averageSpeedMps,
-            speedPoints: speedPoints,
-            trafficRanges: trafficRanges(in: speedPoints),
-            routeSamples: buildRouteSamples(points: snapshot.points)
+    nonisolated static func buildDriveDetail(points: [GPSPoint]) -> DriveDetail {
+        DriveDetail(
+            speedPoints: buildSpeedChart(points: points),
+            slowRanges: slowRanges(in: points),
+            routeSamples: buildRouteSamples(points: points),
+            stoppedSeconds: DriveMeasure(points: DriveMeasure.upToLastMove(points), arrived: true).stoppedSeconds
         )
     }
 
     // MARK: - Pure Math (nonisolated, testable)
 
-    /// Window aggregates from drive samples. Outliers already filtered.
-    nonisolated static func computeAggregateStats(samples: [DriveSample], calendar: Calendar = .current) -> AggregateStats {
-        guard !samples.isEmpty else { return .empty }
-
-        let durations = samples.map(\.durationSeconds).sorted()
-        let totalDriving = durations.reduce(0, +)
-        let totalTraffic = samples.map(\.trafficSeconds).reduce(0, +)
-
-        let dayNames = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
-        var sums = Array(repeating: 0.0, count: 7)
-        var counts = Array(repeating: 0, count: 7)
-        for sample in samples {
-            let weekday = calendar.component(.weekday, from: sample.startedAt) - 1
-            sums[weekday] += sample.durationSeconds
-            counts[weekday] += 1
-        }
-        let weekdayAverages: [WeekdayAverage] = (0..<7).compactMap { idx in
-            guard counts[idx] > 0 else { return nil }
-            return WeekdayAverage(
-                weekdayIndex: idx,
-                label: dayNames[idx],
-                averageMinutes: sums[idx] / Double(counts[idx]) / 60,
-                driveCount: counts[idx]
-            )
-        }
-
+    nonisolated static func computeAggregateStats(
+        samples: [DriveSample], calendar: Calendar = .current
+    ) -> AggregateStats {
+        let ways = mainWays(samples)
         return AggregateStats(
             driveCount: samples.count,
-            totalDrivingSeconds: totalDriving,
-            totalTrafficSeconds: totalTraffic,
-            averageDurationSeconds: totalDriving / Double(samples.count),
-            medianDurationSeconds: percentile(sorted: durations, 0.5),
-            p90DurationSeconds: percentile(sorted: durations, 0.9),
-            weekdayAverages: weekdayAverages
+            totalDrivingSeconds: samples.reduce(0) { $0 + $1.durationSeconds },
+            totalTrafficSeconds: samples.reduce(0) { $0 + $1.trafficSeconds },
+            ways: ways.compactMap(wayStats),
+            weekdayBars: weekdayBars(ways, calendar: calendar)
         )
+    }
+
+    /// The finished drives of the two most-driven directions, each oldest first. Mixed together, the longer
+    /// way home would read as a slow day.
+    nonisolated static func mainWays(_ samples: [DriveSample]) -> [[DriveSample]] {
+        let finished = samples.filter { $0.isFinished && $0.way != nil }
+        return Dictionary(grouping: finished) { $0.way?.key ?? "" }
+            .sorted { ($0.value.count, $1.key) > ($1.value.count, $0.key) }
+            .prefix(maxWays)
+            .map { $0.value.sorted { $0.startedAt < $1.startedAt } }
+    }
+
+    private nonisolated static func wayStats(_ drives: [DriveSample]) -> WayStats? {
+        guard drives.count >= minDrivesForWay, let way = drives.last?.way else { return nil }
+        let durations = drives.map(\.durationSeconds).sorted()
+        return WayStats(
+            id: way.key,
+            label: wayLabel(drives),
+            typicalSeconds: percentile(sorted: durations, 0.5),
+            slowSeconds: percentile(sorted: durations, 0.9),
+            driveCount: drives.count
+        )
+    }
+
+    private nonisolated static func wayLabel(_ drives: [DriveSample]) -> String {
+        drives.last?.place.map { "To \($0)" } ?? "Commute"
+    }
+
+    private nonisolated static func weekdayBars(_ ways: [[DriveSample]], calendar: Calendar) -> [WeekdayBar] {
+        let bars = ways.enumerated().flatMap { index, drives -> [WeekdayBar] in
+            Dictionary(grouping: drives) { calendar.component(.weekday, from: $0.startedAt) }
+                .map { weekday, drives in
+                    WeekdayBar(
+                        weekday: weekday,
+                        wayIndex: index,
+                        wayLabel: wayLabel(drives),
+                        averageMinutes: drives.reduce(0) { $0 + $1.durationMinutes } / Double(drives.count),
+                        driveCount: drives.count
+                    )
+                }
+        }
+        let days = Dictionary(grouping: bars, by: \.weekday).values.filter { day in
+            day.reduce(0) { $0 + $1.driveCount } >= minDrivesPerDay
+        }
+        guard days.count >= minDaysForWeekdayChart else { return [] }
+        return bars.sorted { ($0.weekday, $0.wayIndex) < ($1.weekday, $1.wayIndex) }
+    }
+
+    /// The days of the week as the region starts them.
+    nonisolated static func weekdayOrder(_ calendar: Calendar) -> [Int] {
+        (0..<7).map { (calendar.firstWeekday - 1 + $0) % 7 + 1 }
     }
 
     /// Minimum drives in the window before any trend is computed.
@@ -501,136 +416,117 @@ final class AnalyticsService {
     nonisolated static let minSpanDaysForTrends = 14.0
     /// Per-weekday comparison needs this many drives in each half.
     nonisolated static let minDrivesPerWeekdayHalf = 3
-    /// Weekday deltas below this many minutes are noise, not insight.
-    nonisolated static let weekdayDeltaThresholdMinutes = 3.0
-    /// Overall slope below this (minutes/week) reads as steady.
-    nonisolated static let slopeThresholdMinutesPerWeek = 1.5
+    /// Halves closer together than this are the same.
+    nonisolated static let shiftMinutes = 3.0
+    /// So many of the newer drives have to agree, or one bad day would read as a trend.
+    nonisolated static let shiftAgreement = 0.8
 
-    /// Trend computation. Pure: given the same samples and clock it always
-    /// returns the same insights. Returns a gate message instead of trends
-    /// when the data can't honestly support them.
+    /// The middle of the older half and of the newer half, when they are really apart.
+    nonisolated static func shift(in values: [Double]) -> (older: Double, newer: Double)? {
+        let half = values.count / 2
+        guard half > 0 else { return nil }
+        let newest = values.suffix(values.count - half)
+        let older = percentile(sorted: values.prefix(half).sorted(), 0.5)
+        let newer = percentile(sorted: newest.sorted(), 0.5)
+        guard abs(newer - older) >= shiftMinutes else { return nil }
+        let midway = (older + newer) / 2
+        let agreeing = newest.filter { newer > older ? $0 > midway : $0 < midway }.count
+        guard Double(agreeing) >= shiftAgreement * Double(newest.count) else { return nil }
+        return (older, newer)
+    }
+
+    /// Trends of one set of comparable drives, or what is missing for them.
     nonisolated static func computeTrends(
         samples: [DriveSample],
         subject: String = "Your commute",
-        now: Date,
         calendar: Calendar = .current
     ) -> (insights: [TrendInsight], gateMessage: String?) {
-        let valid = samples
-            .filter { $0.durationSeconds > 0 && $0.durationSeconds <= maxPlausibleDurationSeconds }
-            .sorted { $0.startedAt < $1.startedAt }
-
+        let valid = samples.filter { $0.durationSeconds > 0 }.sorted { $0.startedAt < $1.startedAt }
         guard valid.count >= minDrivesForTrends,
               let first = valid.first, let last = valid.last,
               last.startedAt.timeIntervalSince(first.startedAt) >= minSpanDaysForTrends * 86400
         else {
-            return ([], "Trends unlock after about two weeks of drives. Keep going — every drive sharpens the picture.")
+            return ([], "Trends need \(minDrivesForTrends) finished drives of a commute over two weeks or more.")
         }
 
+        let minutes = valid.map(\.durationMinutes)
         var insights: [TrendInsight] = []
-
-        // Overall direction: linear regression of duration over time.
-        let xs = valid.map { $0.startedAt.timeIntervalSince(first.startedAt) / 86400 } // days
-        let ys = valid.map(\.durationMinutes)
-        if let slopePerDay = linearRegressionSlope(xs: xs, ys: ys) {
-            let slopePerWeek = slopePerDay * 7
-            let sparkline = Array(ys.suffix(12))
-            if abs(slopePerWeek) >= slopeThresholdMinutesPerWeek {
-                let worse = slopePerWeek > 0
-                insights.append(TrendInsight(
-                    id: "overall-slope",
-                    message: "\(subject) is getting \(worse ? "slower" : "faster")",
-                    detail: String(format: "About %.0f min per week %@ across %d drives", abs(slopePerWeek), worse ? "longer" : "shorter", valid.count),
-                    sentiment: worse ? .worse : .better,
-                    magnitudeMinutes: abs(slopePerWeek),
-                    sparkline: sparkline
-                ))
-            } else {
-                insights.append(TrendInsight(
-                    id: "overall-steady",
-                    message: "\(subject) is steady",
-                    detail: "No significant change across \(valid.count) drives",
-                    sentiment: .steady,
-                    magnitudeMinutes: 0,
-                    sparkline: sparkline
-                ))
-            }
+        if let change = shift(in: minutes) {
+            insights.append(insight(
+                id: "overall-change", message: "\(subject) is", change: change, sparkline: minutes.suffix(12)
+            ))
+        } else {
+            let typical = percentile(sorted: minutes.sorted(), 0.5)
+            insights.append(TrendInsight(
+                id: "overall-steady",
+                message: "\(subject) is steady",
+                detail: "About \(whole(typical)) min across \(valid.count) drives",
+                sentiment: .steady,
+                magnitudeMinutes: 0,
+                sparkline: Array(minutes.suffix(12))
+            ))
         }
 
-        // Weekday-over-weekday: compare the earlier half of each weekday's
-        // drives against the later half.
         let dayNames = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
-        var byWeekday: [Int: [DriveSample]] = [:]
-        for sample in valid {
-            let weekday = calendar.component(.weekday, from: sample.startedAt) - 1
-            byWeekday[weekday, default: []].append(sample)
-        }
-
-        var weekdayInsights: [(delta: Double, insight: TrendInsight)] = []
-        for (weekday, daySamples) in byWeekday {
-            let half = daySamples.count / 2
-            guard half >= minDrivesPerWeekdayHalf else { continue }
-            let earlier = daySamples.prefix(half)
-            let later = daySamples.suffix(daySamples.count - half)
-            let earlierAvg = earlier.map(\.durationMinutes).reduce(0, +) / Double(earlier.count)
-            let laterAvg = later.map(\.durationMinutes).reduce(0, +) / Double(later.count)
-            let delta = laterAvg - earlierAvg
-            guard abs(delta) >= weekdayDeltaThresholdMinutes else { continue }
-
-            let worse = delta > 0
-            let name = dayNames[weekday]
-            weekdayInsights.append((abs(delta), TrendInsight(
-                id: "weekday-\(weekday)",
-                message: String(format: "%@ drives are %.0f min %@", name, abs(delta), worse ? "slower" : "faster"),
-                detail: "Compared with your earlier \(name) drives in this period",
-                sentiment: worse ? .worse : .better,
-                magnitudeMinutes: abs(delta),
-                sparkline: daySamples.suffix(10).map(\.durationMinutes)
-            )))
-        }
-        // Biggest movers first; cap so the screen stays scannable.
-        insights.append(contentsOf: weekdayInsights.sorted { $0.delta > $1.delta }.prefix(3).map(\.insight))
-
-        // Traffic share trend, only when traffic is a real slice of the drive.
-        let trafficShares = valid.map { $0.durationSeconds > 0 ? $0.trafficSeconds / $0.durationSeconds : 0 }
-        if let trafficSlopePerDay = linearRegressionSlope(xs: xs, ys: trafficShares) {
-            let sharePerWeek = trafficSlopePerDay * 7
-            let avgShare = trafficShares.reduce(0, +) / Double(trafficShares.count)
-            if abs(sharePerWeek) >= 0.03, avgShare >= 0.05 {
-                let worse = sharePerWeek > 0
-                insights.append(TrendInsight(
-                    id: "traffic-share",
-                    message: worse ? "More of your drive is spent in traffic" : "Less of your drive is spent in traffic",
-                    detail: String(format: "Time stopped or crawling is %@ about %.0f%% per week", worse ? "up" : "down", abs(sharePerWeek) * 100),
-                    sentiment: worse ? .worse : .better,
-                    magnitudeMinutes: abs(sharePerWeek) * (valid.map(\.durationMinutes).reduce(0, +) / Double(valid.count)),
-                    sparkline: valid.suffix(12).map(\.trafficMinutes)
-                ))
+        let weekdays = Dictionary(grouping: valid) { calendar.component(.weekday, from: $0.startedAt) }
+            .compactMap { weekday, drives -> TrendInsight? in
+                guard drives.count / 2 >= minDrivesPerWeekdayHalf else { return nil }
+                let minutes = drives.map(\.durationMinutes)
+                guard let change = shift(in: minutes) else { return nil }
+                return insight(
+                    id: "weekday-\(weekday - 1)", message: "\(dayNames[weekday - 1]) drives are",
+                    change: change, sparkline: minutes.suffix(10)
+                )
             }
-        }
+        insights += weekdays.sorted { ($0.magnitudeMinutes, $1.id) > ($1.magnitudeMinutes, $0.id) }.prefix(3)
 
+        let slow = valid.map(\.trafficMinutes)
+        if let change = shift(in: slow) {
+            let worse = change.newer > change.older
+            insights.append(TrendInsight(
+                id: "slow-time",
+                message: worse ? "More slow or stopped time" : "Less slow or stopped time",
+                detail: "\(whole(change.newer)) min lately, was \(whole(change.older)).",
+                sentiment: worse ? .worse : .better,
+                magnitudeMinutes: abs(change.newer - change.older),
+                sparkline: Array(slow.suffix(12))
+            ))
+        }
         return (insights, nil)
     }
 
-    /// Trends for the most-driven commutes, each direction on its own: a longer drive
-    /// home must not read as the drive to work getting slower.
+    private nonisolated static func insight(
+        id: String, message: String, change: (older: Double, newer: Double), sparkline: ArraySlice<Double>
+    ) -> TrendInsight {
+        let worse = change.newer > change.older
+        let apart = abs(change.newer - change.older)
+        return TrendInsight(
+            id: id,
+            message: "\(message) \(worse ? "slower" : "faster")",
+            detail: "About \(whole(apart)) min \(worse ? "longer" : "shorter") lately. "
+                + "\(whole(change.newer)) min, was \(whole(change.older)).",
+            sentiment: worse ? .worse : .better,
+            magnitudeMinutes: apart,
+            sparkline: Array(sparkline)
+        )
+    }
+
+    private nonisolated static func whole(_ minutes: Double) -> Int { Int(minutes.rounded()) }
+
+    /// Trends for the most-driven commutes, each direction on its own.
     nonisolated static func commuteTrends(
-        _ drives: [CommuteDrive],
-        now: Date,
-        calendar: Calendar = .current
+        _ samples: [DriveSample], calendar: Calendar = .current
     ) -> (insights: [TrendInsight], gateMessage: String?) {
-        let groups = Dictionary(grouping: drives, by: \.groupID)
-            .sorted { ($0.value.count, $1.key) > ($1.value.count, $0.key) }
         var insights: [TrendInsight] = []
         var gateMessage: String?
-        for (key, group) in groups.prefix(maxTrendGroups) {
-            guard let label = group.last?.label else { continue }
-            let result = computeTrends(
-                samples: withoutUnfinishedDrives(group.map(\.sample)), subject: label, now: now, calendar: calendar
-            )
+        for drives in mainWays(samples) {
+            guard let way = drives.last?.way else { continue }
+            let label = drives.last?.place.map { "Drive to \($0)" } ?? "Your commute"
+            let result = computeTrends(samples: drives, subject: label, calendar: calendar)
             gateMessage = gateMessage ?? result.gateMessage
             insights += result.insights.map { insight in
                 TrendInsight(
-                    id: "\(key)-\(insight.id)",
+                    id: "\(way.key)-\(insight.id)",
                     message: insight.id.hasPrefix("overall") ? insight.message : "\(label): \(insight.message)",
                     detail: insight.detail,
                     sentiment: insight.sentiment,
@@ -641,29 +537,6 @@ final class AnalyticsService {
         }
         if !insights.isEmpty { return (insights, nil) }
         return ([], gateMessage ?? "Trends follow your saved commutes. Start one from the home screen and they build up here.")
-    }
-
-    /// A commute can't take less than half its usual time, so those drives were ended early.
-    nonisolated static func withoutUnfinishedDrives(_ samples: [DriveSample]) -> [DriveSample] {
-        let usual = percentile(sorted: samples.map(\.durationSeconds).sorted(), 0.5)
-        return samples.filter { $0.durationSeconds >= usual * 0.5 }
-    }
-
-    /// Ordinary least-squares slope. Returns nil when the inputs are
-    /// degenerate (fewer than 2 points or zero x-variance).
-    nonisolated static func linearRegressionSlope(xs: [Double], ys: [Double]) -> Double? {
-        guard xs.count == ys.count, xs.count >= 2 else { return nil }
-        let n = Double(xs.count)
-        let meanX = xs.reduce(0, +) / n
-        let meanY = ys.reduce(0, +) / n
-        var numerator = 0.0
-        var denominator = 0.0
-        for (x, y) in zip(xs, ys) {
-            numerator += (x - meanX) * (y - meanY)
-            denominator += (x - meanX) * (x - meanX)
-        }
-        guard denominator > 0 else { return nil }
-        return numerator / denominator
     }
 
     /// Linear-interpolated percentile of a pre-sorted array.
@@ -720,31 +593,21 @@ final class AnalyticsService {
         }
     }
 
-    /// Time-in-traffic per drive over calendar time, oldest first.
-    nonisolated static func buildTrafficChart(samples: [DriveSample]) -> [TrafficTimePoint] {
-        samples
-            .sorted { $0.startedAt < $1.startedAt }
-            .map { TrafficTimePoint(date: $0.startedAt, trafficMinutes: $0.trafficMinutes, totalMinutes: $0.durationMinutes) }
+    /// Slow or stopped minutes by day or by week, oldest first.
+    nonisolated static func buildTrafficChart(
+        samples: [DriveSample], unit: Calendar.Component = .day, calendar: Calendar = .current
+    ) -> [TrafficTimePoint] {
+        Dictionary(grouping: samples) { calendar.dateInterval(of: unit, for: $0.startedAt)?.start ?? $0.startedAt }
+            .map { TrafficTimePoint(date: $0.key, trafficMinutes: $0.value.reduce(0) { $0 + $1.trafficMinutes }) }
+            .sorted { $0.date < $1.date }
     }
 
-    /// Contiguous offset ranges where the chart shows traffic-speed travel.
-    nonisolated static func trafficRanges(in points: [SpeedTrendPoint]) -> [ClosedRange<Double>] {
-        var ranges: [ClosedRange<Double>] = []
-        var start: Double?
-        var lastOffset: Double = 0
-        for point in points {
-            if point.inTraffic {
-                if start == nil { start = point.offsetSeconds }
-                lastOffset = point.offsetSeconds
-            } else if let s = start {
-                ranges.append(s...max(s, lastOffset))
-                start = nil
-            }
+    /// Slow or stopped stretches in seconds from the chart's first point.
+    nonisolated static func slowRanges(in points: [GPSPoint]) -> [ClosedRange<Double>] {
+        guard let first = points.first(where: { DriveMeasure.isPlausible($0.speed) })?.timestamp else { return [] }
+        return DriveMeasure.slowStretches(in: points).map {
+            $0.lowerBound.timeIntervalSince(first)...$0.upperBound.timeIntervalSince(first)
         }
-        if let s = start {
-            ranges.append(s...max(s, lastOffset))
-        }
-        return ranges
     }
 
     /// Simplified route trace (bounded count) with per-point speed for the
@@ -767,360 +630,31 @@ final class AnalyticsService {
         }
     }
 
-    // MARK: - Lazy Aggregation (cache-first)
-
-    /// Start of the calendar week containing `date`.
-    nonisolated static func weekStart(for date: Date, calendar: Calendar) -> Date {
-        calendar.dateInterval(of: .weekOfYear, for: date)?.start ?? date
-    }
-
-    /// Cheap invalidation check: any stale bucket, or a closed-week drive
-    /// count that no longer matches the cached buckets (drives added or
-    /// deleted). Uses fetchCount — no records are materialized.
-    nonisolated static func aggregatesNeedRebuild(
-        context: ModelContext, now: Date, calendar: Calendar
-    ) -> Bool {
-        let buckets = (try? context.fetch(FetchDescriptor<CommuteAnalyticsAggregate>())) ?? []
-        if buckets.contains(where: { $0.isStale(asOf: now) }) { return true }
-
-        let currentWeekStart = weekStart(for: now, calendar: calendar)
-        let maxDuration = maxPlausibleDurationSeconds
-        let descriptor = FetchDescriptor<DriveRecord>(
-            predicate: #Predicate {
-                $0.startedAt < currentWeekStart &&
-                ($0.totalDurationSeconds ?? 0) > 0 &&
-                ($0.totalDurationSeconds ?? 0) <= maxDuration
-            }
-        )
-        let closedWeekCount = (try? context.fetchCount(descriptor)) ?? 0
-        return closedWeekCount != buckets.reduce(0) { $0 + $1.driveCount }
-    }
-
-    /// Rebuilds the weekly aggregate buckets for every closed week.
-    /// Buckets that are current (same drive count, not stale) are left
-    /// untouched; weeks with no remaining drives lose their bucket.
-    /// The open (current) week is never cached — it's always live.
-    nonisolated static func rebuildAggregates(
-        context: ModelContext, now: Date = Date(), calendar: Calendar = .current
-    ) {
-        let currentWeekStart = weekStart(for: now, calendar: calendar)
-        let samples = fetchSamples(context: context, from: nil, to: currentWeekStart)
-
-        var byWeek: [Date: [DriveSample]] = [:]
-        for sample in samples {
-            byWeek[weekStart(for: sample.startedAt, calendar: calendar), default: []].append(sample)
-        }
-
-        let existing = (try? context.fetch(FetchDescriptor<CommuteAnalyticsAggregate>())) ?? []
-        var existingByWeek: [Date: CommuteAnalyticsAggregate] = [:]
-        for bucket in existing {
-            // Duplicate or out-of-range buckets are corruption — drop them.
-            if existingByWeek[bucket.weekStart] != nil || bucket.weekStart >= currentWeekStart {
-                context.delete(bucket)
-            } else {
-                existingByWeek[bucket.weekStart] = bucket
-            }
-        }
-
-        for (week, weekSamples) in byWeek {
-            if let bucket = existingByWeek.removeValue(forKey: week) {
-                if bucket.driveCount == weekSamples.count, !bucket.isStale(asOf: now) { continue }
-                populate(bucket, with: weekSamples, calendar: calendar, now: now)
-            } else {
-                let bucket = CommuteAnalyticsAggregate(weekStart: week)
-                populate(bucket, with: weekSamples, calendar: calendar, now: now)
-                context.insert(bucket)
-            }
-        }
-
-        // Whatever remains covers weeks that no longer have any drives.
-        for orphan in existingByWeek.values {
-            context.delete(orphan)
-        }
-
-        try? context.save()
-    }
-
-    /// Fills one weekly bucket from its samples.
-    nonisolated private static func populate(
-        _ bucket: CommuteAnalyticsAggregate,
-        with samples: [DriveSample],
-        calendar: Calendar,
-        now: Date
-    ) {
-        let stats = computeAggregateStats(samples: samples, calendar: calendar)
-        bucket.driveCount = stats.driveCount
-        bucket.totalDrivingSeconds = stats.totalDrivingSeconds
-        bucket.totalTrafficSeconds = stats.totalTrafficSeconds
-        bucket.averageDurationSeconds = stats.averageDurationSeconds
-        bucket.medianDurationSeconds = stats.medianDurationSeconds
-        bucket.p90DurationSeconds = stats.p90DurationSeconds
-        var sums = Array(repeating: 0.0, count: 7)
-        var counts = Array(repeating: 0, count: 7)
-        for sample in samples {
-            let weekday = calendar.component(.weekday, from: sample.startedAt) - 1
-            sums[weekday] += sample.durationSeconds
-            counts[weekday] += 1
-        }
-        bucket.weekdayDurationSums = sums
-        bucket.weekdayDriveCounts = counts
-        bucket.generatedAt = now
-    }
-
-    /// Window stats assembled cache-first: cached buckets for fully-covered
-    /// closed weeks, plus raw samples for the partial week at the window's
-    /// start edge and the open current week.
-    nonisolated static func cacheFirstStats(
-        context: ModelContext, windowStart: Date?, now: Date, calendar: Calendar
-    ) -> AggregateStats {
-        let currentWeekStart = weekStart(for: now, calendar: calendar)
-
-        // First week fully inside the window.
-        var firstBucketWeek = Date.distantPast
-        var headSamples: [DriveSample] = []
-        if let windowStart {
-            let startWeek = weekStart(for: windowStart, calendar: calendar)
-            if startWeek == windowStart {
-                firstBucketWeek = startWeek
-            } else {
-                firstBucketWeek = calendar.date(byAdding: .day, value: 7, to: startWeek) ?? startWeek
-                headSamples = fetchSamples(context: context, from: windowStart, to: min(firstBucketWeek, currentWeekStart))
-            }
-        }
-
-        let lower = firstBucketWeek
-        let bucketDescriptor = FetchDescriptor<CommuteAnalyticsAggregate>(
-            predicate: #Predicate { $0.weekStart >= lower && $0.weekStart < currentWeekStart },
-            sortBy: [SortDescriptor(\.weekStart)]
-        )
-        let buckets = (try? context.fetch(bucketDescriptor)) ?? []
-
-        let openSamples = fetchSamples(context: context, from: max(currentWeekStart, windowStart ?? .distantPast))
-        return mergeAggregates(buckets, looseSamples: headSamples + openSamples, calendar: calendar)
-    }
-
-    /// Merges cached weekly buckets with un-cached samples into window
-    /// stats. Counts, totals, averages, and weekday breakdowns merge
-    /// exactly; median/p90 are weighted estimates from the per-week
-    /// percentiles (exact when a single source dominates).
-    nonisolated static func mergeAggregates(
-        _ buckets: [CommuteAnalyticsAggregate],
-        looseSamples: [DriveSample],
-        calendar: Calendar = .current
-    ) -> AggregateStats {
-        guard !buckets.isEmpty else {
-            return computeAggregateStats(samples: looseSamples, calendar: calendar)
-        }
-
-        var driveCount = looseSamples.count
-        var totalDriving = looseSamples.map(\.durationSeconds).reduce(0, +)
-        var totalTraffic = looseSamples.map(\.trafficSeconds).reduce(0, +)
-        var sums = Array(repeating: 0.0, count: 7)
-        var counts = Array(repeating: 0, count: 7)
-        for sample in looseSamples {
-            let weekday = calendar.component(.weekday, from: sample.startedAt) - 1
-            sums[weekday] += sample.durationSeconds
-            counts[weekday] += 1
-        }
-
-        var medianPairs: [(value: Double, weight: Double)] = looseSamples.map { ($0.durationSeconds, 1) }
-        var p90Pairs = medianPairs
-
-        for bucket in buckets {
-            driveCount += bucket.driveCount
-            totalDriving += bucket.totalDrivingSeconds
-            totalTraffic += bucket.totalTrafficSeconds
-            // Both weekday arrays are indexed with the same `idx`; if a corrupt
-            // bucket has mismatched lengths, indexing the shorter one with the
-            // longer's count would crash. Only iterate over the range valid for
-            // BOTH arrays so a malformed bucket is partially-merged at worst,
-            // never fatal.
-            let weekdayCount = min(7, bucket.weekdayDurationSums.count, bucket.weekdayDriveCounts.count)
-            for idx in 0..<weekdayCount {
-                sums[idx] += bucket.weekdayDurationSums[idx]
-                counts[idx] += bucket.weekdayDriveCounts[idx]
-            }
-            if bucket.driveCount > 0 {
-                medianPairs.append((bucket.medianDurationSeconds, Double(bucket.driveCount)))
-                p90Pairs.append((bucket.p90DurationSeconds, Double(bucket.driveCount)))
-            }
-        }
-
-        guard driveCount > 0 else { return .empty }
-
-        let dayNames = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
-        let weekdayAverages: [WeekdayAverage] = (0..<7).compactMap { idx in
-            guard counts[idx] > 0 else { return nil }
-            return WeekdayAverage(
-                weekdayIndex: idx,
-                label: dayNames[idx],
-                averageMinutes: sums[idx] / Double(counts[idx]) / 60,
-                driveCount: counts[idx]
-            )
-        }
-
-        return AggregateStats(
-            driveCount: driveCount,
-            totalDrivingSeconds: totalDriving,
-            totalTrafficSeconds: totalTraffic,
-            averageDurationSeconds: totalDriving / Double(driveCount),
-            medianDurationSeconds: weightedPercentile(medianPairs, 0.5),
-            p90DurationSeconds: weightedPercentile(p90Pairs, 0.9),
-            weekdayAverages: weekdayAverages
-        )
-    }
-
-    /// Step-function weighted percentile: smallest value whose cumulative
-    /// weight reaches `p` of the total.
-    nonisolated static func weightedPercentile(_ pairs: [(value: Double, weight: Double)], _ p: Double) -> Double {
-        let valid = pairs.filter { $0.weight > 0 }.sorted { $0.value < $1.value }
-        guard !valid.isEmpty else { return 0 }
-        let total = valid.reduce(0) { $0 + $1.weight }
-        let target = p * total
-        var cumulative = 0.0
-        for pair in valid {
-            cumulative += pair.weight
-            if cumulative >= target { return pair.value }
-        }
-        return valid[valid.count - 1].value
-    }
-
     // MARK: - Fetching
 
-    /// Completed-drive samples in [from, to), outliers removed, oldest
-    /// first. Fetches only the scalar summary columns — the GPS blob is
-    /// never materialized. `newestFirstLimit` bounds the fetch to the most
-    /// recent N drives (result still returned oldest first).
-    nonisolated static func fetchSamples(
-        context: ModelContext,
-        from start: Date?,
-        to end: Date? = nil,
-        newestFirstLimit: Int? = nil
-    ) -> [DriveSample] {
-        let lower = start ?? Date.distantPast
-        let upper = end ?? Date.distantFuture
-        let maxDuration = maxPlausibleDurationSeconds
-        var descriptor = FetchDescriptor<DriveRecord>(
-            predicate: #Predicate {
-                $0.startedAt >= lower && $0.startedAt < upper &&
-                ($0.totalDurationSeconds ?? 0) > 0 &&
-                ($0.totalDurationSeconds ?? 0) <= maxDuration
-            },
-            sortBy: [SortDescriptor(\.startedAt, order: newestFirstLimit == nil ? .forward : .reverse)]
-        )
-        if let newestFirstLimit {
-            descriptor.fetchLimit = newestFirstLimit
-        }
-        descriptor.propertiesToFetch = [\.startedAt, \.totalDurationSeconds, \.trafficDurationSeconds]
-
-        let records = (try? context.fetch(descriptor)) ?? []
-        let samples = records.map { record in
-            DriveSample(
-                startedAt: record.startedAt,
-                durationSeconds: record.totalDurationSeconds ?? 0,
-                trafficSeconds: record.trafficDurationSeconds ?? 0
-            )
-        }
-        return newestFirstLimit == nil ? samples : samples.sorted { $0.startedAt < $1.startedAt }
-    }
-
-    /// Finished drives that belong to a commute, oldest first, with the direction taken
-    /// from the trip logged when that drive began.
-    nonisolated static func fetchCommuteDrives(context: ModelContext, from start: Date?) -> [CommuteDrive] {
-        let lower = start ?? Date.distantPast
-        let maxDuration = maxPlausibleDurationSeconds
-        var descriptor = FetchDescriptor<DriveRecord>(
-            predicate: #Predicate {
-                $0.startedAt >= lower &&
-                ($0.totalDurationSeconds ?? 0) > 0 &&
-                ($0.totalDurationSeconds ?? 0) <= maxDuration
-            },
-            sortBy: [SortDescriptor(\.startedAt, order: .reverse)]
-        )
-        descriptor.fetchLimit = commuteTrendDriveLimit
-        descriptor.propertiesToFetch = [\.startedAt, \.totalDurationSeconds, \.trafficDurationSeconds]
-        let drives = (try? context.fetch(descriptor)) ?? []
-        guard let oldest = drives.last?.startedAt else { return [] }
-
-        let tripsFrom = oldest.addingTimeInterval(-maxDuration)
-        let trips = (try? context.fetch(FetchDescriptor<CommuteTrip>(
-            predicate: #Predicate { $0.timestamp >= tripsFrom },
-            sortBy: [SortDescriptor(\.timestamp)]
-        ))) ?? []
-        let tripsByCommute = Dictionary(grouping: trips, by: { $0.commute?.id })
-
-        return drives.reversed().compactMap { drive in
-            guard let commute = drive.associatedCommute else { return nil }
-            // A drive is stamped when it is saved, so its trip is the last one logged before that.
-            let trip = tripsByCommute[commute.id]?.last {
-                $0.timestamp <= drive.startedAt.addingTimeInterval(60)
-                    && drive.startedAt.timeIntervalSince($0.timestamp) <= maxDuration
+    /// Every stored drive's numbers, oldest first, without reading a recording.
+    nonisolated static func fetchSamples(context: ModelContext) -> [DriveSample] {
+        var descriptor = FetchDescriptor<DriveRecord>(sortBy: [SortDescriptor(\.startedAt)])
+        descriptor.propertiesToFetch = [
+            \.id, \.startedAt, \.totalDurationSeconds, \.movingDurationSeconds, \.trafficDurationSeconds,
+            \.directionRaw, \.completed, \.placeName,
+        ]
+        descriptor.relationshipKeyPathsForPrefetching = [\.associatedCommute]
+        return ((try? context.fetch(descriptor)) ?? []).compactMap { record in
+            guard record.drivingSeconds > 0 else { return nil }
+            let commute = record.associatedCommute
+            let way = record.direction.flatMap { direction in
+                commute.map { DriveWay(commuteID: $0.id, direction: direction) }
             }
-            guard let direction = trip?.direction else { return nil }
-            let end = direction == .originToDestination ? commute.destination?.name : commute.origin?.name
-            return CommuteDrive(
-                commuteId: commute.id,
-                direction: direction,
-                label: end.map { "Drive to \($0)" } ?? commute.name,
-                sample: DriveSample(
-                    startedAt: drive.startedAt,
-                    durationSeconds: drive.totalDurationSeconds ?? 0,
-                    trafficSeconds: drive.trafficDurationSeconds ?? 0
-                )
+            return DriveSample(
+                id: record.id,
+                startedAt: record.startedAt,
+                durationSeconds: record.drivingSeconds,
+                trafficSeconds: record.trafficDurationSeconds ?? 0,
+                way: way,
+                place: record.direction.flatMap { commute?.targetPlace(for: $0)?.name } ?? record.placeName,
+                isFinished: way == nil || record.completed != false
             )
         }
-    }
-
-    /// Most recent drives for the list section, newest first, capped.
-    ///
-    /// Like `fetchSamples`, this projects only the scalar summary columns the row
-    /// card renders (`id`, `startedAt`, `totalDurationSeconds`,
-    /// `trafficDurationSeconds`) via `propertiesToFetch`, so the large inline GPS
-    /// blob is not faulted in for the (up to 50) list rows. The blob and the
-    /// `associatedCommute` relationship fault lazily on access — the row card
-    /// reads only the projected scalars plus the commute name, and the GPS trace
-    /// is decoded only in the detail path (`buildDriveDetail`).
-    private func fetchRecentDrives(from windowStart: Date?, context: ModelContext) -> [DriveRecord] {
-        var descriptor: FetchDescriptor<DriveRecord>
-        if let windowStart {
-            descriptor = FetchDescriptor<DriveRecord>(
-                predicate: #Predicate { $0.startedAt >= windowStart },
-                sortBy: [SortDescriptor(\.startedAt, order: .reverse)]
-            )
-        } else {
-            descriptor = FetchDescriptor<DriveRecord>(
-                sortBy: [SortDescriptor(\.startedAt, order: .reverse)]
-            )
-        }
-        descriptor.fetchLimit = Self.recentDriveLimit
-        descriptor.propertiesToFetch = [\.id, \.startedAt, \.totalDurationSeconds, \.trafficDurationSeconds]
-        return (try? context.fetch(descriptor)) ?? []
-    }
-
-    /// Max legacy records finalized per backfill pass. A full batch signals more
-    /// remain, so the caller queues another pass until the backlog drains.
-    nonisolated static let backfillBatchSize = 200
-
-    /// One-time migration for records saved before summary fields existed:
-    /// decode their blobs once, persist the summaries, never decode again.
-    ///
-    /// Runs on a fresh background `ModelContext` (NOT the MainActor view context)
-    /// because finalizing a record materializes and iterates its entire raw GPS
-    /// blob — potentially thousands of points each — which would hitch the UI on
-    /// the hottest analytics path. Returns how many records were finalized so the
-    /// caller knows whether to re-aggregate and whether more remain.
-    nonisolated static func backfillMissingSummaries(container: ModelContainer) -> Int {
-        let context = ModelContext(container)
-        var descriptor = FetchDescriptor<DriveRecord>(
-            predicate: #Predicate { $0.endedAt != nil && $0.totalDurationSeconds == nil },
-            sortBy: [SortDescriptor(\.startedAt, order: .reverse)]
-        )
-        descriptor.fetchLimit = backfillBatchSize
-        guard let legacy = try? context.fetch(descriptor), !legacy.isEmpty else { return 0 }
-        for record in legacy {
-            record.finalizeSummary()
-        }
-        try? context.save()
-        return legacy.count
     }
 }

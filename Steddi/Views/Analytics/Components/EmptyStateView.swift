@@ -1,11 +1,10 @@
 import SwiftUI
 
-/// Intentional empty state for analytics surfaces — warm and forward-
-/// looking rather than a bare "no data" shrug.
+/// What the history says when it has nothing to show.
 struct AnalyticsEmptyStateView: View {
     var icon: String = "chart.xyaxis.line"
     var title: String = "No drives yet"
-    var message: String = "Finish a navigation and your commute story starts here."
+    var message: String = "Your drives show up here once you finish one. Trips with several stops aren't kept."
 
     var body: some View {
         VStack(spacing: 16) {

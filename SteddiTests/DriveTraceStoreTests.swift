@@ -77,6 +77,36 @@ struct DriveTraceStoreTests {
         #expect(UsualTime.Drive(record) == nil)
     }
 
+    @Test("A drive is titled by where it went, also after the commute is gone", arguments: [true, false])
+    func titles(finishes: Bool) throws {
+        let context = try inMemoryContext()
+        let commute = roadCommute(in: context)
+        let name = try #require(commute.destination?.name)
+        try context.save()
+        let store = DriveTraceStore(directory: temporaryDirectory())
+        store.begin(id: UUID(), commuteID: commute.id, direction: .originToDestination, routeID: nil)
+        feed(finishes ? road.drive() : road.drive(to: 4000), to: store)
+        let record = try #require(try store.finish(in: context))
+        context.delete(commute)
+        try context.save()
+        #expect(record.title == (finishes ? "To \(name)" : "Toward \(name)"))
+        #expect(record.endedEarly == !finishes)
+    }
+
+    @Test("An errand keeps its place through a killed app")
+    func errandTitle() throws {
+        let context = try inMemoryContext()
+        let folder = temporaryDirectory()
+        let points = road.drive()
+        let end = try #require(points.last?.coordinate)
+        let killed = DriveTraceStore(directory: folder)
+        killed.begin(id: UUID(), commuteID: nil, direction: nil, routeID: nil)
+        killed.setPlace(DrivePlace(name: "Dentist", latitude: end.latitude, longitude: end.longitude))
+        feed(points, to: killed)
+        let record = try #require(try DriveTraceStore(directory: folder).recoverInterrupted(in: context).first)
+        #expect(record.title == "To Dentist")
+    }
+
     @Test("Nothing is recorded after arrival")
     func arrivalStopsRecording() throws {
         let store = DriveTraceStore(directory: temporaryDirectory())

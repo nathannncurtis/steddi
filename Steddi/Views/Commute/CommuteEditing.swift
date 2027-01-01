@@ -118,7 +118,7 @@ enum CommuteEditing {
     private static let drivingNote = "You're driving it now. Directions keep going until you end the drive."
 
     static func deletionRequest(for commute: Commute, isDriving: Bool) -> DeletionRequest {
-        let loss = "Its saved routes are deleted too. Past drives stay in Analytics."
+        let loss = "Its saved routes are deleted too. Past drives stay in Drive history."
         return DeletionRequest(
             id: commute.id,
             title: "Delete \u{201C}\(commute.name)\u{201D}?",

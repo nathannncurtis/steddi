@@ -216,7 +216,7 @@ extension MapMatchingService {
             for (previous, point) in zip(points, points.dropFirst()) {
                 let distance = RouteGeometry.haversineDistance(from: previous.coordinate, to: point.coordinate)
                 let seconds = point.timestamp.timeIntervalSince(previous.timestamp)
-                if seconds > DriveRecord.maxSampleGapSeconds, distance > 300 { gapMeters += distance }
+                if seconds > DriveMeasure.maxSampleGapSeconds, distance > 300 { gapMeters += distance }
             }
 
             for point in points {

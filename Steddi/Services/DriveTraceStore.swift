@@ -18,6 +18,7 @@ struct DriveTrace {
     var parkedAt: Date?
     /// Nil once the drive has used more than one route.
     var routeID: UUID?
+    var place: DrivePlace?
     /// Fixes too loose to draw a line through, kept because they still say roughly where the car was.
     var coarse: [GPSPoint] = []
     var motion: [RoadMotion] = []
@@ -67,6 +68,7 @@ final class DriveTraceStore {
         var parkedAt: Date?
         var reopened: Bool?
         var switchedRoute: Bool?
+        var place: DrivePlace?
         var coarse: GPSPoint?
         var motion: RoadMotion?
     }
@@ -188,6 +190,12 @@ final class DriveTraceStore {
         motionSource?.stop()
     }
 
+    func setPlace(_ place: DrivePlace) {
+        guard current != nil, current?.place != place else { return }
+        current?.place = place
+        write(Entry(place: place))
+    }
+
     func trim(to date: Date) {
         guard current != nil else { return }
         current?.parkedAt = date
@@ -258,7 +266,8 @@ final class DriveTraceStore {
                 commute: record.associatedCommute,
                 direction: trace.header.direction,
                 routeID: trace.routeID,
-                arrived: trace.arrivedAt != nil
+                arrived: trace.arrivedAt != nil,
+                place: trace.place
             )
         }
         try context.save()
@@ -319,6 +328,7 @@ final class DriveTraceStore {
                 trace.parkedAt = nil
             }
             if entry.switchedRoute == true { trace.routeID = nil }
+            if let place = entry.place { trace.place = place }
         }
         return trace
     }

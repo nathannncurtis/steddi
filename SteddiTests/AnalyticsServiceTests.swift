@@ -34,7 +34,7 @@ struct AnalyticsServiceTrendsTests {
 
     @Test("No trends from zero drives")
     func gateEmpty() {
-        let result = AnalyticsService.computeTrends(samples: [], now: Self.base, calendar: Self.utcCalendar)
+        let result = AnalyticsService.computeTrends(samples: [], calendar: Self.utcCalendar)
         #expect(result.insights.isEmpty)
         #expect(result.gateMessage != nil)
     }
@@ -42,7 +42,7 @@ struct AnalyticsServiceTrendsTests {
     @Test("No trend from 2 drives, even weeks apart")
     func gateTwoDrives() {
         let samples = [Self.sample(daysAfterBase: 0, minutes: 30), Self.sample(daysAfterBase: 21, minutes: 50)]
-        let result = AnalyticsService.computeTrends(samples: samples, now: Self.base, calendar: Self.utcCalendar)
+        let result = AnalyticsService.computeTrends(samples: samples, calendar: Self.utcCalendar)
         #expect(result.insights.isEmpty)
         #expect(result.gateMessage != nil)
     }
@@ -50,16 +50,7 @@ struct AnalyticsServiceTrendsTests {
     @Test("No trends when span is under two weeks")
     func gateShortSpan() {
         let samples = (0..<8).map { Self.sample(daysAfterBase: $0, minutes: 30 + Double($0)) }
-        let result = AnalyticsService.computeTrends(samples: samples, now: Self.base, calendar: Self.utcCalendar)
-        #expect(result.insights.isEmpty)
-        #expect(result.gateMessage != nil)
-    }
-
-    @Test("Outlier drives over 5 hours don't count toward the minimum")
-    func gateOutliersExcluded() {
-        var samples = (0..<5).map { Self.sample(daysAfterBase: $0 * 5, minutes: 30) }
-        samples.append(Self.sample(daysAfterBase: 26, minutes: 6 * 60)) // 6h glitch
-        let result = AnalyticsService.computeTrends(samples: samples, now: Self.base, calendar: Self.utcCalendar)
+        let result = AnalyticsService.computeTrends(samples: samples, calendar: Self.utcCalendar)
         #expect(result.insights.isEmpty)
         #expect(result.gateMessage != nil)
     }
@@ -69,29 +60,33 @@ struct AnalyticsServiceTrendsTests {
     @Test("Stable durations produce a steady insight, not a fake trend")
     func steadyInsight() {
         let samples = (0..<10).map { Self.sample(daysAfterBase: $0 * 3, minutes: 30) }
-        let result = AnalyticsService.computeTrends(samples: samples, now: Self.base, calendar: Self.utcCalendar)
+        let result = AnalyticsService.computeTrends(samples: samples, calendar: Self.utcCalendar)
         #expect(result.gateMessage == nil)
         #expect(result.insights.contains { $0.id == "overall-steady" && $0.sentiment == .steady })
-        #expect(!result.insights.contains { $0.id == "overall-slope" })
     }
 
-    @Test("Worsening durations produce a worse-sentiment slope insight")
-    func worseningSlope() {
-        // +1 min per day = +7 min/week, well above the 1.5 min/week threshold
-        let samples = (0..<10).map { Self.sample(daysAfterBase: $0 * 3, minutes: 30 + Double($0 * 3)) }
-        let result = AnalyticsService.computeTrends(samples: samples, now: Self.base, calendar: Self.utcCalendar)
-        let slope = result.insights.first { $0.id == "overall-slope" }
-        #expect(slope != nil)
-        #expect(slope?.sentiment == .worse)
-        #expect((slope?.magnitudeMinutes ?? 0) > 1.5)
+    @Test("A commute that really takes longer says by how much", arguments: [(35.0, 41.0), (41.0, 35.0)])
+    func realChange(before: Double, after: Double) throws {
+        let samples = (0..<20).map { Self.sample(daysAfterBase: $0, minutes: $0 < 10 ? before : after) }
+        let result = AnalyticsService.computeTrends(
+            samples: samples, subject: "Drive to Work", calendar: Self.utcCalendar
+        )
+        let change = try #require(result.insights.first { $0.id == "overall-change" })
+        #expect(change.sentiment == (after > before ? .worse : .better))
+        #expect(change.message == "Drive to Work is \(after > before ? "slower" : "faster")")
+        #expect(change.detail == (after > before
+            ? "About 6 min longer lately. 41 min, was 35."
+            : "About 6 min shorter lately. 35 min, was 41."))
     }
 
-    @Test("Improving durations produce a better-sentiment slope insight")
-    func improvingSlope() {
-        let samples = (0..<10).map { Self.sample(daysAfterBase: $0 * 3, minutes: 60 - Double($0 * 3)) }
-        let result = AnalyticsService.computeTrends(samples: samples, now: Self.base, calendar: Self.utcCalendar)
-        let slope = result.insights.first { $0.id == "overall-slope" }
-        #expect(slope?.sentiment == .better)
+    @Test("One crash, or three normal days among the newest ten, is not a change", arguments: [1, 7])
+    func fewBadDays(slowDays: Int) {
+        let samples = (0..<20).map {
+            Self.sample(daysAfterBase: $0, minutes: $0 >= 20 - slowDays ? 75 : 35)
+        }
+        let result = AnalyticsService.computeTrends(samples: samples, calendar: Self.utcCalendar)
+        #expect(result.insights.first?.id == "overall-steady")
+        #expect(!result.insights.contains { $0.sentiment == .worse })
     }
 
     // MARK: Weekday-over-weekday
@@ -105,7 +100,7 @@ struct AnalyticsServiceTrendsTests {
             let minutes: Double = week < 3 ? 30 : 38
             samples.append(Self.sample(daysAfterBase: 1 + week * 7, minutes: minutes))
         }
-        let result = AnalyticsService.computeTrends(samples: samples, now: Self.base, calendar: Self.utcCalendar)
+        let result = AnalyticsService.computeTrends(samples: samples, calendar: Self.utcCalendar)
         let tuesday = result.insights.first { $0.id == "weekday-2" }
         #expect(tuesday != nil)
         #expect(tuesday?.sentiment == .worse)
@@ -125,7 +120,7 @@ struct AnalyticsServiceTrendsTests {
         for week in 0..<4 {
             samples.append(Self.sample(daysAfterBase: 2 + week * 7, minutes: 30))
         }
-        let result = AnalyticsService.computeTrends(samples: samples, now: Self.base, calendar: Self.utcCalendar)
+        let result = AnalyticsService.computeTrends(samples: samples, calendar: Self.utcCalendar)
         #expect(!result.insights.contains { $0.id.hasPrefix("weekday-") })
     }
 
@@ -136,26 +131,8 @@ struct AnalyticsServiceTrendsTests {
             let minutes: Double = week < 3 ? 30 : 31 // 1 min delta < 3 min threshold
             samples.append(Self.sample(daysAfterBase: 1 + week * 7, minutes: minutes))
         }
-        let result = AnalyticsService.computeTrends(samples: samples, now: Self.base, calendar: Self.utcCalendar)
+        let result = AnalyticsService.computeTrends(samples: samples, calendar: Self.utcCalendar)
         #expect(!result.insights.contains { $0.id.hasPrefix("weekday-") })
-    }
-
-    // MARK: Regression + percentile primitives
-
-    @Test("Linear regression recovers a known slope")
-    func regressionKnownSlope() {
-        let xs: [Double] = [0, 1, 2, 3, 4]
-        let ys = xs.map { 3 + 2 * $0 }
-        let slope = AnalyticsService.linearRegressionSlope(xs: xs, ys: ys)
-        #expect(slope != nil)
-        #expect(abs((slope ?? 0) - 2) < 1e-9)
-    }
-
-    @Test("Regression is nil for degenerate input")
-    func regressionDegenerate() {
-        #expect(AnalyticsService.linearRegressionSlope(xs: [1], ys: [2]) == nil)
-        #expect(AnalyticsService.linearRegressionSlope(xs: [2, 2, 2], ys: [1, 5, 9]) == nil)
-        #expect(AnalyticsService.linearRegressionSlope(xs: [], ys: []) == nil)
     }
 
     @Test("Percentile interpolates between sorted values")
@@ -170,29 +147,52 @@ struct AnalyticsServiceTrendsTests {
 
     // MARK: Aggregate stats
 
-    @Test("Aggregate stats bucket weekdays correctly")
-    func aggregateWeekdayBuckets() {
-        // Monday (base) at 40 min twice, Tuesday at 20 min once.
-        let samples = [
-            Self.sample(daysAfterBase: 0, minutes: 40),
-            Self.sample(daysAfterBase: 7, minutes: 40),
-            Self.sample(daysAfterBase: 1, minutes: 20, trafficMinutes: 5)
-        ]
-        let stats = AnalyticsService.computeAggregateStats(samples: samples, calendar: Self.utcCalendar)
-        #expect(stats.driveCount == 3)
-        #expect(abs(stats.totalDrivingSeconds - 100 * 60) < 0.001)
-        #expect(abs(stats.totalTrafficSeconds - 5 * 60) < 0.001)
-        let monday = stats.weekdayAverages.first { $0.weekdayIndex == 1 }
-        let tuesday = stats.weekdayAverages.first { $0.weekdayIndex == 2 }
-        #expect(monday?.averageMinutes == 40)
-        #expect(monday?.driveCount == 2)
-        #expect(tuesday?.averageMinutes == 20)
-        #expect(stats.weekdayAverages.count == 2)
+    private static let commute = UUID()
+
+    private static func drive(
+        _ direction: CommuteDirection, day: Int, minutes: Double, isFinished: Bool = true
+    ) -> DriveSample {
+        var drive = sample(daysAfterBase: day, minutes: minutes)
+        drive.way = DriveWay(commuteID: commute, direction: direction)
+        drive.place = direction == .originToDestination ? "Work" : "Home"
+        drive.isFinished = isFinished
+        return drive
     }
 
-    @Test("Empty samples produce the empty aggregate")
-    func aggregateEmpty() {
-        #expect(AnalyticsService.computeAggregateStats(samples: [], calendar: Self.utcCalendar) == .empty)
+    @Test("Each way has its own typical and slow time; errands and drives cut short only add up")
+    func waysApart() {
+        let there = (0..<12).map { Self.drive(.originToDestination, day: $0, minutes: $0 >= 9 ? 48 : 35) }
+        let back = (0..<10).map { Self.drive(.destinationToOrigin, day: $0, minutes: 45) }
+        let others = [
+            Self.drive(.originToDestination, day: 1, minutes: 5, isFinished: false),
+            Self.sample(daysAfterBase: 1, minutes: 10, trafficMinutes: 5),
+        ]
+        let stats = AnalyticsService.computeAggregateStats(samples: there + back + others, calendar: Self.utcCalendar)
+        #expect(stats.driveCount == 24)
+        #expect(stats.totalDrivingSeconds == (315 + 144 + 450 + 15) * 60)
+        #expect(stats.totalTrafficSeconds == 300)
+        #expect(stats.ways.map(\.label) == ["To Work", "To Home"])
+        #expect(stats.ways.map { $0.typicalSeconds.rounded() } == [35 * 60, 45 * 60])
+        #expect(stats.ways.map { $0.slowSeconds.rounded() } == [48 * 60, 45 * 60])
+        let tuesday = stats.weekdayBars.filter { $0.weekday == 3 }
+        #expect(tuesday.map(\.wayLabel) == ["To Work", "To Home"])
+        #expect(tuesday.map(\.averageMinutes) == [35, 45])
+    }
+
+    @Test("Under five drives a way has no row, and two days make no chart of the week")
+    func tooFewForAWay() {
+        let samples = [0, 7, 1, 8].map { Self.drive(.originToDestination, day: $0, minutes: 30) }
+        let stats = AnalyticsService.computeAggregateStats(samples: samples, calendar: Self.utcCalendar)
+        #expect(stats.driveCount == 4)
+        #expect(stats.ways.isEmpty)
+        #expect(stats.weekdayBars.isEmpty)
+    }
+
+    @Test("The week starts on the region's first day")
+    func weekStart() {
+        var calendar = Self.utcCalendar
+        calendar.firstWeekday = 2
+        #expect(AnalyticsService.weekdayOrder(calendar) == [2, 3, 4, 5, 6, 7, 1])
     }
 }
 
@@ -244,30 +244,28 @@ struct AnalyticsChartBuilderTests {
         #expect(AnalyticsService.buildSpeedChart(points: [Self.point(offset: 0, speed: 5)]).isEmpty)
     }
 
-    @Test("Traffic ranges find contiguous slow stretches")
-    func trafficRangeDetection() {
-        let speeds: [Double] = [10, 1, 1, 1, 10, 10, 0.5, 0.5]
-        let points = speeds.enumerated().map { idx, speed in
-            SpeedTrendPoint(offsetSeconds: Double(idx * 10), speedMps: speed)
-        }
-        let ranges = AnalyticsService.trafficRanges(in: points)
-        #expect(ranges.count == 2)
-        #expect(ranges[0] == 10.0...30.0)
-        #expect(ranges[1] == 60.0...70.0)
+    @Test("A slow stretch starts after ten seconds and ends after fifteen faster ones")
+    func slowStretches() {
+        // 8 mph for 20 s, 10 s faster, slow again, then away; later one 5-second dip.
+        let speeds = Array(repeating: 20.0, count: 10) + Array(repeating: 3.6, count: 20)
+            + Array(repeating: 8.0, count: 10) + Array(repeating: 0.5, count: 10)
+            + Array(repeating: 20.0, count: 30) + Array(repeating: 2.0, count: 5)
+            + Array(repeating: 20.0, count: 20)
+        let points = speeds.enumerated().map { Self.point(offset: Double($0.offset), speed: $0.element) }
+        #expect(AnalyticsService.slowRanges(in: points) == [10.0...50.0])
     }
 
-    @Test("Traffic chart orders drives oldest first")
-    func trafficChartOrdering() {
-        let now = Date(timeIntervalSinceReferenceDate: 700_000_000)
-        let samples = [
-            DriveSample(startedAt: now.addingTimeInterval(86400), durationSeconds: 1800, trafficSeconds: 300),
-            DriveSample(startedAt: now, durationSeconds: 1800, trafficSeconds: 600)
-        ]
-        let chart = AnalyticsService.buildTrafficChart(samples: samples)
-        #expect(chart.count == 2)
-        #expect(chart[0].date == now)
-        #expect(chart[0].trafficMinutes == 10)
-        #expect(chart[1].trafficMinutes == 5)
+    @Test("Slow time adds up by day or by week, oldest first")
+    func trafficChartUnits() throws {
+        let calendar = AnalyticsServiceTrendsTests.utcCalendar
+        let samples = [8, 1, 1, 0].map {
+            AnalyticsServiceTrendsTests.sample(daysAfterBase: $0, minutes: 30, trafficMinutes: 5)
+        }
+        let days = AnalyticsService.buildTrafficChart(samples: samples, unit: .day, calendar: calendar)
+        #expect(days.map(\.trafficMinutes) == [5, 10, 5])
+        let weeks = AnalyticsService.buildTrafficChart(samples: samples, unit: .weekOfYear, calendar: calendar)
+        #expect(weeks.map(\.trafficMinutes) == [15, 5])
+        #expect(weeks.map(\.date) == weeks.map(\.date).sorted())
     }
 
     @Test("Out-of-order timestamp before chart start does not crash and buckets sanely")
@@ -352,33 +350,16 @@ struct DriveRecordSummaryTests {
         record.finalizeSummary()
         // 50 intervals * 30s = 1500s = 25 min, NOT ~0.
         #expect(abs((record.totalDurationSeconds ?? 0) - 1500) < 1.0)
-
-        // And the analytics that consume it reflect the real duration: a single
-        // 25-minute drive yields a 25-minute average, not 0.
-        let sample = DriveSample(
-            startedAt: record.startedAt,
-            durationSeconds: record.totalDurationSeconds ?? 0,
-            trafficSeconds: record.trafficDurationSeconds ?? 0
-        )
-        let stats = AnalyticsService.computeAggregateStats(samples: [sample])
-        #expect(stats.driveCount == 1)
-        #expect(abs(stats.averageDurationSeconds - 1500) < 6)
-        #expect(abs(stats.totalDrivingSeconds - 1500) < 1.0)
     }
 
-    @Test("GPS dropouts don't count as traffic time")
+    @Test("GPS dropouts don't count as slow time")
     func summaryGapCap() {
         let start = Date(timeIntervalSinceReferenceDate: 700_000_000)
         let record = DriveRecord(startedAt: start)
-        record.rawGPSPoints = [
-            Self.point(start: start, offset: 0, speed: 0.5),
-            Self.point(start: start, offset: 120, speed: 0.5), // 2 min signal gap
-            Self.point(start: start, offset: 123, speed: 0.5)
-        ]
-        record.endedAt = start.addingTimeInterval(130)
+        record.rawGPSPoints = [0, 12, 132, 144].map { Self.point(start: start, offset: $0, speed: 0.5) }
+        record.endedAt = start.addingTimeInterval(144)
         record.finalizeSummary()
-        // Only the 3s gap counts; the 120s dropout is excluded.
-        #expect(abs((record.trafficDurationSeconds ?? 0) - 3) < 0.001)
+        #expect(record.trafficDurationSeconds == 24)
     }
 
     @Test("Implausible speeds are excluded from stats")
@@ -419,216 +400,80 @@ struct DriveRecordSummaryTests {
     }
 }
 
-// MARK: - Aggregation Cache Invalidation Tests
+// MARK: - Driving time
 
-@Suite("Analytics aggregation invalidation", .serialized)
-struct AnalyticsAggregationTests {
+@Suite("Driving time of a recorded drive")
+struct DriveMeasureTests {
+    private static let start = Date(timeIntervalSince1970: 1_800_000_000)
 
-    static var utcCalendar: Calendar {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(identifier: "UTC")!
-        return calendar
-    }
-
-    /// Wednesday 2026-03-18 12:00 UTC — mid-week so the current week is open.
-    static let now: Date = {
-        var components = DateComponents()
-        components.year = 2026; components.month = 3; components.day = 18; components.hour = 12
-        return utcCalendar.date(from: components)!
-    }()
-
-    static func makeStore() throws -> (container: ModelContainer, context: ModelContext) {
-        let config = ModelConfiguration(isStoredInMemoryOnly: true)
-        let container = try ModelContainer(for: ModelStoreLocator.schema, configurations: config)
-        return (container, ModelContext(container))
-    }
-
-    @discardableResult
-    static func insertDrive(
-        _ context: ModelContext, startedAt: Date, minutes: Double, trafficMinutes: Double = 0
-    ) -> DriveRecord {
-        let record = DriveRecord(startedAt: startedAt)
-        record.endedAt = startedAt.addingTimeInterval(minutes * 60)
-        record.totalDurationSeconds = minutes * 60
-        record.trafficDurationSeconds = trafficMinutes * 60
-        context.insert(record)
-        return record
-    }
-
-    static func allBuckets(_ context: ModelContext) -> [CommuteAnalyticsAggregate] {
-        let descriptor = FetchDescriptor<CommuteAnalyticsAggregate>(sortBy: [SortDescriptor(\.weekStart)])
-        return (try? context.fetch(descriptor)) ?? []
-    }
-
-    @Test("Rebuild creates buckets for closed weeks only")
-    func rebuildBucketsClosedWeeks() throws {
-        let (container, context) = try Self.makeStore()
-        _ = container
-        let week = AnalyticsService.weekStart(for: Self.now, calendar: Self.utcCalendar)
-
-        // 2 drives two weeks ago, 3 one week ago, 1 in the open week.
-        Self.insertDrive(context, startedAt: week.addingTimeInterval(-14 * 86400), minutes: 30)
-        Self.insertDrive(context, startedAt: week.addingTimeInterval(-13 * 86400), minutes: 34)
-        Self.insertDrive(context, startedAt: week.addingTimeInterval(-7 * 86400), minutes: 28, trafficMinutes: 6)
-        Self.insertDrive(context, startedAt: week.addingTimeInterval(-6 * 86400), minutes: 30)
-        Self.insertDrive(context, startedAt: week.addingTimeInterval(-5 * 86400), minutes: 32)
-        Self.insertDrive(context, startedAt: week.addingTimeInterval(1 * 86400), minutes: 40)
-        try context.save()
-
-        AnalyticsService.rebuildAggregates(context: context, now: Self.now, calendar: Self.utcCalendar)
-
-        let buckets = Self.allBuckets(context)
-        #expect(buckets.count == 2)
-        #expect(buckets[0].driveCount == 2)
-        #expect(abs(buckets[0].totalDrivingSeconds - 64 * 60) < 0.001)
-        #expect(buckets[1].driveCount == 3)
-        #expect(abs(buckets[1].totalTrafficSeconds - 6 * 60) < 0.001)
-        #expect(buckets.allSatisfy { $0.weekStart < week })
-    }
-
-    @Test("Fresh cache reports no rebuild needed; new drives invalidate it")
-    func invalidationOnNewDrive() throws {
-        let (container, context) = try Self.makeStore()
-        _ = container
-        let week = AnalyticsService.weekStart(for: Self.now, calendar: Self.utcCalendar)
-        for day in [-14, -12, -7] {
-            Self.insertDrive(context, startedAt: week.addingTimeInterval(Double(day) * 86400), minutes: 30)
+    /// North at a steady speed, a fix every two seconds, standing still where a stop is given.
+    static func drive(meters: Double, speed: Double = 15, stopAt: Double? = nil, stopSeconds: Double = 0) -> [GPSPoint] {
+        var points: [GPSPoint] = []
+        var time = 0.0
+        func add(_ along: Double, _ speed: Double) {
+            points.append(GPSPoint(
+                latitude: 40 + along / 111_195, longitude: -100, altitude: 0, horizontalAccuracy: 5,
+                timestamp: start.addingTimeInterval(time), speed: speed
+            ))
         }
-        try context.save()
-        AnalyticsService.rebuildAggregates(context: context, now: Self.now, calendar: Self.utcCalendar)
-
-        #expect(!AnalyticsService.aggregatesNeedRebuild(context: context, now: Self.now, calendar: Self.utcCalendar))
-
-        // A drive landing in an already-cached week invalidates the cache.
-        Self.insertDrive(context, startedAt: week.addingTimeInterval(-13 * 86400), minutes: 45)
-        try context.save()
-        #expect(AnalyticsService.aggregatesNeedRebuild(context: context, now: Self.now, calendar: Self.utcCalendar))
-
-        AnalyticsService.rebuildAggregates(context: context, now: Self.now, calendar: Self.utcCalendar)
-        let buckets = Self.allBuckets(context)
-        #expect(buckets.first?.driveCount == 3)
-        #expect(!AnalyticsService.aggregatesNeedRebuild(context: context, now: Self.now, calendar: Self.utcCalendar))
-    }
-
-    @Test("Stale buckets are regenerated even when counts match")
-    func staleBucketRegenerated() throws {
-        let (container, context) = try Self.makeStore()
-        _ = container
-        let week = AnalyticsService.weekStart(for: Self.now, calendar: Self.utcCalendar)
-        for day in [-14, -13, -12] {
-            Self.insertDrive(context, startedAt: week.addingTimeInterval(Double(day) * 86400), minutes: 30)
+        var along = 0.0
+        var stopLeft = stopAt != nil
+        while along <= meters {
+            add(along, speed)
+            if stopLeft, let stopAt, along >= stopAt {
+                stopLeft = false
+                for _ in stride(from: 0, to: stopSeconds, by: 20) {
+                    time += 20
+                    add(along, 0)
+                }
+            }
+            time += 2
+            along += speed * 2
         }
-        try context.save()
-        AnalyticsService.rebuildAggregates(context: context, now: Self.now, calendar: Self.utcCalendar)
-
-        // Age the bucket past the staleness horizon and corrupt a value
-        // the count check can't see.
-        let bucket = try #require(Self.allBuckets(context).first)
-        bucket.generatedAt = Self.now.addingTimeInterval(-8 * 86400)
-        bucket.averageDurationSeconds = 999_999
-        try context.save()
-
-        #expect(AnalyticsService.aggregatesNeedRebuild(context: context, now: Self.now, calendar: Self.utcCalendar))
-        AnalyticsService.rebuildAggregates(context: context, now: Self.now, calendar: Self.utcCalendar)
-
-        let refreshed = try #require(Self.allBuckets(context).first)
-        #expect(abs(refreshed.averageDurationSeconds - 30 * 60) < 0.001)
-        #expect(refreshed.generatedAt == Self.now)
+        return points
     }
 
-    @Test("Buckets for weeks with no remaining drives are deleted")
-    func orphanBucketDeleted() throws {
-        let (container, context) = try Self.makeStore()
-        _ = container
-        let week = AnalyticsService.weekStart(for: Self.now, calendar: Self.utcCalendar)
-        let doomed = Self.insertDrive(context, startedAt: week.addingTimeInterval(-14 * 86400), minutes: 30)
-        Self.insertDrive(context, startedAt: week.addingTimeInterval(-7 * 86400), minutes: 30)
-        try context.save()
-        AnalyticsService.rebuildAggregates(context: context, now: Self.now, calendar: Self.utcCalendar)
-        #expect(Self.allBuckets(context).count == 2)
-
-        context.delete(doomed)
-        try context.save()
-        #expect(AnalyticsService.aggregatesNeedRebuild(context: context, now: Self.now, calendar: Self.utcCalendar))
-
-        AnalyticsService.rebuildAggregates(context: context, now: Self.now, calendar: Self.utcCalendar)
-        let buckets = Self.allBuckets(context)
-        #expect(buckets.count == 1)
-        #expect(buckets[0].weekStart == week.addingTimeInterval(-7 * 86400))
+    @Test("An 18-minute gas stop is not driving and not slow time")
+    func gasStop() {
+        let measure = DriveMeasure(points: Self.drive(meters: 9_000, stopAt: 4_500, stopSeconds: 1_080), arrived: true)
+        #expect(abs(measure.drivingSeconds - 600) < 30)
+        #expect(abs(measure.stoppedSeconds - 1_080) < 30)
+        #expect(measure.slowSeconds < 30)
     }
 
-    @Test("Cache-first stats merge buckets with the open week exactly")
-    func cacheFirstMerge() throws {
-        let (container, context) = try Self.makeStore()
-        _ = container
-        let week = AnalyticsService.weekStart(for: Self.now, calendar: Self.utcCalendar)
-        Self.insertDrive(context, startedAt: week.addingTimeInterval(-14 * 86400), minutes: 30, trafficMinutes: 5)
-        Self.insertDrive(context, startedAt: week.addingTimeInterval(-7 * 86400), minutes: 40, trafficMinutes: 10)
-        Self.insertDrive(context, startedAt: week.addingTimeInterval(1 * 86400), minutes: 50, trafficMinutes: 15)
-        try context.save()
-        AnalyticsService.rebuildAggregates(context: context, now: Self.now, calendar: Self.utcCalendar)
-
-        let stats = AnalyticsService.cacheFirstStats(
-            context: context, windowStart: nil, now: Self.now, calendar: Self.utcCalendar
-        )
-        #expect(stats.driveCount == 3)
-        #expect(abs(stats.totalDrivingSeconds - 120 * 60) < 0.001)
-        #expect(abs(stats.totalTrafficSeconds - 30 * 60) < 0.001)
-        #expect(abs(stats.averageDurationSeconds - 40 * 60) < 0.001)
+    @Test("Three minutes at a light stay in the driving time, as slow time")
+    func longLight() {
+        let measure = DriveMeasure(points: Self.drive(meters: 9_000, stopAt: 4_500, stopSeconds: 180), arrived: true)
+        #expect(measure.stoppedSeconds == 0)
+        #expect(abs(measure.drivingSeconds - 780) < 30)
+        #expect(abs(measure.slowSeconds - 180) < 30)
     }
 
-    @Test("Merged weekday averages are exact across buckets and loose samples")
-    func mergeWeekdayExact() throws {
-        let calendar = Self.utcCalendar
-        let week = AnalyticsService.weekStart(for: Self.now, calendar: calendar)
-
-        // Bucket holds one Monday drive of 30 min.
-        let bucket = CommuteAnalyticsAggregate(weekStart: week.addingTimeInterval(-7 * 86400))
-        bucket.driveCount = 1
-        bucket.totalDrivingSeconds = 30 * 60
-        bucket.medianDurationSeconds = 30 * 60
-        bucket.p90DurationSeconds = 30 * 60
-        bucket.averageDurationSeconds = 30 * 60
-        var sums = Array(repeating: 0.0, count: 7)
-        var counts = Array(repeating: 0, count: 7)
-        sums[1] = 30 * 60; counts[1] = 1
-        bucket.weekdayDurationSums = sums
-        bucket.weekdayDriveCounts = counts
-
-        // Loose sample: another Monday drive of 50 min (week start is Sunday
-        // for the gregorian calendar, so +1 day is Monday).
-        let loose = [DriveSample(
-            startedAt: week.addingTimeInterval(1 * 86400),
-            durationSeconds: 50 * 60,
-            trafficSeconds: 0
-        )]
-
-        let stats = AnalyticsService.mergeAggregates([bucket], looseSamples: loose, calendar: calendar)
-        let monday = stats.weekdayAverages.first { $0.weekdayIndex == 1 }
-        #expect(monday?.driveCount == 2)
-        #expect(abs((monday?.averageMinutes ?? 0) - 40) < 0.001)
+    @Test("With no arrival, the drive ends when the car last moved")
+    func forgottenEnd() {
+        let points = Self.drive(meters: 9_000, stopAt: 8_990, stopSeconds: 7_200)
+        #expect(abs(DriveMeasure(points: points, arrived: false).drivingSeconds - 600) < 30)
     }
 
-    @Test("Weighted percentile picks the value at the cumulative target")
-    func weightedPercentileMath() {
-        let pairs: [(value: Double, weight: Double)] = [(10, 1), (20, 1), (30, 1), (40, 1)]
-        #expect(AnalyticsService.weightedPercentile(pairs, 0.5) == 20)
-        #expect(AnalyticsService.weightedPercentile(pairs, 0.9) == 40)
-        #expect(AnalyticsService.weightedPercentile([(25, 12)], 0.5) == 25)
-        #expect(AnalyticsService.weightedPercentile([], 0.5) == 0)
-        // Zero-weight entries are ignored.
-        #expect(AnalyticsService.weightedPercentile([(5, 0), (15, 3)], 0.5) == 15)
+    @Test("A start that went nowhere has no driving time; an arrival close by does")
+    func wentNowhere() {
+        let points = Self.drive(meters: 300)
+        #expect(DriveMeasure(points: points, arrived: false).drivingSeconds == 0)
+        #expect(DriveMeasure(points: points, arrived: true).drivingSeconds > 0)
+    }
+
+    @Test("Only a long slow stretch is marked", arguments: [
+        (299.0, 600.0, false), (300.0, 1_500.0, true), (300.0, 1_600.0, false), (600.0, 36_000.0, true),
+    ])
+    func heavy(slow: Double, driving: Double, marked: Bool) {
+        #expect(DriveMeasure.isHeavy(slow: slow, driving: driving) == marked)
     }
 }
 
-// MARK: - Legacy summary backfill
+// MARK: - Recounting older drives
 
-/// `backfillMissingSummaries` is the migration path for records saved before the
-/// computed-on-write summary fields existed. It must run OFF the MainActor (it
-/// decodes the full GPS blob), finalize only legacy records, and report how many
-/// it touched so the caller can re-aggregate and keep draining.
-@Suite("Analytics legacy backfill")
-struct AnalyticsBackfillTests {
+@Suite("Older drives are counted again under the new rules")
+struct DriveRecountTests {
 
     static func makeContainer() throws -> ModelContainer {
         let config = ModelConfiguration(isStoredInMemoryOnly: true)
@@ -664,7 +509,7 @@ struct AnalyticsBackfillTests {
         Self.insertLegacy(context, start: start.addingTimeInterval(3600), minutes: 30)
         try context.save()
 
-        let count = AnalyticsService.backfillMissingSummaries(container: container)
+        let count = DriveRecount.run(container)
         #expect(count == 2)
 
         // Read back through a fresh context (mirrors the re-aggregate path).
@@ -672,6 +517,44 @@ struct AnalyticsBackfillTests {
         let records = Self.allRecords(verify)
         #expect(records.allSatisfy { $0.totalDurationSeconds != nil })
         #expect(records.allSatisfy { $0.hasSummary })
+    }
+
+    private static func stored(_ points: [GPSPoint], completed: Bool, in context: ModelContext) -> DriveRecord {
+        let record = DriveRecord(startedAt: points[0].timestamp)
+        record.rawGPSPoints = points
+        record.endedAt = points[points.count - 1].timestamp
+        record.totalDurationSeconds = points[points.count - 1].timestamp.timeIntervalSince(points[0].timestamp)
+        record.completed = completed
+        context.insert(record)
+        return record
+    }
+
+    @Test("A drive that already had a total loses its gas stop, and an errand gets the saved place it ended at")
+    func olderDrives() throws {
+        let container = try Self.makeContainer()
+        let context = ModelContext(container)
+        let points = DriveMeasureTests.drive(meters: 9_000, stopAt: 4_500, stopSeconds: 1_080)
+        let end = points[points.count - 1].coordinate
+        context.insert(PinnedLocation(name: "Dentist", latitude: end.latitude + 0.0005, longitude: end.longitude))
+        _ = Self.stored(points, completed: true, in: context)
+        try context.save()
+
+        #expect(DriveRecount.run(container) == 1)
+        #expect(DriveRecount.run(container) == 0)
+        let drive = try #require(Self.allRecords(ModelContext(container)).first)
+        #expect(abs(drive.drivingSeconds - 600) < 30)
+        #expect(drive.title == "To Dentist")
+    }
+
+    @Test("More drives than one batch are all counted")
+    func manyDrives() throws {
+        let container = try Self.makeContainer()
+        let context = ModelContext(container)
+        for index in 0..<(DriveRecount.batchSize + 3) {
+            Self.insertLegacy(context, start: Date(timeIntervalSince1970: 1_700_000_000 + Double(index) * 3600), minutes: 20)
+        }
+        try context.save()
+        #expect(DriveRecount.run(container) == DriveRecount.batchSize + 3)
     }
 
     /// The view's long-lived (main) context materializes a legacy record with
@@ -699,7 +582,7 @@ struct AnalyticsBackfillTests {
 
         // Background context finalizes the record in the store (mirrors
         // backfillMissingSummaries running off the MainActor on a fresh context).
-        let backfilled = AnalyticsService.backfillMissingSummaries(container: container)
+        let backfilled = DriveRecount.run(container)
         #expect(backfilled == 1)
 
         // The fix: refresh the view context from the store, then re-fetch.
@@ -770,7 +653,7 @@ struct AnalyticsBackfillTests {
         #expect(before.first?.totalDurationSeconds == nil)
 
         // Background context finalizes it in the store.
-        #expect(AnalyticsService.backfillMissingSummaries(container: container) == 1)
+        #expect(DriveRecount.run(container) == 1)
 
         // The view context also holds a pending edit (a commute rename).
         let commute = Commute(name: "Original")
@@ -807,7 +690,7 @@ struct AnalyticsBackfillTests {
         #expect(before.first?.totalDurationSeconds == nil)
         #expect(!viewContext.hasChanges)
 
-        #expect(AnalyticsService.backfillMissingSummaries(container: container) == 1)
+        #expect(DriveRecount.run(container) == 1)
 
         // The save closure must NOT be invoked when there are no pending edits;
         // a throwing closure proves it and would surface any spurious save.
@@ -830,12 +713,12 @@ struct AnalyticsBackfillTests {
         let start = Date(timeIntervalSince1970: 1_700_000_000)
         let record = DriveRecord(startedAt: start)
         record.endedAt = start.addingTimeInterval(1200)
-        record.finalizeSummary() // already has a summary
+        record.finalizeSummary()
+        record.recordOutcome(commute: nil, direction: nil, routeID: nil, arrived: true)
         context.insert(record)
         try context.save()
 
-        let count = AnalyticsService.backfillMissingSummaries(container: container)
-        #expect(count == 0)
+        #expect(DriveRecount.run(container) == 0)
     }
 }
 
@@ -855,14 +738,11 @@ struct CommuteTrendTests {
 
     private static func drive(
         _ commute: UUID, _ direction: CommuteDirection, day: Double, minutes: Double
-    ) -> CommuteDrive {
-        CommuteDrive(
-            commuteId: commute,
-            direction: direction,
-            label: direction == .originToDestination ? "Drive to Office" : "Drive to Home",
-            sample: DriveSample(
-                startedAt: start.addingTimeInterval(day * 86_400), durationSeconds: minutes * 60, trafficSeconds: 0
-            )
+    ) -> DriveSample {
+        DriveSample(
+            startedAt: start.addingTimeInterval(day * 86_400), durationSeconds: minutes * 60, trafficSeconds: 0,
+            way: DriveWay(commuteID: commute, direction: direction),
+            place: direction == .originToDestination ? "Office" : "Home"
         )
     }
 
@@ -871,13 +751,12 @@ struct CommuteTrendTests {
         let id = UUID()
         let mornings = (0..<12).map { Self.drive(id, .originToDestination, day: Double($0) * 2, minutes: 20) }
         let evenings = (0..<10).map { Self.drive(id, .destinationToOrigin, day: 12.5 + Double($0), minutes: 45) }
-        let drives = (mornings + evenings).sorted { $0.sample.startedAt < $1.sample.startedAt }
-        let now = Self.start.addingTimeInterval(24 * 86_400)
+        let drives = (mornings + evenings).sorted { $0.startedAt < $1.startedAt }
 
-        let mixed = AnalyticsService.computeTrends(samples: drives.map(\.sample), now: now, calendar: try Self.calendar())
+        let mixed = AnalyticsService.computeTrends(samples: drives, calendar: try Self.calendar())
         #expect(mixed.insights.contains { $0.sentiment == .worse })
 
-        let split = AnalyticsService.commuteTrends(drives, now: now, calendar: try Self.calendar())
+        let split = AnalyticsService.commuteTrends(drives, calendar: try Self.calendar())
         #expect(!split.insights.contains { $0.sentiment == .worse })
     }
 
@@ -890,19 +769,10 @@ struct CommuteTrendTests {
                 Self.drive(id, .destinationToOrigin, day: Double(day) * 2 + 0.4, minutes: 30)
             ]
         }
-        let result = AnalyticsService.commuteTrends(
-            drives, now: Self.start.addingTimeInterval(24 * 86_400), calendar: try Self.calendar()
-        )
+        let result = AnalyticsService.commuteTrends(drives, calendar: try Self.calendar())
         #expect(result.insights.contains { $0.message.hasPrefix("Drive to Office") })
         #expect(result.insights.contains { $0.message.hasPrefix("Drive to Home") })
         #expect(Set(result.insights.map(\.id)).count == result.insights.count)
-    }
-
-    @Test("Drives given up after a few minutes don't read as a faster commute")
-    func unfinishedDrives() {
-        let full = (0..<8).map { Self.drive(UUID(), .originToDestination, day: Double($0), minutes: 30).sample }
-        let givenUp = Self.drive(UUID(), .originToDestination, day: 9, minutes: 3).sample
-        #expect(AnalyticsService.withoutUnfinishedDrives(full + [givenUp]) == full)
     }
 
     @Test("A drive takes its direction from the trip logged when it began")
@@ -922,6 +792,7 @@ struct CommuteTrendTests {
             trip.timestamp = Self.start.addingTimeInterval(hour * 3600)
             context.insert(trip)
             let drive = DriveRecord(startedAt: Self.start.addingTimeInterval(hour * 3600 + 1800))
+            drive.endedAt = drive.startedAt.addingTimeInterval(1800)
             drive.totalDurationSeconds = 1800
             context.insert(drive)
             drive.associatedCommute = commute
@@ -931,31 +802,71 @@ struct CommuteTrendTests {
         context.insert(errand)
         try context.save()
 
-        let drives = AnalyticsService.fetchCommuteDrives(context: context, from: nil)
-        #expect(drives.map(\.direction) == [.originToDestination, .destinationToOrigin])
-        #expect(drives.map(\.label) == ["Drive to Office", "Drive to Home"])
+        #expect(DriveRecount.run(container) == 2)
+        let drives = AnalyticsService.fetchSamples(context: ModelContext(container))
+        #expect(drives.map(\.way?.direction) == [.originToDestination, .destinationToOrigin, nil])
+        #expect(drives.map(\.place) == ["Office", "Home", nil])
     }
 
-    @Test("Deleting a drive takes it out of the averages")
-    func deleteDrive() throws {
+    private static func service(
+        minutes: [Double], now: Date, window: AnalyticsTimeWindow
+    ) async throws -> (service: AnalyticsService, context: ModelContext, container: ModelContainer) {
         let container = try ModelContainer(
             for: ModelStoreLocator.schema, configurations: [ModelConfiguration(isStoredInMemoryOnly: true)]
         )
         let context = container.mainContext
-        let now = Date()
-        for minutes in [20.0, 100.0] {
-            let drive = DriveRecord(startedAt: now.addingTimeInterval(-minutes * 600))
+        for (index, minutes) in minutes.enumerated() {
+            let drive = DriveRecord(startedAt: now.addingTimeInterval(-Double(index + 1) * 86_400))
             drive.totalDurationSeconds = minutes * 60
             context.insert(drive)
         }
         try context.save()
         let service = AnalyticsService()
-        service.loadAnalytics(window: .fourWeeks, context: context, now: now)
-        #expect(service.aggregateStats.driveCount == 2)
+        service.loadAnalytics(window: window, context: context, now: now)
+        return (service, context, container)
+    }
 
-        let wrong = try #require(service.recentDrives.first { $0.totalDurationSeconds == 6000 })
+    @Test("Nothing is shown until the drives are counted; a deleted drive leaves the numbers and the list together")
+    func deleteDrive() async throws {
+        let (service, context, container) = try await Self.service(minutes: [20, 400], now: Date(), window: .all)
+        _ = container
+        #expect(service.aggregateStats == nil)
+        #expect(service.recentDrives.count == 2)
+        await service.countTask?.value
+        #expect(service.aggregateStats?.driveCount == 2)
+        #expect(service.aggregateStats?.totalDrivingSeconds == 420 * 60)
+
+        let wrong = try #require(service.recentDrives.first { $0.totalDurationSeconds == 24_000 })
         try service.delete(wrong, context: context)
-        #expect(service.aggregateStats.driveCount == 1)
+        #expect(service.aggregateStats?.driveCount == 1)
         #expect(service.recentDrives.count == 1)
+    }
+
+    @Test("The list goes on past fifty drives")
+    func pages() async throws {
+        let (service, _, container) = try await Self.service(
+            minutes: Array(repeating: 20, count: 70), now: Date(), window: .all
+        )
+        _ = container
+        await service.countTask?.value
+        #expect(service.recentDrives.count == 50)
+        #expect(service.hasMoreDrives)
+        service.loadMore(after: try #require(service.recentDrives.first))
+        #expect(service.recentDrives.count == 50)
+        service.loadMore(after: try #require(service.recentDrives.last))
+        #expect(service.recentDrives.count == 70)
+        #expect(!service.hasMoreDrives)
+    }
+
+    @Test("An empty range still knows the last drive")
+    func emptyRange() async throws {
+        let now = Date()
+        let (service, _, container) = try await Self.service(
+            minutes: [20], now: now.addingTimeInterval(-60 * 86_400), window: .all
+        )
+        await service.countTask?.value
+        service.show(.fourWeeks, context: container.mainContext, now: now)
+        #expect(service.aggregateStats?.driveCount == 0)
+        #expect(service.lastDriveAt != nil)
     }
 }

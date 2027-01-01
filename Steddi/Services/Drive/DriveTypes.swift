@@ -341,6 +341,7 @@ protocol DriveRecording: AnyObject {
     /// Reopens a trace an app kill left behind.
     func resume(id: UUID)
     func append(_ fix: CLLocation)
+    func setPlace(_ place: DrivePlace)
     func markArrived(at date: Date)
     /// Leaves out everything after this moment.
     func trim(to date: Date)

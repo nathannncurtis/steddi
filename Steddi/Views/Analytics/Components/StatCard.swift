@@ -60,11 +60,6 @@ enum AnalyticsFormat {
         NavigationAttributes.ContentState.duration(minutes: Int((seconds / 60).rounded()))
     }
 
-    /// Compact minutes value without unit, e.g. "42".
-    static func minutesValue(seconds: Double) -> String {
-        "\(Int((seconds / 60).rounded()))"
-    }
-
     /// Speed in the user's units (mph or km/h), rounded.
     static func speedValue(mps: Double, unit: MeasurementUnit) -> String {
         switch unit {
@@ -86,7 +81,7 @@ enum AnalyticsFormat {
         SteddiTheme.surfacePrimary.ignoresSafeArea()
         HStack(spacing: 12) {
             StatCard(value: "1 hr 35 min", label: "Duration", icon: "clock")
-            StatCard(value: "8 min", label: "In traffic", icon: "car.rear.waves.up", tint: SteddiTheme.warmRedText)
+            StatCard(value: "8 min", label: "Slow or stopped", icon: "car.rear.waves.up", tint: SteddiTheme.warmRedText)
         }
         .padding()
     }
