@@ -64,11 +64,11 @@ final class CustomRouter: RouteProvider {
         let context = Self.routingContext(for: request)
         let cost = DefaultCostModel(weights: resolvedWeights(for: request), context: context)
         let search = self.search
-        guard let synthesis = await Task.detached(priority: .userInitiated, operation: {
+        let running = Task.detached(priority: .userInitiated) {
             Self.searchAndSynthesize(stops: stops, graph: graph, search: search, cost: cost)
-        }).value else {
-            return nil
         }
+        let found = await withTaskCancellationHandler { await running.value } onCancel: { running.cancel() }
+        guard let synthesis = found else { return nil }
 
         guard synthesis.coordinates.count >= 2, synthesis.steps.count >= 1 else { return nil }
 
