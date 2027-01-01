@@ -6,8 +6,7 @@ final class CarPlayCompass: UILabel {
     private var sector: Int?
 
     init() {
-        super.init(frame: .zero)
-        translatesAutoresizingMaskIntoConstraints = false
+        super.init(frame: CGRect(x: 0, y: 0, width: Self.size, height: Self.size))
         isUserInteractionEnabled = false
         isHidden = true
         textAlignment = .center
@@ -16,10 +15,6 @@ final class CarPlayCompass: UILabel {
         backgroundColor = CarPlayScreen.cardColor.uiColor
         layer.cornerRadius = Self.size / 2
         layer.masksToBounds = true
-        NSLayoutConstraint.activate([
-            widthAnchor.constraint(equalToConstant: Self.size),
-            heightAnchor.constraint(equalToConstant: Self.size),
-        ])
     }
 
     @available(*, unavailable)

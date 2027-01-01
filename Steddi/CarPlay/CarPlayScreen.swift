@@ -454,6 +454,14 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
         return CPTrip(origin: MKMapItem.forCurrentLocation(), destination: destination, routeChoices: choices)
     }
 
+    /// The arrival card takes the speed from iOS 27, in builds made with its SDK.
+    static let cardShowsSpeed: Bool = {
+        #if compiler(>=6.4)
+        if #available(iOS 27.0, *) { return true }
+        #endif
+        return false
+    }()
+
     /// iOS 27 shows `distanceRemaining` as given and ignores `distanceRemainingToDisplay`.
     static func estimates(_ estimate: CarPlayEstimate, speed: CarPlaySpeed? = nil) -> CPTravelEstimates {
         // The security scan still builds with Xcode 26, which does not know route details.

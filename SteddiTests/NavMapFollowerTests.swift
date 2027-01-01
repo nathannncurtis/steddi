@@ -289,7 +289,7 @@ struct CarPlayMapControllerTests {
         #expect(controller.follower?.zoom == 1)
     }
 
-    @Test("Before iOS 27 the car's map shows the speed, only during a drive, and the small dashboard map never does")
+    @Test("Where the arrival card has no speed the map shows it, only during a drive, and the small dashboard map never does")
     func speedometer() throws {
         #expect(makeController().speedometer == nil)
         #expect(makeController().weather == nil)
@@ -324,7 +324,7 @@ struct CarPlayMapControllerTests {
         controller.startNavigation(routeCoords: [TestGrid.at(0, 0), TestGrid.at(0, 500)])
         controller.view.layoutIfNeeded()
         #expect(compass.isHidden)
-        #expect(compass.frame.minX > 700 && compass.frame.maxY < 100)
+        #expect(compass.frame == CGRect(x: 760, y: 4, width: 36, height: 36))
         controller.follower?.onHeading?(268)
         #expect(!compass.isHidden)
         #expect(compass.text == "W")
@@ -340,12 +340,27 @@ struct CarPlayMapControllerTests {
         #expect(compass.text == "N")
     }
 
-    @Test("Apple's label sits in the corner by the arrival card, and the map keeps its middle")
-    func labelPlace() {
-        let onCard = CarPlayMapController.mapMargins(isFullScreen: true, showsSpeed: false)
-        let onMap = CarPlayMapController.mapMargins(isFullScreen: true, showsSpeed: true)
-        #expect(onCard.leading == 8)
-        #expect(onCard.trailing - onCard.leading == onMap.trailing - onMap.leading)
+    @Test("Apple's label sits at the bottom right, clear of the car's buttons, and is never hidden")
+    func labelPlace() async throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 775, height: 291)
+        defer { window.isHidden = true }
+        let controller = CarPlayMapController()
+        controller.engine = { nil }
+        controller.isFullScreen = true
+        window.rootViewController = controller
+        window.isHidden = false
+        controller.view.layoutIfNeeded()
+        let map = try #require(controller.view.subviews.compactMap { $0 as? CarPlayMapView }.first)
+        map.layoutIfNeeded()
+        let names = map.subviews.map { "\(type(of: $0)) \($0.frame)" }.joined(separator: ", ")
+        #expect(!map.labelParts.isEmpty, "\(names)")
+        for part in map.labelParts {
+            #expect(part.frame.minX > 500 && part.frame.maxX <= 735, "\(names)")
+            #expect(part.frame.minY > 200 && part.frame.maxY <= 291, "\(names)")
+            #expect(!part.isHidden && part.alpha > 0)
+        }
     }
 
     @Test("The Dynamic theme follows the car's day and night setting")

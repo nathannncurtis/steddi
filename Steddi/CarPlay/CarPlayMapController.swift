@@ -1,5 +1,4 @@
 import UIKit
-import SwiftUI
 import MapKit
 import CarPlay
 import CoreLocation
@@ -8,7 +7,7 @@ import CoreLocation
 class CarPlayMapController: UIViewController, MKMapViewDelegate {
 
     /// CarPlay can connect mid-drive and start navigation before UIKit loads this view.
-    private var mapView: MKMapView?
+    private var mapView: CarPlayMapView?
     private(set) var follower: NavMapFollower?
     private var isInNavigation = false
     private var pendingRoute: [CLLocationCoordinate2D] = []
@@ -17,8 +16,9 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
     private let panTouch = NSObject()
     private var previewLines: [MKPolyline] = []
     private var selectedPreview = 0
-    private(set) var speedometer: UIView?
+    private(set) var speedometer: CarPlaySpeedometer?
     private(set) var weather: CarPlayWeather?
+    private var weatherLeading: NSLayoutConstraint?
     private(set) var compass: CarPlayCompass?
 
     var engine: @MainActor () -> NavigationEngine? = { NavigationStateManager.shared.activeEngine }
@@ -29,11 +29,8 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
 
     /// True on the full car screen, false on the small dashboard map.
     var isFullScreen = false
-    /// From iOS 27 the speed sits in CarPlay's arrival card instead.
-    var showsSpeed = {
-        if #available(iOS 27.0, *) { return false }
-        return true
-    }()
+    /// False where CarPlay's arrival card carries the speed.
+    var showsSpeed = !CarPlayScreen.cardShowsSpeed
     var location: @MainActor () -> LocationService? = { nil }
     /// Nil on the small dashboard map, which has no song card.
     var songs: SongCardService?
@@ -56,7 +53,7 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
     override func viewDidLoad() {
         super.viewDidLoad()
 
-        let map = MKMapView(frame: view.bounds)
+        let map = CarPlayMapView(frame: view.bounds)
         map.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         map.delegate = self
         map.preferredConfiguration = SteddiTheme.mapConfiguration(traffic: true, poiFilter: .excludingAll)
@@ -109,7 +106,8 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         mapView?.frame = view.bounds
-        mapView?.directionalLayoutMargins = Self.mapMargins(isFullScreen: isFullScreen, showsSpeed: showsSpeed)
+        mapView?.directionalLayoutMargins = Self.mapMargins(isFullScreen: isFullScreen)
+        placeReadouts()
         songCard?.layout(in: view, room: songCardRoom)
     }
 
@@ -119,14 +117,10 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
         view.setNeedsLayout()
     }
 
-    /// The margins set the map's middle and the place of Apple's label, which may not be hidden: in the corner
-    /// by the arrival card, or past the speedometer when that is on the map. The car's buttons are not in the
-    /// safe area, so the middle moves left for them.
-    static func mapMargins(isFullScreen: Bool, showsSpeed: Bool) -> NSDirectionalEdgeInsets {
+    /// The margins set the map's middle. The car's buttons are not in the safe area, so it moves left for them.
+    static func mapMargins(isFullScreen: Bool) -> NSDirectionalEdgeInsets {
         guard isFullScreen else { return NSDirectionalEdgeInsets(top: 8, leading: 8, bottom: 8, trailing: 8) }
-        let label: CGFloat = showsSpeed ? 72 : 0
-        let buttons: CGFloat = 28
-        return NSDirectionalEdgeInsets(top: 4, leading: 8 + label, bottom: 4, trailing: 8 + label + buttons)
+        return NSDirectionalEdgeInsets(top: 4, leading: 8, bottom: 4, trailing: 36)
     }
 
     @objc private func themeModeChanged() {
@@ -143,52 +137,58 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
     }
 
     private func addSpeedometer() {
-        let safe = view.safeAreaLayoutGuide
-        let speed = addReadout(CarPlaySpeedometer(
+        let speed = CarPlaySpeedometer(
             engine: { [weak self] in self?.engine() }, location: { [weak self] in self?.location() }
-        ))
+        )
         speed.isHidden = !isInNavigation
-        NSLayoutConstraint.activate([
-            speed.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 8),
-            speed.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -8),
-        ])
+        view.addSubview(speed)
         speedometer = speed
     }
 
     private func addWeather() {
-        let safe = view.safeAreaLayoutGuide
         let chip = CarPlayWeather()
         view.addSubview(chip)
+        let leading = chip.leadingAnchor.constraint(equalTo: view.leadingAnchor)
         NSLayoutConstraint.activate([
-            chip.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 8),
-            chip.topAnchor.constraint(equalTo: safe.topAnchor, constant: 8),
+            leading,
+            chip.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8),
         ])
         weather = chip
+        weatherLeading = leading
     }
 
     private func addCompass() {
-        let safe = view.safeAreaLayoutGuide
         let compass = CarPlayCompass()
         view.addSubview(compass)
-        NSLayoutConstraint.activate([
-            compass.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -8),
-            compass.topAnchor.constraint(equalTo: safe.topAnchor, constant: 8),
-        ])
         self.compass = compass
     }
 
-    /// The map gets no taps in the car, so these only show things.
-    private func addReadout<Content: View>(_ content: Content) -> UIView {
-        let host = UIHostingController(rootView: content)
-        host.sizingOptions = .intrinsicContentSize
-        host.safeAreaRegions = []
-        addChild(host)
-        host.view.backgroundColor = .clear
-        host.view.isUserInteractionEnabled = false
-        host.view.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(host.view)
-        host.didMove(toParent: self)
-        return host.view
+    /// The car's buttons stand 4 points from the edge, and the compass lines up with them.
+    private func placeReadouts() {
+        let bounds = view.bounds
+        let safe = view.safeAreaInsets
+        let column = isInNavigation ? SongCardLayout.columnEnd(in: bounds, safeArea: safe) : safe.left
+        weatherLeading?.constant = column + 8
+        speedometer?.frame.origin = CGPoint(
+            x: column + 8, y: bounds.maxY - min(safe.bottom, 12) - 4 - CarPlaySpeedometer.size
+        )
+        let sidebar = SongCardLayout.hasSidebarOnRight(in: bounds, safeArea: safe) ? safe.right : 0
+        // The bar with the End button covers the corner while it shows.
+        let bar = safe.top > 24 ? safe.top : 0
+        compass?.frame.origin = CGPoint(
+            x: bounds.maxX - sidebar - Self.edge - CarPlayCompass.size, y: bar + Self.edge
+        )
+        mapView?.labelEnd = isFullScreen ? labelEnd(sidebar: sidebar) : nil
+    }
+
+    private static let edge: CGFloat = 4
+    private static let buttonColumn: CGFloat = 40
+
+    private func labelEnd(sidebar: CGFloat) -> CGFloat {
+        let beside = view.bounds.maxX - sidebar - Self.buttonColumn
+        guard let guide = (view.window as? CPWindow)?.mapButtonSafeAreaLayoutGuide.layoutFrame,
+              guide.width > 0 else { return beside - 8 }
+        return max(view.bounds.midX, min(beside, guide.maxX)) - 8
     }
 
     // MARK: - Day and night
@@ -214,7 +214,9 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
         clearPreview()
         isInNavigation = true
         pendingRoute = routeCoords
+        speedometer?.refresh()
         speedometer?.isHidden = false
+        viewIfLoaded?.setNeedsLayout()
         compass?.forget()
         startSongs()
         follower?.start(route: routeCoords)
@@ -225,6 +227,7 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
         isInNavigation = false
         pendingRoute = []
         speedometer?.isHidden = true
+        viewIfLoaded?.setNeedsLayout()
         compass?.forget()
         songCard?.stop()
         follower?.stop()
