@@ -20,6 +20,9 @@ protocol CarPlaySurface: AnyObject {
     func updateAlert(_ alert: CarPlayAlert)
     func dismissAlert()
     func showSpeedLimit(_ text: String?)
+    /// The route choice open on the phone, and its end.
+    func showPhonePreview(_ open: OpenPreview)
+    func closePhonePreview(_ id: UUID)
 }
 
 /// Keeps one car screen in step with the drive session. It holds no drive state of its own, so
@@ -58,6 +61,7 @@ final class CarPlayDriveCoordinator {
     private var alert: CarPlayAlert?
     private var acknowledgedCameras: Set<String> = []
     private var continuedNotice: UUID?
+    private var phonePreview: UUID?
 
     private(set) var arrivalTask: Task<Void, Never>?
 
@@ -85,6 +89,10 @@ final class CarPlayDriveCoordinator {
         guard !isRunning else { return }
         isRunning = true
         surface?.showIdle()
+        if let open = session.previewForCar {
+            phonePreview = open.id
+            surface?.showPhonePreview(open)
+        }
         observe()
     }
 
@@ -110,12 +118,21 @@ final class CarPlayDriveCoordinator {
         guard isRunning else { return }
         refreshTrip()
         refreshAlert()
+        if let phonePreview, session.openPreview?.id != phonePreview {
+            self.phonePreview = nil
+            surface?.closePhonePreview(phonePreview)
+        }
     }
 
     // MARK: - Commands from the car
 
     func endTapped() {
         end(.userEnded)
+    }
+
+    func phonePreviewCancelled(_ id: UUID) {
+        guard session.openPreview?.id == id else { return }
+        session.closePreview()
     }
 
     func systemCancelled() {

@@ -31,6 +31,8 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
 
     private var preview: CarPlayRoutePreview?
     private var previewTrip: CPTrip?
+    /// Set while the preview is the one open on the phone.
+    private var phonePreview: UUID?
 
     private var isPanning = false
     private var holdTask: Task<Void, Never>?
@@ -255,13 +257,30 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
 
     // MARK: - Route preview
 
+    func showPhonePreview(_ open: OpenPreview) {
+        showPreview(open.preview, selected: open.selectedIndex)
+        phonePreview = open.id
+    }
+
+    func closePhonePreview(_ id: UUID) {
+        if phonePreview == id { closePreview() }
+    }
+
     func showPreview(_ drivePreview: DrivePreview) {
+        showPreview(drivePreview, selected: 0)
+    }
+
+    private func showPreview(_ drivePreview: DrivePreview, selected: Int) {
         guard mode != .guiding, !drivePreview.routes.isEmpty else { return }
         closePreview()
         let preview = CarPlayRoutePreview(preview: drivePreview)
+        preview.select(selected)
         let name = drivePreview.context.destinationName
         let unit = MeasurementUnit.current
-        let choices = drivePreview.routes.prefix(3).enumerated().map { index, route in
+        // CarPlay selects the first choice, so the chosen route leads.
+        let order = Self.choiceOrder(count: drivePreview.routes.count, selected: selected)
+        let choices = order.map { index in
+            let route = drivePreview.routes[index]
             let summary = route.name.isEmpty ? "Route \(index + 1)" : "Via \(route.name)"
             let choice = CPRouteChoice(
                 summaryVariants: [summary],
@@ -290,6 +309,11 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
         preview.load()
     }
 
+    static func choiceOrder(count: Int, selected: Int) -> [Int] {
+        let all = Array(0..<min(count, 3))
+        return all.filter { $0 == selected } + all.filter { $0 != selected }
+    }
+
     private func refreshPreview() {
         guard let preview, let previewTrip, let route = preview.selectedRoute else { return }
         let estimate = CarPlayEstimate(meters: route.distance, seconds: 0, unit: .current, now: Date(), isTrip: true)
@@ -302,11 +326,18 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
         map.showPreview(routes: preview.routes.map(\.polyline), selected: preview.selectedIndex)
     }
 
+    private func previewCancelled() {
+        let id = phonePreview
+        closePreview()
+        if let id { coordinator?.phonePreviewCancelled(id) }
+    }
+
     private func closePreview() {
         guard let preview else { return }
         preview.cancel()
         self.preview = nil
         previewTrip = nil
+        phonePreview = nil
         mapTemplate.hideTripPreviews()
         map.clearPreview()
         mode = .idle
@@ -346,7 +377,7 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
         case .preview:
             mapTemplate.mapButtons = []
             mapTemplate.leadingNavigationBarButtons = [
-                CPBarButton(title: "Cancel") { [weak self] _ in self?.closePreview() },
+                CPBarButton(title: "Cancel") { [weak self] _ in self?.previewCancelled() },
             ]
             mapTemplate.trailingNavigationBarButtons = []
         case .guiding:

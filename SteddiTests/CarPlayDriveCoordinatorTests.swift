@@ -59,6 +59,8 @@ private final class RecordingSurface: CarPlaySurface {
         log.append("dismiss")
     }
     func showSpeedLimit(_ text: String?) { limit = text }
+    func showPhonePreview(_ open: OpenPreview) { log.append("preview:\(open.selectedIndex)") }
+    func closePhonePreview(_ id: UUID) { log.append("closePreview") }
 }
 
 @MainActor
@@ -163,6 +165,53 @@ struct CarPlayDriveCoordinatorTests {
         surface.clearLog()
         car.refresh()
         #expect(surface.log.isEmpty)
+    }
+
+    // MARK: - The phone's route choice
+
+    private func previewOnPhone() -> DriveHarness {
+        let h = DriveHarness()
+        let start = DriveTestRoad.point(east: 0), end = DriveTestRoad.point(east: 8_000)
+        h.placeFreshFix()
+        h.session.showPreview(DrivePreview(
+            routes: [600, 780].map { DriveTestRoad.fetched(from: start, to: end, seconds: $0) },
+            context: .place(name: "Library", coordinate: end),
+            preferences: RoutePreferences(avoidsTolls: false, avoidsHighways: false)
+        ))
+        h.session.selectPreviewed(1)
+        return h
+    }
+
+    @Test("A route open on the phone shows when the car connects, with the same choice, and closes with it")
+    func phonePreview() throws {
+        let h = previewOnPhone()
+        let car = coordinator(h)
+        car.start()
+        #expect(surface.log == ["idle", "preview:1"])
+        h.session.closePreview()
+        car.refresh()
+        #expect(surface.log.last == "closePreview")
+        car.refresh()
+        #expect(surface.count("closePreview") == 1)
+    }
+
+    @Test("Cancel in the car closes the phone's route too")
+    func cancelPhonePreview() throws {
+        let h = previewOnPhone()
+        let car = coordinator(h)
+        car.start()
+        let id = try #require(h.session.openPreview?.id)
+        car.phonePreviewCancelled(UUID())
+        #expect(h.session.openPreview != nil)
+        car.phonePreviewCancelled(id)
+        #expect(h.session.openPreview == nil)
+    }
+
+    @Test("The car selects its first choice, so the route picked on the phone leads")
+    func choiceOrder() {
+        #expect(CarPlayScreen.choiceOrder(count: 3, selected: 1) == [1, 0, 2])
+        #expect(CarPlayScreen.choiceOrder(count: 1, selected: 0) == [0])
+        #expect(CarPlayScreen.choiceOrder(count: 5, selected: 0) == [0, 1, 2])
     }
 
     // MARK: - Off route
