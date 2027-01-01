@@ -862,8 +862,8 @@ final class DriveSession {
 
     /// Without a precise position the driving screen opens and never moves or speaks.
     private func canFollowCar() async -> Bool {
-        // Asks iOS for the precise position for this drive.
-        if location.accessProblem == .approximate { _ = await freshFix(timeout: 0) }
+        // Waits for the answer to the question iOS shows, and asks for the precise position for this drive.
+        if [.approximate, .notAsked].contains(location.accessProblem) { _ = await freshFix(timeout: 0) }
         switch location.accessProblem {
         case nil, .notAsked, .waiting: return true
         case .off, .restricted, .approximate: return false
