@@ -52,7 +52,7 @@ struct SettingsView: View {
     }
 
     private static var musicFooter: String {
-        let phone = "Music and podcasts get quieter instead of pausing. Apple Music shows titles, artwork and a play button."
+        let phone = "Music gets quieter for spoken directions, and podcasts pause. Apple Music shows titles, artwork and a play button."
         let car = SpotifyAccount.shared.isOffered
             ? "Spotify shows its songs once connected. Other apps show a plain Now Playing bar, and nothing in CarPlay."
             : "Other apps show a plain Now Playing bar, and nothing in CarPlay."

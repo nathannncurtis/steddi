@@ -109,7 +109,7 @@ final class CarPlaySongCardView: UIView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-    func show(_ song: CardSong?, at now: Date) {
+    func show(_ song: CardSong?, isPaused: Bool = false, at now: Date) {
         guard let song else {
             card.isHidden = true
             return
@@ -122,6 +122,9 @@ final class CarPlaySongCardView: UIView {
         bar.isHidden = progress == nil
         bar.progress = progress ?? 0
         spotifyMark.isHidden = song.source != .spotify
+        title.textColor = (isPaused ? ThemePalette.dark.textSecondary : ThemePalette.dark.textPrimary).uiColor
+        artwork.alpha = isPaused ? 0.5 : 1
+        bar.alpha = isPaused ? 0.5 : 1
         setNeedsLayout()
     }
 
@@ -249,7 +252,7 @@ final class CarPlaySongCardSlot {
         }
     }
 
-    func refresh() { view.show(songs.song, at: now()) }
+    func refresh() { view.show(songs.song, isPaused: songs.isPaused, at: now()) }
 
     func layout(in container: UIView, room: SongCardLayout.Room) {
         let placement = SongCardLayout.placement(

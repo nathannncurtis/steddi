@@ -22,14 +22,14 @@ struct OnboardingMusicView: View {
                 .accessibilityHidden(true)
 
             VStack(spacing: 10) {
-                Text(isConnected ? "Spotify connected" : "Your music on the map")
+                Text(isConnected ? "Spotify connected" : "Your music while you drive")
                     .font(.title2.weight(.bold))
                     .multilineTextAlignment(.center)
                     .foregroundStyle(SteddiTheme.onboardingTextPrimary)
 
                 Text(isConnected
                      ? "The song you play shows on the map while you drive."
-                     : "Steddi can show your song while you drive, also in CarPlay. Apple Music works already. Connect Spotify here, or later in Settings.")
+                     : "Steddi can show your song while you drive, also in CarPlay. Apple Music works already. Connect Spotify here, or later in Settings. Other music apps show no song in the car.")
                     .font(.body)
                     .foregroundStyle(SteddiTheme.onboardingTextSecondary)
                     .multilineTextAlignment(.center)

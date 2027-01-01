@@ -161,8 +161,20 @@ final class SongCardService {
     /// The car and the phone hand the song over during a drive. A longer break is another drive.
     static let handOver: TimeInterval = 60
     private static let savesEvery = 30
+    /// A paused song leaves after this.
+    static let pausedStay: TimeInterval = NowPlayingJudge.otherAppPause
+    /// A spoken direction can pause the sound for a few seconds, which is not worth graying the song.
+    static let grayAfter: TimeInterval = 5
+    /// The old song waits this long for the new one's cover, so both change together.
+    static let coverWait: TimeInterval = 1
+    /// How long the phone keeps its bar back while Spotify is asked.
+    static let firstAnswerWait: TimeInterval = 3
 
     private(set) var song: CardSong?
+    /// The song stands still and is drawn in gray.
+    private(set) var isPaused = false
+    /// Sound has just started and the song's name is still on its way.
+    private(set) var isExpecting = false
     /// Why the last drive showed no song, for Settings.
     private(set) var lastGap: SongGap?
 
@@ -189,10 +201,13 @@ final class SongCardService {
     @ObservationIgnored private var wasOtherAppHeard = false
     @ObservationIgnored private var wasOnScreen = true
     @ObservationIgnored private var artworkURL: URL?
+    @ObservationIgnored private var incoming: CardSong?
+    @ObservationIgnored private var expectedUntil: Date?
     @ObservationIgnored private var screens: [Screen: @MainActor () -> Bool] = [:]
     @ObservationIgnored private var ticking: Task<Void, Never>?
     @ObservationIgnored private(set) var asking: Task<Void, Never>?
     @ObservationIgnored private(set) var artworkLoad: Task<Void, Never>?
+    @ObservationIgnored private var coverTimer: Task<Void, Never>?
 
     init(
         heard: @escaping @MainActor () -> HeardAudio,
@@ -262,6 +277,15 @@ final class SongCardService {
     private func clear() {
         dropSpotify()
         if song != nil { song = nil }
+        noteState()
+    }
+
+    private func noteState() {
+        let now = self.now()
+        let paused = song.map { !$0.isMoving && now.timeIntervalSince($0.measuredAt) >= Self.grayAfter } ?? false
+        if isPaused != paused { isPaused = paused }
+        let expecting = song == nil && expectedUntil.map { now < $0 } == true
+        if isExpecting != expecting { isExpecting = expecting }
     }
 
     private func dropSpotify() {
@@ -274,6 +298,9 @@ final class SongCardService {
         artworkLoad?.cancel()
         artworkLoad = nil
         artworkURL = nil
+        coverTimer?.cancel()
+        incoming = nil
+        expectedUntil = nil
     }
 
     // MARK: - Every second
@@ -299,6 +326,7 @@ final class SongCardService {
         case .otherApp, .none:
             clear()
         }
+        noteState()
         count(heard)
     }
 
@@ -342,10 +370,18 @@ final class SongCardService {
 
     private func showMusic(_ heard: HeardAudio, at now: Date) {
         guard heard.isMusicPlaying, let track = heard.track else {
-            if song != nil { song = nil }
+            guard heard.track != nil, let song, song.source == .appleMusic else {
+                if self.song != nil { self.song = nil }
+                return
+            }
+            if song.isMoving {
+                self.song?.setMoving(false, at: now)
+            } else if now.timeIntervalSince(song.measuredAt) >= Self.pausedStay {
+                self.song = nil
+            }
             return
         }
-        if let song, song.source == .appleMusic, song.title == track.title, song.artist == track.artist,
+        if let song, song.source == .appleMusic, song.isMoving, song.title == track.title, song.artist == track.artist,
            song.duration == track.duration, song.artwork === track.artwork,
            now.timeIntervalSince(song.measuredAt) < Self.musicCheck { return }
         song = CardSong(
@@ -357,7 +393,10 @@ final class SongCardService {
     private func followSpotify(_ heard: HeardAudio, at now: Date) {
         if song?.source == .appleMusic || song?.isOver(at: now) == true { song = nil }
         if song != nil, song?.isMoving != heard.isOtherAudio { song?.setMoving(heard.isOtherAudio, at: now) }
-        if heard.isOtherAudio, !wasOtherAppHeard { pacing.soundStarted(at: now) }
+        if heard.isOtherAudio, !wasOtherAppHeard {
+            pacing.soundStarted(at: now)
+            if song == nil { expectedUntil = now.addingTimeInterval(Self.firstAnswerWait) }
+        }
         wasOtherAppHeard = heard.isOtherAudio
         guard heard.isOtherAudio, asking == nil, pacing.isDue(at: now) else { return }
         pacing.asked(at: now)
@@ -367,6 +406,12 @@ final class SongCardService {
     // MARK: - Spotify
 
     private func ask() async {
+        defer {
+            if !Task.isCancelled {
+                expectedUntil = nil
+                noteState()
+            }
+        }
         do {
             let playback = try await askSpotify()
             guard !Task.isCancelled else { return }
@@ -374,6 +419,7 @@ final class SongCardService {
             if let playback, playback.isPlaying, playback.isOnPhone {
                 show(playback, at: now())
             } else {
+                incoming = nil
                 song = nil
                 noteNothing(playback)
                 pacing.foundNothing(at: now())
@@ -387,6 +433,7 @@ final class SongCardService {
                 spotifyGap = .noAnswer
                 pacing.toldToWait(seconds, at: now())
             case .accessLost, .notConnected, .notAllowed:
+                incoming = nil
                 song = nil
                 spotifyGap = error as? SpotifyProblem == .notAllowed ? .spotifyRefused : nil
                 pacing.stop()
@@ -418,20 +465,40 @@ final class SongCardService {
             $0.source == .spotify && $0.title != playback.title && $0.duration - $0.elapsed(at: now) > CardSong.overrun
         } ?? false
         let isSameArtwork = playback.artworkURL == artworkURL
-        song = CardSong(
+        let next = CardSong(
             source: .spotify, title: playback.title, artist: playback.artist,
             artwork: isSameArtwork ? song?.artwork : nil,
             duration: playback.duration, measuredElapsed: playback.elapsed, measuredAt: now
         )
+        coverTimer?.cancel()
+        incoming = nil
+        if !isSameArtwork, playback.artworkURL != nil, song != nil {
+            incoming = next
+            coverTimer = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(Self.coverWait))
+                if !Task.isCancelled { self?.reveal() }
+            }
+        } else {
+            song = next
+        }
         pacing.found(remaining: playback.duration - playback.elapsed, isSkip: isSkip, at: now)
-        guard !isSameArtwork || song?.artwork == nil else { return }
+        guard !isSameArtwork || next.artwork == nil else { return }
         artworkURL = playback.artworkURL
         artworkLoad?.cancel()
         guard let url = playback.artworkURL else { return }
         artworkLoad = Task { [weak self] in
-            guard let image = await self?.loadArtwork(url), !Task.isCancelled,
-                  let self, self.artworkURL == url else { return }
-            self.song?.artwork = image
+            let image = await self?.loadArtwork(url)
+            guard !Task.isCancelled, let self, self.artworkURL == url else { return }
+            self.incoming?.artwork = image
+            self.reveal()
+            if let image { self.song?.artwork = image }
         }
+    }
+
+    private func reveal() {
+        coverTimer?.cancel()
+        guard let incoming else { return }
+        self.incoming = nil
+        song = incoming
     }
 }

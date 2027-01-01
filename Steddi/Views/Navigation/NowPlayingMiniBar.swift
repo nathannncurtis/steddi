@@ -9,7 +9,8 @@ struct NowPlayingMiniBar: View {
     var textScale: Double = 1
     var highContrast: Bool = false
 
-    @State private var isSeeking = false
+    @State private var hold = SeekHold()
+    @GestureState private var isPressed = false
 
     /// Apple Music names its own song. Another app's is known only when it is Spotify.
     private var spotifySong: CardSong? {
@@ -19,12 +20,16 @@ struct NowPlayingMiniBar: View {
     private var title: String? { service.hasReliableMetadata ? service.nowPlayingTitle : spotifySong?.title }
     private var artist: String { service.hasReliableMetadata ? service.nowPlayingArtist : spotifySong?.artist ?? "" }
 
+    /// Apple Music's own paused song keeps its colors, because its Play button sits right there.
+    private var isGray: Bool { spotifySong != nil && songs.isPaused }
+
     private var artSize: CGFloat { compact ? 30 : 36 }
     private var height: CGFloat { compact ? 44 : 52 }
 
     var body: some View {
         HStack(spacing: compact ? 8 : 10) {
             artwork
+                .opacity(isGray ? 0.5 : 1)
                 .accessibilityHidden(true)
             labels
                 .accessibilityElement(children: .ignore)
@@ -73,7 +78,7 @@ struct NowPlayingMiniBar: View {
             if let title {
                 Text(title)
                     .font(SteddiTheme.body((compact ? 13 : 14) * textScale, highContrast: highContrast).weight(.semibold))
-                    .foregroundStyle(SteddiTheme.textPrimary)
+                    .foregroundStyle(isGray ? SteddiTheme.textSecondary(highContrast: highContrast) : SteddiTheme.textPrimary)
                     .lineLimit(1)
                 if !artist.isEmpty {
                     Text(artist)
@@ -94,33 +99,37 @@ struct NowPlayingMiniBar: View {
     // MARK: - Play / Pause + long-press seek
 
     var playPauseButton: some View {
-        Image(systemName: isSeeking ? "forward.fill" : (service.isPlaying ? "pause.fill" : "play.fill"))
+        Image(systemName: hold.isSeeking ? "forward.fill" : (service.isPlaying ? "pause.fill" : "play.fill"))
             .font(.system(size: compact ? 16 : 18, weight: .bold))
             .foregroundStyle(SteddiTheme.accent)
             .frame(width: height - (compact ? 12 : 14), height: height - (compact ? 12 : 14))
             .background(Circle().fill(SteddiTheme.accentSubtle))
             .frame(width: 44, height: 44)
             .contentShape(Circle())
-            .onTapGesture {
-                guard !isSeeking else { return }
-                service.togglePlayPause()
-                HapticService.shared.fire(.uiToggle)
-            }
             .gesture(
-                LongPressGesture(minimumDuration: 0.4)
+                DragGesture(minimumDistance: 0)
+                    .updating($isPressed) { _, pressed, _ in pressed = true }
                     .onEnded { _ in
-                        isSeeking = true
-                        service.beginSeeking(forward: true)
+                        guard !hold.didSeek else { return }
+                        service.togglePlayPause()
                         HapticService.shared.fire(.uiToggle)
                     }
-                    .sequenced(before: DragGesture(minimumDistance: 0))
-                    .onEnded { _ in
-                        if isSeeking {
-                            service.endSeeking()
-                            isSeeking = false
-                        }
-                    }
             )
+            // Also when the system takes the touch away, which ends no gesture.
+            .onChange(of: isPressed) { _, pressed in
+                if pressed {
+                    hold.press(
+                        start: {
+                            service.beginSeeking(forward: true)
+                            HapticService.shared.fire(.uiToggle)
+                        },
+                        stop: { service.endSeeking() }
+                    )
+                } else {
+                    hold.release { service.endSeeking() }
+                }
+            }
+            .onDisappear { hold.release { service.endSeeking() } }
             .accessibilityElement(children: .ignore)
             .accessibilityAddTraits(.isButton)
             .accessibilityAction { service.togglePlayPause() }
@@ -129,7 +138,7 @@ struct NowPlayingMiniBar: View {
     }
 
     private var accessibilityText: String {
-        if let title { return "Now playing: \(title), \(artist)" }
+        if let title { return "Now playing: " + [title, artist].filter { !$0.isEmpty }.joined(separator: ", ") }
         return "Now playing"
     }
 }

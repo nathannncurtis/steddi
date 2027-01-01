@@ -189,14 +189,92 @@ struct SongCardServiceTests {
         #expect(world.asked == 0)
     }
 
-    @Test("Paused Apple Music is not something the driver hears")
-    func pausedAppleMusic() async {
+    @Test("Paused Apple Music stays in gray for a minute, with its bar standing still")
+    func pausedAppleMusic() async throws {
         world.playAppleMusic("Night Drive")
+        world.musicPosition = 50
         await world.second()
+        world.isMusicPlaying = false
+        world.isOtherAudio = false
+        await world.seconds(4)
+        #expect(!world.service.isPaused)
+        await world.seconds(4)
+        #expect(world.service.isPaused)
+        let song = try #require(world.service.song)
+        #expect(song.elapsed(at: world.clock.now) == 51)
+        await world.seconds(60)
+        #expect(world.service.song == nil)
+        #expect(!world.service.isPaused)
+    }
+
+    @Test("Apple Music that was paused before the drive does not show")
+    func pausedBeforeTheDrive() async {
+        world.playAppleMusic("Night Drive")
         world.isMusicPlaying = false
         world.isOtherAudio = false
         await world.second()
         #expect(world.service.song == nil)
+    }
+
+    @Test("Playing again takes the gray away, and another app takes the paused song away at once")
+    func afterThePause() async {
+        world.playAppleMusic("Night Drive")
+        await world.second()
+        world.isMusicPlaying = false
+        world.isOtherAudio = false
+        await world.seconds(10)
+        world.playAppleMusic("Night Drive")
+        await world.second()
+        #expect(world.service.song?.isMoving == true)
+        #expect(!world.service.isPaused)
+        world.isMusicPlaying = false
+        world.isOtherAudio = false
+        await world.seconds(10)
+        world.playOtherApp()
+        world.isConnected = false
+        await world.second()
+        #expect(world.service.song == nil)
+    }
+
+    @Test("The old song stays until the next one has its cover, then both change together")
+    func changesTogether() async throws {
+        world.playOtherApp()
+        world.answer = .success(playback(elapsed: 0, duration: 300))
+        await world.second()
+        world.answer = .success(SpotifyPlayback(
+            title: "Next", artist: "The Lanes", artworkURL: URL(string: "https://i.scdn.co/image/next"),
+            elapsed: 0, duration: 300, isPlaying: true, isOnPhone: true
+        ))
+        world.clock.advance(30)
+        world.service.tick()
+        await world.service.asking?.value
+        let loading = try #require(world.service.artworkLoad)
+        if world.service.song?.title == "Next" { #expect(world.service.song?.artwork != nil) }
+        await loading.value
+        #expect(world.service.song?.title == "Next")
+        #expect(world.service.song?.artwork === world.cover)
+    }
+
+    @Test("The phone keeps its bar back for up to three seconds while the first song is looked up")
+    func expecting() async {
+        world.playOtherApp()
+        world.service.tick()
+        #expect(world.service.isExpecting)
+        await world.service.asking?.value
+        #expect(!world.service.isExpecting)
+
+        world.isOtherAudio = false
+        world.answer = .failure(.wait(600))
+        await world.seconds(2)
+        world.isOtherAudio = true
+        await world.seconds(60)
+        world.isOtherAudio = false
+        await world.second()
+        world.isOtherAudio = true
+        world.service.tick()
+        #expect(world.service.isExpecting)
+        await world.seconds(4)
+        #expect(!world.service.isExpecting)
     }
 
     @Test("A jump within an Apple Music song is followed")
@@ -677,6 +755,24 @@ struct CarPlaySongCardTests {
         #expect(view.artwork.image != nil)
         #expect(view.title.frame.maxX <= view.spotifyMark.frame.minX - 10.5)
         #expect(view.card.bounds.contains(view.spotifyMark.frame))
+    }
+
+    @Test("A paused song is drawn in gray")
+    func grayWhenPaused() {
+        let view = CarPlaySongCardView()
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let song = CardSong(
+            source: .appleMusic, title: "Long Road", artist: "The Lanes", artwork: nil,
+            duration: 200, measuredElapsed: 0, measuredAt: now
+        )
+        view.show(song, at: now)
+        let playing = view.title.textColor
+        view.show(song, isPaused: true, at: now)
+        #expect(view.title.textColor != playing)
+        #expect(view.artwork.alpha < 1)
+        view.show(song, at: now)
+        #expect(view.title.textColor == playing)
+        #expect(view.artwork.alpha == 1)
     }
 
     @Test("The small dashboard map has no song card")

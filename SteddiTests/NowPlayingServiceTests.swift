@@ -74,6 +74,36 @@ struct NowPlayingServiceTests {
     }
 }
 
+@Suite("The play button held down")
+@MainActor
+struct SeekHoldTests {
+    @Test("A press shorter than a second never runs the song forward")
+    func shortPress() async {
+        let hold = SeekHold(sleep: { _ in await Task.yield() })
+        var starts = 0, stops = 0
+        hold.press(start: { starts += 1 }, stop: { stops += 1 })
+        let pressed = hold.running
+        hold.release { stops += 1 }
+        await pressed?.value
+        #expect(starts == 0 && stops == 0)
+        #expect(!hold.didSeek)
+    }
+
+    @Test("A hold runs the song forward once and ends by itself when the finger is never lifted")
+    func longPress() async {
+        var slept: [Duration] = []
+        let hold = SeekHold(sleep: { slept.append($0) })
+        var starts = 0, stops = 0
+        hold.press(start: { starts += 1 }, stop: { stops += 1 })
+        await hold.running?.value
+        #expect(slept == [.seconds(1), .seconds(10)])
+        #expect(starts == 1 && stops == 1)
+        #expect(hold.didSeek && !hold.isSeeking)
+        hold.release { stops += 1 }
+        #expect(stops == 1)
+    }
+}
+
 @Suite("Whose audio is playing")
 struct NowPlayingJudgeTests {
     private let start = Date(timeIntervalSince1970: 1_780_000_000)
@@ -95,14 +125,27 @@ struct NowPlayingJudgeTests {
         #expect(quiet == .appleMusic)
     }
 
-    @Test("A podcast that pauses for a spoken turn keeps the bar, and one that stops takes it away")
+    @Test("A short pause keeps the bar for a minute, and then it goes away")
     func otherAppStops() {
         var judge = NowPlayingJudge()
         _ = judge.source(hasTrack: false, isMusicPlaying: false, isOtherAudio: true, now: start)
-        let spoken = judge.source(hasTrack: false, isMusicPlaying: false, isOtherAudio: false, now: start.addingTimeInterval(5))
+        let spoken = judge.source(hasTrack: false, isMusicPlaying: false, isOtherAudio: false, now: start.addingTimeInterval(59))
         #expect(spoken == .otherApp)
-        let stopped = judge.source(hasTrack: false, isMusicPlaying: false, isOtherAudio: false, now: start.addingTimeInterval(11))
+        let stopped = judge.source(hasTrack: false, isMusicPlaying: false, isOtherAudio: false, now: start.addingTimeInterval(61))
         #expect(stopped == .none)
+    }
+
+    @Test("Once another app has played, silence never brings up the track Apple Music still holds")
+    func silenceAfterAnotherApp() {
+        var judge = NowPlayingJudge()
+        _ = judge.source(hasTrack: true, isMusicPlaying: false, isOtherAudio: true, now: start)
+        let paused = judge.source(hasTrack: true, isMusicPlaying: false, isOtherAudio: false, now: start.addingTimeInterval(20))
+        let stopped = judge.source(hasTrack: true, isMusicPlaying: false, isOtherAudio: false, now: start.addingTimeInterval(600))
+        #expect(paused == .otherApp)
+        #expect(stopped == .none)
+        _ = judge.source(hasTrack: true, isMusicPlaying: true, isOtherAudio: true, now: start.addingTimeInterval(700))
+        let music = judge.source(hasTrack: true, isMusicPlaying: false, isOtherAudio: false, now: start.addingTimeInterval(800))
+        #expect(music == .appleMusic)
     }
 
     @Test("Starting Apple Music takes the bar over at once")

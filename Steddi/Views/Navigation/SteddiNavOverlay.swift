@@ -80,7 +80,7 @@ struct SteddiNavOverlay: View {
             ),
             suggestion: readout.hasArrived ? nil : navState.rerouteSuggestion,
             isFreeLook: mapState.isFreeLook,
-            hasNowPlaying: showNowPlayingBar && nowPlaying.hasNowPlaying,
+            hasNowPlaying: showNowPlayingBar && nowPlaying.hasNowPlaying && !SongCardService.shared.isExpecting,
             hasWeather: WeatherKitService.shared.getCachedCondition()?.symbol != nil,
             badges: RoutePreferences.resolve(commute: commute)
                 .labels(for: session?.drive?.plan, lacksLiveTraffic: session?.lacksLiveTraffic == true),
