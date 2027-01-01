@@ -1,0 +1,159 @@
+import CarPlay
+import MapKit
+import ObjectiveC
+import Testing
+import UIKit
+@testable import Steddi
+
+/// Draws Steddi's drive with the code CarPlay itself uses for its cards, which ships with the simulator.
+@MainActor
+final class CarPlayCardHost: NSObject {
+    let controller: UIViewController
+    let window: UIWindow
+    private let relay: CardRelay
+
+    init?(template: CPMapTemplate, size: CGSize = CGSize(width: 775, height: 291)) {
+        dlopen("/System/Library/PrivateFrameworks/CarPlaySupport.framework/CarPlaySupport", RTLD_NOW)
+        guard let type = NSClassFromString("CPSMapTemplateViewController") else { return nil }
+        let start = NSSelectorFromString("initWithMapTemplate:templateDelegate:safeAreaDelegate:destinationSharingDelegate:applicationStateMonitor:templateEnvironment:")
+        guard let code = class_getMethodImplementation(type, start) else { return nil }
+        typealias Start = @convention(c) (AnyObject, Selector, AnyObject, AnyObject?, AnyObject?, AnyObject?, AnyObject?, AnyObject?) -> Unmanaged<AnyObject>?
+        guard let blank = (type as AnyObject).perform(NSSelectorFromString("alloc"))?.takeUnretainedValue(),
+              let made = unsafeBitCast(code, to: Start.self)(blank, start, template, nil, nil, nil, nil, nil)?.takeUnretainedValue(),
+              let controller = made as? UIViewController else { return nil }
+        self.controller = controller
+        window = UIWindow(frame: CGRect(origin: .zero, size: size))
+        window.traitOverrides.userInterfaceIdiom = .carPlay
+        window.rootViewController = controller
+        window.isHidden = false
+        window.layoutIfNeeded()
+        relay = CardRelay(controller)
+        super.init()
+        _ = template.perform(NSSelectorFromString("connectTemplateProvider:"), with: relay)
+        _ = template.perform(NSSelectorFromString("setNavigationSessionProvider:"), with: relay)
+    }
+
+    func value(_ key: String) -> Any? { controller.value(forKey: key) }
+
+    func settle(_ seconds: Double = 1.5) async {
+        try? await Task.sleep(for: .seconds(seconds))
+        window.layoutIfNeeded()
+    }
+
+    func picture(_ name: String) {
+        let drawn = UIGraphicsImageRenderer(size: window.bounds.size).image { _ in
+            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+        }
+        try? FileManager.default.createDirectory(atPath: "/tmp/cards", withIntermediateDirectories: true)
+        try? drawn.pngData()?.write(to: URL(fileURLWithPath: "/tmp/cards/\(name).png"))
+    }
+
+    var summary: String {
+        let eta = value("navigationETAView") as? UIView
+        let card = value("navigationCardViewController") as? UIViewController
+        return """
+        CARDS eta hidden=\(value("etaViewHidden") ?? "?") by=\(value("etaViewHiddenRequesters") ?? "none") \
+        frame=\(eta.map { "\($0.frame)" } ?? "none") | turn hidden=\(card?.value(forKey: "navigationCardHidden") ?? "?") \
+        by=\(card?.value(forKey: "navigationCardHiddenRequesters") ?? "none") view=\(card.map { "\($0.view.frame)" } ?? "none") \
+        now=\((card?.value(forKey: "currentManeuversCardView") as? UIView).map { "\($0.frame)" } ?? "none") \
+        paused=\((card?.value(forKey: "currentPausedCardView") as? UIView).map { "\($0.frame)" } ?? "none") | safe=\(controller.view.safeAreaInsets)
+        """
+    }
+}
+
+/// Stands where the connection to the car's process stands: what crosses it is archived, as it is for real.
+final class CardRelay: NSObject, @unchecked Sendable {
+    private let target: NSObject
+    nonisolated(unsafe) static var failure: String?
+
+    init(_ target: NSObject) { self.target = target }
+
+    override func responds(to selector: Selector!) -> Bool {
+        super.responds(to: selector) || target.responds(to: selector)
+    }
+
+    override func forwardingTarget(for selector: Selector!) -> Any? { target }
+
+    private func code<T>(_ name: String, as type: T.Type) -> (T, Selector)? {
+        let selector = NSSelectorFromString(name)
+        return class_getMethodImplementation(object_getClass(target), selector).map { (unsafeBitCast($0, to: type), selector) }
+    }
+
+    @objc(hostStartNavigationSessionForTrip:sendsNavigationMetadata:supportsRouteSharing:reply:)
+    func start(_ trip: AnyObject, sends: Bool, shares: Bool, reply: AnyObject) {
+        typealias Call = @convention(c) (AnyObject, Selector, AnyObject, Bool, Bool, AnyObject) -> Void
+        guard let (call, selector) = code("hostStartNavigationSessionForTrip:sendsNavigationMetadata:supportsRouteSharing:reply:", as: Call.self),
+              let kept = reply.copy() as AnyObject? else { return }
+        nonisolated(unsafe) let (one, two) = (trip, kept)
+        let target = self.target
+        DispatchQueue.global().async { call(target, selector, one, sends, shares, two) }
+    }
+
+    @objc(hostUpdateTravelEstimates:forTripIdentifier:)
+    func update(_ estimates: CPTravelEstimates, trip: NSUUID) {
+        typealias Call = @convention(c) (AnyObject, Selector, AnyObject, AnyObject) -> Void
+        guard let (call, selector) = code("hostUpdateTravelEstimates:forTripIdentifier:", as: Call.self) else { return }
+        do {
+            let data = try NSKeyedArchiver.archivedData(withRootObject: estimates, requiringSecureCoding: true)
+            guard let read = try NSKeyedUnarchiver.unarchivedObject(ofClass: CPTravelEstimates.self, from: data) else { return }
+            call(target, selector, read, trip)
+        } catch {
+            Self.failure = "\(error)"
+            print("CARDS lost on the way: \(error)")
+        }
+    }
+}
+
+@Suite(.serialized)
+@MainActor
+struct CarPlayCardsTests {
+    private let near = CLLocationCoordinate2D(latitude: 38.8893, longitude: -77.0502)
+    private let far = CLLocationCoordinate2D(latitude: 38.8899, longitude: -77.0091)
+
+    private func estimate(_ meters: Double, _ seconds: Double, trip: Bool = false) -> CarPlayEstimate {
+        CarPlayEstimate(meters: meters, seconds: seconds, unit: .miles, now: Date(), isTrip: trip)
+    }
+
+    private func speed(_ mph: Double, _ level: SpeedWarning.Level = .none) -> CarPlaySpeed {
+        CarPlaySpeed(mph: mph, limitMph: 55, isEstimated: false, level: level, unit: .miles)
+    }
+
+    private func turn(_ id: Int, _ text: String) -> CarPlayManeuver {
+        CarPlayManeuver(id: id, instructions: [text], symbol: "arrow.turn.up.right", leadMeters: 900, leadSeconds: 60)
+    }
+
+    private func drive(_ name: String, speed: CarPlaySpeed?, pausedFirst: Bool = false) async throws -> String {
+        let interface = (CPInterfaceController.self as NSObject.Type).init() as! CPInterfaceController
+        let screen = CarPlayScreen(interfaceController: interface, map: CarPlayMapController())
+        let host = try #require(CarPlayCardHost(template: screen.mapTemplate))
+        await host.settle(0.5)
+        screen.showIdle()
+        screen.beginTrip(to: "Library", destination: far, route: [near, far])
+        screen.setManeuvers([turn(1, "Turn right onto Maple Avenue"), turn(2, "Turn left onto Oak Street")])
+        screen.updateManeuver(id: 1, estimate(900, 60))
+        screen.updateTrip(estimate(20_000, 1500, trip: true), speed: speed)
+        if pausedFirst { screen.pause(.rerouting) }
+        await host.settle(3)
+        host.picture(name + "-1")
+        print("\(name) first \(host.summary)")
+        for step in 1...4 {
+            let now = speed.map { CarPlaySpeed(mph: 50 + Double(step) * 5, limitMph: 55, isEstimated: false, level: step > 2 ? .over : $0.level, unit: .miles) }
+            screen.updateTrip(estimate(20_000 - Double(step) * 200, 1500, trip: true), speed: now)
+            await host.settle(0.5)
+        }
+        host.picture(name + "-2")
+        let last = host.summary
+        print("\(name) last \(last)")
+        if pausedFirst {
+            screen.resume([turn(3, "Turn right onto Elm Street")], maneuver: estimate(500, 30), trip: estimate(19_000, 1400, trip: true), speed: speed)
+            await host.settle(3)
+            host.picture(name + "-3")
+            print("\(name) resumed \(host.summary)")
+        }
+        return last
+    }
+
+    @Test func plain() async throws { _ = try await drive("plain", speed: nil) }
+    @Test func withSpeed() async throws { _ = try await drive("speed", speed: speed(52)) }
+    @Test func paused() async throws { _ = try await drive("paused", speed: speed(52), pausedFirst: true) }
+}
