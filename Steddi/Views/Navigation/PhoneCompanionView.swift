@@ -34,25 +34,38 @@ struct PhoneCompanionView: View {
         )
         GeometryReader { space in
             let screen = NavScreen.live(size: space.size)
-            ZStack {
+            let banner = self.banner(readout)
+            let camera = readout.hasArrived ? nil : engine?.approachingCamera
+            let suggestion = readout.hasArrived ? nil : navState.rerouteSuggestion
+            let plan = NavLayout.companion(NavContent(
+                hasToward: banner.detail != nil, hasNotice: banner.notice != nil,
+                ahead: camera.map { companionCard($0) }, hasReroute: suggestion != nil
+            ), on: screen)
+            ZStack(alignment: .bottom) {
                 SteddiTheme.surfacePrimary.ignoresSafeArea()
 
                 if screen.isLandscape {
                     HStack(spacing: 12) {
                         VStack(spacing: 10) {
-                            header(readout, screen)
+                            header(banner, readout, plan, screen)
                             Spacer(minLength: 0)
                             overview(readout, screen)
                             bottomBar(readout, screen)
                         }
-                        turnList(rows, readout, screen).overlay(alignment: .bottom) { cards(readout, screen) }
+                        VStack(spacing: 0) {
+                            turnList(rows, readout, screen)
+                            cards(camera, suggestion, plan, screen)
+                        }
                     }
                     .padding(.horizontal, 16)
                     .padding(.top, 8)
                 } else {
                     VStack(spacing: 12) {
-                        header(readout, screen)
-                        turnList(rows, readout, screen).overlay(alignment: .bottom) { cards(readout, screen) }
+                        header(banner, readout, plan, screen)
+                        VStack(spacing: 0) {
+                            turnList(rows, readout, screen)
+                            cards(camera, suggestion, plan, screen)
+                        }
                         overview(readout, screen)
                         bottomBar(readout, screen)
                     }
@@ -72,21 +85,28 @@ struct PhoneCompanionView: View {
         }
     }
 
-    /// Over the end of the turn list, never over the time and arrival.
-    private func cards(_ readout: NavReadout, _ screen: NavScreen) -> some View {
-        VStack(spacing: 8) {
-            if !readout.hasArrived, let alert = engine?.approachingCamera {
+    /// The turn list gives up the room, so a card never covers the next turn or the arrival.
+    private func cards(
+        _ camera: SpeedCameraAlert?, _ suggestion: NavigationStateManager.RerouteSuggestionSnapshot?,
+        _ plan: CompanionPlan, _ screen: NavScreen
+    ) -> some View {
+        VStack(spacing: 0) {
+            if plan.showsCamera, let camera {
                 NavAheadCardView(
-                    card: companionCard(alert), ahead: .camera(alert), screen: screen,
+                    card: companionCard(camera), ahead: .camera(camera), screen: screen,
                     highContrast: highContrast, onNotThere: {}
                 )
+                .padding(.top, 8)
             }
-            if !readout.hasArrived, let suggestion = navState.rerouteSuggestion {
-                RerouteCardView(suggestion: suggestion, navState: navState, onSwitch: onSwitchRoute)
-                    .id(suggestion.routeID)
+            if let suggestion {
+                RerouteCardView(
+                    suggestion: suggestion, navState: navState, nameLines: plan.offerNameLines, onSwitch: onSwitchRoute
+                )
+                .id(suggestion.routeID)
+                .padding(.top, 8)
             }
         }
-        .animation(TransitionKit.standardEntrance, value: navState.rerouteSuggestion)
+        .animation(TransitionKit.standardEntrance, value: suggestion)
         .frame(maxWidth: 420)
     }
 
@@ -95,14 +115,19 @@ struct PhoneCompanionView: View {
         NavDisplay.cameraCard(alert, hasRerouteCard: true)
     }
 
-    private func header(_ readout: NavReadout, _ screen: NavScreen) -> some View {
-        let banner = NavDisplay.banner(
+    private func banner(_ readout: NavReadout) -> NavBanner {
+        NavDisplay.banner(
             readout, gps: gps, destination: session?.drive?.context.destinationName,
             zoneWarning: session?.zoneWarning,
             simplified: DisplayModeService.shared.useSimplifiedInstructions
         )
-        return NavBannerView(
-            banner: banner, screen: screen, titleLines: 3, showsToward: true,
+    }
+
+    private func header(
+        _ banner: NavBanner, _ readout: NavReadout, _ plan: CompanionPlan, _ screen: NavScreen
+    ) -> some View {
+        NavBannerView(
+            banner: banner, screen: screen, titleLines: plan.titleLines, showsToward: plan.showsToward,
             highContrast: highContrast, hasArrived: readout.hasArrived
         )
     }

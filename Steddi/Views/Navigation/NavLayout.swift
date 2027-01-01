@@ -143,6 +143,15 @@ enum NavControlsShape: Equatable {
     case column, grid, row
 }
 
+/// The phone beside the car's screen: what stays when a card needs room.
+struct CompanionPlan: Equatable {
+    var titleLines = 3
+    var showsToward = true
+    var showsCamera = true
+    var offerNameLines = 2
+    var used = 0.0
+}
+
 enum NavLayout {
     static let gap = 6.0
     /// Sideways the cards start to the right of the car.
@@ -254,6 +263,38 @@ enum NavLayout {
     /// In portrait the weather takes the corner across from the round buttons, above the cards.
     static func fitsWeather(_ shape: NavControlsShape, height: Double, taken: Double, on screen: NavScreen) -> Bool {
         shape != .row && height >= weatherHeight(on: screen) + taken
+    }
+
+    /// Upright only; sideways the cards have a column to themselves. The next turn is never covered or pushed off:
+    /// the camera card goes first, because the car's screen shows that camera too.
+    static func companion(_ content: NavContent, on screen: NavScreen) -> CompanionPlan {
+        var plan = CompanionPlan()
+        guard !screen.isLandscape else { return plan }
+        let room = screen.height - Double(screen.insets.top) - Double(screen.insets.bottom)
+        let times = 24 + max(30, screen.line(.card) + 2 + 12 * screen.typeScale * 1.2) + 8 + screen.line(.street)
+        let bar = 20 + max(min(screen.speedometer, 64) + 8, screen.companionButtonSize, screen.line(.button) + 24)
+        func fits() -> Bool {
+            var cards = content
+            if !plan.showsCamera { cards.ahead = nil }
+            let toward = content.hasToward && plan.showsToward ? screen.line(.detail) + 6 : 0
+            plan.used = 16 + bannerHeight(content, titleLines: plan.titleLines, on: screen) + toward
+                + 12 + cardsHeight(cards, nameLines: plan.offerNameLines, on: screen) + 12 + times + 12 + bar
+            return plan.used <= room
+        }
+        if fits() { return plan }
+        if content.hasReroute {
+            plan.offerNameLines = 1
+            if fits() { return plan }
+            plan.showsCamera = false
+            if fits() { return plan }
+        }
+        while plan.titleLines > 1 {
+            plan.titleLines -= 1
+            if fits() { return plan }
+        }
+        plan.showsToward = false
+        _ = fits()
+        return plan
     }
 
     static func bannerHeight(_ content: NavContent, titleLines: Int, on screen: NavScreen) -> Double {

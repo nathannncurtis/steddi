@@ -161,6 +161,33 @@ struct NavLayoutTests {
         #expect(!plan.showsNowPlaying && !plan.showsBadge && plan.showsStreet)
     }
 
+    @Test("Beside the car's screen no card pushes the next turn off the phone", arguments: NavLayoutTests.screens)
+    func companionFits(screen: NavScreen) {
+        guard !screen.isLandscape else { return }
+        let room = screen.height - Double(screen.insets.top) - Double(screen.insets.bottom)
+        for hasNotice in [false, true] {
+            for hasReroute in [false, true] {
+                let content = NavContent(
+                    hasToward: true, hasNotice: hasNotice, ahead: Self.camera, hasReroute: hasReroute
+                )
+                let plan = NavLayout.companion(content, on: screen)
+                #expect(plan.used <= room)
+                #expect(plan.showsCamera || hasReroute)
+            }
+        }
+    }
+
+    @Test("On a small phone with large text beside the car the camera card gives way to the faster route")
+    func companionCameraGivesWay() {
+        var content = NavContent(hasToward: true, ahead: Self.camera, hasReroute: true)
+        var small = Self.phones[0]
+        small.typeScale = 1.35
+        #expect(!NavLayout.companion(content, on: small).showsCamera)
+        #expect(NavLayout.companion(content, on: Self.phones[2]).showsCamera)
+        content.hasReroute = false
+        #expect(NavLayout.companion(content, on: small).showsCamera)
+    }
+
     @Test("Sideways the cards start to the right of the car")
     func cardsClearTheCar() {
         for screen in [Self.phones[4], Self.phones[5]] {
