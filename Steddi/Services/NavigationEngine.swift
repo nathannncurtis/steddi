@@ -912,6 +912,7 @@ final class NavigationEngine {
 
         let fixTime = location.timestamp
         let dt = lastFixTime.map { max(0, fixTime.timeIntervalSince($0)) } ?? 0
+        if let lastFixTime, fixTime < lastFixTime { moveTimes(by: fixTime.timeIntervalSince(lastFixTime)) }
         if firstFixTime == nil { firstFixTime = fixTime }
         lastFixTime = fixTime
         lastFixReceivedAt = now
@@ -1036,6 +1037,13 @@ final class NavigationEngine {
         announce(along: along)
         publishBanner()
         publishDistanceAndETA(along: along, eta: tripETA.update(along: along, speed: speedMPS, time: fixTime))
+    }
+
+    /// The phone's clock was set back.
+    private func moveTimes(by seconds: TimeInterval) {
+        graceSince = graceSince?.addingTimeInterval(seconds)
+        standingSince = standingSince?.addingTimeInterval(seconds)
+        lastNearTurn = lastNearTurn?.addingTimeInterval(seconds)
     }
 
     private func noteStanding(speed: Double?, at time: Date) {
