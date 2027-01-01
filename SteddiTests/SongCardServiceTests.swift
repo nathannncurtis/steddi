@@ -45,6 +45,33 @@ struct SpotifyPacingTests {
         #expect(pacing.isDue(at: at(now + 10)))
     }
 
+    @Test("With no signal it tries every 15 seconds, and once a minute after ten minutes")
+    func noSignal() {
+        var pacing = SpotifyPacing()
+        var now: TimeInterval = 0
+        while now < 600 {
+            pacing.asked(at: at(now))
+            pacing.wasOffline(at: at(now))
+            #expect(!pacing.isDue(at: at(now + 14)))
+            #expect(pacing.isDue(at: at(now + 15)))
+            now += 15
+        }
+        pacing.wasOffline(at: at(now))
+        #expect(!pacing.isDue(at: at(now + 59)))
+        #expect(pacing.isDue(at: at(now + 60)))
+
+        pacing.foundNothing(at: at(now + 60))
+        pacing.wasOffline(at: at(now + 70))
+        #expect(pacing.isDue(at: at(now + 85)))
+    }
+
+    @Test("Only a request that never left the phone counts as no signal")
+    func offlineErrors() {
+        #expect(SpotifyProblem.sending(URLError(.notConnectedToInternet)) == .offline)
+        #expect(SpotifyProblem.sending(URLError(.timedOut)) == .unavailable)
+        #expect(SpotifyProblem.sending(URLError(.networkConnectionLost)) == .unavailable)
+    }
+
     @Test("Sound that stops and starts does not hurry the next request")
     func flicker() {
         var pacing = SpotifyPacing()

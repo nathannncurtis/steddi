@@ -9,6 +9,17 @@ enum SpotifyProblem: Error, Equatable {
     case notAllowed
     case wait(TimeInterval)
     case unavailable
+    /// The phone had no connection, so the request never reached Spotify.
+    case offline
+
+    private static let offlineCodes: Set<URLError.Code> = [
+        .notConnectedToInternet, .cannotFindHost, .dnsLookupFailed, .cannotConnectToHost,
+        .dataNotAllowed, .internationalRoamingOff
+    ]
+
+    static func sending(_ error: Error) -> SpotifyProblem {
+        (error as? URLError).map { offlineCodes.contains($0.code) } == true ? .offline : .unavailable
+    }
 }
 
 typealias SpotifyTransport = @MainActor (URLRequest) async throws -> (Data, HTTPURLResponse)
@@ -212,7 +223,13 @@ final class SpotifyAccount {
         request.httpMethod = "POST"
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
         request.httpBody = Data(Self.form(fields).utf8)
-        guard let (data, response) = try? await transport(request) else { throw SpotifyProblem.unavailable }
+        let sent: (Data, HTTPURLResponse)
+        do {
+            sent = try await transport(request)
+        } catch {
+            throw SpotifyProblem.sending(error)
+        }
+        let (data, response) = sent
         tokenStatus = response.statusCode
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase

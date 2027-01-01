@@ -55,6 +55,10 @@ struct SpotifyPacing {
     static let afterEnd: TimeInterval = 1.5
     static let shortest: TimeInterval = 5
     static let checksAfterSkip = 2
+    /// These tries never leave the phone, so they cost nothing at Spotify.
+    static let offlineWait: TimeInterval = 15
+    static let longOfflineWait: TimeInterval = 60
+    static let longOffline: TimeInterval = 10 * 60
     /// Waits after answers with nothing to show. The first is short because Spotify can hear of a start late.
     static let waitsWithoutSong: [TimeInterval] = [5, 30, 60, 120]
 
@@ -63,6 +67,7 @@ struct SpotifyPacing {
     private var blockedUntil: Date?
     private var misses = 0
     private var quickChecks = 0
+    private var offlineSince: Date?
 
     func isDue(at now: Date) -> Bool {
         guard let next, now >= next else { return false }
@@ -89,6 +94,7 @@ struct SpotifyPacing {
     /// Someone who skips a song often skips the next one too.
     mutating func found(remaining: TimeInterval, isSkip: Bool = false, at now: Date) {
         misses = 0
+        offlineSince = nil
         if isSkip { quickChecks = Self.checksAfterSkip }
         let interval = quickChecks > 0 ? Self.shortest : Self.interval
         quickChecks = max(0, quickChecks - 1)
@@ -98,9 +104,18 @@ struct SpotifyPacing {
     mutating func foundNothing(at now: Date) {
         next = now.addingTimeInterval(Self.waitsWithoutSong[min(misses, Self.waitsWithoutSong.count - 1)])
         misses += 1
+        offlineSince = nil
+    }
+
+    mutating func wasOffline(at now: Date) {
+        let since = offlineSince ?? now
+        offlineSince = since
+        let isLong = now.timeIntervalSince(since) >= Self.longOffline
+        next = now.addingTimeInterval(isLong ? Self.longOfflineWait : Self.offlineWait)
     }
 
     mutating func toldToWait(_ seconds: TimeInterval, at now: Date) {
+        offlineSince = nil
         blockedUntil = now.addingTimeInterval(seconds)
         next = blockedUntil
     }
@@ -375,6 +390,9 @@ final class SongCardService {
                 song = nil
                 spotifyGap = error as? SpotifyProblem == .notAllowed ? .spotifyRefused : nil
                 pacing.stop()
+            case .offline:
+                spotifyGap = .noAnswer
+                pacing.wasOffline(at: now())
             case .unavailable, nil:
                 spotifyGap = .noAnswer
                 pacing.foundNothing(at: now())
