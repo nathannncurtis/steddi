@@ -60,7 +60,10 @@ enum RecordedRouteSaver {
         record.wasConverted = true
         if record.associatedCommute == nil { record.associatedCommute = commute }
         let previousRouteID = record.routeID
-        record.recordOutcome(commute: commute, direction: commute == nil ? nil : direction, routeID: route.id, arrived: true)
+        record.recordOutcome(
+            commute: commute, direction: commute == nil ? nil : direction, routeID: route.id, arrived: true,
+            place: record.placeName.map { DrivePlace(name: $0) }
+        )
 
         do {
             try context.save()
