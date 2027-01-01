@@ -1,0 +1,25 @@
+name: look
+on:
+  push:
+    branches: [carplay-look]
+permissions:
+  contents: read
+jobs:
+  headers:
+    runs-on: xcode-27
+    timeout-minutes: 15
+    steps:
+      - run: |
+          xcodebuild -version; ls -d /Applications/Xcode*
+          new=$(xcrun --sdk iphoneos --show-sdk-path); echo "$new"
+          mkdir out; cp -R "$new/System/Library/Frameworks/CarPlay.framework/Headers" out/new
+          for x in /Applications/Xcode_26*.app; do old=$(DEVELOPER_DIR=$x xcrun --sdk iphoneos --show-sdk-path 2>/dev/null) && cp -R "$old/System/Library/Frameworks/CarPlay.framework/Headers" out/old && break; done || true
+          xcrun simctl list runtimes; xcrun simctl list devices available | head -40
+          xcrun simctl io 2>&1 | head -80 || true
+          defaults read com.apple.iphonesimulator 2>/dev/null | head -40 || true
+          ls "$(xcode-select -p)/Applications" "$(xcode-select -p)/../SharedFrameworks" | head -60
+          strings "$(xcode-select -p)/Applications/Simulator.app/Contents/MacOS/Simulator" | grep -i carplay | sort -u | head -60
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: headers
+          path: out
