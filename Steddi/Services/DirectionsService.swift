@@ -450,7 +450,13 @@ final class DirectionsService {
 
         await AppleRequestBudget.shared.count()
         let directions = MKDirections(request: request)
-        let response = try await directions.calculate()
+        let response: MKDirections.Response
+        do {
+            response = try await directions.calculate()
+        } catch {
+            await AppleRequestBudget.shared.rest(after: error)
+            throw error
+        }
         return response.routes.map { Self.directionsRoute(from: $0) }
     }
 
@@ -560,7 +566,7 @@ final class DirectionsService {
             return "Enter the roundabout"
         case "exit roundabout", "exit rotary":
             return "Exit the roundabout\(onto)"
-        case "new name", "continue":
+        case "continue":
             if let phrase = turnPhrase(for: modifier) {
                 return road.isEmpty ? phrase : "\(phrase) to stay\(on)"
             }

@@ -155,7 +155,7 @@ final class CorridorLoader<Element: Codable & Sendable> {
     private var rejected: Set<String> = []
     /// Saved pieces past their age limit, used only while the servers cannot be reached.
     private var old: [String: [Element]] = [:]
-    private var usingOld: Set<String> = []
+    private(set) var usingOld: Set<String> = []
     private var failures = 0
     private var nextAttempt = Date.distantPast
     private var returnsAtFailure = 0

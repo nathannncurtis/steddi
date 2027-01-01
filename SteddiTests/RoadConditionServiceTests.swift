@@ -76,10 +76,11 @@ struct RoadConditionDecayModelTests {
         #expect(condition.needsReconfirmation(now: now) == false)
     }
 
-    @Test("daysSinceConfirmed counts whole days from last confirmation")
-    func daysSinceConfirmedCounts() {
+    @Test("daysSinceConfirmed counts calendar days from last confirmation")
+    func daysSinceConfirmedCounts() throws {
         let now = Date()
-        let condition = makeCondition(createdAt: now.addingTimeInterval(-20 * day))
+        let confirmed = try #require(Calendar.current.date(byAdding: .day, value: -20, to: now))
+        let condition = makeCondition(createdAt: confirmed)
         #expect(condition.daysSinceConfirmed(now: now) == 20)
     }
 }

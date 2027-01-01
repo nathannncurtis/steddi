@@ -151,6 +151,7 @@ final class OSMSpeedLimitService {
     ) async {
         let pieces = loader.pieces
         let loaded = loader.loaded
+        let expired = loader.usingOld
         let known = self.roads
         let knownCarried = publishedGeneration == generation ? self.carried : [:]
 
@@ -160,12 +161,13 @@ final class OSMSpeedLimitService {
             var carried: [String: [RouteStretch]] = [:]
             for piece in pieces {
                 if let ways = loaded[piece.key] {
-                    if let same = known[piece.key] {
+                    let isOld = expired.contains(piece.key)
+                    if let same = known[piece.key], same.isOld == isOld {
                         roads[piece.key] = same
                     } else {
                         let index = Self.buildIndex(for: ways)
                         roads[piece.key] = PieceRoads(
-                            index: index, stretches: Self.match(piece.points, to: [index])
+                            index: index, stretches: Self.match(piece.points, to: [index]), isOld: isOld
                         )
                     }
                 } else if let same = knownCarried[piece.key] {
@@ -706,6 +708,7 @@ private struct PieceRoads {
     let index: RoadIndex
     /// Meters from the start of the piece.
     let stretches: [RouteStretch]
+    var isOld = false
 }
 
 private struct RouteStretch {
