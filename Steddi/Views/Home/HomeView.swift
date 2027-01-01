@@ -26,6 +26,20 @@ private struct StatusBarFade: View {
     }
 }
 
+/// Building the page reads the whole recorded drive, so it is built once and not each time Home is drawn.
+private struct SaveRoutePage: View, Equatable {
+    let id: UUID
+    let drive: DriveRecord
+    let builtLine: MatchedRoute?
+    let onEditRoute: (MatchedRoute?) -> Void
+
+    nonisolated static func == (a: SaveRoutePage, b: SaveRoutePage) -> Bool { a.id == b.id }
+
+    var body: some View {
+        PostArrivalSheet(drive: drive, builtLine: builtLine, answers: .shared, onEditRoute: onEditRoute)
+    }
+}
+
 struct HomeView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(LocationService.self) private var locationService
@@ -144,7 +158,7 @@ struct HomeView: View {
     @State private var emergencyIsOnScreen = false
 
     @State private var forms = OpenForms.shared
-    /// True from when Settings or a list slides in until it has slid out again.
+    /// True from when a page slides in until it has slid out again. iOS shows no alert or question meanwhile.
     @State private var pageIsUp = false
     @State private var closesPagesAfterForm = false
 
@@ -168,7 +182,7 @@ struct HomeView: View {
     private func formattedDistance(to coord: CLLocationCoordinate2D) -> String? {
         guard let location = locationService.currentLocation else { return nil }
         let meters = location.distance(from: CLLocation(latitude: coord.latitude, longitude: coord.longitude))
-        return (MeasurementUnit(rawValue: units) ?? .miles).formatDistance(meters: meters)
+        return (MeasurementUnit(rawValue: units) ?? .miles).formatNavDistance(meters: meters)
     }
 
     // The question after a card was tapped and no position came
@@ -249,8 +263,8 @@ struct HomeView: View {
             locationService.startUpdating()
             migrateExistingPinsToCategories()
             CommuteEditing.updateAutomaticNames(in: modelContext)
-            checkMilestoneDonation()
             syncDrivePresentation()
+            checkMilestoneDonation()
             consumePresentationRoute()
         }
         .onChange(of: PendingRouteSaveStore.shared.version) { _, _ in
@@ -299,7 +313,7 @@ struct HomeView: View {
         .fullScreenCover(isPresented: afterEmergency(Binding(
             get: { preview != nil },
             set: { if !$0 { session.closePreview() } }
-        ))) {
+        )), onDismiss: pageClosed) {
             if let preview, !preview.routes.isEmpty {
                 RoutePreviewView(
                     preview: preview,
@@ -318,6 +332,7 @@ struct HomeView: View {
                         return kept
                     }
                 )
+                .onAppear { pageIsUp = true }
             }
         }
     }
@@ -331,20 +346,27 @@ struct HomeView: View {
         .sheet(isPresented: afterEmergency($showMilestoneDonation), onDismiss: {
             milestoneDonationDismissCount += 1
             lastMilestoneShown = Date().timeIntervalSince1970
+            pageClosed()
         }) {
             DonationView()
+                .onAppear { pageIsUp = true }
         }
-        .sheet(isPresented: afterEmergency($showAddLocation), onDismiss: { homeMap.unmark() }) {
+        .sheet(isPresented: afterEmergency($showAddLocation), onDismiss: {
+            homeMap.unmark()
+            pageClosed()
+        }) {
             AddLocationSheet(coordinate: longPressCoordinate, looksUpAddress: true)
+                .onAppear { pageIsUp = true }
                 .presentationDetents([.medium])
         }
-        .sheet(isPresented: afterEmergency($showAddPlaceFlow)) {
+        .sheet(isPresented: afterEmergency($showAddPlaceFlow), onDismiss: pageClosed) {
             AddLocationSheet(
                 coordinate: addPlaceCoordinate,
                 prefilledAddress: addPlaceAddress,
                 prefilledName: addPlaceName,
                 initialCategory: addPlaceCategory
             )
+            .onAppear { pageIsUp = true }
             .presentationDetents([.medium, .large])
         }
         .sheet(item: itemAfterEmergency($openedList), onDismiss: pageClosed) { list in
@@ -372,8 +394,9 @@ struct HomeView: View {
             }
             .onAppear { pageIsUp = true }
         }
-        .fullScreenCover(isPresented: afterEmergency($showTripPlanner)) {
+        .fullScreenCover(isPresented: afterEmergency($showTripPlanner), onDismiss: pageClosed) {
             TripPlannerView()
+                .onAppear { pageIsUp = true }
         }
     }
 
@@ -382,7 +405,7 @@ struct HomeView: View {
         .sheet(isPresented: afterEmergency(Binding(
             get: { session.awaitingNextLeg },
             set: { if !$0, session.awaitingNextLeg { _ = session.end(.tripPaused) } }
-        ))) {
+        )), onDismiss: pageClosed) {
             if let trip = activeTrip, let nextStop = trip.currentStop {
                 TripArrivalPromptSheet(
                     arrivedStopName: session.tripArrival?.arrivedStopName,
@@ -410,6 +433,7 @@ struct HomeView: View {
                         }
                     }
                 )
+                .onAppear { pageIsUp = true }
                 .modifier(FailedStartAlert(isHidden: { isEmergencyShowing }))
                 .presentationDetents([.medium, .large])
             }
@@ -437,23 +461,28 @@ struct HomeView: View {
             // Emergency only covers the sheet, and it comes back.
             guard postArrivalDrive == nil else { return }
             if saveReturn.isPlanning { showRoutePlanner = true } else { finishRouteSave() }
+            if postArrivalDrive == nil { pageClosed() }
         }) { drive in
-            let commute = drive.associatedCommute
-            PostArrivalSheet(drive: drive, builtLine: saveReturn.line(for: drive.id), answers: .shared, onEditRoute: { line in
-                guard let commute else { return }
+            SaveRoutePage(id: drive.id, drive: drive, builtLine: saveReturn.line(for: drive.id)) { line in
+                guard let commute = drive.associatedCommute else { return }
                 routePlannerCommute = commute
                 routePlannerDirection = drive.direction
                 plannerSaved = false
                 saveReturn.plan(insteadOf: drive.id, line: line)
-            })
+            }
+            .equatable()
+            .onAppear { pageIsUp = true }
             .presentationDetents([.large])
         }
-        .sheet(isPresented: afterEmergency($showRoadConditionReconfirm)) {
+        .sheet(isPresented: afterEmergency($showRoadConditionReconfirm), onDismiss: pageClosed) {
             RoadConditionReconfirmSheet(conditions: reconfirmConditions)
+                .onAppear { pageIsUp = true }
                 .presentationDetents([.medium])
         }
         .fullScreenCover(isPresented: afterEmergency($showRoutePlanner), onDismiss: {
-            guard !showRoutePlanner, saveReturn.isPlanning else { return }
+            guard !showRoutePlanner else { return }
+            defer { if postArrivalDrive == nil { pageClosed() } }
+            guard saveReturn.isPlanning else { return }
             let planned = saveReturn.driveID
             let driveID = saveReturn.plannerClosed(saved: plannerSaved, isDriving: session.drive != nil)
             if let driveID, let drive = record(of: driveID) {
@@ -465,6 +494,7 @@ struct HomeView: View {
         }) {
             if let commute = routePlannerCommute {
                 RoutePlannerView(commute: commute, direction: routePlannerDirection, onSaved: { plannerSaved = true })
+                    .onAppear { pageIsUp = true }
             }
         }
         .alert(
@@ -472,7 +502,7 @@ struct HomeView: View {
             isPresented: afterEmergency(Binding(
                 get: { problem != nil },
                 set: { if !$0 { problem = nil } }
-            )),
+            )).waiting(while: { pageIsUp }),
             presenting: problem
         ) { problem in
             if problem.isFixedInSettings, let settings = URL(string: UIApplication.openSettingsURLString) {
@@ -723,7 +753,7 @@ struct HomeView: View {
 
         // Trigger if 30+ days since install or 50+ trips
         let daysSinceInstall = now - appInstalledAt
-        let startPending = session.phase != .idle
+        let startPending = isBusy
             || pendingCommuteStart.pending != nil
             || pendingUIRoute.pending != nil
         if !startPending, daysSinceInstall >= thirtyDays || commuteTrips.count >= 50 {
@@ -745,8 +775,12 @@ struct HomeView: View {
     /// Nothing may lie over a drive that starts, except a form that is half filled in.
     private func closePages() {
         search.close()
+        session.closePreview()
         showDirectionPicker = false
         showMilestoneDonation = false
+        placeDeletion = nil
+        tripDeletion = nil
+        problem = nil
         closesPagesAfterForm = forms.isOpen
         guard !closesPagesAfterForm else { return }
         showSettings = false
@@ -863,9 +897,10 @@ struct HomeView: View {
         ) else { return false }
         if id != postArrivalDrive?.id {
             guard let drive = record(of: id) else { return postArrivalDrive != nil }
+            if tapped != nil { closePages() }
             postArrivalDrive = drive
         }
-        session.clearRouteSaveOffer()
+        if session.routeSaveOffer.map({ $0.recordID == id }) ?? true { session.clearRouteSaveOffer() }
         return true
     }
 
@@ -1415,9 +1450,11 @@ struct HomeView: View {
         leftAt = nil
         switch route {
         case .showPlaces:
+            closePages()
             withAnimation(TransitionKit.quickFade) { sheetTab = .places }
         case .search(let query):
             guard !isNavigating else { return }
+            closePages()
             withAnimation(TransitionKit.quickFade) {
                 search.open(asking: query, near: locationService.currentLocation?.coordinate) {
                     PlaceSearch.kept(in: modelContext)
@@ -1488,7 +1525,7 @@ struct HomeView: View {
                 timeout: CommuteCardState.holdSeconds
             )
             heldCommuteID = nil
-            guard opensPlaceForm, openedList == nil, !search.isOpen,
+            guard opensPlaceForm, !isFormUp, !search.isOpen,
                   let commute = commutes.first(where: { $0.id == id }) else { return }
             if let fix, case .going(let direction) = CommuteCardState.of(commute, at: fix) {
                 startCommute(commute, direction: direction)
@@ -2147,7 +2184,7 @@ struct HomeView: View {
                 if let name = placemark.name, !name.isEmpty { resolvedName = name }
             }
 
-            guard opensPlaceForm else { return }
+            guard opensPlaceForm, !isFormUp else { return }
             addPlaceCoordinate = coord
             addPlaceName = resolvedName
             addPlaceAddress = resolvedAddress

@@ -193,7 +193,7 @@ struct EmergencyView: View {
                         Text(EmergencyActions.closeness(held.accuracy))
                             .font(SteddiTheme.body(15))
                             .foregroundStyle(SteddiTheme.textPrimary)
-                        Text("Measured at \(held.measuredAt.formatted(date: .omitted, time: .shortened))")
+                        Text("Measured at \(EmergencyActions.measuredTime(held.measuredAt, now: now))")
                             .font(SteddiTheme.body(13))
                             .foregroundStyle(SteddiTheme.textSecondary)
                     }
