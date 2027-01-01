@@ -13,18 +13,20 @@ jobs:
           mkdir out
           set +e
           root=$(xcrun simctl list runtimes -j | jq -r '.runtimes[]|select(.identifier|endswith("iOS-27-0"))|.runtimeRoot')
-          one() {
-            echo "== $1 $(stat -f %z "$2")"
-            nm -arch arm64 -u "$2" | sed 's/^/  /' > out/$1.imports.txt
-            strings -a "$2" > out/$1.strings.txt
-            otool -arch arm64 -ov "$2" > out/$1.objc.txt 2>/dev/null
-            otool -arch arm64 -tV "$2" > out/$1.asm.txt 2>/dev/null
-          }
-          one support "$root/System/Library/PrivateFrameworks/CarPlaySupport.framework/CarPlaySupport" &
-          one host "$root/System/Library/CoreServices/CarPlayTemplateUIHost.app/CarPlayTemplateUIHost" &
-          wait
-          grep -iE "linked|sdk_at" out/*.imports.txt
-          ls -la out; gzip -9 out/*.txt; true
+          brew install --quiet blacktop/tap/ipsw 2>&1 | tail -2
+          c="$root/System/Library/Caches/com.apple.dyld/dyld_sim_shared_cache_arm64"
+          ls -la "$root/System/Library/Caches/com.apple.dyld"
+          ipsw version; ipsw dyld --help | tail -45
+          ipsw dyld extract "$c" /System/Library/Frameworks/CarPlay.framework/CarPlay --objc --stubs -o ex 2>&1 | tail -5
+          f=$(find ex -type f -name CarPlay | head -1); ls -la "$f"
+          ipsw class-dump "$c" CarPlay > out/dump.txt 2>&1
+          nm -u "$f" > out/cp.imports.txt 2>&1
+          strings -a "$f" > out/cp.strings.txt
+          otool -arch arm64 -ov "$f" > out/cp.objc.txt 2>/dev/null
+          otool -arch arm64 -tV "$f" > out/cp.asm.txt 2>/dev/null
+          cp "$f" out/CarPlay.bin
+          grep -iE "linked|sdk_at" out/cp.imports.txt
+          ls -la out; gzip -9 out/*.txt out/*.bin; true
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
