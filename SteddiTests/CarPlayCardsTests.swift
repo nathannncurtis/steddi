@@ -22,7 +22,13 @@ final class CarPlayCardHost: NSObject {
               let made = unsafeBitCast(code, to: Start.self)(blank, start, template, nil, nil, nil, nil, nil)?.takeUnretainedValue(),
               let controller = made as? UIViewController else { return nil }
         self.controller = controller
-        window = UIWindow(frame: CGRect(origin: .zero, size: size))
+        if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first {
+            window = UIWindow(windowScene: scene)
+            window.frame = CGRect(origin: .zero, size: size)
+        } else {
+            print("CARDS no window scene")
+            window = UIWindow(frame: CGRect(origin: .zero, size: size))
+        }
         window.traitOverrides.userInterfaceIdiom = .carPlay
         window.rootViewController = controller
         window.isHidden = false
@@ -33,7 +39,30 @@ final class CarPlayCardHost: NSObject {
         _ = template.perform(NSSelectorFromString("setNavigationSessionProvider:"), with: relay)
     }
 
-    func value(_ key: String) -> Any? { controller.value(forKey: key) }
+    func value(_ key: String) -> Any? { Self.value(key, of: controller) }
+
+    static func value(_ key: String, of object: NSObject?) -> Any? {
+        guard let object else { return nil }
+        guard object.responds(to: NSSelectorFromString(key)) else { return "no \(key)" }
+        return object.value(forKey: key)
+    }
+
+    func tree(_ name: String) {
+        let text = Self.value("recursiveDescription", of: window) as? String ?? "none"
+        keep(Data(text.utf8), as: name + ".txt")
+    }
+
+    private func keep(_ data: Data?, as file: String) {
+        let path = "/tmp/cards/" + file
+        do {
+            try FileManager.default.createDirectory(atPath: "/tmp/cards", withIntermediateDirectories: true)
+            guard let data else { return print("CARDS no picture for \(path)") }
+            try data.write(to: URL(fileURLWithPath: path))
+            print("CARDS wrote \(path) \(data.count)")
+        } catch {
+            print("CARDS could not write \(path): \(error)")
+        }
+    }
 
     func settle(_ seconds: Double = 1.5) async {
         try? await Task.sleep(for: .seconds(seconds))
@@ -41,11 +70,13 @@ final class CarPlayCardHost: NSObject {
     }
 
     func picture(_ name: String) {
+        var didDraw = false
         let drawn = UIGraphicsImageRenderer(size: window.bounds.size).image { _ in
-            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+            didDraw = window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
         }
-        try? FileManager.default.createDirectory(atPath: "/tmp/cards", withIntermediateDirectories: true)
-        try? drawn.pngData()?.write(to: URL(fileURLWithPath: "/tmp/cards/\(name).png"))
+        print("CARDS drew \(name): \(didDraw)")
+        keep(drawn.pngData(), as: name + ".png")
+        tree(name)
     }
 
     var summary: String {
@@ -53,10 +84,10 @@ final class CarPlayCardHost: NSObject {
         let card = value("navigationCardViewController") as? UIViewController
         return """
         CARDS eta hidden=\(value("etaViewHidden") ?? "?") by=\(value("etaViewHiddenRequesters") ?? "none") \
-        frame=\(eta.map { "\($0.frame)" } ?? "none") | turn hidden=\(card?.value(forKey: "navigationCardHidden") ?? "?") \
-        by=\(card?.value(forKey: "navigationCardHiddenRequesters") ?? "none") view=\(card.map { "\($0.view.frame)" } ?? "none") \
-        now=\((card?.value(forKey: "currentManeuversCardView") as? UIView).map { "\($0.frame)" } ?? "none") \
-        paused=\((card?.value(forKey: "currentPausedCardView") as? UIView).map { "\($0.frame)" } ?? "none") | safe=\(controller.view.safeAreaInsets)
+        frame=\(eta.map { "\($0.frame)" } ?? "none") | turn hidden=\(Self.value("navigationCardHidden", of: card) ?? "?") \
+        by=\(Self.value("navigationCardHiddenRequesters", of: card) ?? "none") view=\(card.map { "\($0.view.frame)" } ?? "none") \
+        now=\((Self.value("currentManeuversCardView", of: card) as? UIView).map { "\($0.frame)" } ?? "none") \
+        paused=\((Self.value("currentPausedCardView", of: card) as? UIView).map { "\($0.frame)" } ?? "none") | safe=\(controller.view.safeAreaInsets)
         """
     }
 }
@@ -154,6 +185,24 @@ struct CarPlayCardsTests {
     }
 
     @Test func plain() async throws { _ = try await drive("plain", speed: nil) }
-    @Test func withSpeed() async throws { _ = try await drive("speed", speed: speed(52)) }
+    @Test func withSpeed() async throws { _ = try await drive("speed", speed: speed(45)) }
+    @Test func withRedSpeed() async throws { _ = try await drive("red", speed: speed(80, .wellOver)) }
+
+    @Test func everythingSentToTheCarArrives() throws {
+        func cross<T: NSObject & NSSecureCoding>(_ item: T) throws -> T? {
+            let data = try NSKeyedArchiver.archivedData(withRootObject: item, requiringSecureCoding: true)
+            return try NSKeyedUnarchiver.unarchivedObject(ofClass: T.self, from: data)
+        }
+        let trip = CarPlayScreen.trip(to: "Library", at: far, choices: [CPRouteChoice(
+            summaryVariants: ["Library"], additionalInformationVariants: [], selectionSummaryVariants: ["Library"]
+        )])
+        #expect(try cross(trip) != nil)
+        let item = CarPlayScreen.maneuver(turn(1, "Turn right onto Maple Avenue"))
+        #expect(try cross(item)?.instructionVariants == item.instructionVariants)
+        for level in [SpeedWarning.Level.none, .over, .wellOver] {
+            #expect(try cross(CarPlayScreen.estimates(estimate(900, 60), speed: speed(60, level))) != nil)
+        }
+        print("CARDS round trip done")
+    }
     @Test func paused() async throws { _ = try await drive("paused", speed: speed(52), pausedFirst: true) }
 }
