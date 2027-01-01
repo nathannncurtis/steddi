@@ -298,7 +298,7 @@ struct RoadTurnBuilder {
         let (road, places) = signs(i)
         var toward = places
         if road == nil, toward == nil, let landing { toward = RoadSigns.title(of: piece(landing), in: graph) }
-        let number = graph.label(of: piece(i))?.exitNumber.map { "exit \($0)" } ?? "the exit"
+        let number = RoadSigns.exitNumber(graph.label(of: piece(i))).map { "exit \($0)" } ?? "the exit"
         let text = "Take \(number)" + (side == .left ? " on the left" : "") + Self.onto(road) + Self.toward(toward)
         return draft(.exit, i, side: side, degrees: degrees, onto: road, text: text)
     }
