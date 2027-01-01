@@ -312,7 +312,7 @@ struct HomeView: View {
                     onSelect: { session.selectPreviewed($0) },
                     onReturn: { picked in
                         guard let newer = await session.newerPreview(than: preview), self.preview != nil else { return nil }
-                        let kept = newer.index(of: preview.routes[picked])
+                        let kept = newer.index(of: preview.routes[picked()])
                         session.showPreview(newer)
                         session.selectPreviewed(kept)
                         return kept

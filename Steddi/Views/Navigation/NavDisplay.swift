@@ -190,6 +190,10 @@ struct NavTrip: Equatable {
     var distance: String
     var arrival: String
     var spoken: String
+
+    /// "6:20 PM" and "(7:20 there)", for where both do not fit on one line.
+    var arrivalHere: String { arrival.range(of: " (").map { String(arrival[..<$0.lowerBound]) } ?? arrival }
+    var arrivalThere: String { arrival.range(of: " (").map { "(\(arrival[$0.upperBound...])" } ?? "" }
 }
 
 /// What the card above the bottom bar warns about.

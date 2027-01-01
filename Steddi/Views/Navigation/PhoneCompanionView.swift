@@ -34,7 +34,12 @@ struct PhoneCompanionView: View {
             stepDistance: readout.stepDistance, guidance: readout.guidance, hasArrived: readout.hasArrived
         )
         GeometryReader { space in
-            let screen = NavScreen.live(size: space.size)
+            let insets = space.safeAreaInsets
+            // `NavScreen` takes the whole screen and keeps clear of the edges itself.
+            let screen = NavScreen.live(size: CGSize(
+                width: space.size.width + insets.leading + insets.trailing,
+                height: space.size.height + insets.top + insets.bottom
+            ))
             let banner = self.banner(readout)
             let camera = session?.isParked == true ? nil : engine?.approachingCamera
             let suggestion = readout.hasArrived ? nil : navState.rerouteSuggestion
