@@ -307,7 +307,9 @@ final class CarPlayDriveCoordinator {
             )
         }
         if case .arrival(let id) = stage {
-            return arrivedName.map { .arrived(driveID: id, name: $0) }
+            return arrivedName.map {
+                .arrived(driveID: id, name: $0, side: session.drive?.engine.arrivalSide ?? .none)
+            }
         }
         guard case .guiding = stage, session.phase == .active, let engine = session.drive?.engine else { return nil }
         if let camera = engine.approachingCamera, camera.alertClass != .iconOnly,

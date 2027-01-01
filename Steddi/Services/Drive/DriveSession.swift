@@ -429,6 +429,7 @@ final class DriveSession {
         location.startUpdating()
         location.enableNavigationMode()
         guide(engine, on: plan, isNewDrive: true)
+        engine.marksDestination = context.commuteID == nil
         lookForTurns(of: plan)
         wiring.wire(engine, savedRouteID: plan.savedRouteID)
         feedFloor = effects.now().addingTimeInterval(-5)
@@ -893,6 +894,7 @@ final class DriveSession {
     private func park() {
         guard phase == .arrived, !isParked else { return }
         isParked = true
+        drive?.engine.marksDestination = false
         saveDriveIfNeeded(completed: true)
         location.easeNavigationMode()
         effects.keepScreenAwake(false)
@@ -985,6 +987,7 @@ final class DriveSession {
         guard let drive, phase == .active else { return }
         setQuiet(true)
         drive.engine.arriveQuietly()
+        drive.engine.marksDestination = false
         parking?.forgetDriving()
         isWaitingParked = true
         isParked = true
@@ -1031,6 +1034,7 @@ final class DriveSession {
         tripArrival = nil
         parking?.forgetDriving()
         drive.engine.resumeAfterArrival()
+        drive.engine.marksDestination = drive.context.commuteID == nil
         location.enableNavigationMode()
         effects.keepScreenAwake(true)
         observe()

@@ -49,6 +49,7 @@ struct NavReadout {
     var guidance: GuidanceState = .onRoute
     var isWrongWay = false
     var hasArrived = false
+    var arrivalSide = ManeuverSide.none
     var etaMinutes = 0
     var distanceRemaining = ""
     var arrivalTime = ""
@@ -72,6 +73,7 @@ struct NavReadout {
         guidance = NavDisplay.guidance(engine: engine.guidanceState, session: session)
         isWrongWay = engine.isWrongWay
         hasArrived = engine.hasArrived
+        arrivalSide = engine.arrivalSide
         etaMinutes = engine.etaMinutes
         distanceRemaining = engine.distanceRemaining
         arrivalTime = engine.arrivalTime
@@ -221,9 +223,10 @@ enum NavDisplay {
     ) -> NavBanner {
         if readout.hasArrived {
             let place = destination ?? ""
+            let side = readout.arrivalSide.words
             return NavBanner(
-                symbol: NavigationAttributes.arrivalSymbol, headline: "You have arrived", title: place,
-                spoken: spoken(["You have arrived", place])
+                symbol: NavigationAttributes.arrivalSymbol, headline: side ?? "You have arrived", title: place,
+                spoken: spoken(["You have arrived", place, side ?? ""])
             )
         }
         switch readout.guidance {

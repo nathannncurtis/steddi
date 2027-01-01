@@ -223,8 +223,8 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
                 ["Save \(NavigationAttributes.ContentState.duration(minutes: minutes))"],
                 [name.map { $0.isEmpty ? "Faster route" : "Faster route: \($0)" } ?? "Faster route"]
             )
-        case .arrived(_, let name):
-            return (["You have arrived", "Arrived"], [name])
+        case .arrived(_, let name, let side):
+            return (side.words.map { [$0] } ?? ["You have arrived", "Arrived"], [name])
         }
     }
 

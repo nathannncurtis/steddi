@@ -326,7 +326,7 @@ extension SteddiMapContainer: MKMapViewDelegate {
     }
 
     func mapView(_ mapView: MKMapView, viewFor annotation: MKAnnotation) -> MKAnnotationView? {
-        if let puckView = follower?.puckView(for: annotation) { return puckView }
+        if let view = follower?.annotationView(for: annotation) { return view }
 
         if annotation is RoadConditionAnnotation {
             let view = mapView.dequeueReusableAnnotationView(

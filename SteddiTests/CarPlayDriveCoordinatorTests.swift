@@ -252,7 +252,7 @@ struct CarPlayDriveCoordinatorTests {
         car.refresh()
         #expect(surface.pauses == [.arrived("Work")])
         #expect(!surface.log.contains("finish"))
-        guard case .arrived(_, let name)? = surface.alert else {
+        guard case .arrived(_, let name, _)? = surface.alert else {
             Issue.record("No arrival alert, got \(String(describing: surface.alert))")
             return
         }

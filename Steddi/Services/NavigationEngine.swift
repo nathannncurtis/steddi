@@ -110,6 +110,8 @@ final class NavigationEngine {
     var hasArrived: Bool = false
     /// Arrived because the car stood still near the destination, without reaching it.
     var hasArrivedByStopping: Bool { hasArrived && arrival.isByStopping }
+    /// Which side the destination is on, from the arrival until the car stands or is past it.
+    private(set) var arrivalSide = ManeuverSide.none
 
     var routePolylineCoordinates: [CLLocationCoordinate2D] = []
 
@@ -120,6 +122,17 @@ final class NavigationEngine {
 
     /// The real destination, when it differs from the route's last point (a pin inside a lot).
     var destinationPin: CLLocationCoordinate2D?
+    /// True for a place the driver may not know by sight.
+    var marksDestination = false
+
+    /// Where the map marks the destination, nil while it is still far off.
+    var destinationMark: CLLocationCoordinate2D? {
+        guard marksDestination, isNavigating, let end = routePolylineCoordinates.last,
+              hasArrived || distanceRemainingMeters <= Self.markMeters else { return nil }
+        guard let destinationPin,
+              Self.haversineDistance(from: destinationPin, to: end) <= Self.markOffLineMeters else { return end }
+        return destinationPin
+    }
 
     /// The car's screen or its speakers are connected, so a spoken arrival is heard in the car.
     @ObservationIgnored
@@ -162,6 +175,11 @@ final class NavigationEngine {
     /// An arrival this long after the car last rolled, or after the signal went, is news to nobody.
     nonisolated static let arrivalNewsSeconds: TimeInterval = 45
     nonisolated static let arrivalSignalGapSeconds: TimeInterval = 60
+    /// This far past the end of the line, the side named on arrival is no longer true.
+    nonisolated static let arrivalSideMeters = 30.0
+    nonisolated static let markMeters = 400.0
+    /// A place farther than this from the end of the line is more likely a wrong address.
+    nonisolated static let markOffLineMeters = 150.0
     private let timeEpsilon = 0.05
 
     // MARK: - Private State
@@ -184,6 +202,7 @@ final class NavigationEngine {
     @ObservationIgnored private var etaAtLastFix: TimeInterval = 0
     @ObservationIgnored private var lastAlong: Double?
     @ObservationIgnored private var lastGood: (along: Double, speed: Double, time: Date)?
+    @ObservationIgnored private var standingSince: Date?
     @ObservationIgnored private var lastRolledAt: Date?
     @ObservationIgnored private var lastPreciseAt: Date?
     /// How long there was no precise position before the latest one.
@@ -259,6 +278,7 @@ final class NavigationEngine {
         self.steps = newRoute.navSteps
         isNavigating = true
         hasArrived = false
+        arrivalSide = .none
         navigationToken = UUID()
         if !preservingAlerts {
             alertedConditionIDs.removeAll()
@@ -404,6 +424,9 @@ final class NavigationEngine {
         snappedCoordinate = nil
         navPose = nil
         hasArrived = false
+        arrivalSide = .none
+        marksDestination = false
+        standingSince = nil
         routePolylineCoordinates = []
         projector = nil
         totalRouteDistance = 0
@@ -534,6 +557,7 @@ final class NavigationEngine {
         setQuiet(false)
         guard isNavigating, hasArrived else { return }
         hasArrived = false
+        arrivalSide = .none
         arrival = ArrivalDetector()
         if let along = lastAlong {
             publishDistanceAndETA(along: along, eta: tripETA.remaining(along: along))
@@ -572,6 +596,7 @@ final class NavigationEngine {
         let speedMPS = speed ?? 0
         currentSpeedMph = speedMPS * 2.23694
         if speedMPS >= Self.courseMinimumSpeedMPS { lastRolledAt = fixTime }
+        standingSince = (speed ?? .infinity) < ArrivalDetector.stoppedSpeed ? standingSince ?? fixTime : nil
 
         if verdict == .weak {
             coast(on: location, road: road, dt: dt)
@@ -627,6 +652,7 @@ final class NavigationEngine {
             checkSpeedCameraProximity()
         }
 
+        if let projection, hasArrived { tendArrivalSide(location, projection: projection) }
         guard let projection, !hasArrived else { return }
         let along = projection.distanceAlongRoute
 
@@ -1168,13 +1194,22 @@ final class NavigationEngine {
         ))
         guard arrived else { return false }
 
+        let side = route.maneuvers.last?.side ?? ManeuverSide.none
+        arrivalSide = isQuiet || arrival.isByStopping ? .none : side
         if !isQuiet, isArrivalNews {
-            let side = route.maneuvers.last?.side ?? ManeuverSide.none
             HapticService.shared.fire(.arrival)
             speech.announce(SpeechRequest(priority: .arrival, body: Self.arrivalLine(side: side)))
         }
         settleArrival()
         return true
+    }
+
+    private func tendArrivalSide(_ location: CLLocation, projection: RouteProjection) {
+        guard arrivalSide != .none, let end = routePolylineCoordinates.last else { return }
+        let stood = standingSince.map { location.timestamp.timeIntervalSince($0) } ?? 0
+        let isPast = projection.distanceAlongRoute >= totalRouteDistance - 1
+            && Self.haversineDistance(from: location.coordinate, to: end) > Self.arrivalSideMeters
+        if isPast || stood >= ArrivalDetector.parkedSeconds { arrivalSide = .none }
     }
 
     /// Nobody in a parked car, or already walking away from it, needs to be told.
@@ -1208,8 +1243,8 @@ final class NavigationEngine {
 
     nonisolated static func arrivalLine(side: ManeuverSide) -> String {
         switch side {
-        case .left: return "You have arrived. Your destination is on the left"
-        case .right: return "You have arrived. Your destination is on the right"
+        case .left: return "Your destination is on the left. You have arrived"
+        case .right: return "Your destination is on the right. You have arrived"
         case .none: return "You have arrived at your destination"
         }
     }
