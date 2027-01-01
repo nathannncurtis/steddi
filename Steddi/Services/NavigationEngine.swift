@@ -385,8 +385,9 @@ final class NavigationEngine {
     /// The driver just reported these; alerting them to their own report is noise.
     func markCameraAlerted(_ id: String) { alertedCameraIDs.insert(id) }
 
-    func stopNavigation() {
-        speech.stop()
+    /// - Parameter lettingSpeechEnd: the next engine is about to take over, and what is being said is still true.
+    func stopNavigation(lettingSpeechEnd: Bool = false) {
+        if !lettingSpeechEnd { speech.stop() }
         if isNavigating {
             speech.onPromptLost = nil
             speech.onSpeechResumed = nil
@@ -542,11 +543,11 @@ final class NavigationEngine {
         showMinutesLeft(now: now ?? clock())
     }
 
-    func setQuiet(_ quiet: Bool) {
+    func setQuiet(_ quiet: Bool, lettingSpeechEnd: Bool = false) {
         guard isNavigating, quiet != isQuiet else { return }
         isQuiet = quiet
         if quiet {
-            speech.stop()
+            if !lettingSpeechEnd { speech.stop() }
         } else {
             announcer = GuidanceAnnouncer()
             isRestart = true

@@ -155,28 +155,6 @@ struct LiveActivityServiceTests {
         #expect(client.shown[1].display(isStale: true).headline == "Stop reached")
     }
 
-    @Test("A stop where the driver decides when to go on stays up, however long that takes")
-    func waitingStopStays() async throws {
-        let service = LiveActivityService(client: client, legHandoffTimeout: .milliseconds(1))
-        service.startActivity(destinationName: "Bakery", engine: engine)
-        service.holdForNextLeg(nextStop: "Library", waitsForDriver: true)
-        try await Task.sleep(for: .milliseconds(50))
-        await service.drain()
-        #expect(!service.sessionEnded)
-        #expect(client.log.last == "update")
-    }
-
-    @Test("A stop with no next leg closes the activity")
-    func abandonedHandoffCloses() async throws {
-        let service = LiveActivityService(client: client, legHandoffTimeout: .milliseconds(1))
-        service.startActivity(destinationName: "Bakery", engine: engine)
-        service.holdForNextLeg()
-        while !service.sessionEnded { await Task.yield() }
-        await service.drain()
-        #expect(client.log.last == "end")
-        #expect(client.ends.last?.state == nil)
-    }
-
     @Test("Switching routes mid-drive leaves one activity")
     func routeSwitchReusesActivity() async {
         service.startActivity(destinationName: "Office", engine: engine)

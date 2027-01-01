@@ -250,6 +250,9 @@ final class FakeStore: DriveDataStore {
     func currentTripLeg(id: UUID) -> TripLeg? {
         legIndex < legs.count ? legs[legIndex] : nil
     }
+    func followingTripLeg(id: UUID) -> TripLeg? {
+        legIndex + 1 < legs.count ? legs[legIndex + 1] : nil
+    }
     func arriveAtTripStop(tripID: UUID, now: Date) -> TripArrivalResult {
         guard legIndex < legs.count else { return .tripMissing }
         let name = legs[legIndex].context.destinationName
@@ -367,7 +370,7 @@ final class DriveHarness {
                     self.activityUpdates += 1
                     self.usualDelta = delta
                 },
-                hold: { [unowned self] _, _ in self.activity.append("hold") },
+                hold: { [unowned self] _ in self.activity.append("hold") },
                 end: { [unowned self] reason in self.activity.append("end:\(reason)") },
                 holdArrived: { [unowned self] _ in self.activity.append("arrived") }
             ),
@@ -382,9 +385,6 @@ final class DriveHarness {
                     return "report-\(self.reportedCameras.count)"
                 },
                 now: { clock.now },
-                sleep: { duration in
-                    clock.advance(Double(duration.components.seconds) + Double(duration.components.attoseconds) / 1e18)
-                },
                 isPhoneLocked: { [unowned self] in self.isPhoneLocked },
                 isInTunnel: { [unowned self] in self.isInTunnel }
             ),

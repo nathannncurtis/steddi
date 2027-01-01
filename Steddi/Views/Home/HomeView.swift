@@ -33,7 +33,8 @@ struct HomeView: View {
     @Environment(DriveSession.self) private var session
 
     private var isNavigating: Bool { session.isDriving }
-    private var isCalculatingRoute: Bool { session.isCalculatingRoute }
+    /// Between two stops the driving screen stays up while the next route is found.
+    private var isCalculatingRoute: Bool { session.isCalculatingRoute && !session.isDriving }
     private var activeCommute: Commute? {
         guard let id = session.drive?.context.commuteID else { return nil }
         return commutes.first { $0.id == id }
@@ -390,6 +391,7 @@ struct HomeView: View {
                     TripArrivalCard(
                         stopName: notice.arrivedStopName,
                         nextStopName: notice.nextStopName,
+                        isFindingRoute: session.isCalculatingRoute,
                         onTap: { tripArrivalCardTapped(notice) }
                     )
                     .frame(width: spot.width)
@@ -1483,7 +1485,7 @@ struct HomeView: View {
             let meters = CLLocation(latitude: previous.latitude, longitude: previous.longitude)
                 .distance(from: CLLocation(latitude: stop.latitude, longitude: stop.longitude))
             legs.append(TripProgression.LegEstimate(
-                savedDurationSeconds: stop.savedRoute?.typicalDurationSeconds,
+                savedDurationSeconds: stop.savedRoute?.typicalDurationSeconds ?? liveSeconds(from: previous, to: stop),
                 straightLineMeters: meters
             ))
             previous = stop
@@ -1495,6 +1497,14 @@ struct HomeView: View {
         )
         let stops = remaining.count == 1 ? "1 more stop" : "\(remaining.count) more stops"
         return "\(TripProgression.remainingText(seconds: total, legs: legs)) \u{00B7} \(stops)"
+    }
+
+    /// Apple's time for the next leg, once it has been asked for.
+    private func liveSeconds(from: TripStop, to: TripStop) -> TimeInterval? {
+        guard let leg = session.nextLeg, leg.to.latitude == to.latitude, leg.to.longitude == to.longitude,
+              RouteGeometry.haversineDistance(from: leg.from, to: from.coordinate) <= KeptLeg.usableMeters
+        else { return nil }
+        return leg.seconds
     }
 
     // MARK: - Resume Trip Banner
@@ -1584,7 +1594,7 @@ struct HomeView: View {
         VStack(spacing: 16) {
             ProgressView()
                 .tint(SteddiTheme.accent)
-            Text("Finding your route...")
+            Text(activeTrip?.currentStop.map { "Finding the route to \($0.name)" } ?? "Finding your route...")
                 .font(SteddiTheme.heading(16))
                 .foregroundStyle(SteddiTheme.textPrimary)
             Button("Cancel") { _ = session.end(.userEnded) }

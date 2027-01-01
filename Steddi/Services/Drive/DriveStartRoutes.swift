@@ -28,6 +28,7 @@ struct DriveStartRoutes {
         preferences: RoutePreferences,
         zones: ZoneAvoidanceService,
         alternates: Bool,
+        kept: DriveRouteChoice.Start? = nil,
         now: Date
     ) async -> Answer {
         let fetcher = self.fetcher
@@ -46,6 +47,11 @@ struct DriveStartRoutes {
         }
         if let routes = await TimeLimit.value(within: OffRouteRecoveryController.liveAnswerSeconds, of: { await live.value }) {
             return await choose(routes)
+        }
+        if var kept {
+            live.cancel()
+            kept.phoneNotice = Self.noLiveTraffic
+            return .route(kept)
         }
 
         let trip = PhoneTrip(
@@ -87,7 +93,7 @@ struct DriveStartRoutes {
     }
 
     /// Way around a zone from Apple, unless the signal goes while it is being asked for.
-    private func choice(
+    func choice(
         _ routes: [FetchedRoute],
         from origin: CLLocationCoordinate2D,
         to destination: CLLocationCoordinate2D,
@@ -106,8 +112,10 @@ struct DriveStartRoutes {
         ) ?? DriveRouteChoice.Start(routes: routes)
     }
 
+    private static let noLiveTraffic = "No live traffic"
+
     static func notice(for route: PhoneRoute) -> String {
-        let notice = "No live traffic. This route comes from the roads saved on your phone"
+        let notice = "\(noLiveTraffic). This route comes from the roads saved on your phone"
         guard route.metersShort > 300 else { return notice }
         return notice + ", and ends \(SpokenText.stretchPhrase(meters: route.metersShort)) short of your destination"
     }

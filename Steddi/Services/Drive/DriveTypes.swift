@@ -377,6 +377,8 @@ protocol DriveDataStore: AnyObject {
     /// The drive of a trip's leg has begun, so the trip counts as under way.
     func tripLegStarted(id: UUID, now: Date)
     func currentTripLeg(id: UUID) -> TripLeg?
+    /// The leg after the one being driven.
+    func followingTripLeg(id: UUID) -> TripLeg?
     func arriveAtTripStop(tripID: UUID, now: Date) -> TripArrivalResult
     func pauseTrip(id: UUID, now: Date)
     /// A trip that had only just begun goes back to not started.
@@ -387,6 +389,7 @@ protocol DriveDataStore: AnyObject {
 extension DriveDataStore {
     func parkingPlaces() -> [CLLocationCoordinate2D] { [] }
     func undoTripStart(id: UUID) {}
+    func followingTripLeg(id: UUID) -> TripLeg? { nil }
 }
 
 @MainActor
@@ -394,9 +397,8 @@ struct DriveActivity {
     var start: (String, NavigationEngine, TripActivityContext?) -> Void
     /// The second value is minutes over the usual time, when that is known.
     var update: (NavigationEngine, Int?) -> Void
-    /// A trip stop was reached; the activity stays up for the next leg and names it. True when the driver
-    /// decides when that begins, which can take as long as it likes.
-    var hold: (String?, Bool) -> Void
+    /// A trip stop was reached; the activity stays up for the next leg and names it.
+    var hold: (String?) -> Void
     var end: (DriveActivityEnd) -> Void
     /// Says the drive has arrived and stays up, since one taken down cannot come back on a locked phone.
     var holdArrived: (NavigationEngine) -> Void = { _ in }
@@ -412,7 +414,6 @@ struct DriveEffects {
     /// Saves the camera and returns the id its alerts carry.
     var reportCamera: (CameraReportKind, CLLocationCoordinate2D, Double?) -> String?
     var now: () -> Date
-    var sleep: (Duration) async -> Void
     /// False when the phone has no passcode.
     var isPhoneLocked: () -> Bool = { false }
     var isInTunnel: () -> Bool = { false }

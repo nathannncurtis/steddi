@@ -851,14 +851,18 @@ struct DriveSessionTests {
         return h
     }
 
-    @Test("Continuous trip, phone locked: the next leg starts by itself")
+    @Test("Continuous trip, phone locked: once the car stands, the next leg is there by itself, without a word")
     func continuousTripAdvances() async {
         let h = await tripHarness(continuous: true)
+        #expect(h.session.phase == .betweenLegs)
+        #expect(h.session.autoAdvanceTask == nil)
+        h.stand(at: 996, seconds: 12, every: 1)
         await h.session.autoAdvanceTask?.value
 
         #expect(h.session.phase == .active)
         #expect(h.session.drive?.context.destinationName == "Stop 2")
-        #expect(h.activity == ["start:Stop 1", "hold", "start:Stop 2"])
+        #expect(h.activity == ["start:Stop 1", "hold", "start:Stop 2", "hold"])
+        #expect(h.session.isAtTripStop)
         #expect(h.location.timesSwitchedOff == 0)
         #expect(h.records.isEmpty)
         #expect(h.traceFiles.isEmpty)
@@ -867,6 +871,7 @@ struct DriveSessionTests {
     @Test("The next leg's route cannot be fetched: the trip waits for the driver and the Live Activity is cancelled")
     func failedAdvanceAsksTheDriver() async {
         let h = await tripHarness(continuous: true, secondLegSaved: false)
+        h.stand(at: 996, seconds: 12, every: 1)
         await h.session.autoAdvanceTask?.value
 
         #expect(h.session.phase == .betweenLegs)

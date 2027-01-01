@@ -43,6 +43,8 @@ final class DriveSession {
     static let waysBack = 2
     static let falseStartSeconds: TimeInterval = 120
     static let falseStartMeters: Double = 805
+    static let nextLegLookSeconds: TimeInterval = 30
+    static let nextLegRetrySeconds: TimeInterval = 2 * 60
     static let feedSilenceSeconds: TimeInterval = 5
     static let turnLookupSeconds: TimeInterval = 10
     /// New turns are not swapped in this close to the next one.
@@ -58,6 +60,10 @@ final class DriveSession {
     private(set) var awaitingNextLeg = false
     private(set) var activeTripID: UUID?
     private(set) var routeSaveOffer: EndedDrive?
+    /// At a stop of a trip that goes on by itself: the next turn is shown, and nothing is said until the car leaves.
+    private(set) var isAtTripStop = false
+    /// The route of the leg after this one, when it is known.
+    private(set) var nextLeg: KeptLeg?
     /// The car has parked after an arrival, so the map has done its work.
     private(set) var isParked = false
     /// False when the last drive closed by itself. Nothing covers the screen then.
@@ -117,6 +123,12 @@ final class DriveSession {
     @ObservationIgnored private var hasLeftWayBack = false
     @ObservationIgnored private var nextWayBackAt = Date.distantPast
     @ObservationIgnored private(set) var wayBackTask: Task<Void, Never>?
+    @ObservationIgnored private var tripStop: TripStopWatch?
+    @ObservationIgnored private var isResting = false
+    /// When the route being driven was asked for.
+    @ObservationIgnored private var routeAskedAt = Date.distantPast
+    @ObservationIgnored private var nextLegLookAt = Date.distantPast
+    @ObservationIgnored private(set) var nextLegTask: Task<Void, Never>?
     /// The stop is counted, and the question about the next leg waits until the car stands.
     @ObservationIgnored private var holdsNextLegChoice = false
     /// The trip's last stop is counted. What is left of the drive only shows it.
@@ -298,6 +310,77 @@ final class DriveSession {
         )
     }
 
+    // MARK: - The leg after this one
+
+    /// Two requests a leg: when it starts, and again shortly before the stop.
+    private func lookAhead(_ engine: NavigationEngine) {
+        let now = effects.now()
+        guard let tripID = drive?.context.tripID, now >= nextLegLookAt, nextLegTask == nil else { return }
+        nextLegLookAt = now.addingTimeInterval(Self.nextLegLookSeconds)
+        guard let following = store.followingTripLeg(id: tripID), following.savedPlan == nil,
+              let to = following.context.destination,
+              let stop = drive?.context.destination ?? drive?.plan.destination else {
+            nextLeg = nil
+            return
+        }
+        let isNear = engine.etaSeconds > 0 && engine.etaSeconds <= KeptLeg.nearStopSeconds
+        if let nextLeg, nextLeg.leads(to: to, with: following.preferences),
+           RouteGeometry.haversineDistance(from: nextLeg.from, to: stop) <= KeptLeg.freshMeters,
+           nextLeg.isNearStop || !isNear { return }
+        fetchNextLeg(following, from: stop, isNearStop: isNear)
+    }
+
+    /// Asked for as soon as the stop is reached, so it is there before the driver wants to go on.
+    private func fetchAtStop(_ leg: TripLeg, from position: CLLocationCoordinate2D) {
+        guard leg.savedPlan == nil, let to = leg.context.destination else { return }
+        if let nextLeg, nextLeg.leads(to: to, with: leg.preferences),
+           nextLeg.isFresh(from: position, at: effects.now()) { return }
+        nextLegTask?.cancel()
+        fetchNextLeg(leg, from: position, isNearStop: true)
+    }
+
+    private func fetchNextLeg(_ leg: TripLeg, from: CLLocationCoordinate2D, isNearStop: Bool) {
+        guard let to = leg.context.destination else { return }
+        let zones = store.zones(for: leg.context, routeID: nil)
+        nextLegTask = Task { @MainActor [weak self, fetcher, startRoutes] in
+            let routes = (try? await fetcher.routes(
+                from: from, to: to, preferences: leg.preferences, alternates: !zones.zones.isEmpty
+            )) ?? []
+            let choice = routes.isEmpty ? nil : await startRoutes.choice(
+                routes, from: from, to: to, preferences: leg.preferences, zones: zones
+            )
+            guard let self, !Task.isCancelled else { return }
+            self.nextLegTask = nil
+            guard let choice else {
+                self.nextLegLookAt = self.effects.now().addingTimeInterval(Self.nextLegRetrySeconds)
+                return
+            }
+            self.nextLeg = KeptLeg(
+                from: from, to: to, preferences: leg.preferences, choice: choice,
+                fetchedAt: self.effects.now(), isNearStop: isNearStop
+            )
+        }
+    }
+
+    private func keptRoute(to destination: CLLocationCoordinate2D, with preferences: RoutePreferences) -> KeptLeg? {
+        guard let nextLeg, nextLeg.leads(to: destination, with: preferences) else { return nil }
+        return nextLeg
+    }
+
+    private func begin(_ kept: KeptLeg, _ context: DriveContext) {
+        begin(kept.choice, context, fresh: false)
+        routeAskedAt = kept.fetchedAt
+        checkOldRoute()
+    }
+
+    /// Traffic may have changed since. The drive goes on meanwhile.
+    private func checkOldRoute() {
+        guard !isAtTripStop, effects.now().timeIntervalSince(routeAskedAt) > KeptLeg.trafficSeconds,
+              let drive, nextLiveCheck == nil else { return }
+        routeAskedAt = effects.now()
+        if drive.plan.isSaved { refreshRemainingTime() } else { beginLiveCheck(lacksTraffic: false) }
+    }
+
     /// A saved route through a no-go zone gives way to a clear one. When none can be had, it is
     /// driven as saved and the zone is named.
     private func startSaved(
@@ -335,10 +418,31 @@ final class DriveSession {
         guard let fix = await freshFix(timeout: 10) else { return .failed(.noLocation) }
         guard routingToken == token else { return .busy }
 
+        var kept: KeptLeg?
+        if context.tripID != nil, let destination = context.destination {
+            if let nextLegTask, tripStop?.hasLeft != true {
+                _ = await TimeLimit.value(within: OffRouteRecoveryController.liveAnswerSeconds) { () -> Bool? in
+                    await nextLegTask.value
+                    return true
+                }
+                guard routingToken == token else { return .busy }
+            }
+            kept = keptRoute(to: destination, with: preferences)
+            let now = effects.now()
+            if let found = kept {
+                let isLeaving = tripStop?.hasLeft == true && found.isUsable(from: fix.coordinate, at: now)
+                if isLeaving || found.isFresh(from: fix.coordinate, at: now) {
+                    begin(found, context)
+                    return .started
+                }
+                if !found.isUsable(from: fix.coordinate, at: now) { kept = nil }
+            }
+        }
+
         let zones = store.zones(for: context, routeID: nil)
         let answer = await startRoute(
             from: fix, context: context, preferences: preferences, zones: zones,
-            alternates: preview || !zones.zones.isEmpty
+            alternates: preview || !zones.zones.isEmpty, kept: kept?.choice
         )
         guard routingToken == token else { return .busy }
         let choice: DriveRouteChoice.Start
@@ -372,12 +476,13 @@ final class DriveSession {
         context: DriveContext,
         preferences: RoutePreferences,
         zones: ZoneAvoidanceService,
-        alternates: Bool
+        alternates: Bool,
+        kept: DriveRouteChoice.Start? = nil
     ) async -> DriveStartRoutes.Answer? {
         guard let destination = context.destination else { return nil }
         return await startRoutes.find(
             from: fix, to: destination, preferences: preferences, zones: zones,
-            alternates: alternates, now: effects.now()
+            alternates: alternates, kept: kept, now: effects.now()
         )
     }
 
@@ -403,11 +508,24 @@ final class DriveSession {
     }
 
     private func begin(_ plan: RoutePlan, _ context: DriveContext, fresh: Bool) {
-        if let tripID = context.tripID { store.tripLegStarted(id: tripID, now: effects.now()) }
+        let stop = tripStop
+        // The finished leg stays on screen until now, and the last thing it says is heard out.
+        if phase == .betweenLegs { stopDrive(keepsLocation: true, lettingSpeechEnd: true) }
+        if let tripID = context.tripID {
+            store.tripLegStarted(id: tripID, now: effects.now())
+            nextLegLookAt = .distantPast
+        }
         if fresh {
             beginFresh(plan, context)
         } else {
             install(plan: plan, context: context, id: UUID(), startedAt: effects.now())
+        }
+        guard let stop else { return }
+        if !stop.hasLeft {
+            tripStop = stop
+            waitAtStop()
+        } else if stop.wasPassed {
+            tripStop = stop
         }
     }
 
@@ -485,6 +603,7 @@ final class DriveSession {
             checksSavedTime: plan.isSaved
         )
         routeToken = UUID()
+        routeAskedAt = effects.now()
         parking?.doors = [plan.polyline.last, drive?.context.destination].compactMap { $0 }
         lastTimeRefreshAt = effects.now()
         roads.follow(plan.polyline)
@@ -545,14 +664,19 @@ final class DriveSession {
         updateLocationHealth()
         let engine = drive.engine
         parking?.note(fix)
+        tripStop?.note(fix, lastRolledAt: parking?.lastRolledAt)
+        if isAtTripStop, tripStop?.hasLeft == true || engine.hasArrived { leaveStop() }
         wakeIfDriving()
 
         switch phase {
         case .active:
             engine.updateLocation(fix, road: roads.read(fix))
             recorder.append(fix)
-            if engine.hasArrived {
+            lookAhead(engine)
+            if engine.hasArrived, !isAtTripStop {
                 if hush.isOn { arriveParked() } else { handleArrival(on: fix) }
+            } else if isAtTripStop {
+                tendWait()
             } else if hush.isOn {
                 touchArchive()
             } else {
@@ -565,6 +689,7 @@ final class DriveSession {
                 activity.update(engine, usualDeltaMinutes(of: drive))
                 touchArchive()
                 tendWayBack()
+                comeBackToStop()
             }
         case .arrived:
             engine.updateLocation(fix)
@@ -654,11 +779,11 @@ final class DriveSession {
 
     // MARK: - Checking a route found on the phone against live traffic
 
-    private func beginLiveCheck() {
+    private func beginLiveCheck(lacksTraffic: Bool = true) {
         liveCheck.begin()
         mirror.holdsSuggestions = true
         nextLiveCheck = effects.now()
-        lacksLiveTraffic = true
+        lacksLiveTraffic = lacksTraffic
         persistSnapshot()
     }
 
@@ -987,6 +1112,7 @@ final class DriveSession {
 
     /// A trip stop the driver goes on from by hand. Nothing covers the map while the car still rolls.
     private func tendStop() {
+        tendContinuousStop()
         guard phase == .betweenLegs, holdsNextLegChoice, let parking, let arrivedAt else { return }
         let now = effects.now()
         let toDoor = parking.metersToDoor ?? 0
@@ -995,6 +1121,80 @@ final class DriveSession {
         if hasStopped || hasStoppedNearDoor || toDoor > Self.stopPassedMeters
             || now.timeIntervalSince(arrivedAt) >= Self.arrivedAutoEndSeconds {
             pauseForNextLegChoice()
+        }
+    }
+
+    // MARK: - A stop on a trip that goes on by itself
+
+    /// The arrival stays up until the car stands, leaves, or has rolled around for a while.
+    private func tendContinuousStop() {
+        guard phase == .betweenLegs, let tripStop, autoAdvanceTask == nil, !isCalculatingRoute else { return }
+        let now = effects.now()
+        let hasStopped = (parking?.standingSeconds(at: now) ?? 0) >= ParkingWatch.stoppedSeconds
+        guard tripStop.hasLeft || hasStopped || hush.isOn
+                || now.timeIntervalSince(tripStop.since) >= TripStopWatch.arrivalSeconds else { return }
+        autoAdvanceTask = Task { @MainActor [weak self] in
+            await self?.runAdvance()
+            self?.autoAdvanceTask = nil
+        }
+    }
+
+    private func waitAtStop() {
+        guard let drive, let tripStop else { return }
+        isAtTripStop = true
+        isResting = false
+        setQuiet(true, lettingSpeechEnd: true)
+        tripArrival = tripStop.notice
+        // The stop is counted, so the app closed here resumes from Home and not as a drive.
+        archive.clear()
+        activity.hold(drive.context.destinationName)
+    }
+
+    private func tendWait() {
+        guard isAtTripStop, let tripStop else { return }
+        let resting = tripStop.restingSeconds(at: effects.now())
+        if resting >= TripStopWatch.pauseSeconds {
+            end(.tripPaused)
+        } else if resting >= TripStopWatch.restSeconds, !isResting {
+            isResting = true
+            location.easeNavigationMode()
+            effects.keepScreenAwake(false)
+        } else if resting < TripStopWatch.restSeconds, isResting {
+            wakeScreen()
+        }
+    }
+
+    private func wakeScreen() {
+        isResting = false
+        location.enableNavigationMode()
+        effects.keepScreenAwake(true)
+    }
+
+    private func leaveStop() {
+        guard isAtTripStop else { return }
+        let wasPassed = tripStop?.wasPassed == true
+        isAtTripStop = false
+        if !wasPassed { tripStop = nil }
+        tripArrival = nil
+        setQuiet(false)
+        parking?.forgetDriving()
+        if isResting { wakeScreen() }
+        let lines = [lacksLiveTraffic ? "No live traffic" : nil, zoneWarning].compactMap { $0 }
+        if !lines.isEmpty { effects.speak(lines.joined(separator: ". ") + ".") }
+        showActivity()
+        checkOldRoute()
+        persistSnapshot()
+    }
+
+    /// A stop passed at speed, and then the car stands near it. A minute outlasts most red lights.
+    private func comeBackToStop() {
+        guard phase == .active, !isAtTripStop, let stop = tripStop, let parking else { return }
+        if stop.meters > TripStopWatch.forgetMeters {
+            tripStop = nil
+        } else if stop.meters <= TripStopWatch.leaveMeters,
+                  parking.standingSeconds(at: effects.now()) >= ParkingWatch.parkedSeconds {
+            tripStop?.comeBack(at: effects.now())
+            waitAtStop()
         }
     }
 
@@ -1020,23 +1220,29 @@ final class DriveSession {
             isTripFinished = true
             showTripComplete(at: name)
         case .nextLeg(let name, let next):
-            tripArrival = TripArrivalNotice(
+            let notice = TripArrivalNotice(
                 id: UUID(), arrivedStopName: name,
                 nextStopName: next.context.destinationName, tripCompleted: false
             )
+            tripArrival = notice
             phase = .betweenLegs
             // The stop is counted, so a kill from here on must not bring this leg back.
             archive.clear()
-            if isWaitingParked, next.isContinuous, let drive {
-                activity.holdArrived(drive.engine)
-                return
-            }
+            tripStop = nil
+            guard let drive, let position = lastFix?.coordinate else { return }
+            fetchAtStop(next, from: position)
             if next.isContinuous {
-                activity.hold(next.context.destinationName, false)
-                scheduleAutoAdvance()
+                // Parked without an arrival being seen, the car may stand well away from the stop.
+                tripStop = TripStopWatch(
+                    place: isWaitingParked ? position : drive.context.destination ?? position,
+                    position: position, notice: notice,
+                    speed: isWaitingParked ? 0 : max(0, lastFix?.speed ?? 0), now: effects.now()
+                )
+                activity.hold(next.context.destinationName)
+                tendContinuousStop()
             } else if isWaitingParked {
                 pauseForNextLegChoice()
-            } else if let drive {
+            } else {
                 holdsNextLegChoice = true
                 activity.holdArrived(drive.engine)
                 tendStop()
@@ -1059,7 +1265,7 @@ final class DriveSession {
 
     func carDisconnected() {
         isCarConnected = false
-        guard parking?.carLeft(at: effects.now()) == true else { return }
+        guard !isAtTripStop, parking?.carLeft(at: effects.now()) == true else { return }
         switch phase {
         case .active: setQuiet(true)
         case .arrived: park()
@@ -1068,10 +1274,10 @@ final class DriveSession {
         }
     }
 
-    private func setQuiet(_ quiet: Bool) {
+    private func setQuiet(_ quiet: Bool, lettingSpeechEnd: Bool = false) {
         hush.isOn = quiet
         if let engine = drive?.engine {
-            engine.setQuiet(quiet)
+            engine.setQuiet(quiet, lettingSpeechEnd: lettingSpeechEnd)
             if quiet, engine.isOffRouteLatched { engine.clearOffRouteRecovery() }
         }
         mirror.holdsSuggestions = quiet || nextLiveCheck != nil
@@ -1121,16 +1327,12 @@ final class DriveSession {
 
     /// The car is driving, or someone is in it again: the drive goes on with its voice.
     private func wake() {
-        guard let drive, hush.isOn else { return }
+        guard let drive, hush.isOn, !isAtTripStop else { return }
         setQuiet(false)
         parking?.forgetDriving()
         guard isWaitingParked else { return }
         isWaitingParked = false
-        guard phase == .arrived else {
-            if phase == .betweenLegs { continueTrip() }
-            return
-        }
-        driveOn()
+        if phase == .arrived { driveOn() }
     }
 
     /// The arrival came too early, so guidance goes on without a word about it.
@@ -1164,6 +1366,9 @@ final class DriveSession {
         isParked = false
         hasStoppedNearDoor = false
         holdsNextLegChoice = false
+        tripStop = nil
+        isAtTripStop = false
+        isResting = false
     }
 
     /// A drive forgotten elsewhere must not keep the next one from starting.
@@ -1187,23 +1392,16 @@ final class DriveSession {
 
     // MARK: - Trip legs
 
-    private func scheduleAutoAdvance() {
-        autoAdvanceTask?.cancel()
-        autoAdvanceTask = Task { @MainActor [weak self] in
-            await self?.effects.sleep(.seconds(3))
-            guard let self, !Task.isCancelled else { return }
-            self.autoAdvanceTask = nil
-            await self.runAdvance()
-        }
-    }
-
     /// The driver takes over between legs: the finished leg stands down and
     /// the trip waits for a choice.
     func pauseForNextLegChoice() {
-        guard phase == .betweenLegs, activeTripID != nil else { return }
+        guard phase == .betweenLegs || isAtTripStop, activeTripID != nil else { return }
         autoAdvanceTask?.cancel()
         autoAdvanceTask = nil
-        activity.hold(activeTripID.flatMap { store.currentTripLeg(id: $0) }?.context.destinationName, true)
+        routingToken = nil
+        isCalculatingRoute = false
+        phase = .betweenLegs
+        activity.hold(activeTripID.flatMap { store.currentTripLeg(id: $0) }?.context.destinationName)
         stopDrive()
         awaitingNextLeg = true
     }
@@ -1226,9 +1424,7 @@ final class DriveSession {
         guard let tripID = activeTripID, phase == .betweenLegs, !isCalculatingRoute else { return }
         let notice = tripArrival
         awaitingNextLeg = false
-        tripArrival = nil
-        // Without background location iOS may put the app to sleep before the next route is there.
-        stopDrive(keepsLocation: true)
+        if drive == nil { tripArrival = nil }
 
         guard let leg = store.currentTripLeg(id: tripID) else {
             end(.tripDeleted)
@@ -1243,11 +1439,13 @@ final class DriveSession {
         isCalculatingRoute = false
 
         if !outcome.didStart {
+            // Said before the drive stands down, so that nobody hears it at an empty car.
+            reportUnattended(outcome, request: nil)
+            stopDrive(lettingSpeechEnd: true)
             location.disableNavigationMode()
             activity.end(.cancelled)
             tripArrival = notice
             awaitingNextLeg = true
-            reportUnattended(outcome, request: nil)
         }
     }
 
@@ -1322,6 +1520,10 @@ final class DriveSession {
             if isFalseStart { store.undoTripStart(id: tripID) } else { store.pauseTrip(id: tripID, now: effects.now()) }
         }
         activeTripID = nil
+        nextLegTask?.cancel()
+        nextLegTask = nil
+        nextLeg = nil
+        nextLegLookAt = .distantPast
         awaitingNextLeg = false
         tripArrival = nil
         phase = .idle
@@ -1336,11 +1538,11 @@ final class DriveSession {
         return lastFix.map { DriveGeometry.meters($0.coordinate, start) <= Self.falseStartMeters } ?? true
     }
 
-    private func stopDrive(keepsLocation: Bool = false) {
+    private func stopDrive(keepsLocation: Bool = false, lettingSpeechEnd: Bool = false) {
         guard let drive else { return }
         wiring.cancel()
         drive.engine.onOffRoute = nil
-        drive.engine.stopNavigation()
+        drive.engine.stopNavigation(lettingSpeechEnd: lettingSpeechEnd)
         mirror.stopObserving()
         if !keepsLocation { location.disableNavigationMode() }
         effects.keepScreenAwake(false)
@@ -1429,6 +1631,8 @@ final class DriveSession {
             drive.engine.currentSpeedMph = 0
         }
         switch phase {
+        case .active where isAtTripStop:
+            tendWait()
         case .active:
             if now.timeIntervalSince(lastTimeRefreshAt) >= Self.timeRefreshSeconds,
                guidance == .onRoute, locationHealth == .ok {
@@ -1437,6 +1641,7 @@ final class DriveSession {
             }
             checkParking(at: now)
             tendWayBack()
+            comeBackToStop()
         case .arrived:
             if let arrivedAt, now.timeIntervalSince(arrivedAt) >= Self.arrivedAutoEndSeconds {
                 end(.arrivedAndLeft)
@@ -1444,11 +1649,7 @@ final class DriveSession {
                 tendArrival()
             }
         case .betweenLegs:
-            if isWaitingParked, let arrivedAt, now.timeIntervalSince(arrivedAt) >= Self.arrivedAutoEndSeconds {
-                pauseForNextLegChoice()
-            } else {
-                tendStop()
-            }
+            tendStop()
         default:
             break
         }
@@ -1495,7 +1696,7 @@ final class DriveSession {
     // MARK: - Resume after a kill
 
     private func persistSnapshot() {
-        guard let drive else { return }
+        guard let drive, !isAtTripStop else { return }
         archive.save(DriveSnapshot(
             driveID: drive.id,
             startedAt: drive.startedAt,

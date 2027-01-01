@@ -214,6 +214,7 @@ struct SwiftDataDriveStoreTests {
         #expect(first?.context.leg == TripLegInfo(tripName: "Errands", legIndex: 1, totalLegs: 2))
         #expect(first?.isContinuous == false)
         #expect(first?.savedPlan == nil)
+        #expect(store.followingTripLeg(id: trip.id)?.context.destinationName == "Depot")
 
         guard case .nextLeg(let arrived, let next) = store.arriveAtTripStop(tripID: trip.id, now: now) else {
             Issue.record("expected a next leg")
@@ -222,6 +223,7 @@ struct SwiftDataDriveStoreTests {
         #expect(arrived == "Bakery")
         #expect(next.context.destinationName == "Depot")
         #expect(store.currentTripLeg(id: trip.id)?.context.leg?.legIndex == 2)
+        #expect(store.followingTripLeg(id: trip.id)?.context.destinationName == nil)
 
         guard case .completed(let last) = store.arriveAtTripStop(tripID: trip.id, now: now) else {
             Issue.record("expected the trip to complete")

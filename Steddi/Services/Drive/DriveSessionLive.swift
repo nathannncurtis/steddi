@@ -198,7 +198,7 @@ extension DriveActivity {
                     engine: engine, isOffRoute: engine.isOffRoute, usualDeltaMinutes: usualDeltaMinutes
                 )
             },
-            hold: { LiveActivityService.shared.holdForNextLeg(nextStop: $0, waitsForDriver: $1) },
+            hold: { LiveActivityService.shared.holdForNextLeg(nextStop: $0) },
             end: { reason in
                 switch reason {
                 case .arrived:
@@ -230,7 +230,6 @@ extension DriveEffects {
                     .map { "report-\($0.id.uuidString)" }
             },
             now: { Date() },
-            sleep: { try? await Task.sleep(for: $0) },
             isPhoneLocked: { !UIApplication.shared.isProtectedDataAvailable },
             isInTunnel: { TunnelDetectionService.shared.status == .inTunnel }
         )

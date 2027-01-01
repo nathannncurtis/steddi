@@ -168,6 +168,11 @@ final class SwiftDataDriveStore: DriveDataStore {
         trip(id: id).flatMap(leg(of:))
     }
 
+    func followingTripLeg(id: UUID) -> TripLeg? {
+        guard let trip = trip(id: id) else { return nil }
+        return trip.remainingStops.first.map { leg(of: trip, to: $0) }
+    }
+
     func arriveAtTripStop(tripID: UUID, now: Date) -> TripArrivalResult {
         guard let trip = trip(id: tripID), let arrived = trip.currentStop else { return .tripMissing }
         let name = arrived.name

@@ -315,7 +315,7 @@ struct ParkedDriveTests {
         #expect(saysArrived(h))
     }
 
-    @Test("Switched off at a trip stop: the stop counts, and the next leg waits for the car")
+    @Test("Switched off at a trip stop: the stop counts, the next leg waits for the car, and the trip pauses after four hours")
     func tripStop() async {
         let h = DriveHarness()
         let trip = UUID()
@@ -339,13 +339,16 @@ struct ParkedDriveTests {
         h.session.carDisconnected()
         h.isPhoneLocked = true
         h.stand(at: 705, seconds: 75)
-        #expect(h.session.phase == .betweenLegs)
         #expect(h.store.legIndex == 1)
-        #expect(h.session.autoAdvanceTask == nil)
-        #expect(h.session.drive != nil)
+        await h.session.autoAdvanceTask?.value
+        #expect(h.session.isAtTripStop)
+        #expect(h.session.drive?.context.destinationName == "Stop 2")
+        #expect(h.guidanceSpeech.texts.filter { $0.contains("arrived") }.isEmpty)
 
-        h.wait(600)
-        #expect(h.session.awaitingNextLeg)
-        #expect(h.session.drive == nil)
+        h.stand(at: 705, seconds: 3_600, every: 60)
+        #expect(h.session.isAtTripStop)
+        h.stand(at: 705, seconds: 3 * 3_600, every: 60)
+        #expect(h.session.phase == .idle)
+        #expect(h.store.pausedTrips == 1)
     }
 }
