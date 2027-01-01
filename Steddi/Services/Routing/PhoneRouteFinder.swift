@@ -101,7 +101,8 @@ final class PhoneRouteFinder: PhoneRouteFinding {
         let cache = RoadDataCache(directory: directory, maxFiles: nil)
         let deadline = Date().addingTimeInterval(Self.timeLimit)
         let answer: PhoneRouteAnswer? = await TimeLimit.value(within: Self.timeLimit) {
-            await Task.detached(priority: .userInitiated) { Self.find(trip, in: cache, until: deadline) }.value
+            let search = Task.detached(priority: .userInitiated) { Self.find(trip, in: cache, until: deadline) }
+            return await withTaskCancellationHandler { await search.value } onCancel: { search.cancel() }
         }
         return answer ?? .missing(.tooSlow)
     }
@@ -112,7 +113,7 @@ final class PhoneRouteFinder: PhoneRouteFinding {
         let readUntil = deadline.addingTimeInterval(-searchShare)
         let roads = PhoneRoads.load(for: trip, from: cache, everyRoad: false, until: readUntil)
         let answer = find(trip, in: roads, until: deadline)
-        guard roads.isThinned, Date() < readUntil else { return answer }
+        guard roads.isThinned, !isOver(readUntil) else { return answer }
         switch answer {
         case .missing(.hole), .missing(.notJoined):
             // A side street left out may be what joins the rest.
@@ -123,6 +124,8 @@ final class PhoneRouteFinder: PhoneRouteFinding {
             return answer
         }
     }
+
+    private nonisolated static func isOver(_ deadline: Date) -> Bool { Task.isCancelled || Date() >= deadline }
 
     nonisolated static func find(_ trip: PhoneTrip, in roads: PhoneRoads, until deadline: Date) -> PhoneRouteAnswer {
         let graph = roads.graph
@@ -142,7 +145,7 @@ final class PhoneRouteFinder: PhoneRouteFinding {
 
         var gap = PhoneRouteGap.notJoined
         for reach in roadReaches {
-            guard Date() < deadline else { return .missing(.tooSlow) }
+            guard !isOver(deadline) else { return .missing(.tooSlow) }
             let here = places(trip.from, within: min(reach, hereReaches[hereReaches.count - 1]))
             let there = places(trip.to, within: min(reach, thereReaches[thereReaches.count - 1]))
             guard !here.isEmpty, !there.isEmpty else { continue }
@@ -154,7 +157,7 @@ final class PhoneRouteFinder: PhoneRouteFinding {
             }
             if let route = search(trip, in: graph, reach: reach, until: deadline) { return .found(route) }
         }
-        return .missing(Date() < deadline ? gap : .tooSlow)
+        return .missing(isOver(deadline) ? .tooSlow : gap)
     }
 
     /// Zones are shut at first. When nothing gets past them they only cost time, and the start names them.
@@ -172,7 +175,7 @@ final class PhoneRouteFinder: PhoneRouteFinding {
         let search = AStarSearch(snapMaxDistanceMeters: reach, maxSettledStates: maxSettledStates)
         for context in contexts {
             let cost = DefaultCostModel(context: context)
-            for heading in headings where Date() < deadline {
+            for heading in headings where !isOver(deadline) {
                 if let found = search.search(
                     from: .coordinate(trip.from, heading: heading), to: .coordinate(trip.to), in: graph, cost: cost
                 ), let route = route(found, for: trip, in: graph) { return route }

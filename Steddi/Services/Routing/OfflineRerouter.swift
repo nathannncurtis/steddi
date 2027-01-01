@@ -50,9 +50,8 @@ final class OfflineRerouter {
 
     func wayBack(_ request: WayBackRequest) async -> WayBack? {
         guard let cached = await roads.cachedRoads(near: request.coordinate, along: request.route) else { return nil }
-        return await Task.detached(priority: .userInitiated) {
-            WayBackSearch.find(request, in: cached)
-        }.value
+        let search = Task.detached(priority: .userInitiated) { WayBackSearch.find(request, in: cached) }
+        return await withTaskCancellationHandler { await search.value } onCancel: { search.cancel() }
     }
 }
 
@@ -106,7 +105,7 @@ struct WayBackSearch {
         let cumulative = RouteGeometry.cumulativeDistances(request.route)
         let edge = carEdge(request, in: roads.graph)
         var turningBack: WayBack?
-        for context in contexts(for: request, edge: edge, in: roads.graph) {
+        for context in contexts(for: request, edge: edge, in: roads.graph) where !Task.isCancelled {
             let cost = makeCost(context)
             guard let start = Start(request, edge: edge, leadSeconds: leadSeconds, cost: cost, in: roads.graph) else {
                 return nil

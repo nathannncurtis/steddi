@@ -76,6 +76,7 @@ struct AStarSearch: PathSearch {
     var maxSettledStates: Int
     /// Arrivals whose cost plus onward cost reaches this are not worth finding.
     var maxTotalCost: Double
+    private static let settledPerCancelCheck = 1_024
 
     init(
         snapMaxDistanceMeters: Double = 200,
@@ -210,6 +211,7 @@ struct AStarSearch: PathSearch {
         var settled = 0
         while settled < maxSettledStates, let popped = heap.popMin() {
             settled += 1
+            if settled % Self.settledPerCancelCheck == 0, Task.isCancelled { return nil }
             if popped.priority >= (best?.total ?? .infinity) { break }
             let state = popped.id
             closed[state] = true
