@@ -41,7 +41,8 @@ struct CheckCommuteETAIntent: AppIntent {
 
         // Models are tied to this context's thread, so everything is copied out before the first await.
         let snapshots = commutes.compactMap { CommuteETASnapshot(commute: $0) }
-        guard let snapshot = Self.nextCommute(in: snapshots) else {
+        let candidates = commutes.compactMap { CommutePicker.Candidate($0, now: Date()) }
+        guard !snapshots.isEmpty else {
             return respond("Your commute isn't fully set up yet. Open Steddi to add its locations.")
         }
 
@@ -49,6 +50,10 @@ struct CheckCommuteETAIntent: AppIntent {
         // An approximate position can be miles off, so it says nothing about direction or drive time.
         var currentLocation: CLLocation?
         if problem == nil { currentLocation = await OneShotLocation.current() }
+        let picked = CommutePicker.pick(candidates, at: currentLocation, now: Date())
+        guard let snapshot = snapshots.first(where: { $0.commuteID == picked }) else {
+            return respond("Your commute isn't fully set up yet. Open Steddi to add its locations.")
+        }
         let direction = Self.resolveDirection(snapshot: snapshot, currentLocation: currentLocation)
 
         let endpoints = snapshot.endpoints(for: direction)
@@ -150,17 +155,6 @@ struct CheckCommuteETAIntent: AppIntent {
         return count(minutes / 60, "hour") + (rest == 0 ? "" : " \(count(rest, "minute"))")
     }
 
-    /// The commute whose window is open now, else the one that starts soonest, else the first.
-    static func nextCommute(in snapshots: [CommuteETASnapshot], now: Date = Date()) -> CommuteETASnapshot? {
-        if let current = snapshots.first(where: { $0.schedule.scheduledDirection(now: now) != nil }) {
-            return current
-        }
-        let upcoming = snapshots.compactMap { snapshot in
-            snapshot.schedule.nextScheduledWindow(now: now).map { (snapshot: snapshot, start: $0.start) }
-        }
-        return upcoming.min { $0.start < $1.start }?.snapshot ?? snapshots.first
-    }
-
     /// Where the driver is standing decides, then the open window, then the next one.
     static func resolveDirection(
         snapshot: CommuteETASnapshot,
@@ -243,20 +237,10 @@ struct CommuteETASnapshot: Sendable {
         )
     }
 
-    /// Same rule as `CommuteDirectionResolver`: at one end, or within 600 m of it with the other
-    /// end more than four times as far.
     func proximityDirection(currentLocation: CLLocation) -> CommuteDirection? {
-        let atEnd: Double = 152
-        let nearEnd: Double = 600
-        let toOrigin = currentLocation.distance(
-            from: CLLocation(latitude: originCoordinate.latitude, longitude: originCoordinate.longitude)
+        CommuteDirectionResolver.directionLeaving(
+            from: currentLocation, origin: originCoordinate, destination: destinationCoordinate
         )
-        let toDestination = currentLocation.distance(
-            from: CLLocation(latitude: destinationCoordinate.latitude, longitude: destinationCoordinate.longitude)
-        )
-        let near = min(toOrigin, toDestination), far = max(toOrigin, toDestination)
-        guard far >= atEnd, near < atEnd || (near < nearEnd && far > near * 4) else { return nil }
-        return toOrigin < toDestination ? .originToDestination : .destinationToOrigin
     }
 
     /// Endpoints (start, destination, name, typical duration) for a direction.

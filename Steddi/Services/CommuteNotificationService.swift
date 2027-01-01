@@ -685,7 +685,8 @@ final class CommuteNotificationService {
     /// With `waitsForLate`, one with an exact time counts a while longer, until the driver has left.
     static func upcomingDeparture(
         of commute: Commute, trips: [CommuteTrip], now: Date,
-        log: DepartureLog = DepartureLog(), waitsForLate: Bool = false
+        log: DepartureLog = DepartureLog(), waitsForLate: Bool = false,
+        directions: [CommuteDirection] = [.originToDestination, .destinationToOrigin]
     ) -> (direction: CommuteDirection, window: DepartureWindow)? {
         var best: (direction: CommuteDirection, window: DepartureWindow)?
         for direction in directions {

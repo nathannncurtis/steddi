@@ -167,11 +167,11 @@ class CarPlayDashboardDelegate: UIResponder, CPTemplateApplicationDashboardScene
     /// Starts from here when the direction and route are known; otherwise the main screen asks.
     private func startCommute() {
         guard let app = UIApplication.shared.delegate as? AppDelegate else { return }
-        let rows = CarPlayCommuteRow.active(
+        let row = CarPlayCommuteRow.first(
             in: app.modelContainer.mainContext,
             location: CarPlayBrowser.recent(map?.currentUserLocation, now: Date())
         )
-        guard let row = rows.first, case .start(let direction) = row.tap else {
+        guard let row, case .start(let direction) = row.tap else {
             openMainScreen(.startCommute)
             return
         }

@@ -51,7 +51,18 @@ struct CommuteDirectionResolver {
     }
 
     private static func directionLeavingNearbyEnd(commute: Commute, from location: CLLocation) -> CommuteDirection? {
-        guard let (toOrigin, toDestination) = endDistances(commute: commute, from: location) else { return nil }
+        guard let origin = commute.origin, let destination = commute.destination else { return nil }
+        return directionLeaving(from: location, origin: origin.coordinate, destination: destination.coordinate)
+    }
+
+    /// Nil when the driver is at neither end.
+    static func directionLeaving(
+        from location: CLLocation, origin: CLLocationCoordinate2D, destination: CLLocationCoordinate2D
+    ) -> CommuteDirection? {
+        let toOrigin = location.distance(from: CLLocation(latitude: origin.latitude, longitude: origin.longitude))
+        let toDestination = location.distance(
+            from: CLLocation(latitude: destination.latitude, longitude: destination.longitude)
+        )
         let near = min(toOrigin, toDestination), far = max(toOrigin, toDestination)
         guard far >= proximityRadius, near < proximityRadius || (near < nearbyRadius && far > near * 4) else { return nil }
         return toOrigin < toDestination ? .originToDestination : .destinationToOrigin

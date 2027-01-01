@@ -62,12 +62,23 @@ struct CarPlayCommuteRow: Equatable {
     }
 
     static func active(in context: ModelContext, location: CLLocation?, now: Date = Date()) -> [CarPlayCommuteRow] {
+        activeCommutes(in: context).map { CarPlayCommuteRow(commute: $0, location: location, now: now) }
+    }
+
+    /// What "Start Commute" means here and now.
+    static func first(
+        in context: ModelContext, location: CLLocation?, now: Date = Date(), log: DepartureLog = DepartureLog()
+    ) -> CarPlayCommuteRow? {
+        CommutePicker.pick(from: activeCommutes(in: context), at: location, now: now, log: log)
+            .map { CarPlayCommuteRow(commute: $0, location: location, now: now) }
+    }
+
+    private static func activeCommutes(in context: ModelContext) -> [Commute] {
         let descriptor = FetchDescriptor<Commute>(
             predicate: #Predicate { $0.isActive },
             sortBy: [SortDescriptor(\.createdAt)]
         )
-        let commutes = (try? context.fetch(descriptor)) ?? []
-        return commutes.map { CarPlayCommuteRow(commute: $0, location: location, now: now) }
+        return (try? context.fetch(descriptor)) ?? []
     }
 }
 
@@ -167,7 +178,7 @@ final class CarPlayBrowser {
 
     /// The dashboard's "Start Commute".
     func startFirstCommute() {
-        guard let row = CarPlayCommuteRow.active(in: container.mainContext, location: freshLocation()).first else {
+        guard let row = CarPlayCommuteRow.first(in: container.mainContext, location: freshLocation()) else {
             showCommutes()
             return
         }

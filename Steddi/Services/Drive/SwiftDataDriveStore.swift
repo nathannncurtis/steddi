@@ -36,7 +36,7 @@ final class SwiftDataDriveStore: DriveDataStore {
         if let id {
             found = commute(id: id)
         } else {
-            found = firstActiveCommute()
+            found = CommutePicker.pick(from: activeCommutes(), at: location, now: now, log: departureLog)
         }
         guard let commute = found else { return nil }
         let known = direction
@@ -235,13 +235,8 @@ final class SwiftDataDriveStore: DriveDataStore {
         return (try? context.fetch(descriptor))?.first.flatMap { $0.isDeleted ? nil : $0 }
     }
 
-    private func firstActiveCommute() -> Commute? {
-        var descriptor = FetchDescriptor<Commute>(
-            predicate: #Predicate { $0.isActive },
-            sortBy: [SortDescriptor(\.createdAt)]
-        )
-        descriptor.fetchLimit = 1
-        return (try? context.fetch(descriptor))?.first
+    private func activeCommutes() -> [Commute] {
+        (try? context.fetch(FetchDescriptor<Commute>(predicate: #Predicate { $0.isActive }))) ?? []
     }
 
     private func trip(id: UUID) -> Trip? {
