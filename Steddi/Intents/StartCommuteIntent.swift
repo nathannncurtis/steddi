@@ -1,10 +1,10 @@
 import AppIntents
 import SwiftData
 
-/// "Hey Siri, start my commute" — starts navigation for the user's first active commute.
+/// "Hey Siri, start my commute" starts the one `CommutePicker` finds.
 struct StartCommuteIntent: AppIntent {
     static var title: LocalizedStringResource = "Start My Commute"
-    static var description: IntentDescription = "Start navigating your daily commute with Steddi."
+    static var description: IntentDescription = "Starts the commute you are at one end of, or the next one due."
     static var openAppWhenRun: Bool = true
 
     @MainActor
