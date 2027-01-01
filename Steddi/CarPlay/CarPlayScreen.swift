@@ -49,6 +49,7 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
     private let report: CarPlayReport
     private static let checkSeconds = 15
     private var checkTask: Task<Void, Never>?
+    private var lastAnswer: Date?
 
     init(interfaceController: CPInterfaceController, map: CarPlayMapController, report: CarPlayReport = .shared) {
         self.interfaceController = interfaceController
@@ -125,11 +126,12 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
 
     private func watchCar() {
         checkTask?.cancel()
+        lastAnswer = nil
         checkTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(Self.checkSeconds))
                 guard let self, !Task.isCancelled else { return }
-                guard self.interfaceController.templates.isEmpty else { continue }
+                guard !self.carAnswers() else { continue }
                 // Unplugging ends the trip within a moment and is no problem.
                 try? await Task.sleep(for: .seconds(3))
                 guard !Task.isCancelled, self.checkCar() else { return }
@@ -137,12 +139,17 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
         }
     }
 
-    /// CarPlay holds at least the map's own template while it is there. Once its side is gone the list is empty,
-    /// and only the map that Steddi draws stays on screen.
-    @discardableResult
+    /// CarPlay names the template on top while it is there. Once its side is gone there is none, and only the map
+    /// that Steddi draws stays on screen.
+    private func carAnswers() -> Bool {
+        guard interfaceController.topTemplate != nil else { return false }
+        lastAnswer = Date()
+        return true
+    }
+
     func checkCar() -> Bool {
-        guard interfaceController.templates.isEmpty else { return true }
-        report.save("CarPlay stopped showing Steddi's cards and buttons.")
+        if carAnswers() { return true }
+        report.save("CarPlay stopped showing Steddi's cards and buttons.", lastAnswer: lastAnswer)
         return false
     }
 

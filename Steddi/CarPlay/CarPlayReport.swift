@@ -32,12 +32,13 @@ final class CarPlayReport {
         if calls.count > Self.callsKept { calls.removeFirst(calls.count - Self.callsKept) }
     }
 
-    func save(_ problem: String) {
+    func save(_ problem: String, lastAnswer: Date? = nil) {
         let now = Date()
         let app = Bundle.main.infoDictionary
         let head = [
             problem,
             "Noticed: \(Self.time(now))",
+            "CarPlay last answered: \(lastAnswer.map(Self.time) ?? "not since the trip began")",
             "Connected: \(connectedAt.map(Self.time) ?? "unknown")",
             "iOS \(UIDevice.current.systemVersion), Steddi \(app?["CFBundleShortVersionString"] ?? "?") (\(app?["CFBundleVersion"] ?? "?"))",
             "",
@@ -59,10 +60,18 @@ final class CarPlayReport {
             let wanted = NSPredicate(format: "subsystem BEGINSWITH 'com.apple.carplay' OR subsystem CONTAINS 'xpc'")
             return try store.getEntries(at: store.position(date: start), matching: wanted)
                 .suffix(200)
-                .map { "\(time($0.date)) \($0.composedMessage)" }
+                .map(line)
         } catch {
             return ["not readable: \(error.localizedDescription)"]
         }
+    }
+
+    nonisolated private static func line(_ entry: OSLogEntry) -> String {
+        var text = entry.composedMessage
+        // iOS cannot always put its own messages together for an app; the plain wording still says what happened.
+        if text.hasPrefix("<compose failure"), let wording = (entry as? OSLogEntryWithPayload)?.formatString { text = wording }
+        let isError = (entry as? OSLogEntryLog).map { $0.level == .error || $0.level == .fault } ?? false
+        return "\(time(entry.date)) \(isError ? "ERROR " : "")\(text)"
     }
 
     nonisolated private static func time(_ date: Date) -> String {

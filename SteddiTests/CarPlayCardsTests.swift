@@ -127,12 +127,12 @@ private final class TestCar {
         let answer: @convention(block) (AnyObject, @convention(block) (AnyObject?) -> Void) -> Void = { _, reply in reply(nil) }
         let method = try #require(class_getInstanceMethod(parent, presented))
         class_addMethod(type, presented, imp_implementationWithBlock(answer), method_getTypeEncoding(method))
-        let list = NSSelectorFromString("getTemplatesWithReply:")
-        let templates: @convention(block) (AnyObject, @convention(block) (NSArray) -> Void) -> Void = { car, reply in
-            reply(objc_getAssociatedObject(car, Self.rootKey).map { [$0] as NSArray } ?? [])
+        let top = NSSelectorFromString("getTopTemplateWithReply:")
+        let root: @convention(block) (AnyObject, @convention(block) (AnyObject?) -> Void) -> Void = { car, reply in
+            reply(objc_getAssociatedObject(car, Self.rootKey) as AnyObject?)
         }
-        let listed = try #require(class_getInstanceMethod(parent, list))
-        class_addMethod(type, list, imp_implementationWithBlock(templates), method_getTypeEncoding(listed))
+        let topMethod = try #require(class_getInstanceMethod(parent, top))
+        class_addMethod(type, top, imp_implementationWithBlock(root), method_getTypeEncoding(topMethod))
         objc_registerClassPair(type)
         return type
     }
@@ -215,13 +215,13 @@ struct CarPlayCardsTests {
         #expect(report.savedFile == nil)
 
         car.loseCarPlay()
-        await car.wait { car.interface.templates.isEmpty }
+        await car.wait { car.interface.topTemplate == nil }
         #expect(!car.screen.checkCar())
         await report.saving?.value
         let text = try String(contentsOf: #require(report.savedFile), encoding: .utf8)
         print("REPORT\n\(text)")
         #expect(text.contains("arrival with speed"))
-        #expect(text.contains("Connection in"), "CarPlay's own log is missing")
+        #expect(text.contains("ERROR "), "CarPlay's own log is missing")
         #expect(!text.contains("Library"))
         #expect(!text.contains("Street"))
     }
