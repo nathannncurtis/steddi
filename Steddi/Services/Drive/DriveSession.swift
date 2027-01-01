@@ -1965,7 +1965,8 @@ final class DriveSession {
         if plan.zoneNote == nil, let drive, let note = drive.plan.zoneNote, note.isAvoided,
            drive.zones.validate(plan.zoneCandidate).isValid { plan.zoneNote = note }
         put(engine, on: plan)
-        if let zones = noteZones(on: plan) { notice.after.append(zones) }
+        // At a trip stop they are named on leaving.
+        if !isAtTripStop, let zones = noteZones(on: plan) { notice.after.append(zones) }
         engine.introduceRoute(with: notice)
         persistSnapshot()
     }
