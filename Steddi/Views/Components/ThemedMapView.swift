@@ -4,6 +4,7 @@ import MapKit
 final class ThemedMapView: MKMapView {
     override init(frame: CGRect) {
         super.init(frame: frame)
+        tintColor = .systemBlue
         applyTheme()
         NotificationCenter.default.addObserver(
             self, selector: #selector(applyTheme), name: .steddiThemeModeChanged, object: nil

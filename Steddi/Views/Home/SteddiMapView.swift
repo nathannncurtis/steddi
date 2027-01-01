@@ -138,6 +138,7 @@ class SteddiMapContainer: UIViewController, UIGestureRecognizerDelegate {
 
         // Show user location with custom puck (handled in delegate)
         mapView.showsUserLocation = true
+        mapView.tintColor = .systemBlue
 
         // Hide ornaments that clash with Steddi UI
         mapView.showsCompass = false

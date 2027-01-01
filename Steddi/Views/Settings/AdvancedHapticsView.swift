@@ -8,7 +8,7 @@ struct AdvancedHapticsView: View {
 
     var body: some View {
         let _ = accentColor // force SwiftUI re-render on accent change
-        List {
+        SteddiList {
             Section {
                 ForEach(HapticEvent.allCases) { event in
                     eventRow(event)

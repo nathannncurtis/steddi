@@ -8,6 +8,7 @@ class PhoneSceneDelegate: UIResponder, UIWindowSceneDelegate {
     var window: UIWindow?
 
     private var dynamicThemeObserver: NSObjectProtocol?
+    private var tintObservers: [NSObjectProtocol] = []
 
     func scene(
         _ scene: UIScene,
@@ -39,14 +40,8 @@ class PhoneSceneDelegate: UIResponder, UIWindowSceneDelegate {
             .environment(PendingUIRouteStore.shared)
 
         let window = UIWindow(windowScene: windowScene)
-        switch SteddiTheme.currentThemeModeEx {
-        case .dark: window.backgroundColor = .black
-        case .light: window.backgroundColor = .white
-        case .grey: window.backgroundColor = ThemePalette.grey.surfacePrimary.uiColor
-        // Dynamic: match the engine's resolved surface so the launch frame
-        // never flashes the wrong polarity mid-transition.
-        case .dynamic: window.backgroundColor = ThemeEngine.shared.currentState.surfacePrimary.uiColor
-        }
+        // The launch frame shows this before the first page is drawn.
+        window.backgroundColor = ThemeEngine.shared.currentState.surfacePrimary.uiColor
         let hosting = UIHostingController(rootView: rootView)
         window.rootViewController = hosting
         self.window = window
@@ -67,6 +62,13 @@ class PhoneSceneDelegate: UIResponder, UIWindowSceneDelegate {
         ) { [weak self] _ in
             self?.applyThemeRevision()
         }
+        tintObservers = [
+            .steddiAccentColorChanged, UIAccessibility.darkerSystemColorsStatusDidChangeNotification
+        ].map { name in
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                self?.applyTint()
+            }
+        }
 
         // Handle any URLs passed at launch
         if let url = connectionOptions.urlContexts.first?.url {
@@ -79,6 +81,7 @@ class PhoneSceneDelegate: UIResponder, UIWindowSceneDelegate {
         if let dynamicThemeObserver {
             NotificationCenter.default.removeObserver(dynamicThemeObserver)
         }
+        tintObservers.forEach { NotificationCenter.default.removeObserver($0) }
     }
 
     /// Mirror the engine's published revision into the window's trait overrides, which reach
@@ -86,6 +89,16 @@ class PhoneSceneDelegate: UIResponder, UIWindowSceneDelegate {
     /// re-invoke every dynamic color provider in the subtree when this changes.
     private func applyThemeRevision() {
         window?.traitOverrides[ThemeRevisionTrait.self] = ThemeEngine.revision
+        applyTint()
+    }
+
+    /// Alerts, menus and back buttons take their color from the window.
+    private func applyTint() {
+        guard let window else { return }
+        let tint = UIAccessibility.isDarkerSystemColorsEnabled
+            ? nil
+            : UIColor(SteddiTheme.accent).resolvedColor(with: window.traitCollection)
+        if tint == nil || window.tintColor != tint { window.tintColor = tint }
     }
 
     func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
@@ -258,6 +271,7 @@ private struct SteddiRootView: View {
                 OnboardingView()
             }
         }
+        .wearsAccent()
         .refreshesGlass()
         .preferredColorScheme(resolvedColorScheme)
         .safeAreaInset(edge: .top) {

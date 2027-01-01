@@ -411,7 +411,7 @@ struct EmergencyContactView: View {
     private var emergencyContact: String { contactStore.phone }
 
     var body: some View {
-        Form {
+        SteddiForm {
             Section {
                 if let name = contactStore.contact.name {
                     LabeledContent(name, value: contactStore.contact.label ?? "")
@@ -441,6 +441,7 @@ struct EmergencyContactView: View {
             if !emergencyContact.isEmpty {
                 Section {
                     Button("Remove Contact", role: .destructive) { contactStore.save("") }
+                        .foregroundStyle(SteddiTheme.warmRedText)
                 }
             }
         }

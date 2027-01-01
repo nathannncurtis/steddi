@@ -112,6 +112,7 @@ struct TripEditorView: View {
                 Button("Delete Trip", role: .destructive) {
                     deletion = TripEditing.deletionRequest(for: trip, isDriving: isDriving)
                 }
+                .foregroundStyle(SteddiTheme.warmRedText)
             }
         }
         .navigationTitle(trip.name)
@@ -257,6 +258,7 @@ struct TripStopEditorView: View {
                             route.modelContext?.delete(route)
                         }
                         .font(.caption)
+                        .foregroundStyle(SteddiTheme.warmRedText)
                     }
                 } else {
                     Text("No saved route — live routing is used for this leg")

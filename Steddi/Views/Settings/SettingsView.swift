@@ -76,6 +76,16 @@ struct SettingsView: View {
         return "\(version) (\(build))"
     }
 
+    private var fadingTheme: Binding<String> {
+        Binding(
+            get: { themeModeEx },
+            set: {
+                LookFade.start()
+                themeModeEx = $0
+            }
+        )
+    }
+
     private var useMiles: Binding<Bool> {
         Binding(
             get: { units == MeasurementUnit.miles.rawValue },
@@ -85,7 +95,7 @@ struct SettingsView: View {
 
     var body: some View {
         NavigationStack {
-            List {
+            SteddiList {
                 // MARK: - Appearance
                 Section {
                     HStack(spacing: 12) {
@@ -93,6 +103,7 @@ struct SettingsView: View {
                         ForEach(SteddiTheme.AccentOption.allCases, id: \.self) { option in
                             let isSelected = accentColor == option.rawValue
                             Button {
+                                LookFade.start()
                                 accentColor = option.rawValue
                                 NotificationCenter.default.post(name: .steddiAccentColorChanged, object: nil)
                             } label: {
@@ -127,7 +138,7 @@ struct SettingsView: View {
                         Text("Theme")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
-                        Picker("Theme", selection: $themeModeEx) {
+                        Picker("Theme", selection: fadingTheme) {
                             ForEach(ThemeModeEx.allCases, id: \.rawValue) { mode in
                                 Text(mode.displayName).tag(mode.rawValue)
                             }

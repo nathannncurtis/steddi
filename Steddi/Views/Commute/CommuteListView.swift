@@ -32,7 +32,7 @@ struct CommuteListView: View {
                     description: Text("Add the drive you make most. Steddi learns when you leave and watches its traffic.")
                 )
             } else {
-                List {
+                SteddiList {
                     ForEach(commutes) { commute in
                         NavigationLink {
                             CommuteDetailView(commute: commute)
@@ -155,7 +155,7 @@ struct NewCommuteSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            SteddiForm {
                 Section {
                     TextField(origin == nil || destination == nil ? "Commute name" : defaultName, text: $name)
                 }
