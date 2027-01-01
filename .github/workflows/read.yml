@@ -13,14 +13,24 @@ jobs:
           mkdir out
           set +e
           root=$(xcrun simctl list runtimes -j | jq -r '.runtimes[]|select(.identifier|endswith("iOS-27-0"))|.runtimeRoot')
-          brew install --quiet blacktop/tap/ipsw 2>&1 | tail -2
           c="$root/System/Library/Caches/com.apple.dyld/dyld_sim_shared_cache_arm64"
-          ls -la "$root/System/Library/Caches/com.apple.dyld"
-          ipsw version; ipsw dyld --help | tail -45
-          ipsw dyld extract "$c" /System/Library/Frameworks/CarPlay.framework/CarPlay --objc --stubs -o ex 2>&1 | tail -5
-          f=$(find ex -type f -name CarPlay | head -1); ls -la "$f"
-          ipsw class-dump "$c" CarPlay > out/dump.txt 2>&1
-          nm -u "$f" > out/cp.imports.txt 2>&1
+          df -h / | tail -1
+          cat > x.c <<'C'
+          #include <stdio.h>
+          #include <dlfcn.h>
+          int main(int n, char **a) {
+            void *h = dlopen(a[1], RTLD_LAZY); if (!h) { puts(dlerror()); return 1; }
+            int (*f)(const char *, const char *, void (^)(unsigned, unsigned)) = dlsym(h, "dyld_shared_cache_extract_dylibs_progress");
+            if (!f) { puts("no symbol"); return 2; }
+            int r = f(a[2], a[3], ^(unsigned i, unsigned t) { if (i % 500 == 0) { printf("%u/%u\n", i, t); fflush(stdout); } });
+            printf("result %d\n", r); return r;
+          }
+          C
+          clang -fblocks x.c -o x
+          b=$(find "$(xcode-select -p)/Platforms/iPhoneOS.platform" -name dsc_extractor.bundle | head -1); echo "$b"
+          perl -e 'alarm 420; exec @ARGV' ./x "$b" "$c" ex
+          f=ex/System/Library/Frameworks/CarPlay.framework/CarPlay; ls -la "$f"
+          nm -arch arm64 -u "$f" > out/cp.imports.txt 2>&1
           strings -a "$f" > out/cp.strings.txt
           otool -arch arm64 -ov "$f" > out/cp.objc.txt 2>/dev/null
           otool -arch arm64 -tV "$f" > out/cp.asm.txt 2>/dev/null
