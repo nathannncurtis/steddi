@@ -315,6 +315,31 @@ struct DriveSessionTests {
         #expect(h.spoken == ["Passes through School."])
     }
 
+    @Test("Canceled while a saved route with a zone waits for a position: nothing starts")
+    func cancelDuringPositionWait() async {
+        let h = DriveHarness()
+        h.useSavedCommute()
+        h.store.zoneList = [zone(east: 5_000)]
+        h.location.onWait = { [unowned h] in _ = h.session.end(.userEnded) }
+        let outcome = await h.session.start(outbound)
+        #expect(!outcome.didStart)
+        #expect(h.session.phase == .idle)
+        #expect(h.session.drive == nil)
+        #expect(h.store.loggedStarts == 0)
+        #expect(h.spoken.isEmpty)
+    }
+
+    @Test("A trip ended while the next stop's route waits for a position: nothing starts")
+    func endTripDuringPositionWait() async {
+        let h = await tripHarness(continuous: false)
+        h.store.zoneList = [zone(east: 500)]
+        h.location.onWait = { [unowned h] in _ = h.session.end(.userEnded) }
+        await h.session.advanceLeg()
+        #expect(h.session.phase == .idle)
+        #expect(h.session.drive == nil)
+        #expect(h.activity.filter { $0.hasPrefix("start") } == ["start:Stop 1"])
+    }
+
     @Test("A no-go zone stays named until it is behind the car")
     func zoneWarningClears() async {
         let h = DriveHarness()

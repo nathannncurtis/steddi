@@ -147,10 +147,13 @@ final class FakeLocation: DriveLocationSource {
     var now: () -> Date = Date.init
     private(set) var navigationMode = false
     private(set) var permissionRequests = 0
+    /// Runs while a start waits for a position.
+    var onWait: (() -> Void)?
 
     func freshLocation(
         maxAge: TimeInterval, maxAccuracy: CLLocationAccuracy, timeout: TimeInterval
     ) async -> CLLocation? {
+        onWait?()
         guard let fix = currentLocation, fix.horizontalAccuracy <= maxAccuracy,
               now().timeIntervalSince(fix.timestamp) <= maxAge else { return nil }
         return fix

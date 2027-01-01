@@ -256,7 +256,9 @@ final class DriveSession {
     ) async -> DriveStartOutcome {
         let zones = store.zones(for: context, routeID: plan.savedRouteID)
         let check = zones.validate(plan.zoneCandidate)
-        if !check.isValid, let fix = await freshFix(timeout: 10) {
+        let fix = check.isValid ? nil : await freshFix(timeout: 10)
+        guard routingToken == token else { return .busy }
+        if let fix {
             let answer = await startRoute(
                 from: fix, context: context, preferences: preferences, zones: zones, alternates: true
             )
