@@ -539,11 +539,17 @@ enum SteddiTheme {
         highContrast ? max(base, 0.45) : base
     }
 
-    // MARK: - Corner Radii
+    // MARK: - Shared Sizes
 
+    /// Fields, chips and list icons.
+    static let radiusSmall: CGFloat = 10
+    /// Plain buttons and small cards.
+    static let radiusButton: CGFloat = 14
     static let radiusMedium: CGFloat = 16
     static let radiusLarge: CGFloat = 24
     static let radiusCard: CGFloat = 20
+    static let mainButtonHeight: CGFloat = 50
+    static let pageMargin: CGFloat = 20
 
     // MARK: - Map Configuration
 
@@ -642,6 +648,13 @@ struct SteadyLine: View {
                     phase = 1
                 }
             }
+    }
+}
+
+extension View {
+    /// The one shadow under everything that floats. A panel at the bottom edge throws it upward.
+    func floatingShadow(rising: Bool = false) -> some View {
+        shadow(color: .black.opacity(0.3), radius: 12, y: rising ? -4 : 4)
     }
 }
 
