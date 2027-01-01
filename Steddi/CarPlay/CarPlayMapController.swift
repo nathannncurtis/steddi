@@ -17,6 +17,7 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
     private let panTouch = NSObject()
     private var previewLines: [MKPolyline] = []
     private var selectedPreview = 0
+    private var idleLookAt: TimeInterval?
     private(set) var speedometer: UIView?
     private(set) var weather: CarPlayWeather?
     private(set) var compass: CarPlayCompass?
@@ -46,6 +47,8 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
     var isOnScreen: @MainActor () -> Bool = { true }
     /// Called with true when the driver looks away from the car, false when the map follows it again.
     var onFreeLookChanged: (@MainActor (Bool) -> Void)?
+    /// Meters per second with every position while no drive runs.
+    var onIdleSpeed: (@MainActor (Double) -> Void)?
 
     deinit {
         NotificationCenter.default.removeObserver(self)
@@ -213,6 +216,7 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
         guard !isInNavigation else { return }
         clearPreview()
         isInNavigation = true
+        idleLookAt = nil
         pendingRoute = routeCoords
         speedometer?.isHidden = false
         compass?.forget()
@@ -272,6 +276,7 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
         guard !previewLines.isEmpty else { return }
         mapView?.removeOverlays(previewLines)
         previewLines = []
+        idleLookAt = nil
         if !isInNavigation { mapView?.setUserTrackingMode(.follow, animated: true) }
     }
 
@@ -286,6 +291,21 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
 
     // MARK: - Free look
 
+    /// With no drive the follower is off, so the last touch is remembered here.
+    private func noteIdleLook(at now: TimeInterval = CACurrentMediaTime()) {
+        if !isInNavigation { idleLookAt = now }
+    }
+
+    /// The map returns to the car ten seconds after the last touch, once the car is moving.
+    @discardableResult
+    func followAgain(speedMPS: Double, at now: TimeInterval = CACurrentMediaTime()) -> Bool {
+        guard !isInNavigation, previewLines.isEmpty, let idleLookAt,
+              speedMPS >= 1, now - idleLookAt >= FreeLookTimer.idleSeconds else { return false }
+        recenter()
+        onFreeLookChanged?(false)
+        return true
+    }
+
     func setFreeLook(_ enabled: Bool, zooms: Bool = false) {
         if enabled {
             follower?.touchBegan(ObjectIdentifier(panTouch), zooms: zooms)
@@ -297,6 +317,7 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
     /// Drag the map by a distance on screen, whichever way it is turned.
     func panMap(translation: CGPoint, animated: Bool = false) {
         guard let mapView else { return }
+        noteIdleLook()
         if !isInNavigation { mapView.setUserTrackingMode(.none, animated: false) }
         let middle = mapView.convert(mapView.centerCoordinate, toPointTo: mapView)
         moveCenter(to: mapView.convert(
@@ -313,6 +334,7 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
 
     func recenter() {
         guard let mapView else { return }
+        idleLookAt = nil
         if isInNavigation {
             follower?.recenter()
         } else if currentUserLocation != nil {
@@ -335,6 +357,7 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
 
     private func scaleCamera(by factor: Double, animated: Bool) {
         guard let mapView else { return }
+        noteIdleLook()
         let distance = min(max(mapView.camera.centerCoordinateDistance * factor, 100), 200_000)
         setCamera(center: mapView.centerCoordinate, distance: distance, animated: animated)
     }
@@ -396,6 +419,10 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
         if let location = userLocation.location, location.course >= 0, location.speed > 1 {
             course = location.course
             if !isInNavigation, let view = mapView.view(for: userLocation) { turn(view, on: mapView) }
+        }
+        if let speed = userLocation.location?.speed, speed >= 0, !isInNavigation {
+            onIdleSpeed?(speed)
+            followAgain(speedMPS: speed)
         }
         guard !hasReceivedLocation, !isInNavigation, previewLines.isEmpty else { return }
         hasReceivedLocation = true

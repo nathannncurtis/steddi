@@ -276,6 +276,21 @@ struct CarPlayMapControllerTests {
         #expect(controller.follower?.isFreeLook == false)
     }
 
+    @Test("With no route running, the map follows again ten seconds after the last touch, once the car moves")
+    func followsAgainWithoutRoute() {
+        let controller = makeController()
+        var returned = 0
+        controller.onFreeLookChanged = { if !$0 { returned += 1 } }
+        let now = CACurrentMediaTime()
+        #expect(!controller.followAgain(speedMPS: 15, at: now + 60))
+        controller.panMap(translation: CGPoint(x: 0, y: 100))
+        #expect(!controller.followAgain(speedMPS: 15, at: now + 5))
+        #expect(!controller.followAgain(speedMPS: 0, at: now + 60))
+        #expect(controller.followAgain(speedMPS: 15, at: now + 60))
+        #expect(!controller.followAgain(speedMPS: 15, at: now + 90))
+        #expect(returned == 1)
+    }
+
     @Test("Zoom buttons keep following the car")
     func zoomButtons() {
         let controller = makeController()
