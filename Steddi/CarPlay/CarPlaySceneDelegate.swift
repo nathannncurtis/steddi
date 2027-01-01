@@ -80,8 +80,7 @@ class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate {
 
         let screen = CarPlayScreen(interfaceController: interfaceController, map: map)
         let coordinator = CarPlayDriveCoordinator(
-            session: session, mirror: .shared, surface: screen, locationProblem: locationProblem,
-            cardShowsSpeed: CarPlayScreen.cardShowsSpeed
+            session: session, mirror: .shared, surface: screen, locationProblem: locationProblem
         )
         let browser = CarPlayBrowser(
             interfaceController: interfaceController,

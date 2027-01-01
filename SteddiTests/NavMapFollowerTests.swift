@@ -339,7 +339,7 @@ struct CarPlayMapControllerTests {
         #expect(!controller.followsInPreview)
     }
 
-    @Test("Where the arrival card has no speed the map shows it, only during a drive, and the small dashboard map never does")
+    @Test("Before iOS 27 the car's map shows the speed, only during a drive, and the small dashboard map never does")
     func speedometer() throws {
         #expect(makeController().speedometer == nil)
         #expect(makeController().weather == nil)

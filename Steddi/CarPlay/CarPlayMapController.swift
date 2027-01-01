@@ -32,8 +32,11 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
 
     /// True on the full car screen, false on the small dashboard map.
     var isFullScreen = false
-    /// False where CarPlay's arrival card carries the speed.
-    var showsSpeed = !CarPlayScreen.cardShowsSpeed
+    /// From iOS 27 the speed sits in CarPlay's arrival card instead.
+    var showsSpeed = {
+        if #available(iOS 27.0, *) { return false }
+        return true
+    }()
     var location: @MainActor () -> LocationService? = { nil }
     /// Where the phone last was, for a map that opens before its own first position.
     var lastPosition: @MainActor () -> CLLocation? = { nil }

@@ -44,7 +44,6 @@ final class CarPlayDriveCoordinator {
     private let mirror: NavigationStateManager
     private weak var surface: CarPlaySurface?
     private let locationProblem: () -> LocationProblem?
-    private let cardShowsSpeed: Bool
     private let unit: () -> MeasurementUnit
     private let now: () -> Date
     private let sleep: (Duration) async -> Void
@@ -76,7 +75,6 @@ final class CarPlayDriveCoordinator {
         mirror: NavigationStateManager,
         surface: CarPlaySurface,
         locationProblem: @escaping () -> LocationProblem?,
-        cardShowsSpeed: Bool = true,
         unit: @escaping () -> MeasurementUnit = { .current },
         now: @escaping () -> Date = { Date() },
         sleep: @escaping (Duration) async -> Void = { duration in _ = try? await Task.sleep(for: duration) }
@@ -85,7 +83,6 @@ final class CarPlayDriveCoordinator {
         self.mirror = mirror
         self.surface = surface
         self.locationProblem = locationProblem
-        self.cardShowsSpeed = cardShowsSpeed
         self.unit = unit
         self.now = now
         self.sleep = sleep
@@ -251,7 +248,7 @@ final class CarPlayDriveCoordinator {
         speedWarning.update(
             speedMph: engine.currentSpeedMph, limitMph: engine.speedLimitMph, isEstimated: engine.speedLimitIsEstimated
         )
-        let speed = cardShowsSpeed && problem == nil ? CarPlaySpeed(
+        let speed = problem == nil ? CarPlaySpeed(
             mph: engine.currentSpeedMph, limitMph: engine.speedLimitMph, isEstimated: engine.speedLimitIsEstimated,
             level: speedWarning.level, unit: unit
         ) : nil

@@ -1,6 +1,6 @@
 import UIKit
 
-/// The speed and the limit on the car's map, beside the arrival card.
+/// The speed and the limit on the car's map, before iOS 27 lets the arrival card carry them.
 /// Plain UIKit, because SwiftUI may not redraw inside the car's window.
 final class CarPlaySpeedometer: UIView {
     static let size: CGFloat = 68
