@@ -414,6 +414,8 @@ final class NavigationEngine {
         lastPreciseFix = nil
         lastGood = nil
         forgetEstimate()
+        isGuidanceHeld = false
+        isStandingAway = false
         weakFixesOffSide = 0
         lastSeenOnRouteAt = nil
         offRouteSeconds = nil
@@ -1100,9 +1102,15 @@ final class NavigationEngine {
     /// along the line at its speed; off it, along its course. Either is drawn a little toward the
     /// matched road, or toward the fix itself, so the guess cannot run away from the car.
     private func coast(on location: CLLocation, road: RoadReading, dt: Double) {
-        etaAtLastFix = max(0, etaAtLastFix - dt)
-        etaSeconds = etaAtLastFix
         guard !hasArrived else { return }
+        noteStanding(speed: Self.reportedSpeed(of: location), at: location.timestamp)
+        if isStandingAway {
+            holdMinutes(at: clock())
+        } else {
+            etaAtLastFix = max(0, etaAtLastFix - dt)
+            etaSeconds = etaAtLastFix
+            showMinutesLeft(now: clock())
+        }
         if guidanceState == .onRoute {
             coastAlongRoute(on: location, road: road)
         } else {
@@ -1117,16 +1125,26 @@ final class NavigationEngine {
 
     private func coastAlongRoute(on location: CLLocation, road: RoadReading) {
         let time = location.timestamp
+        let reportedSpeed = Self.reportedSpeed(of: location)
+        let isMoving = reportedSpeed.map { $0 >= Self.courseMinimumSpeedMPS } ?? false
+        if lastGood == nil, isMoving, let reportedSpeed,
+           let start = roughPosition(of: location, road: road, near: 0, expected: 0) {
+            lastGood = (start, reportedSpeed, time)
+        }
         guard let last = lastGood else { return }
         let elapsed = max(0, time.timeIntervalSince(last.time))
-        let reportedSpeed = Self.reportedSpeed(of: location)
         let from = estimate ?? (along: last.along, time: last.time)
-        var expected = from.along + last.speed * max(0, time.timeIntervalSince(from.time))
+        // Away from the line, or after a long gap, the last speed no longer says how far the car came.
+        let isGuessOld = isGuidanceHeld
+            || time.timeIntervalSince(lastSeenOnRouteAt ?? last.time) > Self.coastSeconds
+        var expected = isGuidanceHeld
+            ? last.along : from.along + last.speed * max(0, time.timeIntervalSince(from.time))
         let tunnelEnd = roadDetector?.track.tunnelEnd(at: from.along)
         let seen = roughPosition(of: location, road: road, near: last.along, expected: expected)
         if seen != nil { lastSeenOnRouteAt = time }
         if hasLeftRoute(location, isSeen: seen != nil, expected: expected) {
             currentCoordinate = location.coordinate
+            isGuidanceHeld = true
             report(
                 location, course: location.course >= 0 ? location.course : nil, speed: reportedSpeed ?? last.speed,
                 along: last.along, isWrongWay: false
@@ -1134,13 +1152,18 @@ final class NavigationEngine {
             publishBanner()
             return
         }
+        if isGuidanceHeld {
+            guard seen != nil, isMoving else { return }
+            isGuidanceHeld = false
+        }
         if seen == nil, let tunnelEnd { expected = min(expected, max(from.along, tunnelEnd)) }
         let guessing = lastSeenOnRouteAt.map { time.timeIntervalSince($0) } ?? 0
         let mayGuess = guessing <= Self.coastSeconds || tunnelEnd != nil
         var here = expected
         if seen != nil || (reportedSpeed != nil && mayGuess) {
-            let pull = reportedSpeed.map { $0 < Self.courseMinimumSpeedMPS } == true ? 0 : Self.weakFixPull
-            let along = expected + pull * ((seen ?? expected) - expected)
+            let gap = (seen ?? expected) - expected
+            let isScatter = reportedSpeed != nil && !isMoving && abs(gap) <= location.horizontalAccuracy
+            let along = expected + gap * (isGuessOld ? 1 : isScatter ? 0 : Self.weakFixPull)
             let farthest = last.along + 2 * last.speed * elapsed + 10
             here = min(max(last.along, along), farthest)
             lastGood = (here, reportedSpeed ?? last.speed, time)
