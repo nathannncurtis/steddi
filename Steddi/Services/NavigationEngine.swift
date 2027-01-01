@@ -1172,7 +1172,7 @@ final class NavigationEngine {
             let gap = (seen ?? expected) - expected
             let isScatter = reportedSpeed != nil && !isMoving && abs(gap) <= location.horizontalAccuracy
             let along = expected + gap * (isGuessOld ? 1 : isScatter ? 0 : Self.weakFixPull)
-            let farthest = last.along + 2 * last.speed * elapsed + 10
+            let farthest = isGuessOld && seen != nil ? .infinity : last.along + 2 * last.speed * elapsed + 10
             here = min(max(last.along, along), farthest)
             lastGood = (here, reportedSpeed ?? last.speed, time)
             estimate = nil
