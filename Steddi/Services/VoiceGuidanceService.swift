@@ -460,6 +460,8 @@ final class VoiceGuidanceService: GuidanceSpeaking {
 
     private func interruptionBegan() {
         isInterrupted = true
+        // A chime cut off by an interruption never reports its end.
+        ducking.deactivateAlert()
         cutOff()
     }
 
