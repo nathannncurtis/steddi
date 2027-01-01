@@ -14,8 +14,9 @@ jobs:
       - run: xcodegen generate
       - name: Simulator
         run: |
-          udid=$(xcrun simctl list devices available -j | jq -r '.devices["com.apple.CoreSimulator.SimRuntime.iOS-27-0"][]|select(.name=="iPhone 17")|.udid')
-          echo "UDID=$udid" >> "$GITHUB_ENV"
+          udid=$(bash .github/scripts/pick-simulator.sh)
+          old=$(xcrun simctl list devices available -j | jq -r '.devices["com.apple.CoreSimulator.SimRuntime.iOS-27-0"][]|select(.name=="iPhone 17")|.udid')
+          echo "UDID=$udid" >> "$GITHUB_ENV"; echo "OLD=$old" >> "$GITHUB_ENV"
           xcrun simctl boot "$udid"
       - name: Build
         run: |
@@ -26,21 +27,25 @@ jobs:
             -destination "id=$UDID" -derivedDataPath dd \
             CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= COMPILER_INDEX_STORE_ENABLE=NO \
             2>&1 | tee build.log | grep --line-buffered -E 'error:|warning: expression took|^(Build|\*\*)|SwiftCompile.*CarPlayCardsTests' | cut -c1-200 || { grep -E 'error:' build.log | sort -u | head -30; exit 1; }
-      - name: Test
-        timeout-minutes: 8
-        run: |
-          xcrun simctl bootstatus "$UDID" -b > /dev/null
-          xcodebuild test-without-building -project Steddi.xcodeproj -scheme Steddi \
-            -destination "id=$UDID" -derivedDataPath dd -only-testing:SteddiTests/CarPlayCardsTests > test.log 2>&1 || true
-          grep -E "CARDS|Test .*(passed|failed|crash)|recorded an issue|Fatal|xception" test.log | head -60
-      - if: always()
-        run: |
-          mkdir -p out; cp -R /tmp/cards out/ 2>/dev/null; cp test.log build.log out/ 2>/dev/null; cp ~/Library/Logs/DiagnosticReports/Steddi*.ips out/ 2>/dev/null
-          perl -e 'alarm 60; exec @ARGV' xcrun simctl spawn "$UDID" log show --last 6m --style compact --predicate 'process == "Steddi" AND (subsystem CONTAINS "CarPlay" OR subsystem CONTAINS "carplay")' > out/log.txt 2>&1
-          ls -la out out/cards; true
+      - name: Newest iOS
+        timeout-minutes: 6
+        run: bash cards.sh "$UDID" new
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cards
           path: out
+          retention-days: 2
+      - name: iOS 27.0
+        if: always()
+        timeout-minutes: 9
+        run: |
+          perl -e 'alarm 60; exec @ARGV' xcrun simctl shutdown "$UDID" || true
+          perl -e 'alarm 60; exec @ARGV' xcrun simctl boot "$OLD" || true
+          bash cards.sh "$OLD" old
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cards-old
+          path: out/old
           retention-days: 2
