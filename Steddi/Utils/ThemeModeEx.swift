@@ -15,7 +15,7 @@ enum ThemeModeEx: String, CaseIterable, Codable {
         switch self {
         case .dark: return "Dark"
         case .light: return "Light"
-        case .grey: return "Grey"
+        case .grey: return "Gray"
         case .dynamic: return "Dynamic"
         }
     }
@@ -36,12 +36,13 @@ enum ThemeModeEx: String, CaseIterable, Codable {
 
     /// SwiftUI color scheme. Grey surfaces are mid-graphite with light text,
     /// so system chrome (sheets, pickers, keyboards) matches best in dark.
-    var colorScheme: ColorScheme? {
+    /// Dynamic reads the engine's observed state, so an open page follows a flip.
+    @MainActor var colorScheme: ColorScheme? {
         switch self {
         case .dark: return .dark
         case .light: return .light
         case .grey: return .dark
-        case .dynamic: return ThemeMode.isDaytime ? .light : .dark
+        case .dynamic: return ThemeEngine.shared.currentState.prefersDarkChrome ? .dark : .light
         }
     }
 }

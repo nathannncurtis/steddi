@@ -98,8 +98,8 @@ struct NavReportSheet: View {
             }
             .padding(.horizontal, 12)
             .frame(maxWidth: .infinity, minHeight: 56)
-            .background(SteddiTheme.surfaceSecondary, in: RoundedRectangle(cornerRadius: 14))
-            .contentShape(RoundedRectangle(cornerRadius: 14))
+            .background(SteddiTheme.surfaceSecondary, in: RoundedRectangle(cornerRadius: SteddiTheme.radiusButton))
+            .contentShape(RoundedRectangle(cornerRadius: SteddiTheme.radiusButton))
         }
         .buttonStyle(.steddiPress)
     }

@@ -11,6 +11,7 @@ final class SwiftDataDriveStore: DriveDataStore {
     private let offline: OfflineCacheService
     private let baseline: CommuteETABaseline
     private let answers: RouteSaveAnswers
+    let zoneLines = ZoneLineMemory()
 
     init(
         container: ModelContainer,
@@ -127,6 +128,14 @@ final class SwiftDataDriveStore: DriveDataStore {
 
     func savedPlan(routeID: UUID) -> RoutePlan? {
         NavigationStateManager.fetchLiveRoute(id: routeID, in: context).flatMap(plan(for:))
+    }
+
+    func otherRoutes(for drive: DriveContext, than routeID: UUID?) -> [SavedLine] {
+        guard drive.tripID == nil, let direction = drive.direction,
+              let commute = drive.commuteID.flatMap({ commute(id: $0) }) else { return [] }
+        return commute.drivableRoutes(for: direction).filter { $0.id != routeID }.map {
+            SavedLine(id: $0.id, name: $0.name, encodedPolyline: $0.encodedPolyline)
+        }
     }
 
     func needsRoadTurns(routeID: UUID) -> Bool {

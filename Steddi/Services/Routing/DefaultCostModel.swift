@@ -9,6 +9,10 @@ struct CostWeights: Sendable, Equatable {
     var unprotectedLeftPerOncomingLane: Double = 9
     var slightLeftPenalty: Double = 5
     var uTurnPenalty: Double = 140
+    /// At a corner with no light, for each lane of a bigger road that is crossed or joined.
+    var biggerRoadPerLane: Double = 6
+    var biggerRoadLimit: Double = 60
+    var biggerRoadRushFactor: Double = 2
     var stopSignPenalty: Double = 5
     var trafficSignalPenalty: Double = 8
 
@@ -25,7 +29,9 @@ struct CostWeights: Sendable, Equatable {
         1.0,  // 9 link
     ]
     var avoidHighwayMultiplier: Double = 4
+    /// Charged once, where a toll road begins.
     var tollPenalty: Double = 600
+    var tollSecondsPerMile: Double = 60
     var destinationOnlyPenalty: Double = 1200
     var rushHourMultiplier: Double = 1.35
     var softZoneTimeMultiplier: Double = 6
@@ -197,12 +203,13 @@ struct RoutingContext: Sendable, Equatable {
     var avoidsTolls: Bool = false
     var avoidsHighways: Bool = false
     var departureHour: Int?
+    var isWeekend = false
     var rushWindows: [ClosedRange<Int>] = [6...9, 16...19]
     var hardZones: [RoutedZone] = []
     var softZones: [RoutedZone] = []
 
     var isRushHour: Bool {
-        guard let h = departureHour else { return false }
+        guard !isWeekend, let h = departureHour else { return false }
         return rushWindows.contains { $0.contains(h) }
     }
 }
@@ -245,7 +252,7 @@ struct DefaultCostModel: SearchCost {
         }
 
         if context.avoidsHighways &&
-            (edge.attrs.contains(.isMotorway) || edge.roadClass == .motorway || edge.roadClass == .trunk || edge.attrs.contains(.link)) {
+            (edge.attrs.contains(.isMotorway) || edge.roadClass == .motorway || edge.roadClass == .trunk || edge.attrs.contains(.highwayRamp)) {
             time *= weights.avoidHighwayMultiplier
         }
 
@@ -259,7 +266,7 @@ struct DefaultCostModel: SearchCost {
         }
 
         if context.avoidsTolls && edge.attrs.contains(.toll) {
-            time += weights.tollPenalty
+            time += Double(edge.lengthMeters) / 1609.344 * weights.tollSecondsPerMile
         }
 
         if edge.controls.contains(.signalAlong) { time += weights.trafficSignalPenalty }
@@ -272,7 +279,9 @@ struct DefaultCostModel: SearchCost {
     }
 
     func turnCost(from incoming: GraphEdge?, to outgoing: GraphEdge, at node: GraphNode, in graph: RoadGraph) -> Double {
-        guard let incoming else { return 0 }   // origin: no maneuver
+        let startsToll = context.avoidsTolls && outgoing.attrs.contains(.toll) && incoming?.attrs.contains(.toll) != true
+        let toll = startsToll ? weights.tollPenalty : 0
+        guard let incoming else { return toll }   // origin: no maneuver
         let turn = Self.classifyTurn(from: incoming, to: outgoing, in: graph)
 
         var cost: Double
@@ -289,13 +298,15 @@ struct DefaultCostModel: SearchCost {
             cost = weights.uTurnPenalty
         }
 
+        cost += biggerRoadCost(turn, from: incoming, to: outgoing, node: node, in: graph)
+
         if isSignalized(incoming, node: node) {
             if !crossesSameJunction(incoming, in: graph) { cost += weights.trafficSignalPenalty }
         } else if node.hasStopSign || incoming.controls.contains(.stopAtEnd) {
             cost += weights.stopSignPenalty
         }
         if node.barrier == .gate { cost += Self.gatePenalty }
-        return cost
+        return cost + toll
     }
 
     /// High enough that a gate is passed only when the trip starts or ends behind it.
@@ -321,6 +332,32 @@ struct DefaultCostModel: SearchCost {
         }
         return weights.unprotectedLeftBase
             + weights.unprotectedLeftPerOncomingLane * Double(opposingLanes(leaving: incoming, onto: outgoing, in: graph))
+    }
+
+    private func biggerRoadCost(
+        _ turn: TurnDirection, from incoming: GraphEdge, to outgoing: GraphEdge, node: GraphNode, in graph: RoadGraph
+    ) -> Double {
+        guard turn == .left || turn == .straight, !isSignalized(incoming, node: node),
+              !crossesSameJunction(incoming, in: graph),
+              !incoming.attrs.contains(.roundabout), !outgoing.attrs.contains(.roundabout) else { return 0 }
+        let isLeft = turn == .left
+        if isLeft, outgoing.roadClass >= incoming.roadClass || outgoing.roadClass >= .link { return 0 }
+        let size = isLeft ? incoming.roadClass : min(incoming.roadClass, outgoing.roadClass)
+
+        var lanes = isLeft ? 1 : 0
+        for index in graph.outEdgeRange(of: incoming.to) {
+            let road = graph.edges[Int(index)]
+            guard road.roadClass < .link, road.roadClass < size else { continue }
+            let side = Self.classifyTurn(from: incoming, to: road, in: graph)
+            if side == .right || (side == .left && !isLeft) { lanes += Self.laneCount(road) }
+        }
+        let rush = context.isRushHour ? weights.biggerRoadRushFactor : 1
+        return min(weights.biggerRoadLimit, Double(lanes) * weights.biggerRoadPerLane * rush)
+    }
+
+    private static func laneCount(_ road: GraphEdge) -> Int {
+        if road.lanes > 0 { return Int(road.lanes) }
+        return road.roadClass <= .secondary ? 2 : 1
     }
 
     private func opposingLanes(leaving incoming: GraphEdge, onto outgoing: GraphEdge, in graph: RoadGraph) -> Int {

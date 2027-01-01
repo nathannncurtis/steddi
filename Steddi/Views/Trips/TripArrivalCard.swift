@@ -105,7 +105,7 @@ struct TripArrivalCard: View {
                 in: RoundedRectangle(cornerRadius: SteddiTheme.radiusCard),
                 fallbackStrokeOpacity: 0.3
             )
-            .shadow(color: .black.opacity(0.35), radius: 14, y: 5)
+            .floatingShadow()
         }
         .buttonStyle(.plain)
         .padding(.horizontal, 16)

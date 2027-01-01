@@ -35,15 +35,15 @@ struct OnboardingHeroView: View {
                     .padding(.bottom, 18)
 
                 VStack(spacing: 8) {
-                    Text("Your route, your rules")
+                    Text("Welcome")
                         .font(SteddiTheme.heading(30))
                         .foregroundStyle(.white)
                         .multilineTextAlignment(.center)
-                        .legibleOverMap()
+                        .legibleOverMap(isAlwaysLight: true)
                     Text("Let's get started")
                         .font(.title3)
                         .foregroundStyle(SteddiTheme.onboardingTextSecondary)
-                        .legibleOverMap()
+                        .legibleOverMap(isAlwaysLight: true)
                 }
                 .padding(.horizontal, 28)
                 .padding(.vertical, 18)
@@ -212,7 +212,7 @@ struct OnboardingHeroMap: UIViewRepresentable {
                 return MKOverlayRenderer(overlay: overlay)
             }
             let r = RouteDrawRenderer(polyline: polyline)
-            r.strokeColor = SteddiTheme.accentUIColor
+            r.strokeColor = RouteLook.line(onDarkMap: true)
             r.lineWidth = 7
             r.animationProgress = CGFloat(timing.progress)
             renderer = r

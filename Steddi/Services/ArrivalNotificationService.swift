@@ -52,23 +52,12 @@ final class ArrivalNotificationService {
 
     private init() {}
 
-    /// Request notification permission if not already determined, then run
-    /// `completion` with the resulting authorization (true = may post). This is
-    /// called in-context (post-arrival, when we're about to schedule the
-    /// SAVE_ROUTE prompt) — never at first launch, per the onboarding spec.
-    func requestPermissionIfNeeded(completion: @escaping (Bool) -> Void = { _ in }) {
-        let center = UNUserNotificationCenter.current()
-        center.getNotificationSettings { settings in
-            switch settings.authorizationStatus {
-            case .notDetermined:
-                center.requestAuthorization(options: [.alert, .sound]) { granted, _ in
-                    completion(granted)
-                }
-            case .authorized, .provisional, .ephemeral:
-                completion(true)
-            default:
-                completion(false)
-            }
+    /// Arriving never brings up iOS's question, because the driver may still be looking for a spot.
+    /// It comes with the first commute.
+    static func mayPost(_ status: UNAuthorizationStatus) -> Bool {
+        switch status {
+        case .authorized, .provisional, .ephemeral: return true
+        default: return false
         }
     }
 
@@ -87,8 +76,7 @@ final class ArrivalNotificationService {
         )
     }
 
-    /// Offer to save the route two minutes after arrival. This is when notification permission is
-    /// first asked for, with a drive worth saving just finished.
+    /// Offer to save the route two minutes after arrival.
     func scheduleRoutePrompt(
         commuteName: String, destinationName: String, driveRecordID: UUID, zoneNames: String? = nil
     ) {
@@ -96,9 +84,10 @@ final class ArrivalNotificationService {
             commuteName: commuteName, destinationName: destinationName, driveRecordID: driveRecordID,
             zoneNames: zoneNames
         )
-        requestPermissionIfNeeded { granted in
-            guard granted else { return }
-            UNUserNotificationCenter.current().add(UNNotificationRequest(
+        let center = UNUserNotificationCenter.current()
+        center.getNotificationSettings { settings in
+            guard Self.mayPost(settings.authorizationStatus) else { return }
+            center.add(UNNotificationRequest(
                 identifier: Self.notificationIdentifier,
                 content: content,
                 trigger: UNTimeIntervalNotificationTrigger(timeInterval: 120, repeats: false)

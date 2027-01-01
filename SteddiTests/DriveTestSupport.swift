@@ -127,10 +127,11 @@ final class FakeFetcher: RouteFetching {
     }
 
     private(set) var detours: [[CLLocationCoordinate2D]] = []
+    var detoursFail = false
 
     func route(through points: [CLLocationCoordinate2D], preferences: RoutePreferences) async throws -> DirectionsRoute {
         detours.append(points)
-        if fails { throw TestFetchError() }
+        if fails || detoursFail { throw TestFetchError() }
         let distance = RouteGeometry.cumulativeDistances(points).last ?? 0
         return DirectionsRoute(
             encodedPolyline: PolylineEncoder.encode(points, precision: 6),
@@ -146,11 +147,13 @@ final class FakeLocation: DriveLocationSource {
     var state = LocationHealth.ok
     var now: () -> Date = Date.init
     private(set) var navigationMode = false
+    private(set) var waits: [(accuracy: CLLocationAccuracy, seconds: TimeInterval)] = []
     private(set) var permissionRequests = 0
 
     func freshLocation(
         maxAge: TimeInterval, maxAccuracy: CLLocationAccuracy, timeout: TimeInterval
     ) async -> CLLocation? {
+        waits.append((maxAccuracy, timeout))
         guard let fix = currentLocation, fix.horizontalAccuracy <= maxAccuracy,
               now().timeIntervalSince(fix.timestamp) <= maxAge else { return nil }
         return fix
@@ -238,6 +241,10 @@ final class FakeStore: DriveDataStore {
         return usual
     }
     func savedPlan(routeID: UUID) -> RoutePlan? { savedPlans[routeID] }
+    var others: [SavedLine] = []
+    func otherRoutes(for context: DriveContext, than routeID: UUID?) -> [SavedLine] {
+        others.filter { $0.id != routeID }
+    }
     var routesNeedingTurns: Set<UUID> = []
     private(set) var roadTurns: [UUID: [Maneuver]] = [:]
     func needsRoadTurns(routeID: UUID) -> Bool { routesNeedingTurns.contains(routeID) }
@@ -270,6 +277,7 @@ final class FakeStore: DriveDataStore {
     private(set) var undoneTrips = 0
     func undoTripStart(id: UUID) { undoneTrips += 1 }
     func models(for context: DriveContext) -> (commute: Commute?, trip: Trip?) { (nil, nil) }
+    let zoneLines = ZoneLineMemory(defaults: UserDefaults(suiteName: "zone-lines-\(UUID().uuidString)")!)
 }
 
 /// Holds no roads until `load`, then the same ones everywhere.
@@ -327,6 +335,8 @@ final class DriveHarness {
     let wiring = FakeWiring()
     let archive: FakeArchive
     let container: ModelContainer
+    /// An empty store standing in for saved data that would not open; gone with the next launch.
+    let storeIsTemporary: Bool
     let traceDirectory: URL
     let motion = RoadFixtureMotionSource()
     let traces: DriveTraceStore
@@ -337,7 +347,12 @@ final class DriveHarness {
     let uiRoutes = PendingUIRouteStore()
     var isPhoneLocked = false
     var isInTunnel = false
+    var networkReturns = 0
+    var isConnected = true
 
+    private(set) var isHushed = false
+    var isCharging = true
+    var emergencyIsOpen = false
     private(set) var spoken: [String] = []
     private(set) var haptics: [HapticEvent] = []
     private(set) var screenAwake: [Bool] = []
@@ -351,11 +366,13 @@ final class DriveHarness {
     private(set) var session: DriveSession!
 
     /// `relaunching` is the app after a kill: the same files and store, everything else new.
-    init(relaunching killed: DriveHarness? = nil) {
+    init(relaunching killed: DriveHarness? = nil, storeIsTemporary: Bool = false) {
         archive = killed?.archive ?? FakeArchive()
         traceDirectory = killed?.traceDirectory ?? temporaryDirectory()
         savedRoads = killed?.savedRoads ?? temporaryDirectory()
-        container = killed?.container ?? (try! ModelContainer(
+        let isLost = killed?.storeIsTemporary == true || storeIsTemporary
+        self.storeIsTemporary = storeIsTemporary
+        container = (isLost ? nil : killed?.container) ?? (try! ModelContainer(
             for: ModelStoreLocator.schema,
             configurations: ModelConfiguration(isStoredInMemoryOnly: true)
         ))
@@ -369,37 +386,45 @@ final class DriveHarness {
             store: store,
             wiring: wiring,
             archive: archive,
-            recorder: DriveRecorder(trace: traces, container: container),
+            recorder: DriveRecorder(trace: traces, container: container, storeIsTemporary: storeIsTemporary),
+            // A request still waiting can keep the drive alive after the test let go of the harness.
             activity: DriveActivity(
-                start: { [unowned self] name, _, _ in self.activity.append("start:\(name)") },
-                update: { [unowned self] _, delta in
-                    self.activityUpdates += 1
-                    self.usualDelta = delta
+                start: { [weak self] name, _, _ in self?.activity.append("start:\(name)") },
+                update: { [weak self] _, delta in
+                    self?.activityUpdates += 1
+                    self?.usualDelta = delta
                 },
-                hold: { [unowned self] _ in self.activity.append("hold") },
-                end: { [unowned self] reason in self.activity.append("end:\(reason)") },
-                holdArrived: { [unowned self] _ in self.activity.append("arrived") }
+                hold: { [weak self] _ in self?.activity.append("hold") },
+                end: { [weak self] reason in self?.activity.append("end:\(reason)") },
+                holdArrived: { [weak self] _ in self?.activity.append("arrived") }
             ),
             effects: DriveEffects(
-                speak: { [unowned self] in self.spoken.append($0) },
-                haptic: { [unowned self] in self.haptics.append($0) },
-                keepScreenAwake: { [unowned self] in self.screenAwake.append($0) },
-                scheduleRouteSavePrompt: { [unowned self] _, _, id in self.routeSavePrompts.append(id) },
-                cancelRouteSavePrompt: { [unowned self] in self.cancelledPrompts += 1 },
-                reportCamera: { [unowned self] kind, _, heading in
+                speak: { [weak self] in self?.spoken.append($0) },
+                haptic: { [weak self] in self?.haptics.append($0) },
+                keepScreenAwake: { [weak self] in self?.screenAwake.append($0) },
+                scheduleRouteSavePrompt: { [weak self] _, _, id in self?.routeSavePrompts.append(id) },
+                cancelRouteSavePrompt: { [weak self] in self?.cancelledPrompts += 1 },
+                reportCamera: { [weak self] kind, _, heading in
+                    guard let self else { return nil }
                     self.reportedCameras.append((kind, heading))
                     return "report-\(self.reportedCameras.count)"
                 },
                 now: { clock.now },
-                isPhoneLocked: { [unowned self] in self.isPhoneLocked },
-                isInTunnel: { [unowned self] in self.isInTunnel }
+                isPhoneLocked: { [weak self] in self?.isPhoneLocked ?? false },
+                isInTunnel: { [weak self] in self?.isInTunnel ?? false },
+                hush: { [weak self] in self?.isHushed = $0 },
+                isCharging: { [weak self] in self?.isCharging ?? true },
+                emergencyIsOpen: { [weak self] in self?.emergencyIsOpen ?? false }
             ),
             mirror: mirror,
             commuteStarts: commuteStarts,
             uiRoutes: uiRoutes,
             roads: roads,
             phoneRoutes: PhoneRouteFinder(directory: savedRoads),
-            makeEngine: { NavigationEngine(speech: guidanceSpeech, clock: { clock.now }) }
+            makeEngine: { NavigationEngine(speech: guidanceSpeech, clock: { clock.now }) },
+            network: DriveNetwork(
+                returns: { [weak self] in self?.networkReturns ?? 0 }, isConnected: { [weak self] in self?.isConnected ?? true }
+            )
         ))
     }
 
@@ -430,6 +455,15 @@ final class DriveHarness {
             skipsPreview: true,
             preferences: RoutePreferences(avoidsTolls: false, avoidsHighways: false)
         )
+    }
+
+    /// A started commute on the saved road, with another saved route beside it.
+    static func withOtherRoute(add: (DriveHarness) -> UUID) async -> DriveHarness {
+        let h = DriveHarness()
+        h.useSavedCommute()
+        _ = add(h)
+        _ = await h.session.start(.commute(id: UUID(), direction: .originToDestination))
+        return h
     }
 
     func placeFreshFix(east meters: Double = 0) {

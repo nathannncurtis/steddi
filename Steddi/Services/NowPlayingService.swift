@@ -11,8 +11,8 @@ struct NowPlayingJudge {
 
     /// The system still reports other audio for a moment after Apple Music pauses.
     static let musicTail: TimeInterval = 2
-    /// A podcast can pause while Steddi speaks. The bar stays up for that long.
-    static let otherAppPause: TimeInterval = 10
+    /// A song paused at a drive-through is still the driver's song.
+    static let otherAppPause: TimeInterval = 60
 
     private var wasMusicPlaying = false
     private var musicHeardAt: Date?
@@ -31,7 +31,32 @@ struct NowPlayingJudge {
             return .otherApp
         }
         if let otherHeardAt, now.timeIntervalSince(otherHeardAt) < Self.otherAppPause { return .otherApp }
-        return hasTrack ? .appleMusic : .none
+        // After another app, Play must not start the track Apple Music still holds.
+        return hasTrack && otherHeardAt == nil ? .appleMusic : .none
+    }
+}
+
+/// iOS's own question about Apple Music, and its answer.
+@MainActor
+struct MusicAccess {
+    var status: @MainActor () -> MPMediaLibraryAuthorizationStatus
+    var ask: @MainActor () async -> Void
+    var isWanted: @MainActor () -> Bool
+    /// Touching the player is what makes iOS ask, so it is made only after a yes.
+    var player: @MainActor () -> MPMusicPlayerController
+
+    static let live = MusicAccess(
+        status: { MPMediaLibrary.authorizationStatus() },
+        ask: { await request() },
+        isWanted: { UserDefaults.standard.object(forKey: "steddi.showNowPlayingBar") as? Bool ?? true },
+        player: { MPMusicPlayerController.systemMusicPlayer }
+    )
+
+    /// Not on the main actor, because iOS answers on a thread of its own.
+    private nonisolated static func request() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            MPMediaLibrary.requestAuthorization { _ in continuation.resume() }
+        }
     }
 }
 
@@ -82,11 +107,16 @@ final class NowPlayingService {
     /// "something is playing" state.
     var hasNowPlaying: Bool { isPlaying || hasReliableMetadata }
 
+    private(set) var musicStatus: MPMediaLibraryAuthorizationStatus
+
     // MARK: - Internals
 
     @ObservationIgnored private let commandCenter = MPRemoteCommandCenter.shared()
-    @ObservationIgnored private let musicPlayer = MPMusicPlayerController.systemMusicPlayer
+    @ObservationIgnored private let access: MusicAccess
+    @ObservationIgnored private var loadedPlayer: MPMusicPlayerController?
+    @ObservationIgnored private var isFollowingPlayer = false
     @ObservationIgnored private var judge = NowPlayingJudge()
+    @ObservationIgnored private var stoppedAt: Date?
     @ObservationIgnored private var source = NowPlayingJudge.Source.none
     @ObservationIgnored private var isRegistered = false
     @ObservationIgnored private var isMusicPlaying = false
@@ -94,7 +124,48 @@ final class NowPlayingService {
     /// Default seek increment in seconds (spec: 15s). Used by long-press skip.
     @ObservationIgnored let seekIncrement: TimeInterval = 15
 
-    private init() {}
+    init(access: MusicAccess = .live) {
+        self.access = access
+        musicStatus = access.status()
+    }
+
+    // MARK: - Permission
+
+    /// Brings up iOS's question. Never called during a drive.
+    func askForMusic() async {
+        await access.ask()
+        refresh()
+    }
+
+    private func readStatus() {
+        let status = access.status()
+        if musicStatus != status { musicStatus = status }
+    }
+
+    /// Nil until the driver has said yes, and while the song is switched off in Settings.
+    private var musicPlayer: MPMusicPlayerController? {
+        guard access.status() == .authorized, access.isWanted() else { return nil }
+        if loadedPlayer == nil { loadedPlayer = access.player() }
+        return loadedPlayer
+    }
+
+    /// The answer and the switch can change while a screen is already following the music.
+    private func followPlayer() {
+        let player = observers.isEmpty ? nil : musicPlayer
+        guard (player != nil) != isFollowingPlayer else { return }
+        isFollowingPlayer = player != nil
+        guard let player else {
+            loadedPlayer?.endGeneratingPlaybackNotifications()
+            NotificationCenter.default.removeObserver(self)
+            return
+        }
+        let nc = NotificationCenter.default
+        nc.addObserver(self, selector: #selector(playbackStateChanged),
+                       name: .MPMusicPlayerControllerPlaybackStateDidChange, object: player)
+        nc.addObserver(self, selector: #selector(nowPlayingItemChanged),
+                       name: .MPMusicPlayerControllerNowPlayingItemDidChange, object: player)
+        player.beginGeneratingPlaybackNotifications()
+    }
 
     // MARK: - Observation lifecycle
 
@@ -109,30 +180,27 @@ final class NowPlayingService {
         let isFirst = observers.isEmpty
         observers.insert(observer)
         guard isFirst else { return }
-
-        let nc = NotificationCenter.default
-        nc.addObserver(self, selector: #selector(playbackStateChanged),
-                       name: .MPMusicPlayerControllerPlaybackStateDidChange, object: musicPlayer)
-        nc.addObserver(self, selector: #selector(nowPlayingItemChanged),
-                       name: .MPMusicPlayerControllerNowPlayingItemDidChange, object: musicPlayer)
-        musicPlayer.beginGeneratingPlaybackNotifications()
+        if let stoppedAt, Date().timeIntervalSince(stoppedAt) > SongCardService.handOver { judge = NowPlayingJudge() }
         refresh()
     }
 
     /// Stop observing. Call when the nav UI disappears.
     func stopObserving(for observer: Observer = .phone) {
         guard observers.remove(observer) != nil, observers.isEmpty else { return }
-        musicPlayer.endGeneratingPlaybackNotifications()
-        NotificationCenter.default.removeObserver(self)
+        stoppedAt = Date()
+        followPlayer()
     }
 
     @objc private func playbackStateChanged() { refresh() }
     @objc private func nowPlayingItemChanged() { refresh() }
 
     func refresh() {
-        let item = musicPlayer.nowPlayingItem
+        readStatus()
+        followPlayer()
+        let musicPlayer = self.musicPlayer
+        let item = musicPlayer?.nowPlayingItem
         let title = item?.title ?? ""
-        isMusicPlaying = musicPlayer.playbackState == .playing
+        isMusicPlaying = musicPlayer?.playbackState == .playing
         source = judge.source(
             hasTrack: !title.isEmpty, isMusicPlaying: isMusicPlaying,
             isOtherAudio: AVAudioSession.sharedInstance().isOtherAudioPlaying, now: Date()
@@ -176,7 +244,7 @@ final class NowPlayingService {
 
     /// Seconds into the Apple Music track. The player gives NaN while it has no position.
     var musicPosition: TimeInterval {
-        let position = musicPlayer.currentPlaybackTime
+        guard let position = musicPlayer?.currentPlaybackTime else { return 0 }
         return position.isFinite ? max(0, position) : 0
     }
 
@@ -208,7 +276,7 @@ final class NowPlayingService {
     /// Controls Apple Music only. iOS gives no way to control another app's player.
     func togglePlayPause() {
         refresh()
-        guard hasReliableMetadata else { return }
+        guard hasReliableMetadata, let musicPlayer else { return }
         if musicPlayer.playbackState == .playing {
             musicPlayer.pause()
         } else {
@@ -224,7 +292,7 @@ final class NowPlayingService {
     /// directly; other apps receive the routed remote command.
     func beginSeeking(forward: Bool) {
         refresh()
-        guard hasReliableMetadata else { return }
+        guard hasReliableMetadata, let musicPlayer else { return }
         let command = forward ? commandCenter.seekForwardCommand : commandCenter.seekBackwardCommand
         command.isEnabled = true
         if forward {
@@ -238,6 +306,6 @@ final class NowPlayingService {
 
     /// End a continuous seek started by `beginSeeking(forward:)`.
     func endSeeking() {
-        musicPlayer.endSeeking()
+        musicPlayer?.endSeeking()
     }
 }

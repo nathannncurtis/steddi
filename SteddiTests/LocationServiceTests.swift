@@ -16,7 +16,32 @@ private func fix(
 @Suite("Location fixes")
 @MainActor
 struct LocationServiceTests {
-    private let service = LocationService(refreshWeather: { _ in })
+
+    @Test("The way the car last drove counts only where it stopped, and only from a moving fix")
+    func lastCourse() {
+        func driven(_ speed: Double) -> CLLocation {
+            CLLocation(
+                coordinate: CLLocationCoordinate2D(latitude: 40, longitude: -100), altitude: 0, horizontalAccuracy: 5,
+                verticalAccuracy: 5, course: 200, courseAccuracy: 5, speed: speed, speedAccuracy: 1, timestamp: Date()
+            )
+        }
+        let near = CLLocationCoordinate2D(latitude: 40.0005, longitude: -100)
+        #expect(LocationService.lastCourse(of: driven(8), near: near) == 200)
+        #expect(LocationService.lastCourse(of: driven(1), near: near) == nil)
+        #expect(LocationService.lastCourse(
+            of: driven(8), near: CLLocationCoordinate2D(latitude: 40.002, longitude: -100)
+        ) == nil)
+    }
+    private let service = LocationService(refreshWeather: { _ in }, refreshColors: {})
+
+    @Test("Outside a drive, Emergency gets the phone's best position, and only while it is open")
+    func emergencyAccuracy() {
+        #expect(service.desiredAccuracy == kCLLocationAccuracyHundredMeters)
+        service.wantsBestPosition = true
+        #expect(service.desiredAccuracy == kCLLocationAccuracyBest)
+        service.wantsBestPosition = false
+        #expect(service.desiredAccuracy == kCLLocationAccuracyHundredMeters)
+    }
     private let now = Date()
 
     @Test("Every fix of a batch arrives in order")
@@ -143,7 +168,7 @@ struct LocationServiceTests {
     @Test("Precise Location off: a start asks for it first, and goes ahead when it is allowed")
     func asksForPreciseLocation() async {
         let access = Access()
-        let service = LocationService(refreshWeather: { _ in }, access: access.asLocationAccess)
+        let service = LocationService(refreshWeather: { _ in }, refreshColors: {}, access: access.asLocationAccess)
         service.ingest([fix(at: Date())])
         let position = await service.freshLocation(timeout: 0)
         #expect(position != nil)
@@ -155,7 +180,7 @@ struct LocationServiceTests {
     func preciseLocationRefused() async {
         let access = Access()
         access.allowsPrecise = false
-        let service = LocationService(refreshWeather: { _ in }, access: access.asLocationAccess)
+        let service = LocationService(refreshWeather: { _ in }, refreshColors: {}, access: access.asLocationAccess)
         let began = Date()
         let first = await service.freshLocation(timeout: 30)
         let second = await service.freshLocation(timeout: 30)
@@ -168,7 +193,7 @@ struct LocationServiceTests {
     func noPreciseQuestionWithoutAccess() async {
         let access = Access()
         access.status = .denied
-        let service = LocationService(refreshWeather: { _ in }, access: access.asLocationAccess)
+        let service = LocationService(refreshWeather: { _ in }, refreshColors: {}, access: access.asLocationAccess)
         let position = await service.freshLocation(timeout: 0)
         #expect(position == nil)
         #expect(access.questions == 0)

@@ -76,7 +76,9 @@ struct SpeechArbiter {
             self.current = request
             return .speak
         }
-        if request.priority > current.priority, !request.priority.isAlert {
+        // Only a turn that is here now may cut off "Rerouting".
+        let isStatusHeard = current.priority != .rerouteStatus || request.priority == .maneuverNow
+        if request.priority > current.priority, !request.priority.isAlert, isStatusHeard {
             self.current = request
             return .interrupt
         }

@@ -80,7 +80,7 @@ struct OnboardingTurnByTurnView: View {
                     // near-black in Light and vanish here).
                     .foregroundStyle(SteddiTheme.onboardingTextPrimary)
 
-                Text("Steddi runs its own navigation — clear maneuvers, your speed, no hand-off to another app.")
+                Text("Steddi gives you its own directions, with your speed always in view.")
                     .font(.body)
                     .foregroundStyle(SteddiTheme.onboardingTextSecondary)
                     .multilineTextAlignment(.center)

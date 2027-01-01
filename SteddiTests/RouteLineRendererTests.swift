@@ -58,15 +58,15 @@ struct RouteLineRendererTests {
     }
 
     private static func style(_ renderer: RouteLineRenderer) {
-        renderer.strokeColor = .red
-        renderer.casingColor = .blue
+        renderer.strokeColor = UIColor.red.withAlphaComponent(RouteLook.alpha)
         renderer.lineWidth = 8
     }
 
     @Test("Drawing on many threads never changes the line's color or width")
     func concurrentDrawing() {
-        let renderer = CasedPolylineRenderer(polyline: Self.line())
+        let renderer = RouteLineRenderer(polyline: Self.line())
         Self.style(renderer)
+        renderer.strokeColor = .red
         let lock = NSLock()
         var wrong = 0
         DispatchQueue.concurrentPerform(iterations: 500) { _ in
@@ -84,14 +84,44 @@ struct RouteLineRendererTests {
         #expect(renderer.lineWidth == 8)
     }
 
-    @Test("The casing shows on both sides of the line")
-    func casing() {
-        let renderer = CasedPolylineRenderer(polyline: Self.line())
+    @Test("No edge: the line stops where its width ends")
+    func noEdge() {
+        let renderer = RouteLineRenderer(polyline: Self.line())
         Self.style(renderer)
         let pixels = Self.draw(renderer)
-        #expect(Self.pixel(pixels, x: 32, offset: 4).blue > 200)
-        #expect(Self.pixel(pixels, x: 32, offset: -5).blue > 200)
-        #expect(Self.pixel(pixels, x: 32, offset: 12).alpha == 0)
+        #expect(Self.pixel(pixels, x: 32, offset: 2).alpha > 170)
+        #expect(Self.pixel(pixels, x: 32, offset: 5).alpha == 0)
+        #expect(Self.pixel(pixels, x: 32, offset: -6).alpha == 0)
+    }
+
+    @Test("A warning is never in the driver's own color, and neither is the speed on a past drive")
+    @MainActor
+    func meaningBeforeAccent() {
+        for accent in SteddiTheme.AccentOption.allCases {
+            for kind in CameraReportKind.allCases { #expect(kind.kindRGB != accent.rgb) }
+            #expect(SpeedColoredRouteMap.movingColor != accent.rgb)
+        }
+        let moving = SpeedColoredRouteMap.movingColor
+        #expect(ContrastRatio.ratio(moving, RGBColor(1, 1, 1)) >= 3)
+        #expect(ContrastRatio.ratio(moving, ThemePalette.dark.surfacePrimary) >= 3)
+    }
+
+    @Test("The line is as strong while it draws itself as when it is done")
+    func noJump() {
+        let renderer = NavRouteRenderer(polyline: Self.line())
+        Self.style(renderer)
+        let done = Self.pixel(Self.draw(renderer), x: 8, offset: 0).alpha
+        renderer.animationProgress = 0.9
+        #expect(Self.pixel(Self.draw(renderer), x: 8, offset: 0).alpha == done)
+    }
+
+    @Test("Every color stands out from a light map's white roads", arguments: SteddiTheme.AccentOption.allCases)
+    func standsOutByDay(accent: SteddiTheme.AccentOption) {
+        let white = RGBColor(1, 1, 1)
+        let line = RouteLook.color(accent.rgb, onDarkMap: false)
+        #expect(ContrastRatio.ratio(.lerp(white, line, RouteLook.alpha), white) >= 3)
+        #expect(line.r > accent.rgb.r * 0.5, "Still the driver's color, not near black")
+        #expect(RouteLook.color(accent.rgb, onDarkMap: true) == accent.rgb)
     }
 
     @Test("Road ahead is one even highlight; the arrow has eaten the road behind")

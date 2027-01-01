@@ -186,23 +186,116 @@ struct ZoneDraftTests {
         var draft = ZoneDraft()
         draft.select(.polygonDraw)
         for corner in [at(0, 0), at(0, 0.01), at(0.01, 0.01), at(0.01, 0)] { _ = draft.tap(corner) }
-        draft.closePolygon()
         return draft
     }
 
-    @Test("A point added after closing must be closed again before saving")
-    func tapAfterClosing() {
-        var draft = closedSquare()
-        #expect(draft.canSave(timeWindow: nil))
-        _ = draft.tap(at(0.005, -0.01))
-        #expect(!draft.canSave(timeWindow: nil))
+    private func corners(_ draft: ZoneDraft) -> Int? {
+        guard case .polygon(let ring)? = draft.geometry else { return nil }
+        return PolylineEncoder.decode(ring, precision: 6).count - 1
+    }
 
-        draft.closePolygon()
-        guard case .polygon(let ring) = draft.geometry else {
-            Issue.record("expected a polygon")
-            return
-        }
-        #expect(PolylineEncoder.decode(ring, precision: 6).count == 6)
+    @Test("Three corners are a shape that can be saved, and each more corner joins it")
+    func closesByItself() {
+        var draft = ZoneDraft()
+        draft.select(.polygonDraw)
+        _ = draft.tap(at(0, 0))
+        _ = draft.tap(at(0, 0.01))
+        #expect(!draft.canSave(timeWindow: nil))
+        _ = draft.tap(at(0.01, 0.01))
+        #expect(draft.canSave(timeWindow: nil))
+        #expect(corners(draft) == 3)
+        _ = draft.tap(at(0.01, 0))
+        #expect(corners(draft) == 4)
+    }
+
+    @Test("A tap on the first corner adds none, whatever the zoom")
+    func tapOnFirstCorner() {
+        var draft = closedSquare()
+        // 111 m from the first corner: under 22 points away at 10 m a point, far off at 1 m a point.
+        _ = draft.tap(at(0, -0.001), metersPerPoint: 10)
+        #expect(corners(draft) == 4)
+        _ = draft.tap(at(0, -0.001), metersPerPoint: 1)
+        #expect(corners(draft) == 5)
+    }
+
+    @Test("Undo takes back one tap at a time, and a clear")
+    func undo() {
+        var draft = closedSquare()
+        _ = draft.undo()
+        #expect(corners(draft) == 3)
+        draft.clear()
+        #expect(draft.isEmpty)
+        _ = draft.undo()
+        #expect(corners(draft) == 3)
+        for _ in 0..<3 { _ = draft.undo() }
+        #expect(draft.isEmpty)
+        #expect(!draft.canUndo)
+    }
+
+    @Test("Looking at another mode keeps the drawing until something is drawn there")
+    func modeChangeKeepsTheDrawing() {
+        var draft = closedSquare()
+        draft.select(.circlePin)
+        #expect(corners(draft) == 4)
+        #expect(!draft.showsRadius)
+        _ = draft.tap(at(1, 1))
+        #expect(draft.geometry == .circle(center: at(1, 1), radiusMeters: 200))
+        #expect(draft.taps.count == 1)
+    }
+
+    @Test("A line no road was found for stays on the map, and the zone drawn before it comes back")
+    func failedStroke() {
+        var draft = ZoneDraft()
+        _ = draft.tap(at(1, 1))
+        let pinned = draft.geometry
+        draft.select(.freehandDraw)
+        draft.findRoad(under: [at(0, 0), at(0, 0.01)])
+        #expect(draft.stroke.count == 2)
+        #expect(!draft.canSave(timeWindow: nil))
+        let told = draft.roadNotFound(for: draft.revision)
+        #expect(told)
+        #expect(draft.strokeFailed)
+        #expect(draft.stroke.count == 2)
+        #expect(draft.geometry == pinned)
+    }
+
+    @Test("The road so far stays while the next stretch is looked up, and cannot be saved yet")
+    func roadSoFarStays() {
+        var draft = ZoneDraft()
+        draft.select(.dotToDot)
+        _ = draft.tap(at(0, 0))
+        _ = draft.tap(at(0, 0.01))
+        let road = ZoneGeometry.corridor(encodedPolyline: "road", bufferMeters: 30)
+        let took = draft.accept(road, for: draft.revision)
+        #expect(took)
+        _ = draft.tap(at(0, 0.02))
+        #expect(draft.preview == road)
+        #expect(!draft.canSave(timeWindow: nil))
+        let undone = draft.undo()
+        #expect(undone == .handled)
+        #expect(draft.canSave(timeWindow: nil))
+    }
+
+    @Test("A saved zone opens with its shape and only counts as changed once it is")
+    func editsSavedZone() {
+        var pin = ZoneDraft(editing: .circle(center: at(1, 2), radiusMeters: 500))
+        #expect(pin.canSave(timeWindow: nil))
+        #expect(pin.radiusMeters == 500)
+        #expect(!pin.hasChanges)
+        pin.radiusMeters = 600
+        #expect(pin.hasChanges)
+
+        let square = closedSquare()
+        guard let shape = square.geometry else { return }
+        var area = ZoneDraft(editing: shape)
+        #expect(area.mode == .polygonDraw)
+        #expect(area.taps.count == 4)
+        _ = area.tap(at(0.005, -0.01))
+        #expect(corners(area) == 5)
+
+        let road = ZoneDraft(editing: .corridor(encodedPolyline: "road", bufferMeters: 30))
+        #expect(road.canSave(timeWindow: nil))
+        #expect(!road.keepsEditorOpen)
     }
 
     @Test("A window with no days cannot be saved")
@@ -231,8 +324,9 @@ struct ZoneDraftTests {
         #expect(draft.geometry == long)
 
         draft.select(.polygonDraw)
-        let tookAfterModeChange = draft.accept(long, for: latest)
-        #expect(!tookAfterModeChange)
+        _ = draft.tap(at(0, 0))
+        let tookAfterNewDrawing = draft.accept(long, for: latest)
+        #expect(!tookAfterNewDrawing)
         #expect(draft.geometry == nil)
     }
 
@@ -249,6 +343,7 @@ struct ZoneDraftTests {
         draft.clear()
         #expect(!draft.keepsEditorOpen)
         draft.select(.namedRoad)
+        draft.findRoad()
         let found = draft.accept(.corridor(encodedPolyline: "road", bufferMeters: 30), for: draft.revision)
         #expect(found)
         #expect(draft.keepsEditorOpen)
@@ -262,6 +357,22 @@ struct ZoneDraftTests {
         #expect(draft.geometry == .circle(center: at(1, 2), radiusMeters: 500))
     }
 
+    @Test("Drawing starts about 1.2 miles across, and a closer map stays as it is")
+    func drawingRegion() {
+        let far = MKCoordinateRegion(center: at(40, -100), latitudinalMeters: 5000, longitudinalMeters: 5000)
+        let close = MKCoordinateRegion(center: at(40, -100), latitudinalMeters: 1500, longitudinalMeters: 1500)
+        let drawing = NoGoZoneMapV2.drawingRegion(from: far)
+        #expect(drawing?.center.latitude == 40)
+        #expect((drawing?.span.latitudeDelta ?? 1) < 0.02)
+        #expect(NoGoZoneMapV2.drawingRegion(from: close) == nil)
+    }
+
+    @Test("A brush of the finger is not a line")
+    func shortStroke() {
+        #expect(!NoGoZoneMapV2.isStroke([CGPoint(x: 0, y: 0), CGPoint(x: 20, y: 0), CGPoint(x: 30, y: 0)]))
+        #expect(NoGoZoneMapV2.isStroke([CGPoint(x: 0, y: 0), CGPoint(x: 30, y: 0), CGPoint(x: 30, y: 30)]))
+    }
+
     @Test("The map opens on the driver, and waits when there is no usable fix")
     func openingRegion() {
         let region = NoGoZoneMapV2.openingRegion(around: at(10, 20))
@@ -270,5 +381,31 @@ struct ZoneDraftTests {
         #expect(NoGoZoneMapV2.openingRegion(around: nil) == nil)
         #expect(NoGoZoneMapV2.openingRegion(around: at(-180, -180)) == nil)
         #expect(NoGoZoneMapV2.openingRegion(around: at(0, 0)) == nil)
+    }
+}
+
+@Suite("A zone over a saved route")
+struct ZoneOnRoutesTests {
+    private func route(_ line: [CLLocationCoordinate2D], to name: String?) -> ZoneOnRoutes.SavedRoute {
+        ZoneOnRoutes.SavedRoute(
+            encodedPolyline: PolylineEncoder.encode(line, precision: 6), duration: 600, destinationName: name
+        )
+    }
+
+    private func zone(at center: CLLocationCoordinate2D) -> ZoneSnapshot {
+        ZoneSnapshot(
+            id: UUID(), name: nil, geometry: .circle(center: center, radiusMeters: 200),
+            timeWindow: TimeWindow(daysOfWeek: [1], startHour: 3, endHour: 4)
+        )
+    }
+
+    @Test("It names the route, counts several, and leaves out one that only starts there")
+    func message() {
+        let work = route([at(0, 0), at(0, 0.1)], to: "Work")
+        let gym = route([at(0, 0), at(0, 0.2)], to: "Gym")
+        #expect(ZoneOnRoutes.message(for: zone(at: at(0, 0.05)), on: [work]) == "This zone is on your saved route to Work.")
+        #expect(ZoneOnRoutes.message(for: zone(at: at(0, 0.05)), on: [work, gym]) == "This zone is on 2 of your saved routes.")
+        #expect(ZoneOnRoutes.message(for: zone(at: at(0, 0)), on: [work]) == nil)
+        #expect(ZoneOnRoutes.message(for: zone(at: at(1, 1)), on: [work]) == nil)
     }
 }

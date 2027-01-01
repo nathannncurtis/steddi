@@ -1,32 +1,16 @@
 import SwiftUI
 
-/// Beat 2 of onboarding: ask for location, framed in-context — "so Steddi knows
-/// which way you're heading" — right after the map hero, where the reason is
-/// obvious. Notifications are *not* asked here; those are deferred to the first
-/// commute the user creates.
+/// The location beat of onboarding: what Steddi uses it for, before iOS asks. The bottom button brings up
+/// iOS's question. Notifications are not asked for here; that waits for the first commute.
 ///
-/// A gently pulsing icon over framed copy and a Continue/Not-now choice.
-/// "Continue" requests When-In-Use authorization through `LocationService`;
-/// "Not now" defers without asking. Either choice advances — this beat has no
-/// top-level Skip, by design.
-///
-/// In the showpiece flow the card chrome is supplied by `OnboardingShowpieceCard`
-/// (the morphing Liquid Glass shell), so this view renders only its *content*
-/// column — no background fill or full-screen centering of its own.
+/// The card chrome is supplied by `OnboardingShowpieceCard`, so this view renders only its content column.
 struct OnboardingPermissionsView: View {
-    /// Triggers the system location prompt.
-    var onContinue: () -> Void
-    /// Defers the prompt and advances.
-    var onNotNow: () -> Void
-    /// Live accent so the in-card primary matches the chosen theme. This is the
-    /// IN-FLIGHT pick held on the coordinator (not yet persisted), so it's passed
-    /// in rather than read from `SteddiTheme.accentBrand` (which lags a beat).
-    /// Used as the Continue button's glass FILL (contrast carried by the fill).
+    /// The driver said No, so the page says what that means.
+    var isRefused: Bool
+    /// The in-flight pick, which is not stored yet.
     var accent: SteddiTheme.AccentOption = SteddiTheme.currentAccentOption
-    /// Luminance-correct on-fill label color for `accent` (the in-flight accent's
-    /// `contrastingGlyph`). A system-white label fails AA on the light accents.
-    var onAccentLabel: Color = SteddiTheme.onAccent
 
+    @Environment(\.openURL) private var openURL
     @State private var pulse = false
 
     /// Frost-legible hue for the 64pt focal icon. Like the showcase beats, the
@@ -52,7 +36,7 @@ struct OnboardingPermissionsView: View {
                 .accessibilityHidden(true)
 
             VStack(spacing: 10) {
-                Text("Which way are you heading?")
+                Text("Let Steddi see where you are")
                     .font(.title2.weight(.bold))
                     .multilineTextAlignment(.center)
                     // Fixed light-on-dark: this card floats on the dark
@@ -60,7 +44,9 @@ struct OnboardingPermissionsView: View {
                     // near-black in Light and vanish here).
                     .foregroundStyle(SteddiTheme.onboardingTextPrimary)
 
-                Text("Steddi uses your location to guide you and to record your drives, which are saved on this iPhone. To find routes, traffic, speed limits and weather, it sends your location and parts of your route to Apple and public map servers.")
+                Text(isRefused
+                     ? "Steddi can't guide you without your location. You can allow it in Settings."
+                     : "Steddi uses your location to guide you and to record your drives, which are saved on this iPhone. To find routes, traffic, speed limits and weather, it sends your location and parts of your route to Apple and public map servers.")
                     .font(.body)
                     .foregroundStyle(SteddiTheme.onboardingTextSecondary)
                     .multilineTextAlignment(.center)
@@ -71,35 +57,17 @@ struct OnboardingPermissionsView: View {
                     .minimumScaleFactor(0.7)
             }
 
-            VStack(spacing: 12) {
+            if isRefused {
                 Button {
-                    HapticService.shared.fire(.uiToggle)
-                    onContinue()
+                    if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
                 } label: {
-                    Text("Continue")
+                    Text("Open Settings")
                         .font(.headline)
-                        // On-fill label: a system-white label on the light/mid
-                        // brand accents fails WCAG AA; this is the in-flight
-                        // accent's luminance-correct on-fill color.
-                        .foregroundStyle(onAccentLabel)
-                        // 17pt headline + 4pt vpad left the glass capsule ~30pt
-                        // tall — under the 44pt HIG floor. Pin a 44pt minimum so
-                        // the primary CTA clears it without changing the layout.
+                        .foregroundStyle(accent.contrastingGlyph)
                         .frame(maxWidth: .infinity, minHeight: 44)
                         .contentShape(Capsule())
                 }
-                // In-flight accent glass fill + luminance-correct label instead
-                // of `.glassProminent` (which forces an AA-failing white label).
-                // The fill stays the RAW accent (contrast is carried by the fill
-                // + the on-fill `onAccentLabel`, not the glyph).
                 .buttonStyle(.plain)
-                // Under Reduce Transparency / Increase Contrast, glass is off:
-                // paint a FULLY OPAQUE in-flight-accent capsule (not the default
-                // near-white `surfacePrimary` fallback, which would lose the brand
-                // accent on the dark card). `fallbackProminent` makes the rendered
-                // surface exactly the in-flight accent — the same opaque hue
-                // `onAccentLabel` is computed for — so the on-fill label contrast
-                // stays correct (6–9:1) and matches the glass state.
                 .steddiGlass(
                     tint: accent.color,
                     interactive: true,
@@ -107,16 +75,6 @@ struct OnboardingPermissionsView: View {
                     fallbackFill: accent.color,
                     fallbackProminent: true
                 )
-
-                Button("Not now") {
-                    onNotNow()
-                }
-                .font(.subheadline)
-                .foregroundStyle(SteddiTheme.onboardingTextSecondary)
-                // Bare ~22pt text button — expand to the 44pt HIG hit target the
-                // rest of the app enforces (visual text unchanged).
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
             }
         }
         .padding(28)

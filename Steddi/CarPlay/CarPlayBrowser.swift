@@ -24,6 +24,8 @@ struct CarPlayCommuteRow: Equatable {
     let name: String
     let detail: String
     let tap: Tap
+    /// The way it would start without a question.
+    let known: Choice?
 
     init(commute: Commute, location: CLLocation?, now: Date) {
         id = commute.id
@@ -31,15 +33,16 @@ struct CarPlayCommuteRow: Equatable {
         guard let origin = commute.origin, let destination = commute.destination else {
             detail = "One of its places was removed"
             tap = .unavailable
+            known = nil
             return
         }
         switch CommuteDirectionResolver.resolve(commute: commute, currentLocation: location, now: now) {
         case .confident(let direction, let target):
             let start = commute.startPlace(for: direction)?.name ?? origin.name
-            detail = [
-                "\(start) \u{2192} \(target)", Self.minutes(commute, direction),
-            ].compactMap { $0 }.joined(separator: ", ")
+            let minutes = Self.minutes(commute, direction)
+            detail = ["\(start) \u{2192} \(target)", minutes].compactMap { $0 }.joined(separator: ", ")
             tap = .start(direction)
+            known = Choice(direction: direction, title: "To \(target)", detail: minutes)
         case .ambiguous:
             detail = "\(origin.name) \u{2194} \(destination.name)"
             tap = .ask([
@@ -52,6 +55,7 @@ struct CarPlayCommuteRow: Equatable {
                     detail: Self.minutes(commute, .destinationToOrigin)
                 ),
             ])
+            known = nil
         }
     }
 
@@ -62,51 +66,108 @@ struct CarPlayCommuteRow: Equatable {
     }
 
     static func active(in context: ModelContext, location: CLLocation?, now: Date = Date()) -> [CarPlayCommuteRow] {
+        activeCommutes(in: context).map { CarPlayCommuteRow(commute: $0, location: location, now: now) }
+    }
+
+    /// What "Start Commute" means here and now. Nil when the driver has to pick from the list.
+    static func first(in context: ModelContext, location: CLLocation?, now: Date = Date()) -> CarPlayCommuteRow? {
+        let pick = CommuteDirectionResolver.pick(
+            from: activeCommutes(in: context), currentLocation: location, now: now
+        )
+        guard case .one(let commute)? = pick else { return nil }
+        return CarPlayCommuteRow(commute: commute, location: location, now: now)
+    }
+
+    private static func activeCommutes(in context: ModelContext) -> [Commute] {
         let descriptor = FetchDescriptor<Commute>(
             predicate: #Predicate { $0.isActive },
             sortBy: [SortDescriptor(\.createdAt)]
         )
-        let commutes = (try? context.fetch(descriptor)) ?? []
-        return commutes.map { CarPlayCommuteRow(commute: $0, location: location, now: now) }
+        return (try? context.fetch(descriptor)) ?? []
     }
 }
 
 /// The Commutes and Places lists, and starting a drive from them.
 @MainActor
-final class CarPlayBrowser {
+final class CarPlayBrowser: NSObject {
 
     static let maxLocationAge: TimeInterval = 120
 
     private let interfaceController: CPInterfaceController
     private let container: ModelContainer
     private let session: DriveSession
+    private let savedDataIsClosed: Bool
     private let location: () -> CLLocation?
     private let locationProblem: () -> LocationProblem?
-    private let showPreview: (DrivePreview) -> Void
-    private var isStarting = false
+    private let showPreview: (DrivePreview, _ onCancel: (() -> Void)?) -> Void
+    private let pending: CarPlayStart
+    private weak var pendingList: CPListTemplate?
+    private weak var commutesList: CPListTemplate?
+    /// The rows were made before the first position, so they may ask for a direction that is known by now.
+    private var rowsLackPosition = false
+    private weak var failure: CPAlertTemplate?
 
     init(
         interfaceController: CPInterfaceController,
         container: ModelContainer,
         session: DriveSession,
+        savedDataIsClosed: Bool,
         location: @escaping () -> CLLocation?,
         locationProblem: @escaping () -> LocationProblem?,
-        showPreview: @escaping (DrivePreview) -> Void
+        showPreview: @escaping (DrivePreview, _ onCancel: (() -> Void)?) -> Void
     ) {
         self.interfaceController = interfaceController
         self.container = container
         self.session = session
+        self.savedDataIsClosed = savedDataIsClosed
         self.location = location
         self.locationProblem = locationProblem
         self.showPreview = showPreview
+        pending = CarPlayStart(session: session)
+        super.init()
+        interfaceController.delegate = self
         watchFailedStarts()
     }
 
     // MARK: - Lists
 
+    /// The template already in the stack that shows the same thing.
+    static func open(_ name: String, in templates: [CPTemplate]) -> CPTemplate? {
+        templates.first { $0.userInfo as? String == name }
+    }
+
+    /// A list that is already open stays, and no copy of it opens.
+    private func reopen(_ name: String) -> Bool {
+        guard let open = Self.open(name, in: interfaceController.templates) else { return false }
+        if interfaceController.topTemplate !== open {
+            interfaceController.pop(to: open, animated: true) { _, _ in }
+        }
+        return true
+    }
+
+    private func push(_ list: CPListTemplate, as name: String) {
+        list.userInfo = name
+        interfaceController.pushTemplate(list, animated: true) { _, _ in }
+    }
+
     func showCommutes() {
-        let rows = CarPlayCommuteRow.active(in: container.mainContext, location: freshLocation())
+        guard !reopen("commutes") else { return }
         let list = CPListTemplate(title: "Commutes", sections: [])
+        sayEmpty(list, title: "No commutes", detail: "Commutes you save in Steddi show here")
+        commutesList = list
+        fillCommutes(list)
+        push(list, as: "commutes")
+    }
+
+    func positionArrived() {
+        guard rowsLackPosition, !pending.isRunning, let commutesList, freshLocation() != nil else { return }
+        fillCommutes(commutesList)
+    }
+
+    private func fillCommutes(_ list: CPListTemplate) {
+        let position = freshLocation()
+        rowsLackPosition = position == nil
+        let rows = CarPlayCommuteRow.active(in: container.mainContext, location: position)
         let items = rows.prefix(CPListTemplate.maximumItemCount).map { row in
             let item = CPListItem(text: row.name, detailText: row.detail)
             item.setImage(Self.icon("arrow.triangle.swap"))
@@ -117,22 +178,19 @@ final class CarPlayBrowser {
             }
             return item
         }
-        list.emptyViewTitleVariants = ["No commutes"]
-        list.emptyViewSubtitleVariants = ["Commutes you save in Steddi show here"]
         list.updateSections(items.isEmpty ? [] : [CPListSection(items: Array(items))])
-        interfaceController.pushTemplate(list, animated: true) { _, _ in }
     }
 
     func showPlaces() {
-        let descriptor = FetchDescriptor<PinnedLocation>(sortBy: [SortDescriptor(\.createdAt, order: .reverse)])
-        let places = (try? container.mainContext.fetch(descriptor)) ?? []
+        guard !reopen("places") else { return }
+        let places = Self.places(in: container.mainContext)
         let list = CPListTemplate(title: "Places", sections: [])
         let items = places.prefix(CPListTemplate.maximumItemCount).map { place in
             let name = place.name
             let coordinate = place.coordinate
             let address = place.address
             let item = CPListItem(text: name, detailText: address)
-            item.setImage(Self.icon("mappin.circle.fill"))
+            item.setImage(Self.icon(place.icon) ?? Self.icon("mappin.circle.fill"))
             item.handler = { [weak self, weak list] _, completion in
                 guard let self else { return completion() }
                 self.start(
@@ -142,13 +200,28 @@ final class CarPlayBrowser {
             }
             return item
         }
-        list.emptyViewTitleVariants = ["No places"]
-        list.emptyViewSubtitleVariants = ["Places you save in Steddi show here"]
+        sayEmpty(list, title: "No places", detail: "Places you save in Steddi show here")
         list.updateSections(items.isEmpty ? [] : [CPListSection(items: Array(items))])
-        interfaceController.pushTemplate(list, animated: true) { _, _ in }
+        push(list, as: "places")
+    }
+
+    /// In the order the driver gave them on the phone.
+    static func places(in context: ModelContext) -> [PinnedLocation] {
+        (try? context.fetch(FetchDescriptor<PinnedLocation>(
+            sortBy: [SortDescriptor(\.sortOrder), SortDescriptor(\.createdAt)]
+        ))) ?? []
+    }
+
+    private func sayEmpty(_ list: CPListTemplate, title: String, detail: String) {
+        list.emptyViewTitleVariants = [savedDataIsClosed ? SavedDataWords.listText : title]
+        list.emptyViewSubtitleVariants = [
+            savedDataIsClosed ? SavedDataWords.carDetail(isDriving: session.isDriving) : detail,
+        ]
     }
 
     private func askDirection(_ row: CarPlayCommuteRow, choices: [CarPlayCommuteRow.Choice]) {
+        let name = "direction-\(row.id)"
+        guard !reopen(name) else { return }
         let list = CPListTemplate(title: row.name, sections: [])
         let items = choices.map { choice in
             let item = CPListItem(text: choice.title, detailText: choice.detail)
@@ -160,14 +233,18 @@ final class CarPlayBrowser {
             return item
         }
         list.updateSections([CPListSection(items: items)])
-        interfaceController.pushTemplate(list, animated: true) { _, _ in }
+        push(list, as: name)
     }
 
     // MARK: - Starting
 
     /// The dashboard's "Start Commute".
     func startFirstCommute() {
-        guard let row = CarPlayCommuteRow.active(in: container.mainContext, location: freshLocation()).first else {
+        if let found = CarPlayFoundStart.take(at: freshLocation(), now: Date()) {
+            finish(found.outcome, name: found.name, goBack: { [weak self] in self?.showCommutes() })
+            return
+        }
+        guard let row = CarPlayCommuteRow.first(in: container.mainContext, location: freshLocation()) else {
             showCommutes()
             return
         }
@@ -227,30 +304,38 @@ final class CarPlayBrowser {
         from list: CPListTemplate?,
         completion: @escaping () -> Void
     ) {
-        guard !isStarting else { return completion() }
-        isStarting = true
-        Task { @MainActor [weak self, weak list] in
-            guard let self else { return completion() }
-            let outcome = await self.session.start(request, preview: preview)
-            self.isStarting = false
-            completion()
-
-            switch outcome {
-            case .started:
-                break
-            case .needsPreview(let drivePreview):
-                // The driver went back while the routes were loading.
-                if let list, !self.interfaceController.templates.contains(where: { $0 === list }) { return }
-                self.showPreview(drivePreview)
-            case .busy:
-                guard !self.session.isDriving, !self.session.isCalculatingRoute else { return }
-                self.showError("\(name) did not start. Try again.")
-            case .needsDirection:
-                self.showError("Pick a direction for \(name).")
-            case .failed(let failure):
-                self.session.dismissFailedStart()
-                self.showError(Self.messages(for: failure, name: name, access: self.locationProblem()))
+        let cancel = CPBarButton(title: "Cancel") { [weak self] _ in self?.pending.cancel() }
+        pending.begin(
+            request, preview: preview,
+            stopped: { [weak list] in
+                list?.trailingNavigationBarButtons = []
+                completion()
+            },
+            finished: { [weak self, goBack = list.flatMap { self.wayBack(to: $0) }] outcome in
+                self?.finish(outcome, name: name, goBack: goBack)
             }
+        )
+        pendingList = list
+        list?.trailingNavigationBarButtons = [cancel]
+    }
+
+    /// Opens the list again after the route card took its place.
+    private func wayBack(to list: CPListTemplate) -> (() -> Void)? {
+        if list.userInfo as? String == "places" { return { [weak self] in self?.showPlaces() } }
+        return { [weak self] in self?.showCommutes() }
+    }
+
+    private func finish(_ outcome: DriveStartOutcome, name: String, goBack: (() -> Void)?) {
+        switch outcome {
+        case .started, .busy:
+            break
+        case .needsPreview(let drivePreview):
+            showPreview(drivePreview, goBack)
+        case .needsDirection:
+            showError("Pick a direction for \(name).")
+        case .failed(let failure):
+            session.dismissFailedStart()
+            showError(Self.messages(for: failure, name: name, access: locationProblem()))
         }
     }
 
@@ -261,8 +346,12 @@ final class CarPlayBrowser {
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in self?.watchFailedStarts() }
         }
+        // Closed on the phone, so it closes here too.
+        if failed == nil, let failure, interfaceController.presentedTemplate === failure {
+            interfaceController.dismissTemplate(animated: true) { _, _ in }
+        }
         guard let failed, failed.isUnattended, failed.request != nil || session.isDriving else { return }
-        showError(Self.messages(for: failed.failure, name: nil, access: locationProblem()))
+        failure = showError(Self.messages(for: failed.failure, name: nil, access: locationProblem()))
     }
 
     /// Longest first; the car shows the longest that fits.
@@ -271,22 +360,24 @@ final class CarPlayBrowser {
         case .noLocation:
             let problem = access ?? .waiting
             return [problem.message, problem.shortMessage]
-        case .noRoute, .underway: return [failure.message]
+        case .noRoute(_, let place): return [failure.message, "No route to \(place). Try again later."]
+        case .underway: return [failure.message]
         case .notFound: return [name.map { "\($0) is no longer saved." } ?? failure.message]
         }
     }
 
     private func showError(_ message: String) { showError([message]) }
 
-    private func showError(_ variants: [String]) {
-        guard interfaceController.presentedTemplate == nil else { return }
+    @discardableResult
+    private func showError(_ variants: [String]) -> CPAlertTemplate? {
+        guard interfaceController.presentedTemplate == nil else { return nil }
         let done = CPAlertAction(title: "OK", style: .default) { [weak self] _ in
             self?.session.dismissFailedStart()
             self?.interfaceController.dismissTemplate(animated: true) { _, _ in }
         }
-        interfaceController.presentTemplate(
-            CPAlertTemplate(titleVariants: variants, actions: [done]), animated: true
-        ) { _, _ in }
+        let alert = CPAlertTemplate(titleVariants: variants, actions: [done])
+        interfaceController.presentTemplate(alert, animated: true) { _, _ in }
+        return alert
     }
 
     /// An old position could pick the wrong direction.
@@ -299,7 +390,16 @@ final class CarPlayBrowser {
     }
 
     private static func icon(_ name: String) -> UIImage? {
-        UIImage(systemName: name, withConfiguration: UIImage.SymbolConfiguration(pointSize: 24, weight: .medium))?
-            .withTintColor(SteddiTheme.accentUIColor, renderingMode: .alwaysOriginal)
+        CarPlayScreen.glyph(name, size: 24)
+    }
+}
+
+extension CarPlayBrowser: CPInterfaceControllerDelegate {
+
+    /// Going back from the list calls off the start that was pressed in it.
+    func templateDidDisappear(_ aTemplate: CPTemplate, animated: Bool) {
+        guard pending.isRunning, aTemplate === pendingList,
+              !interfaceController.templates.contains(where: { $0 === aTemplate }) else { return }
+        pending.cancel()
     }
 }

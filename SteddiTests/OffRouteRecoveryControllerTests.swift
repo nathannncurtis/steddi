@@ -16,6 +16,7 @@ struct OffRouteRecoveryControllerTests {
         var live = true
         var offRoute = true
         var zones = ZoneAvoidanceService(zones: [])
+        var returns = 0
         private(set) var controller: OffRouteRecoveryController!
 
         init() {
@@ -24,7 +25,8 @@ struct OffRouteRecoveryControllerTests {
                 fetcher: fetcher,
                 speak: { [unowned self] in self.spoken.append($0) },
                 haptic: { [unowned self] _ in self.haptics += 1 },
-                now: { clock.now }
+                now: { clock.now },
+                network: DriveNetwork(returns: { [unowned self] in self.returns })
             )
         }
 
@@ -282,6 +284,119 @@ struct OffRouteRecoveryControllerTests {
         }
         #expect(rig.fetcher.calls.count == 2)
         #expect(plan.polyline.count == 3)
+    }
+
+    /// The first turn is `meters` past the start of the line.
+    private func turning(after meters: Double, from origin: CLLocationCoordinate2D, to target: CLLocationCoordinate2D) -> FetchedRoute {
+        var route = DriveTestRoad.fetched(from: origin, to: target, seconds: 400)
+        let turn = RouteGeometry.offsetCoordinate(
+            origin, distanceMeters: meters, bearingDegrees: RouteGeometry.bearing(from: origin, to: target)
+        )
+        route.steps[1] = NavStep(
+            instruction: "Turn right onto Detour Road", distance: meters, coordinate: turn,
+            maneuverSymbol: "arrow.turn.up.right"
+        )
+        return route
+    }
+
+    @Test("A first turn too close to make is asked about once more from farther ahead", arguments: [400.0, 700.0])
+    func lateTurnIsAskedAgain(fartherSeconds: Double) async {
+        let rig = Rig()
+        let event = rig.event(speed: 20)
+        rig.fetcher.respond = { origin, target in
+            guard NavigationEngine.haversineDistance(from: event.coordinate, to: origin) > 150 else {
+                return [self.turning(after: 20, from: origin, to: target)]
+            }
+            var route = self.turning(after: 500, from: origin, to: target)
+            route.expectedTravelTime = fartherSeconds
+            return [route]
+        }
+        guard case .rerouted(let plan) = await rig.attempt(live, event: event) else {
+            Issue.record("expected a reroute")
+            return
+        }
+        #expect(rig.fetcher.calls.count == 2)
+        #expect(plan.expectedTravelTime == (fartherSeconds == 400 ? fartherSeconds : 400))
+        let first = plan.steps.first { $0.instruction.contains("Detour") }?.distance
+        #expect(first == (fartherSeconds == 400 ? 500 : 20))
+    }
+
+    @Test("Missing a turn there was hardly time for does not count as passing up a way back", arguments: [false, true])
+    func lateTurnIsNotCounted(hasWayFromFarther: Bool) async {
+        let rig = Rig()
+        let event = rig.event(speed: 20)
+        rig.fetcher.respond = { origin, target in
+            let isFarther = NavigationEngine.haversineDistance(from: event.coordinate, to: origin) > 150
+            return isFarther && !hasWayFromFarther ? [] : [self.turning(after: 20, from: origin, to: target)]
+        }
+        guard case .spliced(let plan, _) = await rig.attempt(saved, event: event) else {
+            Issue.record("expected a splice")
+            return
+        }
+        let isLate = RecoveryRules.isLate(
+            steps: plan.steps, polyline: plan.polyline, car: event.coordinate, speedMPS: event.speedMPS
+        )
+        #expect(isLate == !hasWayFromFarther)
+        #expect(rig.controller.rejoinTimes.count == (hasWayFromFarther ? 1 : 0))
+    }
+
+    @Test("Turned away twice at one place: the next way back joins the road half a mile past it")
+    func aimsPastTheBarrier() async throws {
+        let rig = Rig()
+        rig.controller.eventFired(rig.event(), on: saved.polyline)
+        rig.controller.returnedToRoute()
+        rig.clock.advance(60)
+        rig.controller.eventFired(rig.event(), on: saved.polyline)
+        #expect(rig.controller.closed.count == 1)
+        guard case .spliced = await rig.controller.attempt(rig.input(saved)) else {
+            Issue.record("expected a splice")
+            return
+        }
+        let end = DriveTestRoad.point(east: 2_200 + 790).longitude
+        #expect(!rig.fetcher.calls.isEmpty)
+        #expect(rig.fetcher.calls.allSatisfy { $0.destination.longitude > end })
+    }
+
+    @Test("Every way back half a mile past the barrier uses it: two miles past is tried")
+    func aimsFartherPast() async {
+        let rig = Rig()
+        rig.fetcher.respond = { origin, target in
+            var route = DriveTestRoad.fetched(from: origin, to: target)
+            if target.longitude < DriveTestRoad.point(east: 5_000).longitude {
+                route.polyline = [origin, DriveTestRoad.point(east: 2_000), target]
+            }
+            return [route]
+        }
+        rig.controller.eventFired(rig.event(), on: saved.polyline)
+        rig.controller.returnedToRoute()
+        rig.clock.advance(60)
+        rig.controller.eventFired(rig.event(), on: saved.polyline)
+        guard case .spliced(let plan, _) = await rig.controller.attempt(rig.input(saved)) else {
+            Issue.record("expected a splice")
+            return
+        }
+        #expect(!rig.controller.closed[0].isUsed(by: plan.polyline))
+    }
+
+    @Test("The connection is back, a third of a mile driven, or a stop with signal: each brings one more look")
+    func extraTries() async {
+        for reason in ["network", "distance", "stop"] {
+            let rig = Rig()
+            rig.fetcher.fails = true
+            _ = await rig.attempt(saved)
+            func isDue(_ driven: Double, _ standing: Double) -> Bool {
+                rig.controller.isExtraTryDue(drivenMeters: driven, standingSeconds: standing)
+            }
+            #expect(!isDue(100, 0))
+            if reason == "network" { rig.returns += 1 }
+            let driven = reason == "distance" ? 640.0 : 100
+            let standing = reason == "stop" ? 6.0 : 0
+            rig.clock.advance(29)
+            #expect(!isDue(driven, standing))
+            rig.clock.advance(1)
+            #expect(isDue(driven, standing), "\(reason)")
+            if reason == "stop" { #expect(!isDue(driven, standing)) }
+        }
     }
 
     @Test("Reroutes keep the toll and highway choices the drive started with")

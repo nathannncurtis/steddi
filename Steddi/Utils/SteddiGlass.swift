@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 
 /// Steddi's single tuning point for Apple's Liquid Glass (iOS 26).
@@ -56,6 +57,32 @@ extension EnvironmentValues {
         get { self[GlassRevisionKey.self] }
         set { self[GlassRevisionKey.self] = newValue }
     }
+}
+
+/// Raises the glass revision for everything inside it, without rebuilding any view's state.
+struct GlassRefresh: ViewModifier {
+    /// The panels behind the words follow light and dark too, and their fill is not a dynamic color.
+    static let triggers = [
+        UIAccessibility.reduceTransparencyStatusDidChangeNotification,
+        UIAccessibility.darkerSystemColorsStatusDidChangeNotification,
+        .steddiThemeModeChanged
+    ]
+
+    @State private var revision = 0
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.glassRevision, revision)
+            .onReceive(Publishers.MergeMany(
+                Self.triggers.map { NotificationCenter.default.publisher(for: $0) }
+            )) { _ in
+                revision &+= 1
+            }
+    }
+}
+
+extension View {
+    func refreshesGlass() -> some View { modifier(GlassRefresh()) }
 }
 
 // MARK: - The core modifier
@@ -251,6 +278,8 @@ struct SteddiPrimaryButtonStyle: ButtonStyle {
     /// for a deliberately non-accent prominent CTA. The foreground is always the
     /// AA-correct on-fill pairing for whatever `tint` resolves to.
     var tint: Color = SteddiTheme.accentBrand
+    /// Only for a fill that `onAccent` is not meant for.
+    var label: Color?
 
     /// AA-legible foreground for the current fill. When the fill is the brand
     /// accent this is exactly ``SteddiTheme/onAccent`` (re-resolves with the
@@ -258,7 +287,7 @@ struct SteddiPrimaryButtonStyle: ButtonStyle {
     /// concrete RGB of an arbitrary `Color`, so it falls back to `onAccent`'s
     /// pairing for the brand accent — callers passing a custom tint should pick
     /// one whose on-fill foreground matches, or pass a fully-styled label.
-    private var foreground: Color { SteddiTheme.onAccent }
+    private var foreground: Color { label ?? SteddiTheme.onAccent }
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label

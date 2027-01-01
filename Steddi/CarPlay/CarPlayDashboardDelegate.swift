@@ -7,7 +7,9 @@ class CarPlayDashboardDelegate: UIResponder, CPTemplateApplicationDashboardScene
 
     struct Buttons: Equatable {
         enum Kind: Equatable {
-            case shortcuts
+            /// The commute the button starts; nil when the full screen has to ask.
+            case shortcuts(CarPlayCommuteRow.Choice?)
+            case finding
             case driving(instruction: String, eta: String, distance: String)
             case arrived(place: String)
         }
@@ -22,6 +24,10 @@ class CarPlayDashboardDelegate: UIResponder, CPTemplateApplicationDashboardScene
     private var needsFreshMap = false
     private var shown: Buttons?
     private var connection = 0
+
+    private var start: CarPlayStart?
+    private var commute: CarPlayCommuteRow?
+    private var commutePlace: CLLocation?
 
     private var session: DriveSession? { DriveSession.shared }
 
@@ -85,9 +91,12 @@ class CarPlayDashboardDelegate: UIResponder, CPTemplateApplicationDashboardScene
         let map = CarPlayMapController()
         map.carStyle = { [weak window] in window?.traitCollection.userInterfaceStyle ?? .unspecified }
         map.isOnScreen = { [weak self] in self?.dashboardScene?.activationState != .background }
+        map.lastPosition = { (UIApplication.shared.delegate as? AppDelegate)?.locationService.currentLocation }
+        map.onIdlePosition = { [weak self] in self?.moved(to: $0) }
         window.rootViewController = map
         map.loadViewIfNeeded()
         self.map = map
+        pickCommute()
     }
 
     private func observe(_ connection: Int) {
@@ -103,6 +112,24 @@ class CarPlayDashboardDelegate: UIResponder, CPTemplateApplicationDashboardScene
         refresh()
     }
 
+    private var freshLocation: CLLocation? {
+        let phone = (UIApplication.shared.delegate as? AppDelegate)?.locationService.currentLocation
+        return CarPlayBrowser.recent(map?.currentUserLocation, now: Date()) ?? CarPlayBrowser.recent(phone, now: Date())
+    }
+
+    private func pickCommute() {
+        guard let app = UIApplication.shared.delegate as? AppDelegate else { return }
+        commutePlace = freshLocation
+        commute = CarPlayCommuteRow.first(in: app.modelContainer.mainContext, location: commutePlace)
+    }
+
+    /// The button's words stay put until the car is somewhere else.
+    private func moved(to place: CLLocation) {
+        if let commutePlace, place.distance(from: commutePlace) < CarPlayFoundStart.maxMovedMeters { return }
+        pickCommute()
+        refresh()
+    }
+
     private func refresh() {
         guard let controller, let session else { return }
         if session.phase == .active, let drive = session.drive {
@@ -111,22 +138,28 @@ class CarPlayDashboardDelegate: UIResponder, CPTemplateApplicationDashboardScene
             map?.stopNavigation()
         }
         let next = Self.buttons(
-            for: session, accent: SteddiTheme.currentAccentOption.rawValue, locationProblem: locationProblem
+            for: session, accent: SteddiTheme.currentAccentOption.rawValue, locationProblem: locationProblem,
+            commute: commute?.known
         )
         guard next != shown else { return }
         shown = next
         controller.shortcutButtons = make(next.kind)
     }
 
-    static func buttons(for session: DriveSession, accent: String, locationProblem: LocationProblem?) -> Buttons {
+    static func buttons(
+        for session: DriveSession, accent: String, locationProblem: LocationProblem?,
+        commute: CarPlayCommuteRow.Choice? = nil
+    ) -> Buttons {
         if let drive = session.drive, drive.engine.hasArrived, !session.isParked {
             return Buttons(kind: .arrived(place: drive.context.destinationName), accent: accent)
         }
+        if session.phase == .routing { return Buttons(kind: .finding, accent: accent) }
         guard session.phase == .active, let engine = session.drive?.engine else {
-            return Buttons(kind: .shortcuts, accent: accent)
+            return Buttons(kind: .shortcuts(commute), accent: accent)
         }
         let pause = CarPlayGuidance.pause(
-            engine: engine.guidanceState, session: session.guidance, locationProblem: locationProblem
+            engine: engine.guidanceState, session: session.guidance, locationProblem: locationProblem,
+            signal: engine.signal
         )
         return Buttons(
             kind: .driving(
@@ -148,13 +181,22 @@ class CarPlayDashboardDelegate: UIResponder, CPTemplateApplicationDashboardScene
             return [button(
                 NavigationAttributes.arrivalSymbol, ["Arrived at \(place)", "Arrived"], [place]
             ) { $0.openMainScreen(.showNavigation) }]
-        case .shortcuts:
+        case .finding:
+            return [button("car.fill", ["Finding the route", "Finding"], ["One moment"]) { _ in }, places()]
+        case .shortcuts(let commute):
             return [
-                button("car.fill", ["Start Commute", "Commute"], ["Tap to navigate", "Go"]) { $0.startCommute() },
-                button("clock.fill", ["Recent Places", "Recents"], ["Navigate somewhere", "Places"]) {
-                    $0.openMainScreen(.showPlaces)
-                },
+                button(
+                    "car.fill", commute.map { [$0.title, "Commute"] } ?? ["Start Commute", "Commute"],
+                    [commute?.detail ?? "Tap to navigate", "Go"]
+                ) { $0.startCommute() },
+                places(),
             ]
+        }
+    }
+
+    private func places() -> CPDashboardButton {
+        button("clock.fill", ["Places"], ["Navigate somewhere", "Saved"]) {
+            $0.openMainScreen(.showPlaces)
         }
     }
 
@@ -164,8 +206,7 @@ class CarPlayDashboardDelegate: UIResponder, CPTemplateApplicationDashboardScene
         _ subtitles: [String],
         action: @escaping @MainActor (CarPlayDashboardDelegate) -> Void
     ) -> CPDashboardButton {
-        let image = UIImage(systemName: symbol)?
-            .withTintColor(SteddiTheme.accentUIColor, renderingMode: .alwaysOriginal) ?? UIImage()
+        let image = CarPlayScreen.glyph(symbol, size: 24) ?? UIImage()
         return CPDashboardButton(titleVariants: titles, subtitleVariants: subtitles, image: image) { [weak self] _ in
             guard let self else { return }
             action(self)
@@ -175,23 +216,24 @@ class CarPlayDashboardDelegate: UIResponder, CPTemplateApplicationDashboardScene
     /// Starts from here when the direction and route are known; otherwise the main screen asks.
     private func startCommute() {
         guard let app = UIApplication.shared.delegate as? AppDelegate else { return }
-        let rows = CarPlayCommuteRow.active(
-            in: app.modelContainer.mainContext,
-            location: CarPlayBrowser.recent(map?.currentUserLocation, now: Date())
-        )
-        guard let row = rows.first, case .start(let direction) = row.tap else {
+        CarPlayFoundStart.leave(nil)
+        guard let row = commute, let known = row.known else {
             openMainScreen(.startCommute)
             return
         }
-        Task { @MainActor [weak self] in
-            let outcome = await app.driveSession.start(
-                .commute(id: row.id, direction: direction), preview: .whenCommuteAsks
-            )
+        let place = freshLocation
+        let start = self.start ?? CarPlayStart(session: app.driveSession)
+        self.start = start
+        start.begin(.commute(id: row.id, direction: known.direction), preview: .whenCommuteAsks, finished: { [weak self] outcome in
             switch outcome {
             case .started, .busy: break
-            case .needsPreview, .needsDirection, .failed: self?.openMainScreen(.startCommute)
+            case .needsPreview, .failed:
+                CarPlayFoundStart.leave(CarPlayFoundStart(name: row.name, outcome: outcome, place: place, foundAt: Date()))
+                self?.openMainScreen(.startCommute)
+            case .needsDirection:
+                self?.openMainScreen(.startCommute)
             }
-        }
+        })
     }
 
     private func openMainScreen(_ link: DashboardLink) {

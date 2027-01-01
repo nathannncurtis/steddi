@@ -16,12 +16,12 @@ struct StatCard: View {
         VStack(alignment: .leading, spacing: 6) {
             if let icon {
                 Image(systemName: icon)
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(SteddiTheme.text(13, .semibold))
                     .foregroundStyle(SteddiTheme.accent)
             }
             HStack(alignment: .firstTextBaseline, spacing: 3) {
                 Text(value)
-                    .font(.system(size: Self.valueSize, weight: .bold, design: .monospaced))
+                    .font(SteddiTheme.text(Self.valueSize, .bold, design: .monospaced))
                     .foregroundStyle(tint)
                     .lineLimit(1)
                     .minimumScaleFactor(Self.smallestScale)
@@ -32,7 +32,7 @@ struct StatCard: View {
                 }
             }
             Text(label)
-                .font(.system(size: 11, weight: .medium))
+                .font(SteddiTheme.text(11, .medium))
                 .foregroundStyle(SteddiTheme.textSecondary)
                 .textCase(.uppercase)
                 .kerning(0.5)

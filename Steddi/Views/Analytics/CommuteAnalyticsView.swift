@@ -43,7 +43,7 @@ struct CommuteAnalyticsView: View {
             service.show(newWindow, context: modelContext)
         }
         .confirmsDeletion(of: $deletion) { id in
-            service.recentDrives.first { $0.id == id }.map(delete)
+            if let record = service.recentDrives.first(where: { $0.id == id }) { delete(record) }
         }
         .alert("The drive wasn't deleted", isPresented: $deleteFailed) {
             Button("OK", role: .cancel) {}
@@ -129,7 +129,7 @@ struct CommuteAnalyticsView: View {
     private func trendGateCard(_ message: String) -> some View {
         HStack(spacing: 12) {
             Image(systemName: "chart.line.uptrend.xyaxis")
-                .font(.system(size: 20))
+                .font(SteddiTheme.text(20))
                 .foregroundStyle(SteddiTheme.accent)
             Text(message)
                 .font(SteddiTheme.body(14))
@@ -292,7 +292,7 @@ struct ChartKey: View {
         HStack(spacing: 4) {
             Circle().fill(color).frame(width: 7, height: 7)
             Text(label)
-                .font(.system(size: 11))
+                .font(SteddiTheme.text(11))
                 .foregroundStyle(SteddiTheme.textSecondary)
         }
         .accessibilityElement(children: .combine)

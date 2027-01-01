@@ -298,4 +298,24 @@ struct WeatherChipTests {
     func noReading() {
         #expect(WeatherKitService.heuristicCondition(at: Date()).symbol == nil)
     }
+
+    @Test("In the car the weather shows once it is known, and no empty card before that")
+    @MainActor
+    func inTheCar() async throws {
+        let service = WeatherKitService(
+            provider: { _ in
+                WeatherConditionSnapshot(
+                    kind: .rain, temperatureF: 51.8, fetchedAt: Date(), symbol: "cloud.rain", summary: "Rain"
+                )
+            },
+            apply: { _, _ in }
+        )
+        let chip = CarPlayWeather(service: service)
+        #expect(chip.card.isHidden)
+        await service.refresh(at: testLocation)
+        for _ in 0..<100 where chip.card.isHidden { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(!chip.card.isHidden)
+        #expect(chip.symbol.image != nil)
+        #expect(chip.temperature.text == WeatherConditionSnapshot(temperatureF: 51.8).temperatureText())
+    }
 }

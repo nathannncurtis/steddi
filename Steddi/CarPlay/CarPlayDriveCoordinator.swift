@@ -16,10 +16,15 @@ protocol CarPlaySurface: AnyObject {
     func finishTrip()
     func cancelTrip()
     func showIdle()
+    /// A route is being looked for, and the driver can still call it off.
+    func showFinding(_ isFinding: Bool)
     func present(_ alert: CarPlayAlert)
     func updateAlert(_ alert: CarPlayAlert)
     func dismissAlert()
     func showSpeedLimit(_ text: String?)
+    /// The route choice open on the phone, and its end.
+    func showPhonePreview(_ open: OpenPreview)
+    func closePhonePreview(_ id: UUID)
 }
 
 /// Keeps one car screen in step with the drive session. It holds no drive state of its own, so
@@ -56,10 +61,15 @@ final class CarPlayDriveCoordinator {
     private var arrivedName: String?
 
     private var alert: CarPlayAlert?
-    private var acknowledgedCameras: Set<String> = []
+    private var cameraPanel = CarPlayCameraPanel()
+    private var acknowledgedZone: UUID?
     private var continuedNotice: UUID?
+    private var phonePreview: UUID?
 
     private(set) var arrivalTask: Task<Void, Never>?
+    private(set) var findingTask: Task<Void, Never>?
+    private(set) var cameraTask: Task<Void, Never>?
+    private var showsFinding = false
 
     init(
         session: DriveSession,
@@ -85,6 +95,10 @@ final class CarPlayDriveCoordinator {
         guard !isRunning else { return }
         isRunning = true
         surface?.showIdle()
+        if let open = session.previewForCar {
+            phonePreview = open.id
+            surface?.showPhonePreview(open)
+        }
         observe()
     }
 
@@ -92,6 +106,8 @@ final class CarPlayDriveCoordinator {
     func stop() {
         isRunning = false
         arrivalTask?.cancel()
+        findingTask?.cancel()
+        cameraTask?.cancel()
         if stage != .idle { surface?.cancelTrip() }
         stage = .idle
         surface = nil
@@ -108,14 +124,31 @@ final class CarPlayDriveCoordinator {
 
     func refresh() {
         guard isRunning else { return }
+        refreshFinding()
         refreshTrip()
         refreshAlert()
+        if let phonePreview, session.openPreview?.id != phonePreview {
+            self.phonePreview = nil
+            surface?.closePhonePreview(phonePreview)
+        }
     }
 
     // MARK: - Commands from the car
 
+    var hasArrived: Bool { session.phase == .arrived }
+
     func endTapped() {
         end(.userEnded)
+    }
+
+    func startCancelled() {
+        session.cancelStart()
+        refresh()
+    }
+
+    func phonePreviewCancelled(_ id: UUID) {
+        guard session.openPreview?.id == id else { return }
+        session.closePreview()
     }
 
     func systemCancelled() {
@@ -129,6 +162,25 @@ final class CarPlayDriveCoordinator {
     }
 
     // MARK: - Trip
+
+    /// Most routes are found at once, and the bar should not flash for those.
+    private func refreshFinding() {
+        let isFinding = session.phase == .routing
+        guard isFinding != (findingTask != nil) else { return }
+        findingTask?.cancel()
+        findingTask = nil
+        guard isFinding else {
+            if showsFinding { surface?.showFinding(false) }
+            showsFinding = false
+            return
+        }
+        findingTask = Task { @MainActor [weak self] in
+            await self?.sleep(.seconds(1))
+            guard let self, !Task.isCancelled, self.isRunning, self.session.phase == .routing else { return }
+            self.showsFinding = true
+            self.surface?.showFinding(true)
+        }
+    }
 
     private func refreshTrip() {
         switch session.phase {
@@ -171,12 +223,12 @@ final class CarPlayDriveCoordinator {
 
         let next = CarPlayGuidance.maneuvers(from: engine)
         // The car needs a maneuver at all times, so an empty list keeps the last one.
-        guard let target = engine.currentManeuver, let shown = next.first else { return }
-        let toTurn = max(0, target.along - (engine.navPose?.distanceAlongRoute ?? 0))
+        guard engine.currentManeuver != nil, let shown = next.first else { return }
+        let toTurn = engine.stepDistanceRaw
         let maneuver = CarPlayEstimate(
             meters: toTurn,
             seconds: CarPlayGuidance.secondsToManeuver(
-                meters: toTurn, speedMph: engine.currentSpeedMph,
+                meters: toTurn, speedMph: engine.knownSpeedMph ?? 0,
                 tripMeters: engine.distanceRemainingMeters, tripSeconds: engine.etaSeconds
             ),
             unit: unit, now: now()
@@ -188,14 +240,14 @@ final class CarPlayDriveCoordinator {
 
         let problem = locationProblem()
         let reason = CarPlayGuidance.pause(
-            engine: engine.guidanceState, session: session.guidance, locationProblem: problem
+            engine: engine.guidanceState, session: session.guidance, locationProblem: problem, signal: engine.signal
         )
         speedWarning.update(
-            speedMph: engine.currentSpeedMph, limitMph: engine.speedLimitMph, isEstimated: engine.speedLimitIsEstimated
+            speedMph: engine.knownSpeedMph ?? 0, limitMph: engine.speedLimitMph, isEstimated: engine.speedLimitIsEstimated
         )
         let speed = problem == nil ? CarPlaySpeed(
-            mph: engine.currentSpeedMph, limitMph: engine.speedLimitMph, isEstimated: engine.speedLimitIsEstimated,
-            level: speedWarning.level, unit: unit
+            mph: engine.knownSpeedMph, limitMph: engine.speedLimitMph, isEstimated: engine.speedLimitIsEstimated,
+            level: speedWarning.level, unit: unit, signal: engine.signal
         ) : nil
         if reason == nil, paused != nil {
             paused = nil
@@ -288,7 +340,8 @@ final class CarPlayDriveCoordinator {
         paused = nil
         stops = nil
         arrivedName = nil
-        acknowledgedCameras = []
+        cameraPanel = CarPlayCameraPanel()
+        acknowledgedZone = nil
         if limit != nil {
             limit = nil
             surface?.showSpeedLimit(nil)
@@ -298,7 +351,7 @@ final class CarPlayDriveCoordinator {
     // MARK: - Alerts
 
     /// CarPlay shows one navigation alert at a time. A stop that needs an answer comes first, then
-    /// a camera, which is brief, then a faster route.
+    /// a camera and a no-go zone, which are brief, then a faster route.
     private func wantedAlert() -> CarPlayAlert? {
         if session.awaitingNextLeg, let notice = session.tripArrival {
             return .nextLeg(
@@ -311,10 +364,16 @@ final class CarPlayDriveCoordinator {
                 .arrived(driveID: id, name: $0, side: session.drive?.engine.arrivalSide ?? .none)
             }
         }
-        guard case .guiding = stage, session.phase == .active, let engine = session.drive?.engine else { return nil }
-        if let camera = engine.approachingCamera, camera.alertClass != .iconOnly,
-           !acknowledgedCameras.contains(camera.alertID) {
+        guard case .guiding(let id) = stage, session.phase == .active, let engine = session.drive?.engine else { return nil }
+        let isOver = !engine.speedLimitIsEstimated && engine.speedLimitMph.map { (engine.knownSpeedMph ?? 0) > $0 } == true
+        if let camera = cameraPanel.camera(
+            engine.approachingCamera.flatMap { $0.alertClass == .iconOnly ? nil : $0 },
+            isOver: isOver, answered: mirror.answeredCameras.ids(on: id), now: now()
+        ) {
             return CarPlayGuidance.cameraAlert(camera, limit: limit, unit: unit())
+        }
+        if let zone = session.zoneAhead, zone.id != acknowledgedZone {
+            return .zone(id: zone.id, name: zone.name)
         }
         if let suggestion = mirror.rerouteSuggestion {
             return .fasterRoute(
@@ -336,6 +395,18 @@ final class CarPlayDriveCoordinator {
         }
         if old != nil { surface?.dismissAlert() }
         if let wanted { surface?.present(wanted) }
+        closeCameraLater()
+    }
+
+    /// Standing in a jam nothing else changes, so nothing else would take the panel down.
+    private func closeCameraLater() {
+        cameraTask?.cancel()
+        guard case .camera? = alert else { return }
+        cameraTask = Task { @MainActor [weak self] in
+            await self?.sleep(.seconds(CarPlayCameraPanel.seconds))
+            guard let self, !Task.isCancelled else { return }
+            self.refresh()
+        }
     }
 
     func alertAccepted(_ answered: CarPlayAlert) {
@@ -346,7 +417,9 @@ final class CarPlayDriveCoordinator {
             continuedNotice = noticeID
             session.continueTrip()
         case .camera(let id, _, _, _):
-            acknowledgedCameras.insert(id)
+            noteAnswered(id)
+        case .zone(let id, _):
+            acknowledgedZone = id
         case .fasterRoute(let routeID, _, _):
             session.switchRoute(to: routeID)
             mirror.rerouteSuggestion = nil
@@ -356,6 +429,22 @@ final class CarPlayDriveCoordinator {
         refresh()
     }
 
+    private func noteAnswered(_ camera: String) {
+        guard case .guiding(let drive) = stage else { return }
+        mirror.answeredCameras.insert(camera, on: drive)
+    }
+
+    /// Closed without an answer. A stop still needs one, so it asks again; for the rest closing means no.
+    func alertClosed(_ closed: CarPlayAlert) {
+        guard closed.key == alert?.key else { return }
+        if case .nextLeg = closed {
+            alert = nil
+            refresh()
+        } else {
+            alertDeclined(closed)
+        }
+    }
+
     func alertDeclined(_ answered: CarPlayAlert) {
         guard answered.key == alert?.key else { return }
         alert = nil
@@ -363,7 +452,9 @@ final class CarPlayDriveCoordinator {
         case .nextLeg:
             end(.userEnded)
         case .camera(let id, _, _, _):
-            acknowledgedCameras.insert(id)
+            noteAnswered(id)
+        case .zone(let id, _):
+            acknowledgedZone = id
         case .fasterRoute:
             mirror.dismissRerouteSuggestion()
         case .arrived:

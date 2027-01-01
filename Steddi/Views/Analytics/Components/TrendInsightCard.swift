@@ -42,7 +42,7 @@ struct TrendInsightCard: View {
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
             Image(systemName: sentimentIcon)
-                .font(.system(size: 14, weight: .bold))
+                .font(SteddiTheme.text(14, .bold))
                 .foregroundStyle(sentimentColor)
                 .frame(width: 32, height: 32)
                 .background(Circle().fill(sentimentColor.opacity(0.15)))

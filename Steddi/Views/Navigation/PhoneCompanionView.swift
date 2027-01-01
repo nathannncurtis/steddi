@@ -33,7 +33,7 @@ struct PhoneCompanionView: View {
         )
         GeometryReader { space in
             let screen = NavScreen.live(size: space.size)
-            ZStack(alignment: .bottom) {
+            ZStack {
                 SteddiTheme.surfacePrimary.ignoresSafeArea()
 
                 if screen.isLandscape {
@@ -46,6 +46,7 @@ struct PhoneCompanionView: View {
                             bottomBar(readout, screen)
                         }
                         turnList(rows, readout, screen)
+                            .overlay(alignment: .bottom) { cards(readout, screen) }
                     }
                     .padding(.horizontal, 16)
                     .padding(.top, 8)
@@ -54,30 +55,13 @@ struct PhoneCompanionView: View {
                         header(readout, screen)
                         tripLeg(screen)
                         turnList(rows, readout, screen)
+                            .overlay(alignment: .bottom) { cards(readout, screen) }
                         if !readout.hasArrived { overview(readout, screen) }
                         bottomBar(readout, screen)
                     }
                     .padding(.horizontal, 16)
                     .padding(.top, 16)
                 }
-
-                VStack(spacing: 8) {
-                    if session?.isParked != true, let alert = engine?.approachingCamera {
-                        NavAheadCardView(
-                            card: companionCard(alert), ahead: .camera(alert), screen: screen,
-                            highContrast: highContrast, onNotThere: {}
-                        )
-                        .padding(.horizontal, 16)
-                    }
-                    if !readout.hasArrived, let suggestion = navState.rerouteSuggestion {
-                        RerouteCardView(
-                            suggestion: suggestion, navState: navState, onSwitch: onSwitchRoute
-                        )
-                        .id(suggestion.routeID)
-                    }
-                }
-                .frame(maxWidth: 420)
-                .padding(.bottom, 100)
             }
         }
         .preferredColorScheme((ThemeModeEx(rawValue: themeModeEx) ?? .dynamic).colorScheme)
@@ -88,6 +72,25 @@ struct PhoneCompanionView: View {
                 try? await Task.sleep(for: .seconds(1))
             }
         }
+    }
+
+    /// Over the turn list, so the time left and the arrival time stay in view.
+    private func cards(_ readout: NavReadout, _ screen: NavScreen) -> some View {
+        VStack(spacing: 8) {
+            if session?.isParked != true, let alert = engine?.approachingCamera {
+                NavAheadCardView(
+                    card: companionCard(alert), ahead: .camera(alert), screen: screen,
+                    highContrast: highContrast, onNotThere: {}
+                )
+            }
+            if !readout.hasArrived, let suggestion = navState.rerouteSuggestion {
+                RerouteCardView(
+                    suggestion: suggestion, navState: navState, onSwitch: onSwitchRoute
+                )
+                .id(suggestion.routeID)
+            }
+        }
+        .frame(maxWidth: 420)
     }
 
     /// CarPlay is the screen being driven by, so the phone only names the camera.
@@ -151,10 +154,10 @@ struct PhoneCompanionView: View {
     private func turnRow(_ row: NavUpcomingRow, isFirst: Bool, isShaded: Bool, _ screen: NavScreen) -> some View {
         HStack(spacing: 12) {
             Image(systemName: row.symbol)
-                .font(.system(size: 18, weight: .semibold))
+                .font(SteddiTheme.text(18, .semibold))
                 .foregroundStyle(row.isArrival ? SteddiTheme.textPrimary : isFirst ? SteddiTheme.accent : SteddiTheme.textSecondary)
                 .frame(width: 36, height: 36)
-                .background(isFirst ? SteddiTheme.accentSubtle : SteddiTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 10))
+                .background(isFirst ? SteddiTheme.accentSubtle : SteddiTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: SteddiTheme.radiusSmall))
             Text(row.distance)
                 .font(SteddiTheme.mono(screen.base(.detail)))
                 .lineLimit(1)
@@ -188,6 +191,7 @@ struct PhoneCompanionView: View {
                 divider
                 stat(trip.arrival, label: "arrival", isStrong: true, screen)
             }
+            .opacity(readout.isTimeOld ? 0.6 : 1)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(trip.spoken)
             if !readout.roadName.isEmpty {

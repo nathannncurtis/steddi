@@ -7,10 +7,8 @@ class PhoneSceneDelegate: UIResponder, UIWindowSceneDelegate {
 
     var window: UIWindow?
 
-    /// Hosting controller for the SwiftUI tree. Kept so dynamic theme updates
-    /// can bump its theme-revision trait override (see `applyThemeRevision`).
-    private weak var hostingController: UIViewController?
     private var dynamicThemeObserver: NSObjectProtocol?
+    private var tintObservers: [NSObjectProtocol] = []
 
     func scene(
         _ scene: UIScene,
@@ -29,9 +27,11 @@ class PhoneSceneDelegate: UIResponder, UIWindowSceneDelegate {
         #endif
         guard let appDelegate = UIApplication.shared.delegate as? AppDelegate else { return }
 
+        OnboardingCoordinator.completeInterruptedSetup()
         let container = appDelegate.modelContainer
-        let rootView = SteddiRootView(storageWarning: appDelegate.storageWarning)
+        let rootView = SteddiRootView()
             .modelContainer(container)
+            .environment(\.savedDataIsClosed, appDelegate.savedDataIsClosed)
             .environment(appDelegate.locationService)
             .environment(appDelegate.offlineCacheService)
             .environment(appDelegate.commuteNotificationService)
@@ -41,26 +41,19 @@ class PhoneSceneDelegate: UIResponder, UIWindowSceneDelegate {
             .environment(PendingUIRouteStore.shared)
 
         let window = UIWindow(windowScene: windowScene)
-        switch SteddiTheme.currentThemeModeEx {
-        case .dark: window.backgroundColor = .black
-        case .light: window.backgroundColor = .white
-        case .grey: window.backgroundColor = ThemePalette.grey.surfacePrimary.uiColor
-        // Dynamic: match the engine's resolved surface so the launch frame
-        // never flashes the wrong polarity mid-transition.
-        case .dynamic: window.backgroundColor = ThemeEngine.shared.currentState.surfacePrimary.uiColor
-        }
+        // The launch frame shows this before the first page is drawn.
+        window.backgroundColor = ThemeEngine.shared.currentState.surfacePrimary.uiColor
         let hosting = UIHostingController(rootView: rootView)
         window.rootViewController = hosting
-        self.hostingController = hosting
+        self.window = window
         applyThemeRevision()
         window.makeKeyAndVisible()
-        self.window = window
         EmergencyContactStore.shared.reload()
         SpotifyAccount.shared.reload()
 
         // Single injection point for dynamic theme propagation: every engine
-        // step posts `.steddiDynamicThemeUpdated`; bumping the hosting
-        // controller's theme-revision trait re-resolves every dynamic
+        // step posts `.steddiDynamicThemeUpdated`; bumping the
+        // window's theme-revision trait re-resolves every dynamic
         // `SteddiTheme` color in the SwiftUI tree (HomeView, the nav overlay,
         // every card) against the latest snapshot, without rebuilding state.
         dynamicThemeObserver = NotificationCenter.default.addObserver(
@@ -69,6 +62,13 @@ class PhoneSceneDelegate: UIResponder, UIWindowSceneDelegate {
             queue: .main
         ) { [weak self] _ in
             self?.applyThemeRevision()
+        }
+        tintObservers = [
+            Notification.Name.steddiAccentColorChanged, UIAccessibility.darkerSystemColorsStatusDidChangeNotification
+        ].map { name in
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                self?.applyTint()
+            }
         }
 
         // Handle any URLs passed at launch
@@ -82,13 +82,24 @@ class PhoneSceneDelegate: UIResponder, UIWindowSceneDelegate {
         if let dynamicThemeObserver {
             NotificationCenter.default.removeObserver(dynamicThemeObserver)
         }
+        tintObservers.forEach { NotificationCenter.default.removeObserver($0) }
     }
 
-    /// Mirror the engine's published revision into the hosting controller's
-    /// trait overrides. `ThemeRevisionTrait.affectsColorAppearance` makes UIKit
+    /// Mirror the engine's published revision into the window's trait overrides, which reach
+    /// open pages and sheets too. `ThemeRevisionTrait.affectsColorAppearance` makes UIKit
     /// re-invoke every dynamic color provider in the subtree when this changes.
     private func applyThemeRevision() {
-        hostingController?.traitOverrides[ThemeRevisionTrait.self] = ThemeEngine.revision
+        window?.traitOverrides[ThemeRevisionTrait.self] = ThemeEngine.revision
+        applyTint()
+    }
+
+    /// Alerts, menus and back buttons take their color from the window.
+    private func applyTint() {
+        guard let window else { return }
+        let tint = UIAccessibility.isDarkerSystemColorsEnabled
+            ? nil
+            : UIColor(SteddiTheme.accent).resolvedColor(with: window.traitCollection)
+        if tint == nil || window.tintColor != tint { window.tintColor = tint }
     }
 
     func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
@@ -253,15 +264,8 @@ class PhoneSceneDelegate: UIResponder, UIWindowSceneDelegate {
 
 /// Reactive root view that switches between onboarding and home
 private struct SteddiRootView: View {
-    let storageWarning: String?
-
     @AppStorage("hasCompletedOnboarding") private var hasCompletedOnboarding = false
     @AppStorage(ThemeModeEx.defaultsKey) private var themeModeEx = ThemeModeEx.dynamic.rawValue
-
-    /// Bumped when Reduce Transparency / Increase Contrast toggles so
-    /// `SteddiGlass`-backed chrome re-resolves between live glass and the solid
-    /// `SteddiTheme` fallback.
-    @State private var glassRevision = 0
 
     var body: some View {
         Group {
@@ -271,50 +275,9 @@ private struct SteddiRootView: View {
                 OnboardingView()
             }
         }
-        // Propagate the glass revision through the environment instead of
-        // `.id(glassRevision)`. The old `.id` reset the entire subtree's
-        // IDENTITY on every toggle, which discarded HomeView's navigation @State
-        // (GPS feed task, the nav overlay, Live Activity wiring) — silently
-        // ending an in-progress drive when the user flipped Reduce Transparency
-        // (or, now, Increase Contrast) mid-route. `SteddiGlass.isAvailable` is
-        // read imperatively at each `steddiGlass` call site, so the modifier
-        // reads `\.glassRevision` to register a SwiftUI dependency: bumping it
-        // re-resolves the live-glass ⇄ solid-fallback branch in place, WITHOUT
-        // tearing down any view's state. Navigation survives the toggle.
-        .environment(\.glassRevision, glassRevision)
-        .onReceive(
-            NotificationCenter.default.publisher(
-                for: UIAccessibility.reduceTransparencyStatusDidChangeNotification
-            )
-        ) { _ in
-            glassRevision &+= 1
-        }
-        // Increase Contrast (Darker System Colors) also flips
-        // `SteddiGlass.isAvailable` via `DisplayModeService.useHighContrast`, so
-        // re-resolve glass on its change too — same non-destructive path.
-        .onReceive(
-            NotificationCenter.default.publisher(
-                for: UIAccessibility.darkerSystemColorsStatusDidChangeNotification
-            )
-        ) { _ in
-            glassRevision &+= 1
-        }
+        .wearsAccent()
+        .refreshesGlass()
         .preferredColorScheme(resolvedColorScheme)
-        .safeAreaInset(edge: .top) {
-            if let storageWarning {
-                Label(storageWarning, systemImage: "exclamationmark.triangle.fill")
-                    .font(.footnote.weight(.semibold))
-                    // White-on-red fails WCAG AA body (~3.3–4:1). Use the
-                    // AA-correct on-fill token (near-black, ~5.5:1) over the
-                    // brand warmRed fill — matching the destructive-CTA and
-                    // traffic-badge treatment.
-                    .foregroundStyle(SteddiTheme.contrastingForeground(on: SteddiTheme.warmRedRGB))
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .background(SteddiTheme.warmRed, in: Capsule())
-                    .padding(.top, 4)
-            }
-        }
     }
 
     private var resolvedColorScheme: ColorScheme? {

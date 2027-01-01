@@ -74,6 +74,110 @@ struct NowPlayingServiceTests {
     }
 }
 
+@Suite("Permission for Apple Music")
+@MainActor
+struct MusicAccessTests {
+    @MainActor private final class Phone {
+        var status = MPMediaLibraryAuthorizationStatus.notDetermined
+        var answer = MPMediaLibraryAuthorizationStatus.authorized
+        var isWanted = true
+        var playerUses = 0
+
+        var access: MusicAccess {
+            MusicAccess(
+                status: { self.status }, ask: { self.status = self.answer }, isWanted: { self.isWanted },
+                player: {
+                    self.playerUses += 1
+                    return MPMusicPlayerController.systemMusicPlayer
+                }
+            )
+        }
+    }
+
+    private func drive(_ service: NowPlayingService) {
+        service.registerCommands()
+        service.startObserving()
+        _ = service.heard()
+        _ = service.musicPosition
+        service.togglePlayPause()
+        service.beginSeeking(forward: true)
+        service.endSeeking()
+        service.stopObserving()
+    }
+
+    @Test("A drive never brings up the question about Apple Music")
+    func driveNeverAsks() {
+        let phone = Phone()
+        drive(NowPlayingService(access: phone.access))
+        #expect(phone.playerUses == 0)
+        phone.status = .denied
+        drive(NowPlayingService(access: phone.access))
+        #expect(phone.playerUses == 0)
+    }
+
+    @Test("With the song switched off, Apple Music is left alone")
+    func switchedOff() {
+        let phone = Phone()
+        phone.status = .authorized
+        phone.isWanted = false
+        drive(NowPlayingService(access: phone.access))
+        #expect(phone.playerUses == 0)
+    }
+
+    @Test("After a yes, the songs are followed, also by a screen that was already open")
+    func saidYes() async {
+        let phone = Phone()
+        let service = NowPlayingService(access: phone.access)
+        service.startObserving()
+        #expect(AppleMusicStep(service.musicStatus) == .ask)
+        await service.askForMusic()
+        #expect(AppleMusicStep(service.musicStatus) == .done)
+        #expect(phone.playerUses == 1)
+        service.stopObserving()
+    }
+
+    @Test("After a no, the row in Settings leads to iPhone Settings")
+    func saidNo() async {
+        let phone = Phone()
+        phone.answer = .denied
+        let service = NowPlayingService(access: phone.access)
+        await service.askForMusic()
+        #expect(AppleMusicStep(service.musicStatus) == .openSettings)
+        #expect(AppleMusicStep(.restricted) == .openSettings)
+        #expect(phone.playerUses == 0)
+    }
+}
+
+@Suite("The play button held down")
+@MainActor
+struct SeekHoldTests {
+    @Test("A press shorter than a second never runs the song forward")
+    func shortPress() async {
+        let hold = SeekHold(sleep: { _ in await Task.yield() })
+        var starts = 0, stops = 0
+        hold.press(start: { starts += 1 }, stop: { stops += 1 })
+        let pressed = hold.running
+        hold.release { stops += 1 }
+        await pressed?.value
+        #expect(starts == 0 && stops == 0)
+        #expect(!hold.didSeek)
+    }
+
+    @Test("A hold runs the song forward once and ends by itself when the finger is never lifted")
+    func longPress() async {
+        var slept: [Duration] = []
+        let hold = SeekHold(sleep: { slept.append($0) })
+        var starts = 0, stops = 0
+        hold.press(start: { starts += 1 }, stop: { stops += 1 })
+        await hold.running?.value
+        #expect(slept == [.seconds(1), .seconds(10)])
+        #expect(starts == 1 && stops == 1)
+        #expect(hold.didSeek && !hold.isSeeking)
+        hold.release { stops += 1 }
+        #expect(stops == 1)
+    }
+}
+
 @Suite("Whose audio is playing")
 struct NowPlayingJudgeTests {
     private let start = Date(timeIntervalSince1970: 1_780_000_000)
@@ -95,14 +199,27 @@ struct NowPlayingJudgeTests {
         #expect(quiet == .appleMusic)
     }
 
-    @Test("A podcast that pauses for a spoken turn keeps the bar, and one that stops takes it away")
+    @Test("A short pause keeps the bar for a minute, and then it goes away")
     func otherAppStops() {
         var judge = NowPlayingJudge()
         _ = judge.source(hasTrack: false, isMusicPlaying: false, isOtherAudio: true, now: start)
-        let spoken = judge.source(hasTrack: false, isMusicPlaying: false, isOtherAudio: false, now: start.addingTimeInterval(5))
+        let spoken = judge.source(hasTrack: false, isMusicPlaying: false, isOtherAudio: false, now: start.addingTimeInterval(59))
         #expect(spoken == .otherApp)
-        let stopped = judge.source(hasTrack: false, isMusicPlaying: false, isOtherAudio: false, now: start.addingTimeInterval(11))
+        let stopped = judge.source(hasTrack: false, isMusicPlaying: false, isOtherAudio: false, now: start.addingTimeInterval(61))
         #expect(stopped == .none)
+    }
+
+    @Test("Once another app has played, silence never brings up the track Apple Music still holds")
+    func silenceAfterAnotherApp() {
+        var judge = NowPlayingJudge()
+        _ = judge.source(hasTrack: true, isMusicPlaying: false, isOtherAudio: true, now: start)
+        let paused = judge.source(hasTrack: true, isMusicPlaying: false, isOtherAudio: false, now: start.addingTimeInterval(20))
+        let stopped = judge.source(hasTrack: true, isMusicPlaying: false, isOtherAudio: false, now: start.addingTimeInterval(600))
+        #expect(paused == .otherApp)
+        #expect(stopped == .none)
+        _ = judge.source(hasTrack: true, isMusicPlaying: true, isOtherAudio: true, now: start.addingTimeInterval(700))
+        let music = judge.source(hasTrack: true, isMusicPlaying: false, isOtherAudio: false, now: start.addingTimeInterval(800))
+        #expect(music == .appleMusic)
     }
 
     @Test("Starting Apple Music takes the bar over at once")

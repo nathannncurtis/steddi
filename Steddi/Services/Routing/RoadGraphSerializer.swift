@@ -3,7 +3,9 @@ import CoreLocation
 
 enum RoadGraphSerializer {
 
-    static let formatVersion: UInt8 = 4
+    static let formatVersion: UInt8 = 5
+    /// Files of this version do not say which ramps belong to a highway, so all of them count.
+    static let versionWithoutRamps: UInt8 = 4
 
     private static let magic: [UInt8] = [0x53, 0x52, 0x47, 0x31]
 
@@ -94,7 +96,7 @@ enum RoadGraphSerializer {
     static func deserialize(_ data: Data) -> RoadGraph? {
         var reader = ByteReader(data)
         guard let head = reader.readBytes(4), head == magic else { return nil }
-        guard let version = reader.readU8(), version == formatVersion else { return nil }
+        guard let version = reader.readU8(), version == formatVersion || version == versionWithoutRamps else { return nil }
 
         guard let geomCount = reader.readU32() else { return nil }
         guard reader.canHold(count: geomCount, minBytesEach: 2) else { return nil }
@@ -169,7 +171,8 @@ enum RoadGraphSerializer {
                 freeFlowSpeedMPS: speed,
                 osmWayID: wayID,
                 roadClass: RoadClass(rawValue: classRaw) ?? .unknown,
-                attrs: EdgeAttributes(rawValue: attrsRaw),
+                attrs: version == versionWithoutRamps && EdgeAttributes(rawValue: attrsRaw).contains(.link)
+                    ? EdgeAttributes(rawValue: attrsRaw).union(.highwayRamp) : EdgeAttributes(rawValue: attrsRaw),
                 oncomingLanes: oncoming
             ))
         }

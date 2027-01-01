@@ -10,10 +10,10 @@ struct DriveRowCard: View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(record.title)
-                    .font(.system(size: 15, weight: .medium))
+                    .font(SteddiTheme.text(15, .medium))
                     .foregroundStyle(SteddiTheme.textPrimary)
                 Text(record.endedEarly == true ? "\(record.dateText()) \u{00B7} ended early" : record.dateText())
-                    .font(.system(size: 12))
+                    .font(SteddiTheme.text(12))
                     .foregroundStyle(SteddiTheme.textSecondary)
             }
 
@@ -31,7 +31,7 @@ struct DriveRowCard: View {
             }
 
             Image(systemName: "chevron.right")
-                .font(.system(size: 12, weight: .semibold))
+                .font(SteddiTheme.text(12, .semibold))
                 // Tappable affordance — promote to textSecondary under high
                 // contrast so it clears the 3:1 non-text floor on near-black.
                 .foregroundStyle(SteddiTheme.textMuted(highContrast: DisplayModeService.shared.useHighContrast))
@@ -51,7 +51,7 @@ struct DriveRowCard: View {
     private func trafficChip(seconds: Double) -> some View {
         HStack(spacing: 3) {
             Image(systemName: "car.rear.waves.up")
-                .font(.system(size: 9, weight: .semibold))
+                .font(SteddiTheme.text(9, .semibold))
             Text(AnalyticsFormat.duration(seconds: seconds))
                 .font(SteddiTheme.mono(11))
         }
