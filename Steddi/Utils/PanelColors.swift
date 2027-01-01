@@ -8,7 +8,7 @@ struct PanelColors: Equatable {
     var secondaryText: RGBColor
 
     static let day = PanelColors(.light, surface: ThemePalette.light.surfacePrimary)
-    static let night = PanelColors(.dark, surface: ThemePalette.dark.surfacePrimary)
+    static let night = PanelColors(.dark, surface: SteddiTheme.mapGlassDarkScrimSurface)
     /// The car's cards are dark day and night, like CarPlay's own turn card.
     static let car = PanelColors(.dark, surface: ThemePalette.dark.surfaceSecondary)
 
@@ -22,6 +22,10 @@ struct PanelColors: Equatable {
     @MainActor static var overMap: PanelColors? {
         guard SteddiGlass.isAvailable else { return nil }
         return SteddiTheme.prefersDarkChrome ? .night : .day
+    }
+
+    @MainActor static var accentOverMap: Color {
+        overMap?.legible(SteddiTheme.currentAccentOption.rgb).color ?? SteddiTheme.accent
     }
 
     /// `hue`, shifted until it reads on this panel.

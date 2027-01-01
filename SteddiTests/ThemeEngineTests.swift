@@ -344,6 +344,33 @@ struct ThemeEngineTimeTests {
         #expect(map.overrideUserInterfaceStyle == .dark)
     }
 
+    @Test("The speed turns the same yellow and red on a gray day as on a clear one")
+    func panelsIgnoreTheWeather() throws {
+        let clock = ManualClock(try date(hour: 12))
+        let engine = makeEngine(clock)
+        show(.clear, on: engine)
+        let clear = try #require(PanelColors.overMap)
+        #expect(clear == .day)
+        show(.fog, on: engine)
+        clock.run(for: 20)
+        #expect(engine.currentState.surfacePrimary.r < ThemePalette.light.surfacePrimary.r - 0.3)
+        let fog = try #require(PanelColors.overMap)
+        for hue in [SteddiTheme.warningAmberRGB, SteddiTheme.warmRedRGB] {
+            #expect(fog.legible(hue) == clear.legible(hue))
+        }
+        // Still a yellow and a red, not two near-blacks.
+        #expect(clear.legible(SteddiTheme.warningAmberRGB).r > 0.5)
+        #expect(clear.legible(SteddiTheme.warmRedRGB).r > 0.65)
+    }
+
+    @Test("The car's weather and speed sit on the turn card's color, with words that read on it")
+    func carCards() {
+        let card = PanelColors.car
+        #expect(card.surface == CarPlayScreen.cardColor)
+        #expect(ContrastRatio.ratio(card.text, card.surface) >= ContrastRatio.aaBody)
+        #expect(ContrastRatio.ratio(card.secondaryText, card.surface) >= ContrastRatio.aaBody)
+    }
+
     private final class Flag: @unchecked Sendable {
         var isRaised = false
     }
