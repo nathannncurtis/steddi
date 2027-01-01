@@ -332,7 +332,7 @@ struct RoadConditionWordingTests {
                 createdAt: Date().addingTimeInterval(-(daysAgo + 0.5) * day), note: note
             )
         }
-        #expect(annotation(.other, daysAgo: 0).title == "Road condition")
+        #expect(annotation(.other, daysAgo: 0).title == "Road problem")
         #expect(annotation(.roughSurface, daysAgo: 0).title == "Rough road")
         #expect(annotation(.pothole, daysAgo: 0).subtitle == "Reported today")
         #expect(annotation(.pothole, daysAgo: 1).subtitle == "Reported 1 day ago")

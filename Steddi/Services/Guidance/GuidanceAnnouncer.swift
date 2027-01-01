@@ -358,15 +358,17 @@ struct GuidanceAnnouncer {
         )]
     }
 
-    /// Crawling toward an exit, the half mile call is long gone by the time the lane matters.
+    /// Crawling toward an exit, the half mile call is long gone by the time the lane matters. Decided once,
+    /// at the quarter mile: any later it would run into the last call.
     private mutating func reminder(
         _ target: Maneuver, _ tier: PromptTier, _ limits: Thresholds, _ input: Input, level: GuidanceLevel
     ) -> Announcement? {
         guard level == .full, tier == .near, target.isFreewayChoice, !reminded.contains(target.id),
-              !hasFired(target.id, atOrAbove: .now), input.speed >= 1, input.speed < Self.slowSpeed,
-              input.distanceToTarget <= Self.reminderMeters,
-              let last = spokenAt[target.id], input.time - last > Self.reminderSeconds else { return nil }
+              !hasFired(target.id, atOrAbove: .now), input.speed >= 1,
+              input.distanceToTarget <= Self.reminderMeters else { return nil }
         reminded.insert(target.id)
+        guard input.speed < Self.slowSpeed, let last = spokenAt[target.id],
+              input.time - last > Self.reminderSeconds else { return nil }
         spokenAt[target.id] = input.time
         return Announcement(
             maneuverID: target.id, tier: .near, body: target.spoken, distanceToAlong: target.along,
