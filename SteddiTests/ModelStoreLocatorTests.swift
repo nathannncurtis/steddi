@@ -488,7 +488,7 @@ struct ModelStoreLocatorRecoveryTests {
 
         // Recovered to a real on-disk store, NOT the in-memory "changes won't be
         // saved" fallback.
-        #expect(result.warning == nil)
+        #expect(!result.isTemporary)
 
         // The opened container serves the user's intact legacy data.
         let commutes = try ModelContext(result.container).fetch(FetchDescriptor<Commute>())
@@ -536,7 +536,7 @@ struct ModelStoreLocatorRecoveryTests {
         )
 
         // Migration copy + open succeeded against the group store.
-        #expect(result.warning == nil)
+        #expect(!result.isTemporary)
         #expect(FileManager.default.fileExists(atPath: groupURL.path))
         #expect(defaults.bool(forKey: ModelStoreLocator.groupStoreEstablishedKey) == true)
 
@@ -581,7 +581,7 @@ struct ModelStoreLocatorRecoveryTests {
 
         // In-memory fallback with the user-visible warning — NOT a silent revert to
         // the stale legacy store.
-        #expect(result.warning != nil)
+        #expect(result.isTemporary)
         // The established group store is left in place (not quarantined): it is the
         // source of truth and may recover on a later (e.g. unlocked) launch.
         #expect(FileManager.default.fileExists(atPath: groupURL.path))
@@ -622,7 +622,7 @@ struct ModelStoreLocatorRecoveryTests {
 
         // In-memory fallback with the user-visible warning — NOT a silent revert to
         // the stale legacy store.
-        #expect(result.warning != nil)
+        #expect(result.isTemporary)
 
         // The opened container must NOT be serving the stale legacy data.
         let commutes = try ModelContext(result.container).fetch(FetchDescriptor<Commute>())

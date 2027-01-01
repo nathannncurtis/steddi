@@ -203,6 +203,24 @@ struct OfflineStartTests {
         #expect(!passes(h, east: 3_000, north: 0))
     }
 
+    @Test("The only way out is a toll road: it is said once with Avoid tolls on, and shown until it is passed", arguments: [true, false])
+    func tollRoad(avoids: Bool) async throws {
+        var town = PhoneTown()
+        town.streets[0].extra = #","toll":"yes""#
+        let h = offline(town)
+        h.store.avoids = RoutePreferences(avoidsTolls: avoids, avoidsHighways: false)
+        _ = await h.session.start(toDepot())
+        func labels() -> [String] { h.store.avoids.labels(for: h.session.drive?.plan, lacksLiveTraffic: false) }
+        #expect(labels() == ["Tolls"])
+        #expect(h.spoken.filter { $0.contains(DriveSession.tollLine) }.count == (avoids ? 1 : 0))
+        let end = try #require(h.session.drive?.plan.lastTollMeters)
+        #expect(abs(end - 2_000) < 20)
+        h.drive(from: 0, to: 1_900)
+        #expect(labels() == ["Tolls"])
+        h.drive(from: 1_913, to: 2_100)
+        #expect(labels().isEmpty)
+    }
+
     @Test("Speed limits come from the saved roads, and only where they are saved")
     func speedLimits() throws {
         let directory = temporaryDirectory()

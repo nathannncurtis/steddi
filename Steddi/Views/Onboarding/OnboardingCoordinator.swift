@@ -1,4 +1,5 @@
 import SwiftUI
+import CoreLocation
 import Observation
 
 /// Drives Steddi's first-run flow: a small, ordered set of "beats" the user
@@ -45,12 +46,15 @@ final class OnboardingCoordinator {
             self == OnboardingBeat.allCases.last ? "Get Started" : "Next"
         }
 
-        /// The showcase beats autoplay: after a dwell they auto-advance so a
-        /// hands-off viewer sees the full reel. The hero (which waits on its
-        /// draw-on) and the ask/delight beats (which want a deliberate choice)
-        /// do not. Autoplay itself is driven in the view and gated on Reduce
-        /// Motion / VoiceOver — the coordinator stays a pure, timer-free model.
-        var autoAdvances: Bool { self == .routeRules || self == .turnByTurn }
+        /// Seconds an untouched showcase beat stays before it turns by itself. The hero waits
+        /// on its draw-on, and the ask/delight beats want a deliberate choice.
+        var dwell: TimeInterval? {
+            switch self {
+            case .routeRules: return 8
+            case .turnByTurn: return 6
+            default: return nil
+            }
+        }
     }
 
     /// The beats this flow goes through, in order.
@@ -74,9 +78,94 @@ final class OnboardingCoordinator {
     /// In-progress theme-mode pick. Applied through the engine on completion.
     var selectedTheme: ThemeModeEx = ThemeModeEx.current()
 
-    /// Phone number of a chosen emergency contact, if any. Mirrors the value
-    /// `EmergencyContactStore` keeps.
-    var emergencyContact: String?
+    // MARK: - Pages that turn by themselves
+
+    /// Seconds the current page has been in view, or nil when it waits for Next.
+    private(set) var elapsed: TimeInterval?
+    /// Another app or a call in front stops the clock.
+    var isAppActive = true
+    @ObservationIgnored private var turnedItselfAt: Date?
+
+    /// 0 to 1, or nil when the page doesn't turn by itself.
+    var autoplayProgress: Double? {
+        guard let elapsed, let dwell = currentBeat.dwell else { return nil }
+        return min(1, elapsed / dwell)
+    }
+
+    func startClock(canAutoplay: Bool) {
+        elapsed = canAutoplay && currentBeat.dwell != nil ? 0 : nil
+    }
+
+    func stopClock() {
+        if elapsed != nil { elapsed = nil }
+    }
+
+    /// True when the page has been seen long enough to turn.
+    func tick(by seconds: TimeInterval) -> Bool {
+        guard isAppActive, let elapsed, let dwell = currentBeat.dwell else { return false }
+        self.elapsed = elapsed + seconds
+        return elapsed + seconds >= dwell
+    }
+
+    func pageTurnedItself(at now: Date = Date()) { turnedItselfAt = now }
+
+    /// A thumb already coming down on Next when the page turns by itself must not press the next page's button.
+    func bottomButtonWorks(at now: Date = Date()) -> Bool {
+        turnedItselfAt.map { now.timeIntervalSince($0) >= 0.7 } ?? true
+    }
+
+    // MARK: - Location
+
+    enum LocationStep {
+        case ask, waiting, refused
+    }
+
+    private(set) var locationStep = LocationStep.ask
+
+    /// False when iOS has to ask first.
+    func continueFromLocation(_ status: CLAuthorizationStatus) -> Bool {
+        guard status == .notDetermined else { return true }
+        locationStep = .waiting
+        return false
+    }
+
+    /// True when the page should move on by itself, after a yes.
+    func locationAnswered(_ status: CLAuthorizationStatus) -> Bool {
+        guard currentBeat == .permissions, locationStep != .ask else { return false }
+        switch status {
+        case .notDetermined:
+            return false
+        case .authorizedAlways, .authorizedWhenInUse:
+            locationStep = .ask
+            return true
+        default:
+            locationStep = .refused
+            return false
+        }
+    }
+
+    /// The bottom button's words on this page.
+    var primaryLabel: String {
+        currentBeat == .permissions && locationStep != .refused ? "Continue" : currentBeat.primaryLabel
+    }
+
+    // MARK: - Done
+
+    private static let finishedKey = "steddi.setupFinished"
+
+    /// Setup counts as done at the tap, while `hasCompletedOnboarding` also decides what is on screen.
+    static func markFinished(in defaults: UserDefaults = .standard) {
+        defaults.set(true, forKey: finishedKey)
+    }
+
+    /// For an app closed on the last page, after the tap. Called before the first screen is made.
+    static func completeInterruptedSetup(in defaults: UserDefaults = .standard) {
+        guard defaults.bool(forKey: finishedKey) else { return }
+        defaults.removeObject(forKey: finishedKey)
+        defaults.set(true, forKey: "hasCompletedOnboarding")
+    }
+
+    // MARK: - Transitions
 
     /// True while a beat transition is in flight, so the footer can disable its
     /// buttons and avoid double-advances during the animation window.
@@ -102,16 +191,17 @@ final class OnboardingCoordinator {
         return true
     }
 
+    /// Back to the page before. Returns false on the first one.
+    @discardableResult
+    func goBack() -> Bool {
+        guard let idx = beats.firstIndex(of: currentBeat), idx > 0 else { return false }
+        currentBeat = beats[idx - 1]
+        return true
+    }
+
     /// Jump straight to the final beat's *next* step — i.e. end the flow. The
     /// caller completes onboarding; this just records intent for any observers.
     func skipToCompletion() {
         currentBeat = beats.last ?? .emergency
-    }
-
-    /// Record the contact choice from the picker. `nil` clears it (user backed
-    /// out of the picker without choosing).
-    func setEmergencyContact(_ phone: String?) {
-        let trimmed = phone?.trimmingCharacters(in: .whitespacesAndNewlines)
-        emergencyContact = (trimmed?.isEmpty == false) ? trimmed : nil
     }
 }

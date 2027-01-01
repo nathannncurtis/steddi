@@ -8,6 +8,22 @@ import SwiftData
 struct CommuteRouteCheckTests {
     private let road = TestRoad.bend
 
+    @Test("Settings says what saved routes change, and each line goes away once it is no longer true")
+    @MainActor
+    func savedRouteNotes() throws {
+        let context = try inMemoryContext()
+        let commute = roadCommute(in: context)
+        #expect(SavedRouteNotes.avoidance([commute]) == nil)
+        #expect(SavedRouteNotes.suggestions([commute]) != nil)
+
+        addRoute(road.line, to: commute, in: context)
+        #expect(SavedRouteNotes.avoidance([commute]) == "Routes you saved are driven as saved.")
+        #expect(SavedRouteNotes.suggestions([commute]) != nil)
+
+        addRoute([road.line[0], road.line[2]], to: commute, rank: 1, in: context)
+        #expect(SavedRouteNotes.suggestions([commute]) == nil)
+    }
+
     @Test("A drive ended at a petrol stop is never offered")
     func endedEarly() throws {
         let context = try inMemoryContext()

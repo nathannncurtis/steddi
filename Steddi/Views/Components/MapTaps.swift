@@ -35,15 +35,7 @@ enum NumberedPin {
             ctx.cgContext.setFillColor(SteddiTheme.accentUIColor.cgColor)
             ctx.cgContext.fillEllipse(in: rect)
 
-            // Two rings, one dark and one light, so the edge shows on any map and any accent.
-            let innerEdge = SteddiTheme.onAccentRGB
-            let outerEdge = ContrastRatio.contrastingForeground(on: innerEdge)
-            ctx.cgContext.setStrokeColor(outerEdge.uiColor.cgColor)
-            ctx.cgContext.setLineWidth(1)
-            ctx.cgContext.strokeEllipse(in: rect.insetBy(dx: 0.5, dy: 0.5))
-            ctx.cgContext.setStrokeColor(innerEdge.uiColor.cgColor)
-            ctx.cgContext.setLineWidth(1.5)
-            ctx.cgContext.strokeEllipse(in: rect.insetBy(dx: 1.75, dy: 1.75))
+            StopRing.stroke(in: rect, context: ctx.cgContext)
 
             let text = "\(number)" as NSString
             let attributes: [NSAttributedString.Key: Any] = [

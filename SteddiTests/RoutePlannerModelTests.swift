@@ -51,6 +51,24 @@ struct RoutePlannerModelTests {
         #expect(commute.orderedRoutes.isEmpty)
     }
 
+    @Test("A planned route through a no-go zone says so")
+    func namesTheZone() async throws {
+        let context = try inMemoryContext()
+        let commute = roadCommute(in: context)
+        let line = answer(road.line)
+        let model = RoutePlannerModel(commute: commute, timer: { $0 }, router: { _ in line })
+        await model.calculate()?.value
+        #expect(model.zoneWarning == nil)
+
+        let spot = road.at(2_500)
+        context.insert(NoGoZone(
+            latitude: spot.latitude, longitude: spot.longitude, radiusMeters: 200, name: "School zone", isGlobal: true
+        ))
+        await model.calculate()?.value
+        #expect(model.zoneWarning == "Passes through School zone")
+        #expect(model.canSave)
+    }
+
     @Test("A finished route saves in the direction shown, ahead of the old one")
     func savesShownDirection() async throws {
         let context = try inMemoryContext()

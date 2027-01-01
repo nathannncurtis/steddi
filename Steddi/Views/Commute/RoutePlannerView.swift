@@ -64,8 +64,8 @@ struct RoutePlannerView: View {
                 .font(.system(size: 18, weight: .semibold))
                 .foregroundStyle(SteddiTheme.textPrimary)
                 .frame(width: 44, height: 44)
-                .mapGlassScrim(in: RoundedRectangle(cornerRadius: 12))
-                .steddiGlass(interactive: true, in: RoundedRectangle(cornerRadius: 12))
+                .mapGlassScrim(in: RoundedRectangle(cornerRadius: SteddiTheme.radiusButton))
+                .steddiGlass(interactive: true, in: RoundedRectangle(cornerRadius: SteddiTheme.radiusButton))
         }
         .accessibilityLabel(title)
     }
@@ -91,7 +91,7 @@ struct RoutePlannerView: View {
                 zoom("Zoom in", icon: "plus", by: 0.5)
                 zoom("Zoom out", icon: "minus", by: 2)
             }
-            .shadow(color: .black.opacity(0.3), radius: 8, y: 3)
+            .floatingShadow()
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
             .padding(.trailing, 16)
             .padding(.top, isLandscape ? 64 : 180)
@@ -163,8 +163,8 @@ struct RoutePlannerView: View {
                     .tint(SteddiTheme.accent)
                     .scaleEffect(x: 1.2, y: 1.2)
                     .frame(width: 56, height: 56)
-                    .mapGlassScrim(in: RoundedRectangle(cornerRadius: 14))
-                    .steddiGlass(in: RoundedRectangle(cornerRadius: 14))
+                    .mapGlassScrim(in: RoundedRectangle(cornerRadius: SteddiTheme.radiusButton))
+                    .steddiGlass(in: RoundedRectangle(cornerRadius: SteddiTheme.radiusButton))
             }
         }
         .preferredColorScheme(resolvedColorScheme)
@@ -248,6 +248,13 @@ struct RoutePlannerView: View {
                 }
             }
 
+            if let warning = model.zoneWarning {
+                Label(warning, systemImage: "exclamationmark.triangle.fill")
+                    .font(SteddiTheme.body(14))
+                    .foregroundStyle(SteddiTheme.textPrimary)
+                    .multilineTextAlignment(.center)
+            }
+
             if let message = model.message {
                 VStack(spacing: 4) {
                     Text(message)
@@ -289,7 +296,7 @@ struct RoutePlannerView: View {
                 TextField("Route name (optional)", text: $routeName)
                     .font(SteddiTheme.body(15))
                     .padding(10)
-                    .background(SteddiTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 10))
+                    .background(SteddiTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: SteddiTheme.radiusSmall))
             }
 
             HStack {
@@ -323,7 +330,7 @@ struct RoutePlannerView: View {
         .mapGlassScrim(in: bottomCardShape)
         .steddiGlass(in: bottomCardShape)
         .clipShape(bottomCardShape)
-        .shadow(color: .black.opacity(0.3), radius: 16, y: -4)
+        .floatingShadow(rising: true)
     }
 }
 
@@ -386,8 +393,7 @@ struct RoutePlannerMap: UIViewRepresentable {
     }
 
     func makeUIView(context: Context) -> MKMapView {
-        let mapView = MKMapView(frame: .zero)
-        mapView.overrideUserInterfaceStyle = SteddiTheme.currentThemeMode.mapInterfaceStyle
+        let mapView = ThemedMapView(frame: .zero)
         mapView.delegate = context.coordinator
 
         mapView.preferredConfiguration = SteddiTheme.mapConfiguration(traffic: false)
@@ -489,7 +495,7 @@ struct RoutePlannerMap: UIViewRepresentable {
         func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
             guard let line = overlay as? PlannedLine else { return MKOverlayRenderer(overlay: overlay) }
             let renderer = MKPolylineRenderer(polyline: line)
-            renderer.strokeColor = SteddiTheme.accentUIColor
+            renderer.strokeColor = RouteLook.line(onDarkMap: mapView.isDark)
             renderer.lineWidth = 6
             renderer.lineCap = .round
             renderer.lineJoin = .round

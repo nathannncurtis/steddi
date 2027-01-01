@@ -127,7 +127,7 @@ struct RoadConditionReconfirmSheet: View {
             .frame(maxWidth: .infinity)
             .padding(.vertical, 14)
             .foregroundStyle(fill.map { SteddiTheme.contrastingForeground(on: $0) } ?? SteddiTheme.textSecondary)
-            .background(fill?.color ?? SteddiTheme.surfaceSecondary, in: RoundedRectangle(cornerRadius: 14))
+            .background(fill?.color ?? SteddiTheme.surfaceSecondary, in: RoundedRectangle(cornerRadius: SteddiTheme.radiusButton))
         }
     }
 

@@ -21,7 +21,7 @@ struct NavAheadCardView: View {
                     .font(.system(size: screen.points(.card), weight: .semibold))
                     .foregroundStyle(SteddiTheme.contrastingForeground(on: ahead.rgb))
                     .frame(width: iconSide, height: iconSide)
-                    .background(ahead.color, in: RoundedRectangle(cornerRadius: 10))
+                    .background(ahead.color, in: RoundedRectangle(cornerRadius: SteddiTheme.radiusSmall))
                 if card.isCompact {
                     Text("\(card.title), \(card.distance)")
                         .font(titleFont)

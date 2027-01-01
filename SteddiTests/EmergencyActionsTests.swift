@@ -93,6 +93,89 @@ struct EmergencyActionsTests {
         #expect(EmergencyActions.positionTitle(measuredAt: old, accuracy: 10, now: now) == "Last known location")
     }
 
+    private func fix(east: Double, accuracy: Double, after seconds: TimeInterval) -> CLLocation {
+        DriveTestRoad.fix(
+            east: east, accuracy: accuracy, at: Date(timeIntervalSince1970: 1_780_000_000 + seconds)
+        )
+    }
+
+    @Test("The numbers hold still while the car does, and follow a real move or a much better position")
+    func heldPosition() {
+        var position = EmergencyPosition(fix(east: 0, accuracy: 20, after: 0))
+        let start = position.coordinate.longitude
+
+        position.take(fix(east: 15, accuracy: 18, after: 5))
+        #expect(position.coordinate.longitude == start)
+        #expect(position.measuredAt == Date(timeIntervalSince1970: 1_780_000_005))
+        #expect(position.accuracy == 20)
+
+        position.take(fix(east: 60, accuracy: 200, after: 10))
+        #expect(position.coordinate.longitude == start)
+
+        position.take(fix(east: 4, accuracy: 8, after: 15))
+        #expect(position.coordinate.longitude != start)
+        #expect(position.accuracy == 8)
+
+        position.take(fix(east: 40, accuracy: 15, after: 20))
+        #expect(position.coordinate.longitude == DriveTestRoad.point(east: 40).longitude)
+    }
+
+    @Test("The road is named with the way the car was going, and left out once it is old or behind the car")
+    func roadLine() {
+        let now = Date(timeIntervalSince1970: 1_780_000_000)
+        let here = DriveTestRoad.point(east: 0)
+        func line(heading: Double = 2, age: TimeInterval = 30, east: Double = 20) -> String? {
+            EmergencyActions.roadLine(
+                RoadSighting(
+                    name: "Prairie Road", heading: heading, coordinate: DriveTestRoad.point(east: east),
+                    at: now.addingTimeInterval(-age)
+                ),
+                at: here, now: now
+            )
+        }
+        #expect(line() == "On Prairie Road, heading north")
+        #expect(line(heading: 350) == "On Prairie Road, heading north")
+        #expect(line(heading: 230) == "On Prairie Road, heading southwest")
+        #expect(line(age: 150) == nil)
+        #expect(line(east: 300) == nil)
+        #expect(EmergencyActions.roadLine(nil, at: here, now: now) == nil)
+
+        let message = EmergencyActions.helpMessage(coordinate: place, measuredAt: nil, road: line())
+        #expect(message.hasPrefix("I need help. On Prairie Road, heading north. My location: 40.12345"))
+    }
+
+    @Test("The card says how close the position is")
+    func closeness() {
+        #expect(EmergencyActions.closeness(9, unit: .miles) == "Within about 30 ft")
+        #expect(EmergencyActions.closeness(12, unit: .kilometers) == "Within about 10 m")
+    }
+
+    @Test("A number too short to dial is not taken for a contact", arguments: [
+        ("55", false), ("555-010", false), ("555-0101", true), ("+1 (555) 010-0199", true), ("", false)
+    ])
+    func completeNumber(phone: String, isComplete: Bool) {
+        #expect(EmergencyActions.isComplete(phone) == isComplete)
+    }
+
+    @Test("The roadside number is offered where it works")
+    func roadsideRegions() {
+        #expect(EmergencyActions.offersRoadside(region: "US"))
+        #expect(EmergencyActions.offersRoadside(region: "CA"))
+        #expect(!EmergencyActions.offersRoadside(region: "DE"))
+    }
+
+    @Test("Opened at speed it leaves the turn card in view; parked, from Home or beside the car's screen it is full size")
+    @MainActor
+    func heightAtSpeed() {
+        let screen = DriveEmergencyScreen()
+        screen.open(speed: 13)
+        #expect(screen.visit?.leavesTurnInView == true)
+        screen.open(speed: 1)
+        #expect(screen.visit?.leavesTurnInView == false)
+        screen.open()
+        #expect(screen.visit?.leavesTurnInView == false)
+    }
+
     @Test("Every state without working location names itself and offers a way on", arguments: [
         (CLAuthorizationStatus.denied, false, "Location is off for Steddi", EmergencyLocationNotice.Fix.openSettings),
         (.restricted, false, "Location is blocked on this iPhone", .openSettings),

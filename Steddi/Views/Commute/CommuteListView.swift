@@ -32,7 +32,7 @@ struct CommuteListView: View {
                     description: Text("Add the drive you make most. Steddi learns when you leave and watches its traffic.")
                 )
             } else {
-                List {
+                SteddiList {
                     ForEach(commutes) { commute in
                         NavigationLink {
                             CommuteDetailView(commute: commute)
@@ -69,6 +69,7 @@ struct CommuteListView: View {
         }
         .sheet(isPresented: $showNewCommute) {
             NewCommuteSheet()
+                .keepsPageOpen()
         }
         .confirmsDeletion(of: $deletion, delete: deleteCommute)
         .alert("The commute wasn't deleted", isPresented: $deleteFailed) {
@@ -144,6 +145,7 @@ struct NewCommuteSheet: View {
     @AppStorage(ThemeModeEx.defaultsKey) private var themeModeEx = ThemeModeEx.dynamic.rawValue
 
     @Environment(CommuteNotificationService.self) private var notificationService: CommuteNotificationService?
+    @AppStorage(CommuteNotificationService.globalEnabledKey) private var alertsEnabledInSettings = true
     @State private var name = ""
     @State private var origin: PickedPlace?
     @State private var destination: PickedPlace?
@@ -156,7 +158,7 @@ struct NewCommuteSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            SteddiForm {
                 Section {
                     TextField(origin == nil || destination == nil ? "Commute name" : defaultName, text: $name)
                 }
@@ -167,6 +169,8 @@ struct NewCommuteSheet: View {
                 } footer: {
                     if endsMatch {
                         Text("Both ends are the same place. Pick a different one.")
+                    } else if asksForAlerts {
+                        Text("Next, allow notifications so Steddi can tell you when traffic means leaving early.")
                     }
                 }
             }
@@ -245,7 +249,21 @@ struct NewCommuteSheet: View {
             return
         }
         notificationService?.commutesChanged()
-        dismiss()
+        guard asksForAlerts, let notificationService else {
+            dismiss()
+            return
+        }
+        Task {
+            await notificationService.requestAuthorization()
+            dismiss()
+        }
+    }
+
+    private var asksForAlerts: Bool {
+        CommuteEditing.shouldAskPermission(
+            alertsOn: true, onInSettings: alertsEnabledInSettings,
+            permission: notificationService?.authorizationStatus
+        )
     }
 }
 

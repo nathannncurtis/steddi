@@ -58,6 +58,8 @@ final class NavigationStateManager {
     /// instead of reaching into HomeView state.
     var activeTrip: Trip? = nil
 
+    @ObservationIgnored var answeredCameras = AnsweredCameras()
+
     /// The currently surfaced reroute suggestion, as a `Sendable` VALUE snapshot —
     /// NOT a live `@Model Route`. The reroute card (SteddiNavOverlay /
     /// PhoneCompanionView) renders for up to ~30s and re-reads this on EVERY

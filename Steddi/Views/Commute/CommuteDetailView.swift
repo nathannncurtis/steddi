@@ -44,7 +44,7 @@ struct CommuteDetailView: View {
     }
 
     private var editor: some View {
-        Form {
+        SteddiForm {
             placesSection
             routesSection(.originToDestination)
             routesSection(.destinationToOrigin)
@@ -66,6 +66,7 @@ struct CommuteDetailView: View {
                         for: commute, isDriving: session?.drive?.context.commuteID == commute.id
                     )
                 }
+                .foregroundStyle(SteddiTheme.warmRedText)
                 .frame(maxWidth: .infinity)
             }
         }
@@ -105,6 +106,7 @@ struct CommuteDetailView: View {
         }
         .sheet(isPresented: $showAddRoute) {
             RoutePlannerView(commute: commute)
+                .keepsPageOpen()
         }
         .sheet(item: $editingPlace, onDismiss: reviewPickedPlace) { endpoint in
             LocationPickerView(title: endpoint.pickerTitle) { place in
@@ -454,7 +456,7 @@ struct CommuteDetailView: View {
 
     private var alertsSection: some View {
         Section {
-            Toggle("Leave-early alerts", isOn: $commute.notificationsEnabled)
+            Toggle("Commute alerts", isOn: $commute.notificationsEnabled)
                 .onChange(of: commute.notificationsEnabled) { _, isOn in
                     if isOn { askForAlertsIfNeeded() }
                 }

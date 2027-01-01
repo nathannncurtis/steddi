@@ -12,10 +12,14 @@ struct CommuteNotificationsSettingsView: View {
     }
 
     @State private var weatherService = CommuteWeatherService()
-    @State private var authStatus: UNAuthorizationStatus = .notDetermined
+    @State private var authStatus: UNAuthorizationStatus?
     @State private var showPermissionExplainer = false
 
     @Environment(CommuteNotificationService.self) private var service: CommuteNotificationService?
+
+    private static let weatherDelayPercent = Int(
+        (CommuteNotificationDecisionEngine.weatherDelayThreshold * 100).rounded()
+    )
 
     private var sensitivity: Binding<WeatherSensitivity> {
         Binding(
@@ -27,6 +31,9 @@ struct CommuteNotificationsSettingsView: View {
     var body: some View {
         Section {
             switch authStatus {
+            case nil:
+                // A row has to be there for the status to be asked for.
+                LabeledContent("Commute alerts") { ProgressView() }
             case .denied:
                 permissionDeniedRow
             case .notDetermined:
@@ -38,7 +45,7 @@ struct CommuteNotificationsSettingsView: View {
                     }
 
                 if globalEnabled {
-                    Picker("Weather sensitivity", selection: sensitivity) {
+                    Picker("Alert me about", selection: sensitivity) {
                         ForEach(WeatherSensitivity.allCases, id: \.self) { level in
                             Text(level.displayName).tag(level)
                         }
@@ -52,9 +59,9 @@ struct CommuteNotificationsSettingsView: View {
                 }
             }
         } header: {
-            Text("Commute Notifications")
+            Text("Commute Alerts")
         } footer: {
-            Text("Alerts you to leave early when traffic builds or harsh weather is on the way. Steddi asks Apple for the traffic and weather on your commute, and nothing goes to a Steddi server.")
+            Text("Alerts you to leave early when traffic builds. Weather sets one off only when the drive is also at least \(Self.weatherDelayPercent) percent slower than usual. Steddi asks Apple for the traffic and weather on your commute, and nothing goes to a Steddi server.")
         }
         .task {
             await refreshStatus()
@@ -114,7 +121,7 @@ struct CommuteNotificationsSettingsView: View {
                 .font(.body)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
-                .padding(.horizontal, 24)
+                .padding(.horizontal, SteddiTheme.pageMargin)
 
             Spacer()
 
@@ -132,11 +139,10 @@ struct CommuteNotificationsSettingsView: View {
             } label: {
                 Text("Enable Notifications")
                     .font(.body.weight(.semibold))
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 14)
+                    .frame(maxWidth: .infinity, minHeight: SteddiTheme.mainButtonHeight)
             }
             .buttonStyle(.steddiPrimary)
-            .padding(.horizontal, 24)
+            .padding(.horizontal, SteddiTheme.pageMargin)
 
             Button("Not now") {
                 showPermissionExplainer = false

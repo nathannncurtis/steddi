@@ -1,5 +1,6 @@
 import Testing
 import Foundation
+import SwiftUI
 import UIKit
 @testable import Steddi
 
@@ -74,6 +75,24 @@ struct ComplianceTests {
         }
     }
 
+    @Test("The widget and the Lock Screen card sit on the app's own dark")
+    func backgroundsMatch() {
+        let shade = SharedAccent.backgroundShade
+        #expect(RGBColor(shade.red, shade.green, shade.blue) == ThemePalette.dark.surfacePrimary)
+    }
+
+    @Test("Text on cards grows with Larger Text")
+    func cardTextGrows() {
+        var fonts: [Font] = []
+        for size in [UIContentSizeCategory.large, .extraExtraLarge] {
+            UITraitCollection(preferredContentSizeCategory: size).performAsCurrent {
+                fonts.append(SteddiTheme.text(12, .medium))
+            }
+        }
+        #expect(fonts[0] == Font.system(size: 12, weight: .medium, design: .default))
+        #expect(fonts[0] != fonts[1])
+    }
+
     @Test("Opening the phone app refreshes the widget through the scene")
     func sceneHandlesActivation() {
         #expect(PhoneSceneDelegate().responds(to: #selector(UISceneDelegate.sceneDidBecomeActive(_:))))
@@ -91,6 +110,13 @@ struct ComplianceTests {
         ArrivalNotificationService.shared.cancelPending(in: center)
         #expect(center.pending == [ArrivalNotificationService.notificationIdentifier])
         #expect(center.delivered == [ArrivalNotificationService.notificationIdentifier])
+    }
+
+    @Test("Arriving posts a notification only where the driver has already said yes")
+    func arrivingNeverAsks() {
+        #expect(!ArrivalNotificationService.mayPost(.notDetermined))
+        #expect(!ArrivalNotificationService.mayPost(.denied))
+        #expect(ArrivalNotificationService.mayPost(.authorized))
     }
 
     @Test("The save-route notification carries the drive it is about")

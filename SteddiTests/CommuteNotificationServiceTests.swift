@@ -504,6 +504,14 @@ struct ServiceSettingsTests {
         #expect(service.weatherSensitivity == .harsh)
     }
 
+    @Test("The weather choices say which weather counts, and choices saved before keep working")
+    func sensitivityNames() {
+        #expect(WeatherSensitivity.allCases.map(\.rawValue) == ["minimal", "moderate", "harsh"])
+        #expect(WeatherSensitivity.allCases.map(\.displayName) == [
+            "Any rain or wind", "Steady rain and up", "Severe weather only"
+        ])
+    }
+
     @Test("Weather sensitivity reads the stored raw value")
     func sensitivityStored() throws {
         let container = try inMemoryContainer()

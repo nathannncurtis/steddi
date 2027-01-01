@@ -48,6 +48,22 @@ enum LocationProblem: Equatable {
         }
     }
 
+    /// On the phone itself, where naming the phone only confuses.
+    var phoneMessage: String {
+        switch self {
+        case .off:
+            return "Location is off for Steddi. Turn it on in Settings."
+        case .restricted:
+            return "Location is blocked by a restriction. Check Screen Time in Settings."
+        case .notAsked:
+            return "Steddi has not been allowed to use your location yet."
+        case .approximate:
+            return "Steddi only gets your approximate location. Turn on Precise Location for Steddi in Settings."
+        case .waiting:
+            return message
+        }
+    }
+
     /// For a turn card or a narrow alert.
     var shortMessage: String {
         switch self {

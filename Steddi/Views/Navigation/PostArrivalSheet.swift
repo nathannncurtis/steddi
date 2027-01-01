@@ -128,7 +128,7 @@ struct PostArrivalSheet: View {
                         VStack(spacing: 0) {
                             reviewDetails(matched)
                             planButton
-                                .padding(.horizontal, 16)
+                                .padding(.horizontal, SteddiTheme.pageMargin)
                         }
                     }
                     .frame(maxWidth: .infinity)
@@ -186,7 +186,7 @@ struct PostArrivalSheet: View {
         }
         .frame(maxWidth: .infinity)
         .clipShape(RoundedRectangle(cornerRadius: SteddiTheme.radiusMedium))
-        .padding(.horizontal, 16)
+        .padding(.horizontal, SteddiTheme.pageMargin)
         .padding(.top, 12)
         .opacity(reviewAppeared ? 1 : 0)
         .animation(TransitionKit.cardStagger(index: 0), value: reviewAppeared)
@@ -201,7 +201,7 @@ struct PostArrivalSheet: View {
             .multilineTextAlignment(.center)
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
-            .background(SteddiTheme.surfacePrimary, in: RoundedRectangle(cornerRadius: 10))
+            .background(SteddiTheme.surfacePrimary, in: RoundedRectangle(cornerRadius: SteddiTheme.radiusSmall))
             .padding(8)
             .allowsHitTesting(false)
     }
@@ -235,7 +235,7 @@ struct PostArrivalSheet: View {
 
                 Spacer()
             }
-            .padding(.horizontal, 20)
+            .padding(.horizontal, SteddiTheme.pageMargin)
             .padding(.top, 16)
 
             if let note = matched.coverageNote {
@@ -243,7 +243,7 @@ struct PostArrivalSheet: View {
                     .font(SteddiTheme.body(13))
                     .foregroundStyle(SteddiTheme.textSecondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 20)
+                    .padding(.horizontal, SteddiTheme.pageMargin)
                     .padding(.top, 10)
             }
 
@@ -260,14 +260,14 @@ struct PostArrivalSheet: View {
                 .focused($isNaming)
                 .font(SteddiTheme.body(15))
                 .padding(12)
-                .background(SteddiTheme.surfaceSecondary, in: RoundedRectangle(cornerRadius: 10))
-                .padding(.horizontal, 16)
+                .background(SteddiTheme.surfaceSecondary, in: RoundedRectangle(cornerRadius: SteddiTheme.radiusSmall))
+                .padding(.horizontal, SteddiTheme.pageMargin)
                 .padding(.top, 12)
                 .opacity(reviewAppeared ? 1 : 0)
                 .animation(TransitionKit.cardStagger(index: 3), value: reviewAppeared)
 
             conditionReportSection
-                .padding(.horizontal, 16)
+                .padding(.horizontal, SteddiTheme.pageMargin)
                 .padding(.top, 12)
                 .padding(.bottom, 12)
         }
@@ -275,7 +275,7 @@ struct PostArrivalSheet: View {
 
     private func reviewButtons<Buttons: View>(@ViewBuilder _ buttons: () -> Buttons) -> some View {
         VStack(spacing: 10) { buttons() }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, SteddiTheme.pageMargin)
             .padding(.top, 8)
             .padding(.bottom, isLandscape ? 12 : 20)
             .background(SteddiTheme.surfacePrimary)
@@ -293,8 +293,7 @@ struct PostArrivalSheet: View {
         } label: {
             Text("Looks good — save it")
                 .font(SteddiTheme.heading(16))
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 14)
+                .frame(maxWidth: .infinity, minHeight: SteddiTheme.mainButtonHeight)
         }
         .buttonStyle(.steddiPrimary)
     }
@@ -379,7 +378,7 @@ struct PostArrivalSheet: View {
             .foregroundStyle(isSelected ? kind.selectedChipForeground : SteddiTheme.textSecondary)
             .background(
                 isSelected ? kind.selectedChipFill : SteddiTheme.surfaceSecondary,
-                in: RoundedRectangle(cornerRadius: 10)
+                in: RoundedRectangle(cornerRadius: SteddiTheme.radiusSmall)
             )
         }
     }
@@ -403,12 +402,12 @@ struct PostArrivalSheet: View {
                 .font(SteddiTheme.heading(16))
                 .foregroundStyle(SteddiTheme.textPrimary)
                 .multilineTextAlignment(.center)
-                .padding(.horizontal, 32)
+                .padding(.horizontal, SteddiTheme.pageMargin)
             Text(problem.detail)
                 .font(SteddiTheme.body(14))
                 .foregroundStyle(SteddiTheme.textMuted)
                 .multilineTextAlignment(.center)
-                .padding(.horizontal, 32)
+                .padding(.horizontal, SteddiTheme.pageMargin)
             Spacer()
 
             VStack(spacing: 10) {
@@ -418,8 +417,7 @@ struct PostArrivalSheet: View {
                     } label: {
                         Text("Try again")
                             .font(SteddiTheme.heading(16))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 14)
+                            .frame(maxWidth: .infinity, minHeight: SteddiTheme.mainButtonHeight)
                     }
                     .buttonStyle(.steddiPrimary)
                 }
@@ -438,7 +436,7 @@ struct PostArrivalSheet: View {
                     .font(SteddiTheme.body(15))
                     .foregroundStyle(SteddiTheme.textMuted)
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, SteddiTheme.pageMargin)
             .padding(.bottom, 20)
         }
     }
@@ -539,7 +537,6 @@ private struct RoutePreviewMap: UIViewRepresentable {
         let view = SizedMapView()
         let map = view.map
         let coordinator = context.coordinator
-        map.overrideUserInterfaceStyle = SteddiTheme.currentThemeMode.mapInterfaceStyle
         map.delegate = coordinator
         map.preferredConfiguration = SteddiTheme.mapConfiguration(traffic: false)
         map.showsCompass = false
@@ -673,7 +670,7 @@ private struct RoutePreviewMap: UIViewRepresentable {
         func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
             guard let polyline = overlay as? MKPolyline else { return MKOverlayRenderer(overlay: overlay) }
             let renderer = MKPolylineRenderer(polyline: polyline)
-            renderer.strokeColor = SteddiTheme.accentUIColor
+            renderer.strokeColor = RouteLook.line(onDarkMap: mapView.isDark)
             renderer.lineWidth = 6
             renderer.lineCap = .round
             renderer.lineJoin = .round

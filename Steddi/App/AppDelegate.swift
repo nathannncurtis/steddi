@@ -8,15 +8,18 @@ private let appLog = Logger(subsystem: "to.nathancurtis.steddi", category: "App"
 @main
 class AppDelegate: UIResponder, UIApplicationDelegate {
 
-    /// Non-nil when the app had to fall back to an in-memory store.
-    private(set) var storageWarning: String?
+    private var storeIsTemporary = false
+
+    /// True when the saved data could not be opened at launch and an empty store stands in for it.
+    var savedDataIsClosed: Bool {
+        _ = modelContainer
+        return storeIsTemporary
+    }
 
     lazy var modelContainer: ModelContainer = {
         let result = ModelStoreLocator.makeAppContainer()
-        if let warning = result.warning {
-            appLog.fault("Running on in-memory store: \(warning)")
-            storageWarning = warning
-        }
+        if result.isTemporary { appLog.fault("Running on in-memory store") }
+        storeIsTemporary = result.isTemporary
         return result.container
     }()
 
@@ -36,7 +39,8 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     /// The one drive session. It outlives every scene, so a locked phone,
     /// CarPlay alone or a rebuilt view never stops a drive.
     lazy var driveSession: DriveSession = DriveSession.live(
-        container: modelContainer, location: locationService, offline: offlineCacheService
+        container: modelContainer, storeIsTemporary: savedDataIsClosed,
+        location: locationService, offline: offlineCacheService
     )
 
     lazy var tripRoads = TripRoadKeeper.live(container: modelContainer, session: driveSession)
@@ -61,9 +65,8 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         // the full set, so the two registrants can never clobber each other via
         // interleaved read-modify-writes against the shared global set. We
         // deliberately do NOT request notification permission here — per the
-        // onboarding spec it is never asked at first launch; the
-        // arrival/SAVE_ROUTE prompt is deferred to the first arrival (HomeView),
-        // mirroring the in-context location/commute flows.
+        // onboarding spec it is never asked at first launch, but with the
+        // first commute.
         CommuteNotificationCenter.registerAllCategories()
         ArrivalNotificationService.shared.setupDelegate()
 
@@ -125,6 +128,14 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
             NavigationStateManager.shared.reconcileWidgetSessionAtLaunch()
 
             driveSession.attach()
+            var moment = CalmMoment()
+            ThemeEngine.shared.isCalm = { [driveSession] in
+                guard let engine = driveSession.drive?.engine, engine.isNavigating else { return nil }
+                return moment.isCalm(
+                    turn: engine.currentStepIndex, metersToTurn: engine.stepDistanceRaw,
+                    speedMPS: engine.currentSpeedMph / 2.23694, at: Date()
+                )
+            }
             tripRoads.registerBackgroundTask()
         }
 

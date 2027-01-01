@@ -51,6 +51,10 @@ struct ZoneAvoidanceService: Sendable {
     /// Fetches one route through the given points, in order.
     typealias DetourFetch = @Sendable ([CLLocationCoordinate2D]) async throws -> DirectionsRoute
 
+    /// What it may cost to drive less of a zone around the start or the end, and what it has to save.
+    static let homeZoneExtraSeconds: TimeInterval = 180
+    static let homeZoneMetersSaved = 150.0
+
     private static let detourMargins = [300.0, 1200.0]
     // MapKit throttles at about 50 requests a minute; two rounds stay near 20.
     private static let maximumDetourRounds = 2
@@ -88,11 +92,11 @@ struct ZoneAvoidanceService: Sendable {
         self.init(zones: applying.map(\.snapshot).filter { seen.insert($0.id).inserted })
     }
 
-    /// Without `ends`, the candidate's own first and last points are used.
+    /// The line's own ends decide whether a zone is around the start or the end: the phone and the
+    /// pin can both sit off the road the car uses.
     func validate(
         _ candidate: ZoneCandidate,
         timing: ZoneTiming = .now,
-        ends: ZoneTripEnds? = nil,
         calendar: Calendar = .current
     ) -> RouteValidationResult {
         guard let first = candidate.coordinates.first, let last = candidate.coordinates.last else { return .clear }
@@ -101,23 +105,23 @@ struct ZoneAvoidanceService: Sendable {
             againstZones: zones,
             timing: timing,
             duration: candidate.duration,
-            ends: ends ?? ZoneTripEnds(origin: first, destination: last),
+            ends: ZoneTripEnds(origin: first, destination: last),
             calendar: calendar
         )
     }
 
     /// Indices worth choosing from: every clear candidate, or the one with the fewest
-    /// meters inside zones when none is clear.
+    /// meters inside zones when none is clear. Within `tolerance` meters of it others count as equal.
     func leastCrossing(
         _ candidates: [ZoneCandidate],
         timing: ZoneTiming = .now,
-        ends: ZoneTripEnds? = nil,
+        tolerance: Double = 0,
         calendar: Calendar = .current
     ) -> [ZoneChoice] {
         let choices = candidates.enumerated().map { index, candidate in
             ZoneChoice(
                 index: index,
-                validation: validate(candidate, timing: timing, ends: ends, calendar: calendar)
+                validation: validate(candidate, timing: timing, calendar: calendar)
             )
         }
         let clear = choices.filter(\.isClear)
@@ -127,20 +131,30 @@ struct ZoneAvoidanceService: Sendable {
             if insideA != insideB { return insideA < insideB }
             return candidates[a.index].duration < candidates[b.index].duration
         }
-        return least.map { [$0] } ?? []
+        guard let least, tolerance > 0 else { return least.map { [$0] } ?? [] }
+        return choices.filter { $0.validation.metersInside <= least.validation.metersInside + tolerance }
     }
 
     /// The first candidate if it is clear, so zones never change a route that avoids them.
-    /// Otherwise the fastest clear one, or the one with the fewest meters inside zones.
+    /// Otherwise the fastest clear one, or the one with the fewest meters inside zones. Where a zone
+    /// holds the start or the end, a slightly slower way with clearly less of it goes first.
     func best(
         of candidates: [ZoneCandidate],
         timing: ZoneTiming = .now,
-        ends: ZoneTripEnds? = nil,
         calendar: Calendar = .current
     ) -> ZoneChoice? {
-        let choices = leastCrossing(candidates, timing: timing, ends: ends, calendar: calendar)
-        if let first = choices.first, first.index == 0 { return first }
-        return choices.min { candidates[$0.index].duration < candidates[$1.index].duration }
+        let choices = leastCrossing(candidates, timing: timing, calendar: calendar)
+        let fastest = choices.min { candidates[$0.index].duration < candidates[$1.index].duration }
+        guard let first = choices.first, let pick = first.index == 0 ? first : fastest else { return nil }
+        let lighter = choices.filter {
+            pick.validation.exemptMeters - $0.validation.exemptMeters >= Self.homeZoneMetersSaved
+                && candidates[$0.index].duration - candidates[pick.index].duration <= Self.homeZoneExtraSeconds
+        }
+        return lighter.min { a, b in
+            let insideA = a.validation.exemptMeters, insideB = b.validation.exemptMeters
+            if insideA != insideB { return insideA < insideB }
+            return candidates[a.index].duration < candidates[b.index].duration
+        } ?? pick
     }
 
     /// `best(of:)`, and when every candidate crosses a zone, tries to drive around it.
@@ -152,9 +166,8 @@ struct ZoneAvoidanceService: Sendable {
         calendar: Calendar = .current,
         detour fetch: @escaping DetourFetch
     ) async -> ZoneRoutePlan? {
-        guard let origin = points.first, let destination = points.last else { return nil }
-        let ends = ZoneTripEnds(origin: origin, destination: destination)
-        guard let choice = best(of: candidates, timing: timing, ends: ends, calendar: calendar) else { return nil }
+        guard points.count >= 2,
+              let choice = best(of: candidates, timing: timing, calendar: calendar) else { return nil }
 
         var points = points
         var current = candidates[choice.index]
@@ -166,7 +179,7 @@ struct ZoneAvoidanceService: Sendable {
             for margin in Self.detourMargins {
                 let fetched = await self.trials(
                     around: validation, on: current, through: points, margin: margin,
-                    timing: timing, ends: ends, calendar: calendar, fetch: fetch
+                    timing: timing, calendar: calendar, fetch: fetch
                 )
                 trials += fetched
                 if fetched.contains(where: \.validation.isValid) { break }
@@ -202,7 +215,6 @@ struct ZoneAvoidanceService: Sendable {
         through points: [CLLocationCoordinate2D],
         margin: Double,
         timing: ZoneTiming,
-        ends: ZoneTripEnds,
         calendar: Calendar,
         fetch: @escaping DetourFetch
     ) async -> [Trial] {
@@ -228,7 +240,7 @@ struct ZoneAvoidanceService: Sendable {
                     return Trial(
                         points: path,
                         route: route,
-                        validation: validate(ZoneCandidate(route), timing: timing, ends: ends, calendar: calendar)
+                        validation: validate(ZoneCandidate(route), timing: timing, calendar: calendar)
                     )
                 }
             }

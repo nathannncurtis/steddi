@@ -42,7 +42,7 @@ struct SpotifyPlayer {
         do {
             return try await transport(Self.request(access: access))
         } catch {
-            throw SpotifyProblem.unavailable
+            throw SpotifyProblem.sending(error)
         }
     }
 

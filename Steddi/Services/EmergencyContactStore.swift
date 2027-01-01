@@ -58,7 +58,36 @@ struct KeychainVault: SecretVault {
     }
 }
 
-/// The one place the emergency contact's phone number is read, changed and removed.
+struct EmergencyContact: Codable, Equatable {
+    var phone: String
+    /// Only for a contact picked from Contacts, with the kind of number, such as "mobile".
+    var name: String?
+    var label: String?
+
+    /// The kind of number and the number, for small print below the name.
+    var detail: String? {
+        guard name != nil else { return nil }
+        return [label, phone].compactMap { $0 }.joined(separator: " ")
+    }
+
+    /// A number on its own is stored bare, as every version before did.
+    var stored: String {
+        guard name != nil || label != nil, let data = try? JSONEncoder().encode(self) else { return phone }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    init(phone: String, name: String? = nil, label: String? = nil) {
+        self.phone = phone
+        self.name = name
+        self.label = label
+    }
+
+    init(stored: String) {
+        self = (try? JSONDecoder().decode(Self.self, from: Data(stored.utf8))) ?? Self(phone: stored)
+    }
+}
+
+/// The one place the emergency contact is read, changed and removed.
 @MainActor
 @Observable
 final class EmergencyContactStore {
@@ -70,8 +99,9 @@ final class EmergencyContactStore {
         defaults: .standard
     )
 
+    private(set) var contact = EmergencyContact(phone: "")
     /// Empty when there is no contact.
-    private(set) var phone = ""
+    var phone: String { contact.phone }
     /// True while the last change is only in memory. The next `reload` tries it again.
     private(set) var hasUnsavedChange = false
 
@@ -86,25 +116,30 @@ final class EmergencyContactStore {
 
     func reload() {
         if hasUnsavedChange {
-            save(phone)
+            save(contact)
             return
         }
         if let old = defaults.string(forKey: Self.legacyKey), !old.isEmpty {
-            phone = old
+            contact = EmergencyContact(phone: old)
             if store(old) { defaults.removeObject(forKey: Self.legacyKey) }
             return
         }
         // A locked Keychain throws. That is not the same as having no contact, so the known value stays.
         guard let stored = try? vault.read() ?? "" else { return }
-        phone = stored
+        contact = EmergencyContact(stored: stored)
     }
 
-    /// Saves the number, or removes the contact when it is empty. The old copy goes only once the new one is safe.
+    /// Saves a number typed by hand, which drops the old contact's name. An empty one removes the contact.
     @discardableResult
-    func save(_ newPhone: String) -> Bool {
-        phone = newPhone
-        let saved = newPhone.isEmpty ? removeStored() : store(newPhone)
-        if saved || newPhone.isEmpty { defaults.removeObject(forKey: Self.legacyKey) }
+    func save(_ newPhone: String) -> Bool { save(EmergencyContact(phone: newPhone)) }
+
+    /// The old copy goes only once the new one is safe.
+    @discardableResult
+    func save(_ newContact: EmergencyContact) -> Bool {
+        contact = newContact
+        let isRemoved = newContact.phone.isEmpty
+        let saved = isRemoved ? removeStored() : store(newContact.stored)
+        if saved || isRemoved { defaults.removeObject(forKey: Self.legacyKey) }
         hasUnsavedChange = !saved
         return saved
     }

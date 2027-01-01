@@ -18,5 +18,31 @@ enum SharedAccent {
         return Color(red: hue.red, green: hue.green, blue: hue.blue)
     }
 
-    static let background = Color(red: 0.055, green: 0.051, blue: 0.071)
+    /// The app's own dark.
+    static let backgroundShade = (red: 0.11, green: 0.10, blue: 0.09)
+    static let background = Color(red: backgroundShade.red, green: backgroundShade.green, blue: backgroundShade.blue)
+}
+
+/// Text in the extensions that grows with Larger Text.
+private struct GrowingFont: ViewModifier {
+    @ScaledMetric private var size: CGFloat
+    private let weight: Font.Weight
+
+    init(size: CGFloat, weight: Font.Weight, style: Font.TextStyle) {
+        _size = ScaledMetric(wrappedValue: size, relativeTo: style)
+        self.weight = weight
+    }
+
+    func body(content: Content) -> some View {
+        content.font(.system(size: size, weight: weight))
+    }
+}
+
+extension View {
+    func growingFont(_ size: CGFloat, _ weight: Font.Weight = .regular, like style: Font.TextStyle = .body) -> some View {
+        modifier(GrowingFont(size: size, weight: weight, style: style))
+    }
+
+    /// The system cuts off a Lock Screen card or a widget whose text outgrows its fixed height.
+    func fitsFixedCard() -> some View { dynamicTypeSize(...DynamicTypeSize.xxLarge) }
 }

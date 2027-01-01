@@ -496,6 +496,11 @@ enum SteddiTheme {
         return UIFontMetrics.default.scaledValue(for: size, compatibleWith: metrics)
     }
 
+    /// A weight or shape the styles below don't have. It grows with Larger Text like they do.
+    static func text(_ size: CGFloat, _ weight: Font.Weight = .regular, design: Font.Design = .default) -> Font {
+        .system(size: scaled(size), weight: weight, design: design)
+    }
+
     /// Confident, weighted heading style
     static func heading(_ size: CGFloat = 20) -> Font {
         .system(size: scaled(size), weight: .bold, design: .rounded)
@@ -539,11 +544,17 @@ enum SteddiTheme {
         highContrast ? max(base, 0.45) : base
     }
 
-    // MARK: - Corner Radii
+    // MARK: - Shared Sizes
 
+    /// Fields, chips and list icons.
+    static let radiusSmall: CGFloat = 10
+    /// Plain buttons and small cards.
+    static let radiusButton: CGFloat = 14
     static let radiusMedium: CGFloat = 16
     static let radiusLarge: CGFloat = 24
     static let radiusCard: CGFloat = 20
+    static let mainButtonHeight: CGFloat = 50
+    static let pageMargin: CGFloat = 20
 
     // MARK: - Map Configuration
 
@@ -618,6 +629,8 @@ enum SteddiTheme {
 struct SteadyLine: View {
     var color: Color = SteddiTheme.accent
     var height: CGFloat = 2
+    /// On a card that asks for a choice while driving, the line comes to rest after about 7 seconds.
+    var comesToRest = false
 
     /// 0 = rest (full presence), 1 = the dimmest point of the breathe.
     @State private var phase: CGFloat = 0
@@ -638,10 +651,22 @@ struct SteadyLine: View {
             .opacity(1 - phase * (1 - pulseFloor))
             .onAppear {
                 guard SteddiMotion.shouldAnimate else { return }
-                withAnimation(.easeInOut(duration: 2.2).repeatForever(autoreverses: true)) {
+                let breath = Animation.easeInOut(duration: 2.2)
+                withAnimation(
+                    comesToRest
+                        ? breath.repeatCount(3, autoreverses: true)
+                        : breath.repeatForever(autoreverses: true)
+                ) {
                     phase = 1
                 }
             }
+    }
+}
+
+extension View {
+    /// The one shadow under everything that floats. A panel at the bottom edge throws it upward.
+    func floatingShadow(rising: Bool = false) -> some View {
+        shadow(color: .black.opacity(0.3), radius: 12, y: rising ? -4 : 4)
     }
 }
 
