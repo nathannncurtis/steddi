@@ -51,6 +51,13 @@ struct SettingsView: View {
         }
     }
 
+    private func dynamicSwitch(_ title: String, _ detail: String, isOn: Binding<Bool>) -> some View {
+        Toggle(isOn: isOn) {
+            Text(title)
+            Text(detail)
+        }
+    }
+
     private static var musicFooter: String {
         let phone = "Music and podcasts get quieter instead of pausing. Once Apple Music is on, its songs show titles, artwork and a play button."
         let car = SpotifyAccount.shared.isOffered
@@ -132,18 +139,23 @@ struct SettingsView: View {
                     }
 
                     if themeModeEx == ThemeModeEx.dynamic.rawValue {
-                        Toggle("Solar cycle", isOn: $dynamicComponents.solarCycle)
-                        Toggle("Weather response", isOn: $dynamicComponents.weatherResponse)
-                        Toggle("Temperature tinting", isOn: $dynamicComponents.temperatureTinting)
-                        Toggle("Tunnel detection", isOn: $dynamicComponents.tunnelDetection)
-                        Toggle("Grey mode", isOn: $dynamicComponents.greyMode)
+                        dynamicSwitch(
+                            "Follow the sun", "Fades at sunrise and sunset", isOn: $dynamicComponents.solarCycle
+                        )
+                        dynamicSwitch(
+                            "Gray panels in bad weather", "Grayer under clouds, darker in a storm",
+                            isOn: $dynamicComponents.weatherResponse
+                        )
+                        dynamicSwitch(
+                            "Warmer colors on hot days", "A slight tint", isOn: $dynamicComponents.temperatureTinting
+                        )
+                        Toggle("Go dark in tunnels", isOn: $dynamicComponents.tunnelDetection)
+                        dynamicSwitch(
+                            "Fade through gray", "Only shows with Follow the sun on", isOn: $dynamicComponents.greyMode
+                        )
                     }
                 } header: {
                     Text("Appearance")
-                } footer: {
-                    if themeModeEx == ThemeModeEx.dynamic.rawValue {
-                        Text("Dynamic theming shifts colors with sunrise and sunset, weather, temperature, and tunnels. Grey mode blends through a neutral grey between dark and light.")
-                    }
                 }
                 .onChange(of: dynamicComponents) {
                     ThemeEngine.shared.dynamicComponents = dynamicComponents
