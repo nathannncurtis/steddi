@@ -29,8 +29,7 @@ struct DataEraser {
         "steddi.commuteNotificationLastSchedule",
         PendingRouteSaveStore.key,
         RouteSaveAnswers.key,
-        ZoneLineMemory.key,
-        SunPlace.key
+        ZoneLineMemory.key
     ]
     static let personalKeyPrefixes = [
         CommuteNotificationCenter.cooldownKeyPrefix,
@@ -65,6 +64,7 @@ struct DataEraser {
                 URL.documentsDirectory.appending(path: "DownloadedRoutes"),
                 DriveTraceStore.folder,
                 RoadAheadCache.folder,
+                SunPlace.folder,
                 caches.appending(path: "RoadFiles"),
                 caches.appending(path: "SteadyRouteCache"),
                 caches.appending(path: "SpeedLimits"),

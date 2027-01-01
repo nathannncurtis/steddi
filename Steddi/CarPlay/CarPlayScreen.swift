@@ -24,6 +24,7 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
     private var mode: Mode = .idle
     private var trip: CPTrip?
     private var navigation: CPNavigationSession?
+    private var isHeldForReroute = false
     private var maneuvers: [(spec: CarPlayManeuver, item: CPManeuver)] = []
     private var speedLimit: String?
     private var voiceShown = VoiceGuidanceService.shared.enabled
@@ -141,6 +142,7 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
     func pause(_ reason: CarPlayPause) {
         let text = reason.explanation
         let color = Self.cardColor.uiColor
+        isHeldForReroute = reason == .rerouting
         switch reason {
         case .rerouting: navigation?.pauseTrip(for: .rerouting, description: text, turnCardColor: color)
         case .offRoute: navigation?.pauseTrip(for: .proceedToRoute, description: text, turnCardColor: color)
@@ -159,6 +161,9 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
         let lanes = CPLaneGuidance()
         lanes.lanes = []
         lanes.instructionVariants = first.instructions
+        // CarPlay closes the app when a trip resumes from any pause but this one.
+        if !isHeldForReroute { pause(.rerouting) }
+        isHeldForReroute = false
         navigation.resumeTrip(updatedRouteInformation: CPRouteInformation(
             maneuvers: items,
             laneGuidances: [],
