@@ -182,6 +182,16 @@ struct ZoneAvoidanceDetourTests {
         #expect(plan.detour == nil)
     }
 
+    @Test("A zone on the driver's own street does not count when the phone and the pin sit off the road")
+    func endsOffTheRoad() async throws {
+        let street = ZoneAvoidanceService(zones: [corridor([at(0, 0), at(0, 0.004)]), corridor([at(0, 0.096), at(0, 0.1)])])
+        let plan = try #require(await street.plan([direct], through: [at(0.0005, 0), at(0.0005, 0.1)]) { _ in
+            Issue.record("no way around should be looked for")
+            throw DirectionsError.noRoute
+        })
+        #expect(plan.isClear)
+    }
+
     @Test("With no way around, the original route comes back with its warning")
     func noWayAround() async throws {
         let service = ZoneAvoidanceService(zones: [circle("School zone", 0, 0.05)])

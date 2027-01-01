@@ -423,9 +423,9 @@ enum DriveRouteChoice {
     }
 
     static func forReroute(
-        _ routes: [FetchedRoute], zones: ZoneAvoidanceService, ends: ZoneTripEnds, course: Double? = nil
+        _ routes: [FetchedRoute], zones: ZoneAvoidanceService, course: Double? = nil
     ) -> FetchedRoute? {
-        zones.leastCrossing(routes.map(\.zoneCandidate), ends: ends).map { routes[$0.index] }.min { a, b in
+        zones.leastCrossing(routes.map(\.zoneCandidate)).map { routes[$0.index] }.min { a, b in
             let back = (a: a.turnsBack(from: course), b: b.turnsBack(from: course))
             if back.a != back.b { return !back.a }
             return a.expectedTravelTime < b.expectedTravelTime

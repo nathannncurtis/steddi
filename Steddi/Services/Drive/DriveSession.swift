@@ -330,11 +330,8 @@ final class DriveSession {
 
     /// Shown until the last zone is behind the car, and said once for each new route.
     private func warnOfZones(on plan: RoutePlan, isNewRoute: Bool = true, after notice: String? = nil) {
-        guard let drive, let first = plan.polyline.first, let last = plan.polyline.last else { return }
-        let check = drive.zones.validate(
-            plan.zoneCandidate,
-            ends: ZoneTripEnds(origin: first, destination: drive.context.destination ?? last)
-        )
+        guard let drive else { return }
+        let check = drive.zones.validate(plan.zoneCandidate)
         zoneWarning = check.warning
         zonesEndAt = check.violations.flatMap(\.visits).map(\.end).max() ?? 0
         let lines = [notice, check.warning].compactMap { $0 }
@@ -605,8 +602,7 @@ final class DriveSession {
             )) ?? []
             self.liveCheckTask = nil
             guard self.isLive(engine, token: token) else { return }
-            let ends = ZoneTripEnds(origin: position, destination: destination)
-            let routes = zones.leastCrossing(fetched.map(\.zoneCandidate), ends: ends).map { fetched[$0.index] }
+            let routes = zones.leastCrossing(fetched.map(\.zoneCandidate)).map { fetched[$0.index] }
             self.weigh(routes, from: engine.currentCoordinate ?? position, engine: engine)
         }
     }

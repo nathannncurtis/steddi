@@ -219,12 +219,11 @@ final class OffRouteRecoveryController {
             }
         }
 
-        let ends = ZoneTripEnds(origin: origin, destination: saved[saved.count - 1])
         let allowed = input.zones.leastCrossing(fetched.map { index, route in
             let along = candidates[index].alongDistance
             let tail = saved[(cumulative.firstIndex { $0 >= along } ?? saved.count - 1)...]
             return ZoneCandidate(coordinates: route.polyline + tail, duration: route.expectedTravelTime)
-        }, ends: ends).map { fetched[$0.index] }
+        }).map { fetched[$0.index] }
 
         let options = allowed.map { index, route in
             RecoveryOption(
@@ -287,8 +286,7 @@ final class OffRouteRecoveryController {
         )) ?? []
         guard input.isLive(), input.isOffRoute() else { return nil }
         return DriveRouteChoice.forReroute(
-            routes, zones: input.zones, ends: ZoneTripEnds(origin: origin, destination: destination),
-            course: input.event.courseDegrees
+            routes, zones: input.zones, course: input.event.courseDegrees
         )
     }
 
