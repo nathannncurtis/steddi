@@ -389,7 +389,11 @@ final class VoiceGuidanceService: GuidanceSpeaking {
     }
 
     private func utteranceEnded(id: Int, finished: Bool) {
-        guard id == currentID else { return }
+        guard id == currentID else {
+            // The synthesizer opens the session by itself, so a late start can take it again after it was given back.
+            if arbiter.current == nil, !holdsSession { ducking.deactivateVoiceGuidance() }
+            return
+        }
         currentID = nil
         if let current = arbiter.current {
             if !finished {

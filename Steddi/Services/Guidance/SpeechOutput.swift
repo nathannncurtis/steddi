@@ -136,11 +136,12 @@ private final class Speaker: @unchecked Sendable {
         }
     }
 
-    func stop() {
+    /// `then` runs once nothing asked for before this can make a sound any more.
+    func stop(then: @escaping @MainActor @Sendable () -> Void) {
         stops.withLock { $0 += 1 }
         queue.async {
-            guard let synthesizer = self.synthesizer, synthesizer.isSpeaking else { return }
-            synthesizer.stopSpeaking(at: .immediate)
+            if let synthesizer = self.synthesizer, synthesizer.isSpeaking { synthesizer.stopSpeaking(at: .immediate) }
+            Task { @MainActor in then() }
         }
     }
 }
@@ -174,8 +175,11 @@ final class SynthesizerSpeechOutput: NSObject, SpeechOutput, AVSpeechSynthesizer
     }
 
     func stopSpeaking() {
+        let stopped = Array(ids.values)
         ids.removeAll()
-        speaker.stop()
+        speaker.stop { [weak self] in
+            for id in stopped { self?.onEnd?(id, false) }
+        }
     }
 
     private func ended(_ utterance: AVSpeechUtterance, finished: Bool) {
