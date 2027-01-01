@@ -127,9 +127,7 @@ struct OnboardingEmergencyView: View {
                         // Secondary "go back" link on the card. The raw brand
                         // accent reads as itself but with low contrast; use the
                         // fixed-white secondary tier the rest of the card copy
-                        // uses — on the card's dark scrim it clears AA at 9.7:1,
-                        // matching the "Not now" secondary in
-                        // OnboardingPermissionsView.
+                        // uses — on the card's dark scrim it clears AA at 9.7:1.
                         .foregroundStyle(SteddiTheme.onboardingTextSecondary)
                         // Bare ~22pt text button — expand to the 44pt HIG hit
                         // target the rest of the app enforces (text unchanged).
