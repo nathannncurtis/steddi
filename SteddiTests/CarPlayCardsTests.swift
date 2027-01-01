@@ -218,4 +218,57 @@ struct CarPlayCardsTests {
         print("CARDS round trip done")
     }
     @Test func paused() async throws { _ = try await drive("paused", speed: speed(52), pausedFirst: true) }
+
+    private func begin() async throws -> (CarPlayScreen, CarPlayCardHost) {
+        let interface = (CPInterfaceController.self as NSObject.Type).init() as! CPInterfaceController
+        let screen = CarPlayScreen(interfaceController: interface, map: CarPlayMapController())
+        let host = try #require(CarPlayCardHost(template: screen.mapTemplate))
+        await host.settle(0.5)
+        screen.showIdle()
+        screen.beginTrip(to: "Library", destination: far, route: [near, far])
+        return (screen, host)
+    }
+
+    private func guide(_ screen: CarPlayScreen) {
+        screen.setManeuvers([turn(1, "Turn right onto Maple Avenue")])
+        screen.updateManeuver(id: 1, estimate(900, 60))
+        screen.updateTrip(estimate(20_000, 1500, trip: true), speed: speed(0))
+    }
+
+    @Test func noTurnsYet() async throws {
+        let (screen, host) = try await begin()
+        screen.updateTrip(estimate(20_000, 1500, trip: true), speed: speed(0))
+        await host.settle(3)
+        host.picture("no-turns")
+        print("no-turns \(host.summary)")
+    }
+
+    @Test func secondTripOnTheSameScreen() async throws {
+        let (screen, host) = try await begin()
+        guide(screen)
+        await host.settle(2)
+        screen.finishTrip()
+        screen.beginTrip(to: "Museum", destination: near, route: [far, near])
+        guide(screen)
+        await host.settle(3)
+        host.picture("second")
+        print("second \(host.summary)")
+    }
+
+    private func pauseAndResume(_ name: String, _ reason: CarPlayPause) async throws {
+        let (screen, host) = try await begin()
+        guide(screen)
+        screen.pause(reason)
+        await host.settle(3)
+        host.picture(name + "-held")
+        print("\(name) held \(host.summary)")
+        screen.resume([turn(3, "Turn right onto Elm Street")], maneuver: estimate(500, 30), trip: estimate(19_000, 1400, trip: true), speed: speed(20))
+        await host.settle(3)
+        host.picture(name + "-resumed")
+        print("\(name) resumed \(host.summary)")
+    }
+
+    @Test func loadingThenOn() async throws { try await pauseAndResume("loading", .loadingLeg("Museum")) }
+    @Test func offRouteThenOn() async throws { try await pauseAndResume("offroute", .offRoute) }
+    @Test func lostThenOn() async throws { try await pauseAndResume("lost", .noPosition(LocationProblem.approximate)) }
 }

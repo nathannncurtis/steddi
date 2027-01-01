@@ -28,7 +28,7 @@ jobs:
             CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= COMPILER_INDEX_STORE_ENABLE=NO \
             2>&1 | tee build.log | grep --line-buffered -E 'error:|warning: expression took|^(Build|\*\*)|SwiftCompile.*CarPlayCardsTests' | cut -c1-200 || { grep -E 'error:' build.log | sort -u | head -30; exit 1; }
       - name: Newest iOS
-        timeout-minutes: 6
+        timeout-minutes: 8
         run: bash cards.sh "$UDID" new
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -38,7 +38,7 @@ jobs:
           retention-days: 2
       - name: iOS 27.0
         if: always()
-        timeout-minutes: 9
+        timeout-minutes: 11
         run: |
           perl -e 'alarm 60; exec @ARGV' xcrun simctl shutdown "$UDID" || true
           perl -e 'alarm 60; exec @ARGV' xcrun simctl boot "$OLD" || true
