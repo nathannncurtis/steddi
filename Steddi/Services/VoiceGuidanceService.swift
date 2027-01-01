@@ -112,6 +112,8 @@ final class VoiceGuidanceService: GuidanceSpeaking {
     static let turnedOnPromptDueSeconds = 4.0
     static let turnedOnRepeatSeconds = 10.0
     static let toneGapSeconds = 5.0
+    /// A sentence not over this long after twice its length is never going to end.
+    static let unansweredSeconds = 10.0
 
     typealias Scheduler = (TimeInterval, @escaping @MainActor () -> Void) -> Void
 
@@ -381,10 +383,22 @@ final class VoiceGuidanceService: GuidanceSpeaking {
         lastSpokenAt = clock()
         nextID += 1
         currentID = nextID
-        output.speak(request.text(at: currentAlong, speed: currentSpeed, leadIn: lead), id: nextID, leadIn: lead)
+        let text = request.text(at: currentAlong, speed: currentSpeed, leadIn: lead)
+        output.speak(text, id: nextID, leadIn: lead)
+        giveUp(on: nextID, after: lead + Double(text.count) * SpeechRequest.secondsPerCharacter * 2 + Self.unansweredSeconds)
         if isInterrupted {
             isInterrupted = false
             onSpeechResumed?()
+        }
+    }
+
+    private func giveUp(on id: Int, after seconds: TimeInterval) {
+        schedule(seconds) { [weak self] in
+            guard let self, id == self.currentID else { return }
+            self.currentID = nil
+            self.output.stopSpeaking()
+            if let current = self.arbiter.current { self.lose(current) }
+            self.advance()
         }
     }
 
