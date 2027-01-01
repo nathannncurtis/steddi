@@ -261,7 +261,7 @@ final class CarPlayBrowser {
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in self?.watchFailedStarts() }
         }
-        guard let failed, failed.isUnattended, failed.request != nil else { return }
+        guard let failed, failed.isUnattended, failed.request != nil || session.isDriving else { return }
         showError(Self.messages(for: failed.failure, name: nil, access: locationProblem()))
     }
 
@@ -271,7 +271,7 @@ final class CarPlayBrowser {
         case .noLocation:
             let problem = access ?? .waiting
             return [problem.message, problem.shortMessage]
-        case .noRoute: return [failure.message]
+        case .noRoute, .underway: return [failure.message]
         case .notFound: return [name.map { "\($0) is no longer saved." } ?? failure.message]
         }
     }

@@ -165,6 +165,20 @@ struct DriveSessionTests {
         #expect(h.activity == ["start:Depot"])
     }
 
+    @Test("Asking Siri for the commute during a drive: it says and shows why nothing starts")
+    func startDuringADrive() async {
+        let h = await startedHarness()
+        h.session.attach()
+        h.drive(from: 0, to: 650)
+        h.commuteStarts.request(.firstActive)
+        h.session.drainPendingStarts()
+        await h.session.pendingStartTask?.value
+        #expect(h.spoken == ["You're still on a drive to Work. End it first."])
+        #expect(h.session.failedStart?.failure == .underway(to: "Work"))
+        #expect(h.session.failedStart?.request == nil)
+        #expect(h.session.phase == .active)
+    }
+
     @Test("No fresh position: the start fails and says why instead of routing from an old place")
     func startWithoutAFixFails() async {
         let h = DriveHarness()
@@ -775,6 +789,7 @@ struct DriveSessionTests {
         #expect(h.session.phase == .active)
         #expect(h.session.drive?.context.destinationName == "Stop 2")
         #expect(h.activity == ["start:Stop 1", "hold", "start:Stop 2"])
+        #expect(h.location.timesSwitchedOff == 0)
         #expect(h.records.isEmpty)
         #expect(h.traceFiles.isEmpty)
     }
@@ -789,6 +804,7 @@ struct DriveSessionTests {
         #expect(h.session.drive == nil)
         #expect(h.session.tripArrival?.arrivedStopName == "Stop 1")
         #expect(h.activity.last == "end:cancelled")
+        #expect(!h.location.navigationMode)
 
         _ = h.session.end(.tripPaused)
         #expect(h.store.pausedTrips == 1)

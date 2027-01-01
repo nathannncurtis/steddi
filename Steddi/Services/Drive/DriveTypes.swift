@@ -154,6 +154,7 @@ enum DriveStartFailure: Equatable {
     /// Neither Apple nor the roads on the phone had one.
     case noRoute(PhoneRouteGap, to: String)
     case notFound
+    case underway(to: String)
 
     /// The same words on the phone, in the car and spoken.
     @MainActor
@@ -162,6 +163,7 @@ enum DriveStartFailure: Equatable {
         case .noLocation: return LocationProblem.current().message
         case .noRoute(let gap, let name): return gap.message(to: name)
         case .notFound: return "That destination is no longer available."
+        case .underway(let name): return "You're still on a drive to \(name). End it first."
         }
     }
 }
@@ -169,7 +171,7 @@ enum DriveStartFailure: Equatable {
 /// A start that failed, kept until the driver has seen why.
 struct FailedStart {
     let failure: DriveStartFailure
-    /// Nil for a trip's next leg, which has its own way to try again.
+    /// Nil when trying again would not help, and for a trip's next leg, which has its own way to.
     var request: DriveStartRequest?
     var preview = DrivePreviewPolicy.never
     /// Siri, a notification, a link or a trip carrying on: no list or button is waiting for the answer.

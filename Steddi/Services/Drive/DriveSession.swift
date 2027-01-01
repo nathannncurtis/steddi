@@ -172,7 +172,9 @@ final class DriveSession {
         if phase == .arrived { end(.superseded) }
         endIfLeftParked()
         let pausedTrip = phase == .betweenLegs && drive == nil
-        guard (phase == .idle || pausedTrip), !isCalculatingRoute else { return .busy }
+        guard (phase == .idle || pausedTrip), !isCalculatingRoute else {
+            return reportUnderway().map(DriveStartOutcome.failed) ?? .busy
+        }
         if pausedTrip { end(.tripPaused) }
 
         let token = UUID()
@@ -198,6 +200,14 @@ final class DriveSession {
         return outcome
     }
 
+    /// Nil while there is no drive yet, as when the same start arrives twice.
+    private func reportUnderway() -> DriveStartFailure? {
+        guard let drive, !isCalculatingRoute else { return nil }
+        let failure = DriveStartFailure.underway(to: drive.context.destinationName)
+        failedStart = FailedStart(failure: failure)
+        return failure
+    }
+
     func dismissDirectionQuestion() {
         directionQuestion = nil
     }
@@ -208,7 +218,8 @@ final class DriveSession {
 
     private func reportUnattended(_ outcome: DriveStartOutcome, request: DriveStartRequest?) {
         guard case .failed(let failure) = outcome else { return }
-        failedStart = FailedStart(failure: failure, request: request, isUnattended: true)
+        let isUnderway = if case .underway = failure { true } else { false }
+        failedStart = FailedStart(failure: failure, request: isUnderway ? nil : request, isUnattended: true)
         effects.speak(failure.message)
     }
 
@@ -216,7 +227,10 @@ final class DriveSession {
     func begin(plan: RoutePlan, context: DriveContext) {
         if phase == .arrived { end(.superseded) }
         endIfLeftParked()
-        guard phase == .idle, !isCalculatingRoute else { return }
+        guard phase == .idle, !isCalculatingRoute else {
+            _ = reportUnderway()
+            return
+        }
         beginFresh(plan, context)
         warnOfZones(on: plan)
     }
@@ -1097,7 +1111,8 @@ final class DriveSession {
         let notice = tripArrival
         awaitingNextLeg = false
         tripArrival = nil
-        stopDrive()
+        // Without background location iOS may put the app to sleep before the next route is there.
+        stopDrive(keepsLocation: true)
 
         guard let leg = store.currentTripLeg(id: tripID) else {
             end(.tripDeleted)
@@ -1112,6 +1127,7 @@ final class DriveSession {
         isCalculatingRoute = false
 
         if !outcome.didStart {
+            location.disableNavigationMode()
             activity.end(.cancelled)
             tripArrival = notice
             awaitingNextLeg = true
@@ -1180,6 +1196,7 @@ final class DriveSession {
         if !wasEndedByDriver { routeSaveOffer = nil }
         if drive != nil || phase == .betweenLegs {
             stopDrive()
+            location.disableNavigationMode()
             activity.end(arrived && !wasWaiting ? .arrived : .cancelled)
         }
         if let tripID, !isTripOver { store.pauseTrip(id: tripID, now: effects.now()) }
@@ -1191,13 +1208,13 @@ final class DriveSession {
         return ended
     }
 
-    private func stopDrive() {
+    private func stopDrive(keepsLocation: Bool = false) {
         guard let drive else { return }
         wiring.cancel()
         drive.engine.onOffRoute = nil
         drive.engine.stopNavigation()
         mirror.stopObserving()
-        location.disableNavigationMode()
+        if !keepsLocation { location.disableNavigationMode() }
         effects.keepScreenAwake(false)
         archive.clear()
         timeRefreshTask?.cancel()

@@ -163,6 +163,7 @@ final class FakeLocation: DriveLocationSource {
     }
     func startUpdating() {}
     private(set) var isEased = false
+    private(set) var timesSwitchedOff = 0
     func enableNavigationMode() {
         navigationMode = true
         isEased = false
@@ -172,6 +173,7 @@ final class FakeLocation: DriveLocationSource {
         isEased = true
     }
     func disableNavigationMode() {
+        timesSwitchedOff += 1
         navigationMode = false
         isEased = false
     }
