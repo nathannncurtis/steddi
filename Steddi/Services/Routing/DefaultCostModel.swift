@@ -305,7 +305,7 @@ struct DefaultCostModel: SearchCost {
         } else if node.hasStopSign || incoming.controls.contains(.stopAtEnd) {
             cost += weights.stopSignPenalty
         }
-        if node.barrier == .gate { cost += Self.gatePenalty }
+        if node.barrier == .gate, turn != .uTurn { cost += Self.gatePenalty }
         return cost + toll
     }
 

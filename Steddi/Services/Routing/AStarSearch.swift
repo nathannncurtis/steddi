@@ -182,7 +182,9 @@ struct AStarSearch: PathSearch {
         }
 
         func expand(from incoming: EdgeIndex, rule: Int32, at node: NodeIndex, g: Double, previous: Int32, entry: Int?) {
-            for out in graph.outEdgeRange(of: node) {
+            let isShut = incoming >= 0 && graph.nodes[Int(node)].barrier == .blocked
+            let wayBack = isShut ? CorridorValidator.reverseTwin(of: incoming, in: graph) : nil
+            for out in graph.outEdgeRange(of: node) where !isShut || out == wayBack {
                 let step = costs.step(from: incoming, to: out)
                 guard step.isFinite, let turn = move(from: incoming, rule: rule, at: node, to: out) else { continue }
                 relax(turn.state, g: g + step + turn.cost, from: previous, entry: entry)
