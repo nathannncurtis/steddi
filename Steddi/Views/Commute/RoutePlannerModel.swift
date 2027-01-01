@@ -140,8 +140,9 @@ final class RoutePlannerModel {
     func save(name: String, preferred: Bool, in context: ModelContext) -> Bool {
         guard canSave, let route else { return false }
         let others = commute.orderedRoutes(for: direction)
+        let name = name.trimmingCharacters(in: .whitespaces)
         let saved = Route(
-            rank: preferred ? 0 : others.count,
+            rank: preferred ? 0 : (others.map(\.rank).max() ?? -1) + 1,
             encodedPolyline: route.encodedPolyline,
             name: name.isEmpty ? nil : name,
             distanceMeters: route.distance,

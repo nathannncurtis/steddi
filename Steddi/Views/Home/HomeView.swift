@@ -1900,6 +1900,7 @@ struct HomeView: View {
 
     private func deletePlace(_ id: UUID) {
         guard let place = pinnedLocations.first(where: { $0.id == id }) else { return }
+        CommuteEditing.dropAutomaticNames(using: place)
         modelContext.delete(place)
         do {
             try modelContext.save()

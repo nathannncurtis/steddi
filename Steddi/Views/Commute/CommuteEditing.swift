@@ -220,6 +220,14 @@ enum CommuteEditing {
         if context.hasChanges { try? context.save() }
     }
 
+    /// Call before a place is deleted: without it nothing shows that a commute's name was made from it.
+    static func dropAutomaticNames(using place: PinnedLocation) {
+        for commute in (place.commutesAsOrigin ?? []) + (place.commutesAsDestination ?? [])
+        where commute.hasAutomaticName {
+            commute.name = Commute.automaticName(nil, nil)
+        }
+    }
+
     private static func rank(_ routes: [Route]) {
         for (index, route) in routes.enumerated() { route.rank = index }
     }
