@@ -578,6 +578,7 @@ final class OffRouteRecoveryController {
 extension OffRouteRecoveryController {
     private static let joinMeters: Double = 30
     private static let joinLookMeters: Double = 60
+    private static let sameCornerMeters: Double = 15
     private static let joinDegrees: Double = 45
 
     /// The route's turns from where a way back joins it. Its turn at that very place is right only for
@@ -607,17 +608,21 @@ extension OffRouteRecoveryController {
         let replaced = tail.first { $0.1 <= join + joinMeters && !isArrival($0.0) }?.0
         let rest = tail.filter { $0.1 > join + joinMeters || isArrival($0.0) }.map { $0.0 }
 
+        func isSaid(at place: CLLocationCoordinate2D) -> Bool {
+            before.contains { DriveGeometry.meters($0.coordinate, place) <= sameCornerMeters }
+        }
+        if isSaid(at: end) { return rest }
+
         let whole = RouteGeometry.cumulativeDistances(combined)
         let from = max(0, length - joinLookMeters), to = min(whole.last ?? 0, length + joinLookMeters)
         func point(_ distance: Double) -> [CLLocationCoordinate2D] {
             RouteGeometry.coordinate(atDistance: distance, polyline: combined, cumulative: whole).map { [$0] } ?? []
         }
         let inside = zip(combined, whole).filter { $0.1 > from && $0.1 < to }.map { $0.0 }
-        let corner = CustomRouteBuilder.buildSteps(from: point(from) + inside + point(to)).dropFirst().dropLast().first { turn in
-            DriveGeometry.meters(turn.coordinate, end) <= joinMeters
-                && !before.contains { DriveGeometry.meters($0.coordinate, turn.coordinate) <= joinMeters }
-        }
-        guard let corner else {
+        let corners = CustomRouteBuilder.buildSteps(from: point(from) + inside + point(to)).dropFirst().dropLast()
+            .filter { DriveGeometry.meters($0.coordinate, end) <= joinMeters }
+        guard let corner = corners.first(where: { !isSaid(at: $0.coordinate) }) else {
+            if !corners.isEmpty { return asSaved }
             // Going straight onto a ramp still has to be said.
             let saysMore = replaced.map {
                 let kind = $0.kind ?? ManeuverText.kind(of: $0.instruction, symbol: $0.maneuverSymbol)
