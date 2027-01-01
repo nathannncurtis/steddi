@@ -80,7 +80,7 @@ struct LocationPickerView: View {
     var body: some View {
         let _ = accentColor
         NavigationStack {
-            List {
+            SteddiList {
                 if query.isEmpty {
                     if !places.isEmpty {
                         Section("Saved places") {

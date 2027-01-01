@@ -33,7 +33,7 @@ struct TripListView: View {
                     description: Text("Plan a multi-stop journey — tap stops on the map in the order you want to visit them.")
                 )
             } else {
-                List {
+                SteddiList {
                     Section {
                         Picker("Filter", selection: $showArchived) {
                             Text("Active").tag(false)

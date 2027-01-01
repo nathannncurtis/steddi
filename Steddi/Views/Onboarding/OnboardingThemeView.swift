@@ -123,7 +123,7 @@ struct OnboardingThemeView: View {
                 }
             }
         }
-        .padding(.horizontal, 24)
+        .padding(.horizontal, 28)
         .padding(.top, 32)
         .padding(.bottom, 24)
         // Cap the beat copy AND the @ScaledMetric swatch at the app's Dynamic Type

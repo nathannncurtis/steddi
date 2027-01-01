@@ -64,7 +64,7 @@ struct TripEditorView: View {
     }
 
     private var editor: some View {
-        Form {
+        SteddiForm {
             Section("Trip") {
                 TextField("Trip name", text: $trip.name)
 
@@ -225,7 +225,7 @@ struct TripStopEditorView: View {
     @State private var showPlacePicker = false
 
     var body: some View {
-        Form {
+        SteddiForm {
             Section("Stop") {
                 TextField("Name", text: $stop.name)
                 Button {

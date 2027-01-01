@@ -394,9 +394,7 @@ struct RoutePlannerMap: UIViewRepresentable {
                 let rect = CGRect(x: 0, y: 0, width: size, height: size)
                 ctx.cgContext.setFillColor(SteddiTheme.accentUIColor.cgColor)
                 ctx.cgContext.fillEllipse(in: rect)
-                ctx.cgContext.setStrokeColor(UIColor.white.cgColor)
-                ctx.cgContext.setLineWidth(2)
-                ctx.cgContext.strokeEllipse(in: rect.insetBy(dx: 1, dy: 1))
+                StopRing.stroke(in: rect, context: ctx.cgContext)
             }
             view.centerOffset = .zero
             return view

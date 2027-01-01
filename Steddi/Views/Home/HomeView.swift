@@ -1590,7 +1590,7 @@ struct HomeView: View {
         VStack(spacing: 16) {
             ProgressView()
                 .tint(SteddiTheme.accent)
-            Text("Finding your route...")
+            Text("Finding your route…")
                 .font(SteddiTheme.heading(16))
                 .foregroundStyle(SteddiTheme.textPrimary)
             Button("Cancel") { _ = session.end(.userEnded) }
@@ -1973,7 +1973,7 @@ private struct AddLocationSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            SteddiForm {
                 Section { TextField("Location name", text: $name) }
                 Section("Category") {
                     categoryPicker
