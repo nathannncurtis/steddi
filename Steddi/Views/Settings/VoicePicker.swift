@@ -1,5 +1,4 @@
 import SwiftUI
-import AVFoundation
 
 struct VoicePicker: View {
     @AppStorage(VoiceGuidanceService.voiceKey) private var savedVoiceID: String = VoiceOption.ava.rawValue
@@ -29,15 +28,9 @@ struct VoicePicker: View {
         }
         .task {
             let saved = VoiceOption(rawValue: savedVoiceID) ?? .ava
-            // speechVoices() asks another process on first use and can hang when the system's voice
-            // list is broken, so it stays off the main thread.
-            let found = await Task.detached(priority: .userInitiated) {
-                let options = VoiceOption.installed(among: Set(AVSpeechSynthesisVoice.speechVoices().map(\.identifier)))
-                let fallback = options.isEmpty || options.contains(saved) ? nil : saved.resolve()?.name
-                return (options, fallback)
-            }.value
-            fallbackName = found.1
-            installed = found.0
+            let found = await SystemVoices.installed(saved: saved)
+            fallbackName = found.fallbackName
+            installed = found.options
         }
     }
 
@@ -51,8 +44,7 @@ struct VoicePicker: View {
             get: { heard(among: options)?.rawValue ?? savedVoiceID },
             set: { id in
                 guard let option = VoiceOption(rawValue: id), options.contains(option) else { return }
-                VoiceGuidanceService.shared.voiceOption = option
-                VoiceGuidanceService.shared.playSample(VoiceOption.previewText)
+                VoiceGuidanceService.shared.tryOut(option)
             }
         )
     }

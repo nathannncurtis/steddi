@@ -3,32 +3,47 @@ import AVFoundation
 import Foundation
 @testable import Steddi
 
-// .serialized: concurrent AVSpeechSynthesisVoice(identifier:) calls can segfault
-// inside Apple's TextToSpeech framework when the simulator's voice db is broken
-// (the "[VoiceDBClient] Error fetching voices" condition). Running the
-// parameterized cases one at a time avoids the framework race; see crash
-// reports Steddi-2026-06-09-233750.ips / -234145.ips (EXC_BAD_ACCESS in
-// TextToSpeech on Concurrent Executor threads).
-@Suite("VoiceOption", .serialized)
+@Suite("VoiceOption")
 struct VoiceOptionTests {
 
-    @Test("resolve never traps, even with an empty voice catalog", arguments: VoiceOption.allCases)
-    func resolveNeverTraps(option: VoiceOption) {
-        if let voice = option.resolve() {
-            #expect(!voice.identifier.isEmpty)
+    @Test("The best quality the phone has is used, then its English voice, then any, then none")
+    func bestVoice() {
+        func best(_ phone: Set<String>, languages: Set<String> = [], any: String? = nil) -> String? {
+            VoiceOption.ava.resolve(
+                identifier: { phone.contains($0) ? $0 : nil }, language: { languages.contains($0) ? $0 : nil },
+                any: { any }
+            )
         }
+        let premium = "com.apple.voice.premium.en-US.Ava"
+        let enhanced = "com.apple.voice.enhanced.en-US.Ava"
+        let compact = "com.apple.voice.compact.en-US.Ava"
+        #expect(best([premium, enhanced, compact], languages: ["en-US"]) == premium)
+        #expect(best([enhanced, compact], languages: ["en-US"]) == enhanced)
+        #expect(best([compact], languages: ["en-US"]) == compact)
+        #expect(best([], languages: ["en-US", "en"], any: "other") == "en-US")
+        #expect(best([], languages: ["en"], any: "other") == "en")
+        #expect(best([], any: "other") == "other")
+        #expect(best([]) == nil)
     }
 
-    // Guards against a regression that makes resolve() always return nil:
-    // the fallback chain ends in speechVoices().first, so on any non-empty
-    // catalog every option must resolve to something. Only vacuous in the
-    // broken-voice-db state where the catalog itself is empty.
-    @Test("every option resolves when the voice catalog is non-empty")
-    func resolveFindsVoiceOnHealthyCatalog() {
-        guard !AVSpeechSynthesisVoice.speechVoices().isEmpty else { return }
-        for option in VoiceOption.allCases {
-            #expect(option.resolve() != nil, "\(option) should resolve on a non-empty catalog")
-        }
+    @Test("Until the system has found a voice the one there is stays, and a late answer never undoes a newer pick")
+    @MainActor
+    func voiceArrivesLate() {
+        var answers: [VoiceOption: @MainActor (String?) -> Void] = [:]
+        var ready: [VoiceOption] = []
+        let chosen = ChosenVoice<String> { option, answer in answers[option] = answer }
+        chosen.choose(.ava) { ready.append(.ava) }
+        #expect(chosen.voice == nil && ready.isEmpty)
+        answers[.ava]?("Ava")
+        #expect(chosen.voice == "Ava" && ready == [.ava])
+
+        chosen.choose(.zoe) { ready.append(.zoe) }
+        chosen.choose(.tom) { ready.append(.tom) }
+        #expect(chosen.voice == "Ava")
+        answers[.tom]?("Tom")
+        answers[.zoe]?("Zoe")
+        #expect(chosen.voice == "Tom")
+        #expect(ready == [.ava, .tom])
     }
 
     @Test("display names are unique and non-empty")
@@ -135,7 +150,16 @@ private final class FakeOutput: SpeechOutput {
     private(set) var spoken: [(id: Int, text: String, leadIn: TimeInterval)] = []
     private(set) var active: Int?
 
+    private(set) var chosen: [VoiceOption] = []
+    /// What waits for the last voice asked for.
+    private(set) var whenFound: (@MainActor () -> Void)?
+
     var texts: [String] { spoken.map(\.text) }
+
+    func choose(_ option: VoiceOption, then: (@MainActor () -> Void)?) {
+        chosen.append(option)
+        whenFound = then
+    }
 
     func speak(_ text: String, id: Int, leadIn: TimeInterval) {
         spoken.append((id, text, leadIn))
@@ -470,6 +494,21 @@ struct VoiceGuidanceOrderingTests {
         rig.service.playSample("Three")
         rig.output.finish()
         #expect(rig.output.texts.count == 3)
+    }
+
+    @Test("The system is slow to find the voice: a direction is spoken at once, and a sample waits for its voice")
+    func voiceNotFoundYet() {
+        let rig = VoiceRig()
+        #expect(rig.output.chosen == [.ava])
+        rig.service.announce(rig.turn())
+        #expect(rig.output.texts == ["Turn left onto Main Street"])
+        rig.output.finish()
+
+        rig.service.tryOut(.zoe)
+        #expect(rig.service.voiceOption == .zoe && rig.output.chosen == [.ava, .zoe])
+        #expect(rig.output.texts.count == 1)
+        rig.output.whenFound?()
+        #expect(rig.output.texts.last == VoiceOption.previewText)
     }
 
     @Test("The spoken distance is the one left when the sentence ends")

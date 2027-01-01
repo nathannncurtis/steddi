@@ -40,22 +40,15 @@ enum VoiceOption: String, CaseIterable, Identifiable {
         allCases.filter { !identifiers.isDisjoint(with: $0.identifiers) }
     }
 
-    /// Resolve the best available voice for this option.
-    /// Falls back to enhanced → compact → default language voice.
-    /// Returns nil when the OS voice catalog is unavailable; a nil utterance
-    /// voice makes AVSpeechSynthesizer use the system default.
-    func resolve() -> AVSpeechSynthesisVoice? {
-        for identifier in identifiers {
-            if let voice = AVSpeechSynthesisVoice(identifier: identifier) { return voice }
+    /// The best quality there is, else the system's English voice, else any. Nil when the phone's voice
+    /// list is unavailable.
+    func resolve<Voice>(
+        identifier: (String) -> Voice?, language: (String) -> Voice?, any: () -> Voice?
+    ) -> Voice? {
+        for name in identifiers {
+            if let voice = identifier(name) { return voice }
         }
-
-        if let voice = AVSpeechSynthesisVoice(language: "en-US") { return voice }
-        if let voice = AVSpeechSynthesisVoice(language: "en") { return voice }
-        // speechVoices() can be empty when the OS voice db fails to load —
-        // simulators often log "[VoiceDBClient] Error fetching voices:
-        // DecodingError ... Using fallback voices". That noise is Apple's
-        // private AVSpeechSynthesis machinery, not app code; don't chase it.
-        return AVSpeechSynthesisVoice.speechVoices().first
+        return language("en-US") ?? language("en") ?? any()
     }
 }
 
@@ -92,7 +85,14 @@ final class SystemCallState: NSObject, CallStateProviding, CXCallObserverDelegat
 /// call is not talked over unless the system allows it.
 @MainActor
 final class VoiceGuidanceService: GuidanceSpeaking {
-    static let shared = VoiceGuidanceService()
+    static let shared: VoiceGuidanceService = {
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
+            return VoiceGuidanceService(output: SilentSpeechOutput())
+        }
+        #endif
+        return VoiceGuidanceService()
+    }()
 
     static let enabledKey = "steddi.voiceGuidanceEnabled"
     /// How often the mute from a drive was brought up; missing when the voice was not muted on a drive.
@@ -169,14 +169,7 @@ final class VoiceGuidanceService: GuidanceSpeaking {
         playTone: (@MainActor (Int) -> Void)? = nil,
         observesSystemAudio: Bool = true
     ) {
-        var synthesizer: SynthesizerSpeechOutput?
-        if let output {
-            self.output = output
-        } else {
-            let made = SynthesizerSpeechOutput()
-            synthesizer = made
-            self.output = made
-        }
+        if let output { self.output = output } else { self.output = SynthesizerSpeechOutput() }
         if let ducking { self.ducking = ducking } else { self.ducking = AudioDuckingService.shared }
         if let calls { self.calls = calls } else { self.calls = SystemCallState() }
         self.defaults = defaults
@@ -190,7 +183,7 @@ final class VoiceGuidanceService: GuidanceSpeaking {
         self.playTone = playTone ?? { count in
             (count > 1 ? SpeedCameraAlertTone.atTurn : SpeedCameraAlertTone.nearTurn).play()
         }
-        synthesizer?.voice = voiceOption.resolve()
+        self.output.choose(voiceOption, then: nil)
         knownEnabled = enabled
         self.output.onEnd = { [weak self] id, finished in self?.utteranceEnded(id: id, finished: finished) }
         self.calls.onChange = { [weak self] in self?.callsChanged() }
@@ -225,14 +218,13 @@ final class VoiceGuidanceService: GuidanceSpeaking {
     }
 
     var voiceOption: VoiceOption {
-        get {
-            let savedId = defaults.string(forKey: Self.voiceKey) ?? VoiceOption.ava.rawValue
-            return VoiceOption(rawValue: savedId) ?? .ava
-        }
-        set {
-            defaults.set(newValue.rawValue, forKey: Self.voiceKey)
-            (output as? SynthesizerSpeechOutput)?.voice = newValue.resolve()
-        }
+        defaults.string(forKey: Self.voiceKey).flatMap(VoiceOption.init(rawValue:)) ?? .ava
+    }
+
+    /// Takes another voice and reads a sentence in it as soon as the system has found it.
+    func tryOut(_ option: VoiceOption) {
+        defaults.set(option.rawValue, forKey: Self.voiceKey)
+        output.choose(option) { [weak self] in self?.playSample(VoiceOption.previewText) }
     }
 
     // MARK: - Speaking
