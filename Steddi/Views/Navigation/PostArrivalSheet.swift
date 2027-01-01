@@ -519,7 +519,6 @@ private struct RoutePreviewMap: UIViewRepresentable {
         let view = SizedMapView()
         let map = view.map
         let coordinator = context.coordinator
-        map.overrideUserInterfaceStyle = SteddiTheme.currentThemeMode.mapInterfaceStyle
         map.delegate = coordinator
         map.preferredConfiguration = SteddiTheme.mapConfiguration(traffic: false)
         map.showsCompass = false

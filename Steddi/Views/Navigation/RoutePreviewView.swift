@@ -320,7 +320,7 @@ enum RoutePreviewLines {
 
 /// Holds a map and reports each time it has a new size. Fitting a line before that has no effect or a wrong one.
 final class SizedMapView: UIView {
-    let map = MKMapView()
+    let map: MKMapView = ThemedMapView(frame: .zero)
     var onResize: (() -> Void)?
     private var fittedSize = CGSize.zero
 
@@ -358,7 +358,6 @@ struct NavigationPreviewMap: UIViewRepresentable {
         view.map.showsUserLocation = true
         view.map.showsCompass = false
         view.map.showsScale = false
-        view.map.overrideUserInterfaceStyle = SteddiTheme.currentThemeMode.mapInterfaceStyle
         view.map.addGestureRecognizer(
             UITapGestureRecognizer(target: coordinator, action: #selector(Coordinator.handleTap(_:)))
         )

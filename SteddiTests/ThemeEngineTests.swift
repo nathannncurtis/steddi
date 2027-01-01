@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 import CoreLocation
+import Observation
+import UIKit
 @testable import Steddi
 
 @Suite("goldenHourFactor")
@@ -331,6 +333,36 @@ struct ThemeEngineTimeTests {
         defer { NotificationCenter.default.removeObserver(observer) }
         _ = makeEngine(ManualClock(try date(hour: 0)))
         #expect(map.isDark)
+    }
+
+    @Test("A page left open changes its map when night falls")
+    func openMapFollows() throws {
+        _ = makeEngine(ManualClock(try date(hour: 12)))
+        let map = ThemedMapView(frame: .zero)
+        #expect(map.overrideUserInterfaceStyle == .light)
+        _ = makeEngine(ManualClock(try date(hour: 0)))
+        #expect(map.overrideUserInterfaceStyle == .dark)
+    }
+
+    private final class Flag: @unchecked Sendable {
+        var isRaised = false
+    }
+
+    @Test("A page left open hears that light and dark flipped")
+    func openPageHears() {
+        let engine = ThemeEngine.shared
+        let mode = engine.baseMode
+        defer { engine.baseMode = mode }
+        engine.baseMode = .light
+        let flag = Flag()
+        withObservationTracking {
+            #expect(ThemeModeEx.dynamic.colorScheme == .light)
+        } onChange: {
+            flag.isRaised = true
+        }
+        engine.baseMode = .dark
+        #expect(flag.isRaised)
+        #expect(ThemeModeEx.dynamic.colorScheme == .dark)
     }
 
     @Test("Entering a tunnel at noon darkens in steps and takes the map with it")

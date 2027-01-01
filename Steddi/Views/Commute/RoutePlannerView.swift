@@ -299,8 +299,7 @@ struct RoutePlannerMap: UIViewRepresentable {
     @Binding var mapViewRef: MKMapView?
 
     func makeUIView(context: Context) -> MKMapView {
-        let mapView = MKMapView(frame: .zero)
-        mapView.overrideUserInterfaceStyle = SteddiTheme.currentThemeMode.mapInterfaceStyle
+        let mapView = ThemedMapView(frame: .zero)
         mapView.delegate = context.coordinator
 
         mapView.preferredConfiguration = SteddiTheme.mapConfiguration(traffic: false)

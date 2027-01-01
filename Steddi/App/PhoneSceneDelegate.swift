@@ -7,9 +7,6 @@ class PhoneSceneDelegate: UIResponder, UIWindowSceneDelegate {
 
     var window: UIWindow?
 
-    /// Hosting controller for the SwiftUI tree. Kept so dynamic theme updates
-    /// can bump its theme-revision trait override (see `applyThemeRevision`).
-    private weak var hostingController: UIViewController?
     private var dynamicThemeObserver: NSObjectProtocol?
 
     func scene(
@@ -51,16 +48,15 @@ class PhoneSceneDelegate: UIResponder, UIWindowSceneDelegate {
         }
         let hosting = UIHostingController(rootView: rootView)
         window.rootViewController = hosting
-        self.hostingController = hosting
+        self.window = window
         applyThemeRevision()
         window.makeKeyAndVisible()
-        self.window = window
         EmergencyContactStore.shared.reload()
         SpotifyAccount.shared.reload()
 
         // Single injection point for dynamic theme propagation: every engine
-        // step posts `.steddiDynamicThemeUpdated`; bumping the hosting
-        // controller's theme-revision trait re-resolves every dynamic
+        // step posts `.steddiDynamicThemeUpdated`; bumping the
+        // window's theme-revision trait re-resolves every dynamic
         // `SteddiTheme` color in the SwiftUI tree (HomeView, the nav overlay,
         // every card) against the latest snapshot, without rebuilding state.
         dynamicThemeObserver = NotificationCenter.default.addObserver(
@@ -84,11 +80,11 @@ class PhoneSceneDelegate: UIResponder, UIWindowSceneDelegate {
         }
     }
 
-    /// Mirror the engine's published revision into the hosting controller's
-    /// trait overrides. `ThemeRevisionTrait.affectsColorAppearance` makes UIKit
+    /// Mirror the engine's published revision into the window's trait overrides, which reach
+    /// open pages and sheets too. `ThemeRevisionTrait.affectsColorAppearance` makes UIKit
     /// re-invoke every dynamic color provider in the subtree when this changes.
     private func applyThemeRevision() {
-        hostingController?.traitOverrides[ThemeRevisionTrait.self] = ThemeEngine.revision
+        window?.traitOverrides[ThemeRevisionTrait.self] = ThemeEngine.revision
     }
 
     func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
