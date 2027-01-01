@@ -37,7 +37,7 @@ enum ZoneTiming: Sendable {
     }
 }
 
-/// Where a trip really starts and ends, which can be off the route's own line.
+/// Where a route starts and ends.
 struct ZoneTripEnds: Sendable {
     let origin: CLLocationCoordinate2D
     let destination: CLLocationCoordinate2D
@@ -122,15 +122,24 @@ final class ZoneValidationEngine: Sendable {
         case .departing(let departures):
             let pace = routeMeters > 0 && duration.isFinite ? max(0, duration) / routeMeters : 0
             return departures.contains { departure in
-                let exit = departure.addingTimeInterval(visit.end * pace)
-                var moment = departure.addingTimeInterval(visit.start * pace)
-                while moment < exit {
-                    if window.isActive(now: moment, calendar: calendar) { return true }
-                    moment = moment.addingTimeInterval(activityStep)
-                }
-                return window.isActive(now: exit, calendar: calendar)
+                isActive(
+                    window, from: departure.addingTimeInterval(visit.start * pace),
+                    to: departure.addingTimeInterval(visit.end * pace), calendar: calendar
+                )
             }
         }
+    }
+
+    /// Whether the window is open at any time between two moments.
+    static func isActive(
+        _ window: TimeWindow, from start: Date, to end: Date, calendar: Calendar = .current
+    ) -> Bool {
+        var moment = start
+        while moment < end {
+            if window.isActive(now: moment, calendar: calendar) { return true }
+            moment = moment.addingTimeInterval(activityStep)
+        }
+        return window.isActive(now: end, calendar: calendar)
     }
 }
 

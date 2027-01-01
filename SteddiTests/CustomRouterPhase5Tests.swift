@@ -267,6 +267,27 @@ struct RoutingContextMappingTests {
         #expect(context.softZones.isEmpty)
     }
 
+    @Test("A zone that opens while the car is on its way is shut, one that opens long after is not")
+    func zoneOpeningOnTheWay() throws {
+        let tuesday = DateComponents(year: 2026, month: 6, day: 9, hour: 6, minute: 40)
+        let leaving = try #require(Calendar.current.date(from: tuesday))
+        func hardZones(openingAt hour: Int) -> Int {
+            CustomRouter.routingContext(
+                preferences: RoutePreferences(avoidsTolls: false, avoidsHighways: false),
+                zones: [ZoneSnapshot(
+                    id: UUID(), name: "School",
+                    geometry: .circle(center: CLLocationCoordinate2D(latitude: 0, longitude: 0.1), radiusMeters: 150),
+                    timeWindow: TimeWindow(daysOfWeek: [3], startHour: hour, endHour: hour + 2)
+                )],
+                from: CLLocationCoordinate2D(latitude: 0, longitude: 0),
+                to: CLLocationCoordinate2D(latitude: 0, longitude: 0.2),
+                departing: leaving
+            ).hardZones.count
+        }
+        #expect(hardZones(openingAt: 7) == 1)
+        #expect(hardZones(openingAt: 12) == 0)
+    }
+
     @Test("off-rush departure hour yields isRushHour false")
     func offRushHourMapped() {
         // 13:00 is outside both default rush windows (6...9, 16...19), so the

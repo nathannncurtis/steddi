@@ -113,8 +113,12 @@ final class CustomRouter: RouteProvider {
         )
     }
 
-    /// Every zone active at departure is shut to the search, except one around either end:
-    /// excluding that would leave no route at all.
+    /// Roads run longer than a straight line, and town driving is slower than the limits.
+    nonisolated private static let roadsPerStraightMeter = 1.4
+    nonisolated private static let slowTripMPS = 9.0
+
+    /// Every zone active at any time on the way is shut to the search, except one around either
+    /// end: excluding that would leave no route at all.
     nonisolated static func routingContext(
         preferences: RoutePreferences,
         zones: [ZoneSnapshot],
@@ -126,8 +130,13 @@ final class CustomRouter: RouteProvider {
         context.avoidsTolls = preferences.avoidsTolls
         context.avoidsHighways = preferences.avoidsHighways
         context.departureHour = Calendar.current.component(.hour, from: date)
+        let straight = RouteGeometry.haversineDistance(from: origin, to: destination)
+        let latestArrival = date.addingTimeInterval(straight * roadsPerStraightMeter / slowTripMPS)
         context.hardZones = zones.filter { zone in
-            guard zone.timeWindow?.isActive(now: date) ?? true, let shape = ZoneShape(zone.geometry) else { return false }
+            let isActive = zone.timeWindow.map {
+                ZoneValidationEngine.isActive($0, from: date, to: latestArrival)
+            } ?? true
+            guard isActive, let shape = ZoneShape(zone.geometry) else { return false }
             return !shape.contains(origin) && !shape.contains(destination)
         }.compactMap { Self.routedZone(from: $0.geometry) }
         return context
