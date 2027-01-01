@@ -436,7 +436,6 @@ struct SteddiNavOverlay: View {
             .opacity(floatingButtonsAppeared ? 1 : 0)
     }
 
-    private static let compassLetters = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
     private static let compassWords = [
         "North", "Northeast", "East", "Southeast", "South", "Southwest", "West", "Northwest"
     ]
@@ -453,7 +452,7 @@ struct SteddiNavOverlay: View {
 
     /// A small label, not a circle like the buttons around it, because it only shows the heading.
     private func compass(_ size: Double) -> some View {
-        Text(compassSector.map { Self.compassLetters[$0] } ?? "–")
+        Text(compassSector.map { NavDisplay.compassLetters[$0] } ?? "–")
             .font(.system(size: size * 0.34, weight: .heavy, design: .rounded))
             .foregroundStyle(SteddiTheme.textPrimary.opacity(compassSector == nil ? 0.35 : 1))
             .legibleOverMap()
