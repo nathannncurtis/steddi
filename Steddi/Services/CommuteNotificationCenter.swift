@@ -117,6 +117,13 @@ final class CommuteNotificationCenter {
         switch alert.delivery {
         case .remove:
             clear([identifier])
+            // A delay that comes back later is news again, measured from nothing.
+            var eased = alert.told
+            eased.isAboutTraffic = false
+            eased.delayMinutes = 0
+            eased.loudDelayMinutes = 0
+            eased.remindAt = nil
+            history.save(eased, commuteId: alert.commuteId, direction: alert.direction)
             return true
         case .quiet:
             let isWaiting = await center.pendingNotificationRequests().contains { $0.identifier == identifier }

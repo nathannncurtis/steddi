@@ -205,8 +205,19 @@ final class CommuteNotificationService {
 
     /// A commute was added, edited, paused or deleted.
     func commutesChanged() {
+        clearSilencedAlerts()
         scheduleBackgroundRefresh()
         Task { await refreshIdleCommuteETA() }
+    }
+
+    /// A reminder the driver asked for would still sound after the commute's alerts were turned off.
+    private func clearSilencedAlerts() {
+        let silenced = FetchDescriptor<Commute>(
+            predicate: #Predicate { !$0.isActive || !$0.notificationsEnabled }
+        )
+        for commute in (try? ModelContext(modelContainer).fetch(silenced)) ?? [] {
+            notificationCenter.clearAlerts(commuteId: commute.id)
+        }
     }
 
     func scheduleBackgroundRefresh() {
@@ -453,7 +464,8 @@ final class CommuteNotificationService {
                     isAboutTraffic: advice.actionType != .harshWeather,
                     delayMinutes: advice.delayMinutes,
                     loudDelayMinutes: isLoud ? advice.delayMinutes : earlier?.loudDelayMinutes ?? 0,
-                    sounds: (earlier?.sounds ?? 0) + (isLoud ? 1 : 0)
+                    sounds: (earlier?.sounds ?? 0) + (isLoud ? 1 : 0),
+                    remindAt: earlier?.remindAt
                 )
             )
         }
