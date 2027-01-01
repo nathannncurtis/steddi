@@ -1724,7 +1724,7 @@ final class DriveSession {
 
     /// Looks for a way back before its turn when the signal, the distance or a stop makes it worthwhile.
     private func lookAgain(_ engine: NavigationEngine) {
-        guard trial == nil, mirror.switchingRouteID == nil, engine.isOffRoute, let missed = recovery.pendingEvent, recovery.isExtraTryDue(
+        guard !hush.isOn, trial == nil, mirror.switchingRouteID == nil, engine.isOffRoute, let missed = recovery.pendingEvent, recovery.isExtraTryDue(
             drivenMeters: drivenMeters,
             standingSeconds: standingSince.map { effects.now().timeIntervalSince($0) } ?? 0
         ) else { return }
@@ -1813,7 +1813,7 @@ final class DriveSession {
 
     private func settleTrial(_ engine: NavigationEngine) {
         // A way onto the road the driver asked for is being looked up.
-        guard let trial, mirror.switchingRouteID == nil else { return }
+        guard !hush.isOn, let trial, mirror.switchingRouteID == nil else { return }
         let seconds = effects.now().timeIntervalSince(trial.since)
         if !engine.isOffRoute {
             self.trial = nil
@@ -2382,6 +2382,7 @@ final class DriveSession {
         tripArrival = nil
         parking?.forgetDriving()
         drive.engine.resumeAfterArrival()
+        if drive.engine.isOffRouteLatched { drive.engine.clearOffRouteRecovery() }
         drive.engine.marksDestination = drive.context.commuteID == nil
         location.enableNavigationMode()
         effects.keepScreenAwake(true)
