@@ -153,6 +153,7 @@ struct HomeView: View {
             }
         }
         .animation(TransitionKit.standardEntrance, value: session.isDriving)
+        .animation(TransitionKit.standardEntrance, value: showsCompanion)
         .modifier(ClearsPagesForDrive(close: closePages))
         .modifier(SpotifyReconnectQuestion(isBlocked: { isBusy }))
         .onChange(of: forms.isOpen) { _, isOpen in

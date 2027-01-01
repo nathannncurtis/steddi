@@ -32,7 +32,7 @@ struct PhoneCompanionView: View {
         )
         GeometryReader { space in
             let screen = NavScreen.live(size: space.size)
-            ZStack(alignment: .bottom) {
+            ZStack {
                 SteddiTheme.surfacePrimary.ignoresSafeArea()
 
                 if screen.isLandscape {
@@ -44,6 +44,7 @@ struct PhoneCompanionView: View {
                             bottomBar(readout, screen)
                         }
                         turnList(rows, readout, screen)
+                            .overlay(alignment: .bottom) { cards(readout, screen) }
                     }
                     .padding(.horizontal, 16)
                     .padding(.top, 8)
@@ -51,30 +52,13 @@ struct PhoneCompanionView: View {
                     VStack(spacing: 12) {
                         header(readout, screen)
                         turnList(rows, readout, screen)
+                            .overlay(alignment: .bottom) { cards(readout, screen) }
                         overview(readout, screen)
                         bottomBar(readout, screen)
                     }
                     .padding(.horizontal, 16)
                     .padding(.top, 16)
                 }
-
-                VStack(spacing: 8) {
-                    if !readout.hasArrived, let alert = engine?.approachingCamera {
-                        NavAheadCardView(
-                            card: companionCard(alert), ahead: .camera(alert), screen: screen,
-                            highContrast: highContrast, onNotThere: {}
-                        )
-                        .padding(.horizontal, 16)
-                    }
-                    if !readout.hasArrived, let suggestion = navState.rerouteSuggestion {
-                        RerouteCardView(
-                            suggestion: suggestion, navState: navState, onSwitch: onSwitchRoute
-                        )
-                        .id(suggestion.routeID)
-                    }
-                }
-                .frame(maxWidth: 420)
-                .padding(.bottom, 100)
             }
         }
         .preferredColorScheme((ThemeModeEx(rawValue: themeModeEx) ?? .dynamic).colorScheme)
@@ -85,6 +69,25 @@ struct PhoneCompanionView: View {
                 try? await Task.sleep(for: .seconds(1))
             }
         }
+    }
+
+    /// Over the turn list, so the time left and the arrival time stay in view.
+    private func cards(_ readout: NavReadout, _ screen: NavScreen) -> some View {
+        VStack(spacing: 8) {
+            if !readout.hasArrived, let alert = engine?.approachingCamera {
+                NavAheadCardView(
+                    card: companionCard(alert), ahead: .camera(alert), screen: screen,
+                    highContrast: highContrast, onNotThere: {}
+                )
+            }
+            if !readout.hasArrived, let suggestion = navState.rerouteSuggestion {
+                RerouteCardView(
+                    suggestion: suggestion, navState: navState, onSwitch: onSwitchRoute
+                )
+                .id(suggestion.routeID)
+            }
+        }
+        .frame(maxWidth: 420)
     }
 
     /// CarPlay is the screen being driven by, so the phone only names the camera.
