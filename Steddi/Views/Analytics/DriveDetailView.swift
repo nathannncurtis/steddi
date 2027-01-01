@@ -220,7 +220,7 @@ struct DriveDetailView: View {
                 )
             }
 
-            if let avg = detail.averageSpeedMps {
+            if let avg = record.averageSpeedMps {
                 RuleMark(y: .value("Average", displaySpeed(avg)))
                     .foregroundStyle(SteddiTheme.textMuted.opacity(0.6))
                     .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 4]))

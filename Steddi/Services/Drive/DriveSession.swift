@@ -1343,7 +1343,7 @@ final class DriveSession {
 
     /// The car is driving, or someone is in it again: the drive goes on with its voice.
     private func wake() {
-        guard let drive, hush.isOn, !isAtTripStop else { return }
+        guard drive != nil, hush.isOn, !isAtTripStop else { return }
         setQuiet(false)
         parking?.forgetDriving()
         guard isWaitingParked else { return }
