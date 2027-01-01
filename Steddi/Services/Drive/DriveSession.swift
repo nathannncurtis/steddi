@@ -41,6 +41,8 @@ final class DriveSession {
     static let stopPassedMeters: Double = 152
     static let wayBackSeconds: TimeInterval = 30
     static let waysBack = 2
+    static let falseStartSeconds: TimeInterval = 120
+    static let falseStartMeters: Double = 805
     static let feedSilenceSeconds: TimeInterval = 5
     static let turnLookupSeconds: TimeInterval = 10
     /// New turns are not swapped in this close to the next one.
@@ -1030,7 +1032,7 @@ final class DriveSession {
                 return
             }
             if next.isContinuous {
-                activity.hold()
+                activity.hold(next.context.destinationName, false)
                 scheduleAutoAdvance()
             } else if isWaitingParked {
                 pauseForNextLegChoice()
@@ -1201,7 +1203,7 @@ final class DriveSession {
         guard phase == .betweenLegs, activeTripID != nil else { return }
         autoAdvanceTask?.cancel()
         autoAdvanceTask = nil
-        activity.hold()
+        activity.hold(activeTripID.flatMap { store.currentTripLeg(id: $0) }?.context.destinationName, true)
         stopDrive()
         awaitingNextLeg = true
     }
@@ -1305,6 +1307,7 @@ final class DriveSession {
             case .nextLeg: break
             }
         }
+        let isFalseStart = drive.map(hasOnlyJustBegun) ?? false
         let wasWaiting = isWaitingParked
         let ended = saveDriveIfNeeded(completed: reachedDoor)
         wasEndedByDriver = reason == .userEnded
@@ -1315,13 +1318,22 @@ final class DriveSession {
             location.disableNavigationMode()
             activity.end(arrived && !wasWaiting ? .arrived : .cancelled)
         }
-        if let tripID, !isTripOver { store.pauseTrip(id: tripID, now: effects.now()) }
+        if let tripID, !isTripOver {
+            if isFalseStart { store.undoTripStart(id: tripID) } else { store.pauseTrip(id: tripID, now: effects.now()) }
+        }
         activeTripID = nil
         awaitingNextLeg = false
         tripArrival = nil
         phase = .idle
         locationHealth = .ok
         return ended
+    }
+
+    /// A trip ended before it got anywhere was started by mistake.
+    private func hasOnlyJustBegun(_ drive: ActiveDrive) -> Bool {
+        guard phase == .active, drive.context.leg?.legIndex == 1, let start = drive.plan.polyline.first,
+              effects.now().timeIntervalSince(drive.startedAt) <= Self.falseStartSeconds else { return false }
+        return lastFix.map { DriveGeometry.meters($0.coordinate, start) <= Self.falseStartMeters } ?? true
     }
 
     private func stopDrive(keepsLocation: Bool = false) {

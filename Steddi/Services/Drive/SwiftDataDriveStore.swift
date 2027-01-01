@@ -153,6 +153,7 @@ final class SwiftDataDriveStore: DriveDataStore {
 
     func nextTripLeg(id: UUID) -> TripLeg? {
         guard let trip = trip(id: id) else { return nil }
+        trip.checkPassedStops()
         return trip.currentStopId == nil ? trip.orderedStops.first.map { leg(of: trip, to: $0) } : leg(of: trip)
     }
 
@@ -169,9 +170,8 @@ final class SwiftDataDriveStore: DriveDataStore {
 
     func arriveAtTripStop(tripID: UUID, now: Date) -> TripArrivalResult {
         guard let trip = trip(id: tripID), let arrived = trip.currentStop else { return .tripMissing }
-        arrived.arrivalTime = now
         let name = arrived.name
-        let result = trip.advanceAfterArrival()
+        let result = trip.advanceAfterArrival(now: now)
         try? context.save()
 
         switch result {
@@ -189,6 +189,12 @@ final class SwiftDataDriveStore: DriveDataStore {
         try? context.save()
     }
 
+    func undoTripStart(id: UUID) {
+        guard let trip = trip(id: id), trip.isInProgress, trip.legNumber == 1 else { return }
+        trip.resetProgress()
+        try? context.save()
+    }
+
     private func leg(of trip: Trip) -> TripLeg? {
         trip.currentStop.map { leg(of: trip, to: $0) }
     }
@@ -202,7 +208,7 @@ final class SwiftDataDriveStore: DriveDataStore {
                 tripID: trip.id,
                 leg: TripLegInfo(
                     tripName: trip.name,
-                    legIndex: trip.currentStopIndex + 1,
+                    legIndex: trip.legNumber,
                     totalLegs: trip.orderedStops.count
                 ),
                 destinationName: stop.name,

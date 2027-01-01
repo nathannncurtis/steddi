@@ -101,6 +101,30 @@ struct TripRoadTests {
         #expect(needs.links.count == 4)
     }
 
+    @Test("The roads kept for a leg are looked up with that leg's own toll and highway choices")
+    func ownPreferences() throws {
+        let container = try ModelContainer(
+            for: ModelStoreLocator.schema, configurations: ModelConfiguration(isStoredInMemoryOnly: true)
+        )
+        let context = container.mainContext
+        let trip = Trip(name: "Coast")
+        trip.avoidsTolls = true
+        trip.avoidsHighways = false
+        context.insert(trip)
+        for index in 0..<2 {
+            let stop = TripStop(
+                order: index, name: "Stop \(index)", latitude: 40 + Double(index) * 0.2, longitude: -100
+            )
+            context.insert(stop)
+            stop.trip = trip
+        }
+        try context.save()
+        let link = try #require(TripRoadNeeds(in: context).links.first)
+        #expect(link.preferences.avoidsTolls)
+        #expect(!link.preferences.avoidsHighways)
+        #expect(link.key != TripRoadNeeds.Link(from: link.from, to: link.to).key)
+    }
+
     @Test("Every piece is fetched once, with a rest after each server request, and Apple is asked once a way")
     func run() async {
         let world = World(commute())

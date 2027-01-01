@@ -14,11 +14,8 @@ struct TripCardView: View {
 
     private var totalStops: Int { trip.orderedStops.count }
 
-    /// "2/5 stops" while in progress, "5 stops" before starting.
     private var progressBadge: String {
-        if trip.isInProgress {
-            return "\(trip.currentStopIndex + 1)/\(totalStops) stops"
-        }
+        if trip.isInProgress { return "Next: stop \(trip.legNumber) of \(totalStops)" }
         return "\(totalStops) stop\(totalStops == 1 ? "" : "s")"
     }
 
@@ -59,7 +56,7 @@ struct TripCardView: View {
                 .padding(.bottom, 6)
 
                 // Next stop row
-                if let nextStop = trip.currentStop {
+                if let nextStop = trip.nextStop {
                     HStack(spacing: 6) {
                         Image(systemName: trip.isInProgress ? "location.fill" : "arrow.right")
                             .font(.caption2.weight(.semibold))

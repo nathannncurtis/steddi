@@ -14,6 +14,7 @@ struct PhoneCompanionView: View {
     @State private var emergency = DriveEmergencyScreen.shared
     @State private var gps = NavGPS.ok
 
+    var tripContext: TripNavContext? = nil
     var onSwitchRoute: ((UUID) -> Void)? = nil
 
     private var engine: NavigationEngine? { session?.drive?.engine ?? navState.activeEngine }
@@ -39,6 +40,7 @@ struct PhoneCompanionView: View {
                     HStack(spacing: 12) {
                         VStack(spacing: 10) {
                             header(readout, screen)
+                            tripLeg(screen)
                             Spacer(minLength: 0)
                             overview(readout, screen)
                             bottomBar(readout, screen)
@@ -50,6 +52,7 @@ struct PhoneCompanionView: View {
                 } else {
                     VStack(spacing: 12) {
                         header(readout, screen)
+                        tripLeg(screen)
                         turnList(rows, readout, screen)
                         overview(readout, screen)
                         bottomBar(readout, screen)
@@ -102,6 +105,22 @@ struct PhoneCompanionView: View {
             banner: banner, screen: screen, titleLines: 3, showsToward: true,
             highContrast: highContrast, hasArrived: readout.hasArrived
         )
+    }
+
+    @ViewBuilder
+    private func tripLeg(_ screen: NavScreen) -> some View {
+        if let tripContext {
+            HStack(spacing: 8) {
+                Text("Leg \(tripContext.legIndex) of \(tripContext.totalLegs)")
+                Spacer(minLength: 4)
+                if let summary = tripContext.remainingSummary { Text(summary) }
+            }
+            .font(SteddiTheme.body(screen.base(.street), highContrast: highContrast).weight(.medium))
+            .foregroundStyle(SteddiTheme.textSecondary(highContrast: highContrast))
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+            .accessibilityElement(children: .combine)
+        }
     }
 
     // MARK: - Turn list

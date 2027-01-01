@@ -80,7 +80,6 @@ struct HomeView: View {
     @State private var placeDeletion: DeletionRequest?
     @State private var longPressCoordinate: CLLocationCoordinate2D?
 
-    @State private var dismissedResumeBanners: Set<UUID> = []
     @State private var homeMap = HomeMapState()
 
     @State private var emergency = DriveEmergencyScreen.shared
@@ -141,7 +140,7 @@ struct HomeView: View {
         ZStack {
             mainScreen
             if showsCompanion {
-                PhoneCompanionView(onSwitchRoute: { routeID in
+                PhoneCompanionView(tripContext: session.drive.flatMap { tripNavContext(engine: $0.engine) }, onSwitchRoute: { routeID in
                     _ = session.switchRoute(to: routeID)
                 })
                 .transition(.opacity)
@@ -253,7 +252,7 @@ struct HomeView: View {
                 TripArrivalPromptSheet(
                     arrivedStopName: session.tripArrival?.arrivedStopName,
                     nextStop: nextStop,
-                    legIndex: trip.currentStopIndex + 1,
+                    legIndex: trip.legNumber,
                     totalLegs: trip.orderedStops.count,
                     onNextLeg: {
                         session.continueTrip()
@@ -262,6 +261,9 @@ struct HomeView: View {
                         trip.flowMode = .continuous
                         session.continueTrip()
                     },
+                    distance: formattedDistance(to: nextStop.coordinate),
+                    stopsLeft: trip.remainingStops.count + 1,
+                    onPause: { _ = session.end(.tripPaused) },
                     onEndTrip: {
                         _ = session.end(.userEnded)
                         trip.endHere()
@@ -1336,14 +1338,15 @@ struct HomeView: View {
     private var tripsTab: some View {
         Group {
             if activeTrips.isEmpty {
+                let isAllArchived = !trips.isEmpty
                 VStack(spacing: 10) {
                     Image(systemName: "map")
                         .font(.title2)
                         .foregroundStyle(SteddiTheme.accent)
-                    Text("No trips yet")
+                    Text(isAllArchived ? "No trips planned" : "No trips yet")
                         .font(SteddiTheme.heading(16))
                         .foregroundStyle(SteddiTheme.textPrimary)
-                    Text("Plan a multi-stop journey")
+                    Text(isAllArchived ? "All your trips are archived" : "Plan a multi-stop journey")
                         .font(SteddiTheme.body(14))
                         .foregroundStyle(SteddiTheme.textSecondary)
                     Button {
@@ -1389,7 +1392,7 @@ struct HomeView: View {
     private func tripCard(_ trip: Trip) -> some View {
         TripCardView(
             trip: trip,
-            distanceToNextStop: trip.currentStop.flatMap { formattedDistance(to: $0.coordinate) },
+            distanceToNextStop: trip.nextStop.flatMap { formattedDistance(to: $0.coordinate) },
             onTap: { startTrip(trip) },
             onEdit: { openedList = .trip(trip.id) },
             onArchive: { trip.isArchived = true },
@@ -1460,7 +1463,7 @@ struct HomeView: View {
         guard let trip = activeTrip, let stop = trip.currentStop else { return nil }
         return TripNavContext(
             tripName: trip.name,
-            legIndex: trip.currentStopIndex + 1,
+            legIndex: trip.legNumber,
             totalLegs: trip.orderedStops.count,
             nextStopName: stop.name,
             remainingSummary: tripRemainingSummary(trip: trip, currentStop: stop, engine: engine)
@@ -1490,17 +1493,17 @@ struct HomeView: View {
             currentLegSeconds: engine.etaSeconds,
             remainingLegs: legs
         )
-        typealias Time = NavigationAttributes.ContentState
-        return "\(Time.duration(minutes: Time.minutes(seconds: total))) · \(remaining.count) more"
+        let stops = remaining.count == 1 ? "1 more stop" : "\(remaining.count) more stops"
+        return "\(TripProgression.remainingText(seconds: total, legs: legs)) \u{00B7} \(stops)"
     }
 
     // MARK: - Resume Trip Banner
 
-    /// First in-progress trip not currently navigating — offered for resume
-    /// after an app death or an early End.
+    /// The trip driven last, offered for a week.
     private var resumableTrip: Trip? {
         guard !isNavigating, activeTrip == nil else { return nil }
-        return trips.first { $0.isInProgress && !$0.isArchived && !dismissedResumeBanners.contains($0.id) }
+        return trips.filter { $0.offersResume() }
+            .max { ($0.lastNavigatedAt ?? .distantPast) < ($1.lastNavigatedAt ?? .distantPast) }
     }
 
     private func resumeTripBanner(_ trip: Trip) -> some View {
@@ -1514,7 +1517,7 @@ struct HomeView: View {
                     .font(SteddiTheme.heading(14))
                     .foregroundStyle(SteddiTheme.textPrimary)
                 HStack(spacing: 4) {
-                    Text("Leg \(trip.currentStopIndex + 1) of \(trip.orderedStops.count)")
+                    Text("Next: stop \(trip.legNumber) of \(trip.orderedStops.count)")
                     if let last = trip.lastNavigatedAt {
                         Text("·")
                         Text(last.formatted(date: .abbreviated, time: .shortened))
@@ -1547,7 +1550,8 @@ struct HomeView: View {
             .accessibilityLabel("Resume trip")
 
             Button {
-                dismissedResumeBanners.insert(trip.id)
+                trip.resumeDismissedAt = Date()
+                try? modelContext.save()
             } label: {
                 Image(systemName: "xmark")
                     .font(.caption.weight(.semibold))

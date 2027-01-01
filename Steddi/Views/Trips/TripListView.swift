@@ -99,7 +99,7 @@ struct TripListView: View {
                 Text(trip.name)
                     .font(.body.weight(.semibold))
                 if trip.isInProgress {
-                    Text("\(trip.currentStopIndex + 1)/\(trip.orderedStops.count)")
+                    Text("Next: stop \(trip.legNumber) of \(trip.orderedStops.count)")
                         .font(.caption2.weight(.semibold).monospaced())
                         .foregroundStyle(SteddiTheme.accent)
                 }

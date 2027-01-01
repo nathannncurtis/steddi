@@ -171,14 +171,17 @@ final class LiveActivityService {
 
     /// A trip stop was reached and the next leg is on its way. The activity stays up, since the
     /// next leg could not start another one with the phone locked, and closes if no leg follows.
-    func holdForNextLeg() {
+    func holdForNextLeg(nextStop: String? = nil, waitsForDriver: Bool = false) {
         guard isSessionActive, var state = latest?.state else { return }
         state.phase = .stopReached
+        state.nextStopName = nextStop
         let staleDate = now().addingTimeInterval(Self.staleAfter)
         latest = (state, staleDate)
         if activity != nil { push(state, staleDate: staleDate) }
 
         handoffTask?.cancel()
+        handoffTask = nil
+        guard !waitsForDriver else { return }
         handoffTask = Task { [weak self, legHandoffTimeout] in
             try? await Task.sleep(for: legHandoffTimeout)
             guard !Task.isCancelled else { return }

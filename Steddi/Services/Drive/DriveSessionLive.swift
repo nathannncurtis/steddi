@@ -198,7 +198,7 @@ extension DriveActivity {
                     engine: engine, isOffRoute: engine.isOffRoute, usualDeltaMinutes: usualDeltaMinutes
                 )
             },
-            hold: { LiveActivityService.shared.holdForNextLeg() },
+            hold: { LiveActivityService.shared.holdForNextLeg(nextStop: $0, waitsForDriver: $1) },
             end: { reason in
                 switch reason {
                 case .arrived:

@@ -379,11 +379,14 @@ protocol DriveDataStore: AnyObject {
     func currentTripLeg(id: UUID) -> TripLeg?
     func arriveAtTripStop(tripID: UUID, now: Date) -> TripArrivalResult
     func pauseTrip(id: UUID, now: Date)
+    /// A trip that had only just begun goes back to not started.
+    func undoTripStart(id: UUID)
     func models(for context: DriveContext) -> (commute: Commute?, trip: Trip?)
 }
 
 extension DriveDataStore {
     func parkingPlaces() -> [CLLocationCoordinate2D] { [] }
+    func undoTripStart(id: UUID) {}
 }
 
 @MainActor
@@ -391,8 +394,9 @@ struct DriveActivity {
     var start: (String, NavigationEngine, TripActivityContext?) -> Void
     /// The second value is minutes over the usual time, when that is known.
     var update: (NavigationEngine, Int?) -> Void
-    /// A trip stop was reached; the activity stays up for the next leg.
-    var hold: () -> Void
+    /// A trip stop was reached; the activity stays up for the next leg and names it. True when the driver
+    /// decides when that begins, which can take as long as it likes.
+    var hold: (String?, Bool) -> Void
     var end: (DriveActivityEnd) -> Void
     /// Says the drive has arrived and stays up, since one taken down cannot come back on a locked phone.
     var holdArrived: (NavigationEngine) -> Void = { _ in }

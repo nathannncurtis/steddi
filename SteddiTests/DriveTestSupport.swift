@@ -258,6 +258,8 @@ final class FakeStore: DriveDataStore {
         return .nextLeg(arrivedStopName: name, next: legs[legIndex])
     }
     func pauseTrip(id: UUID, now: Date) { pausedTrips += 1 }
+    private(set) var undoneTrips = 0
+    func undoTripStart(id: UUID) { undoneTrips += 1 }
     func models(for context: DriveContext) -> (commute: Commute?, trip: Trip?) { (nil, nil) }
 }
 
@@ -365,7 +367,7 @@ final class DriveHarness {
                     self.activityUpdates += 1
                     self.usualDelta = delta
                 },
-                hold: { [unowned self] in self.activity.append("hold") },
+                hold: { [unowned self] _, _ in self.activity.append("hold") },
                 end: { [unowned self] reason in self.activity.append("end:\(reason)") },
                 holdArrived: { [unowned self] _ in self.activity.append("arrived") }
             ),

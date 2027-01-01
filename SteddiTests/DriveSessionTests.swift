@@ -915,6 +915,25 @@ struct DriveSessionTests {
         #expect(h.store.pausedTrips == 1)
     }
 
+    @Test("A trip ended within two minutes and half a mile of its start counts as not started", arguments: [
+        (700.0, false), (900.0, true),
+    ])
+    func startedByMistake(meters: Double, counts: Bool) async {
+        let h = DriveHarness()
+        let trip = UUID()
+        var first = leg("Stop 1", trip: trip, index: 1, continuous: true)
+        first = TripLeg(
+            context: first.context, address: nil, savedPlan: DriveTestRoad.savedPlan(lengthMeters: 5_000),
+            preferences: first.preferences, isContinuous: true
+        )
+        h.store.legs = [first, leg("Stop 2", trip: trip, index: 2, continuous: true)]
+        _ = await h.session.start(.trip(id: trip))
+        h.drive(from: 0, to: meters)
+        _ = h.session.end(.userEnded)
+        #expect(h.store.undoneTrips == (counts ? 0 : 1))
+        #expect(h.store.pausedTrips == (counts ? 1 : 0))
+    }
+
     @Test("Final stop: the trip ends with the arrival message")
     func finalStopCompletes() async {
         let h = await tripHarness(continuous: false)

@@ -138,7 +138,7 @@ struct LiveActivityServiceTests {
             tripContext: TripActivityContext(tripName: "Errands", legIndex: 1, totalLegs: 2)
         )
         client.refusesRequests = true
-        service.holdForNextLeg()
+        service.holdForNextLeg(nextStop: "Library")
         service.startActivity(
             destinationName: "Library", engine: engine,
             tripContext: TripActivityContext(tripName: "Errands", legIndex: 2, totalLegs: 2)
@@ -149,6 +149,21 @@ struct LiveActivityServiceTests {
         #expect(client.shown.map(\.destinationName) == ["Bakery", "Bakery", "Library"])
         #expect(client.shown[1].phase == .stopReached)
         #expect(client.shown.last?.legIndex == 2)
+        #expect(client.shown.last?.nextStopName == nil)
+        #expect(client.shown[1].display(isStale: false).detail == "Next: Library")
+        // Standing at a stop with nothing to update is not a fault.
+        #expect(client.shown[1].display(isStale: true).headline == "Stop reached")
+    }
+
+    @Test("A stop where the driver decides when to go on stays up, however long that takes")
+    func waitingStopStays() async throws {
+        let service = LiveActivityService(client: client, legHandoffTimeout: .milliseconds(1))
+        service.startActivity(destinationName: "Bakery", engine: engine)
+        service.holdForNextLeg(nextStop: "Library", waitsForDriver: true)
+        try await Task.sleep(for: .milliseconds(50))
+        await service.drain()
+        #expect(!service.sessionEnded)
+        #expect(client.log.last == "update")
     }
 
     @Test("A stop with no next leg closes the activity")
