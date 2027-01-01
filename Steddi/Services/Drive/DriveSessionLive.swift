@@ -7,8 +7,18 @@ import UIKit
 @MainActor
 final class MKRouteFetcher: RouteFetching {
 
+    typealias Ask = @MainActor (MKDirections.Request) async throws -> [MKRoute]
+
     /// A request in a dead zone can hang; past this it counts as failed.
     static let timeout: Duration = .seconds(8)
+
+    private let budget: AppleRequestBudget
+    private let ask: Ask
+
+    init(budget: AppleRequestBudget = .shared, ask: @escaping Ask = MKRouteFetcher.askApple) {
+        self.budget = budget
+        self.ask = ask
+    }
 
     func routes(
         from origin: CLLocationCoordinate2D,
@@ -27,6 +37,16 @@ final class MKRouteFetcher: RouteFetching {
         request.requestsAlternateRoutes = alternates
         preferences.apply(to: request)
 
+        await budget.count()
+        do {
+            return try await ask(request).map(Self.fetched)
+        } catch {
+            await budget.rest(after: error)
+            throw error
+        }
+    }
+
+    static func askApple(_ request: MKDirections.Request) async throws -> [MKRoute] {
         let directions = MKDirections(request: request)
         let watchdog = Task { @MainActor in
             try? await Task.sleep(for: Self.timeout)
@@ -34,8 +54,7 @@ final class MKRouteFetcher: RouteFetching {
         }
         defer { watchdog.cancel() }
 
-        let response = try await directions.calculate()
-        return response.routes.map(Self.fetched)
+        return try await directions.calculate().routes
     }
 
     func route(
