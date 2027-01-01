@@ -19,7 +19,7 @@ struct MapCoverTests {
             mapSize: CGSize(width: 970, height: 393), overhang: UIEdgeInsets(top: 0, left: 59, bottom: 0, right: 59),
             isDriving: false
         )
-        #expect(beside.left == 59 + 334)
+        #expect(beside.left == 393)
         #expect(beside.bottom == 8)
     }
 
@@ -81,12 +81,9 @@ struct MapCoverTests {
     @Test("The car keeps its place on the screen when a card comes up", arguments: [true, false])
     func carStays(is3D: Bool) {
         let plain = carPoint(margins: UIEdgeInsets(top: 8, left: 8, bottom: 8, right: 8), is3D: is3D)
-        let shifted = carPoint(margins: UIEdgeInsets(top: 8, left: 8, bottom: 208, right: 8), is3D: is3D)
-        print("MAPPROBE car 3D \(is3D) plain \(plain) bottom-only \(shifted)")
         for bar in [CGFloat(112), 290] {
             let margins = MapCover(bottom: bar).margins(mapSize: Self.upright, overhang: Self.overhang, isDriving: true)
             let point = carPoint(margins: margins, is3D: is3D)
-            print("MAPPROBE car 3D \(is3D) bar \(bar) \(point)")
             #expect(abs(point.y - plain.y) < 6)
             #expect(abs(point.x - plain.x) < 6)
         }
@@ -109,7 +106,9 @@ struct MapCoverTests {
         coordinator.fit(animated: false)
         let ys = points.map { map.convert($0, toPointTo: map).y }
         let top = try #require(ys.min()), bottom = try #require(ys.max())
-        print("MAPPROBE fit card \(cardHeight) top \(top) bottom \(bottom) of \(layout.size.height)")
+        let clear = layout.mapPadding(cardHeight: cardHeight)
+        #expect(abs(top - clear.top) < 1)
+        #expect(abs(bottom - (layout.size.height - clear.bottom)) < 1)
         #expect(top > layout.insets.top)
         #expect(bottom < layout.size.height - cardHeight)
         #expect(bottom - top > (layout.size.height - cardHeight) * 0.5)
