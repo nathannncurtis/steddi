@@ -41,7 +41,12 @@ struct CheckCommuteETAIntent: AppIntent {
 
         // Models are tied to this context's thread, so everything is copied out before the first await.
         let snapshots = commutes.compactMap { CommuteETASnapshot(commute: $0) }
-        let candidates = commutes.compactMap { CommutePicker.Candidate($0, now: Date()) }
+        let asked = Date()
+        let unfinished = UnfinishedDrive.current(now: asked)
+        let candidates = commutes.compactMap { CommutePicker.Candidate($0, now: asked, unfinished: unfinished) }
+        let likely = commutes.reduce(into: [UUID: CommuteDirection]()) {
+            $0[$1.id] = CommuteDirectionResolver.directionAway(commute: $1, now: asked, unfinished: unfinished)
+        }
         guard !snapshots.isEmpty else {
             return respond("Your commute isn't fully set up yet. Open Steddi to add its locations.")
         }
@@ -54,7 +59,9 @@ struct CheckCommuteETAIntent: AppIntent {
         guard let snapshot = snapshots.first(where: { $0.commuteID == picked }) else {
             return respond("Your commute isn't fully set up yet. Open Steddi to add its locations.")
         }
-        let direction = Self.resolveDirection(snapshot: snapshot, currentLocation: currentLocation)
+        let direction = Self.resolveDirection(
+            snapshot: snapshot, currentLocation: currentLocation, likely: likely[snapshot.commuteID]
+        )
 
         let endpoints = snapshot.endpoints(for: direction)
         let startCoordinate = currentLocation?.coordinate ?? endpoints.startCoordinate
@@ -159,16 +166,18 @@ struct CheckCommuteETAIntent: AppIntent {
         return count(minutes / 60, "hour") + (rest == 0 ? "" : " \(count(rest, "minute"))")
     }
 
-    /// Where the driver is standing decides, then the open window, then the next one.
+    /// Where the driver is standing decides, then the way they are likely going, then the next set hours.
     static func resolveDirection(
         snapshot: CommuteETASnapshot,
         currentLocation: CLLocation?,
+        likely: CommuteDirection? = nil,
         now: Date = Date()
     ) -> CommuteDirection {
         if let currentLocation,
            let proximity = snapshot.proximityDirection(currentLocation: currentLocation) {
             return proximity
         }
+        if let likely { return likely }
         if let scheduled = snapshot.schedule.scheduledDirection(now: now) {
             return scheduled
         }
@@ -319,7 +328,6 @@ struct CommuteScheduleSnapshot: Sendable {
         nextScheduledWindow(now: now)?.direction
     }
 
-    /// Value-copy mirror of `CommuteDirectionResolver.nextScheduledDirection`.
     func nextScheduledWindow(now: Date = Date()) -> (start: Date, direction: CommuteDirection)? {
         let cal = Calendar.current
         let rules: [(days: String?, startHour: Int?, direction: CommuteDirection)] = [

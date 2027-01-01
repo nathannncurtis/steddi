@@ -228,6 +228,7 @@ final class CommuteNotificationCenter {
         clearAlerts(commuteId: commuteId)
         history.forget(commuteId: commuteId)
         DepartureLog(defaults: defaults).forget(commuteId: commuteId)
+        UnfinishedDrive.forget(commuteId, in: defaults)
         CommuteETABaseline(defaults: defaults).forget(commuteId: commuteId)
     }
 }

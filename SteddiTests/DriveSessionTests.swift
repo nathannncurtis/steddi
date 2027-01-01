@@ -335,6 +335,19 @@ struct DriveSessionTests {
         #expect(h.spoken.isEmpty)
     }
 
+    @Test("Ending a commute on the way tells the store where, and arriving tells it the drive is done")
+    func endingsReachTheStore() async throws {
+        let h = await startedHarness()
+        h.drive(from: 0, to: 4_000)
+        _ = h.session.end(.userEnded)
+        let ended = try #require(h.store.endings.first)
+        #expect(!ended.arrived && h.store.endings.count == 1)
+        #expect(h.store.begun == [.originToDestination])
+        #expect(ended.endedAt.timeIntervalSince(ended.startedAt) > 300)
+        let end = try #require(ended.end)
+        #expect(DriveGeometry.meters(end, DriveTestRoad.point(east: 4_000)) < 50)
+    }
+
     @Test("Starting a paused commute by voice says it is paused")
     func pausedCommute() async {
         let h = DriveHarness()

@@ -11,17 +11,20 @@ final class SwiftDataDriveStore: DriveDataStore {
     private let offline: OfflineCacheService
     private let baseline: CommuteETABaseline
     private let departureLog: DepartureLog
+    private let defaults: UserDefaults
 
     init(
         container: ModelContainer,
         offline: OfflineCacheService,
         baseline: CommuteETABaseline = CommuteETABaseline(),
-        departureLog: DepartureLog = DepartureLog()
+        departureLog: DepartureLog = DepartureLog(),
+        defaults: UserDefaults = .standard
     ) {
         context = container.mainContext
         self.offline = offline
         self.baseline = baseline
         self.departureLog = departureLog
+        self.defaults = defaults
     }
 
     // MARK: - Commutes
@@ -32,15 +35,20 @@ final class SwiftDataDriveStore: DriveDataStore {
         location: CLLocation?,
         now: Date
     ) -> CommuteStart? {
+        let unfinished = UnfinishedDrive.current(in: defaults, now: now)
         let found: Commute?
         if let id {
             found = commute(id: id)
         } else {
-            found = CommutePicker.pick(from: activeCommutes(), at: location, now: now, log: departureLog)
+            found = CommutePicker.pick(
+                from: activeCommutes(), at: location, now: now, log: departureLog, unfinished: unfinished
+            )
         }
         guard let commute = found else { return nil }
         let known = direction
-            ?? CommuteDirectionResolver.startDirection(commute: commute, currentLocation: location, now: now)
+            ?? CommuteDirectionResolver.startDirection(
+                commute: commute, currentLocation: location, now: now, unfinished: unfinished
+            )
         let resolved = known ?? .originToDestination
         let target = resolved == .originToDestination ? commute.destination : commute.origin
         let other = resolved == .originToDestination ? commute.origin : commute.destination
@@ -110,6 +118,12 @@ final class SwiftDataDriveStore: DriveDataStore {
         guard let commute = commute(id: commuteID) else { return false }
         return CommuteRouteCheck.shouldOfferSave(points: points, commute: commute, direction: direction)
     }
+
+    func commuteDriveBegan(commuteID: UUID, direction: CommuteDirection) {
+        UnfinishedDrive.began(commuteID: commuteID, direction: direction, in: defaults)
+    }
+
+    func commuteDriveEnded(_ drive: CommuteDriveEnd) { UnfinishedDrive.ended(drive, in: defaults) }
 
     func areCommutesPaused() -> Bool { Commute.areAllPaused(in: context) }
 

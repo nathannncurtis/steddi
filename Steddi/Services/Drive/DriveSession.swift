@@ -453,7 +453,10 @@ final class DriveSession {
 
     private func beginFresh(_ plan: RoutePlan, _ context: DriveContext) {
         recovery.reset(keepingBudget: false)
-        if let commuteID = context.commuteID { effects.clearCommuteAlerts(commuteID) }
+        if let commuteID = context.commuteID {
+            effects.clearCommuteAlerts(commuteID)
+            if let direction = context.direction { store.commuteDriveBegan(commuteID: commuteID, direction: direction) }
+        }
         install(plan: plan, context: context, id: UUID(), startedAt: effects.now())
     }
 
@@ -1096,6 +1099,14 @@ final class DriveSession {
         archive.clear()
         let points = recorder.points
         let recordID = recorder.finish()
+        if let commuteID = drive.context.commuteID, let direction = drive.context.direction {
+            let here = points.last?.coordinate ?? location.currentLocation?.coordinate
+            store.commuteDriveEnded(CommuteDriveEnd(
+                commuteID: commuteID, direction: direction, arrived: completed,
+                startedAt: drive.startedAt, endedAt: effects.now(),
+                start: points.first?.coordinate ?? here, end: here, destination: drive.context.destination
+            ))
+        }
         guard points.count >= 2 else { return nil }
 
         var ended = EndedDrive(

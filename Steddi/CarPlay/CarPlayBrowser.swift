@@ -25,7 +25,7 @@ struct CarPlayCommuteRow: Equatable {
     let detail: String
     let tap: Tap
 
-    init(commute: Commute, location: CLLocation?, now: Date) {
+    init(commute: Commute, location: CLLocation?, now: Date, unfinished: UnfinishedDrive? = nil) {
         id = commute.id
         name = commute.name
         guard let origin = commute.origin, let destination = commute.destination else {
@@ -33,14 +33,17 @@ struct CarPlayCommuteRow: Equatable {
             tap = .unavailable
             return
         }
-        switch CommuteDirectionResolver.resolve(commute: commute, currentLocation: location, now: now) {
-        case .confident(let direction, let target):
+        switch CommuteDirectionResolver.startDirection(
+            commute: commute, currentLocation: location, now: now, unfinished: unfinished
+        ) {
+        case let direction?:
+            let target = commute.targetPlace(for: direction)?.name ?? destination.name
             let start = commute.startPlace(for: direction)?.name ?? origin.name
             detail = [
                 "\(start) \u{2192} \(target)", Self.minutes(commute, direction, now: now),
             ].compactMap { $0 }.joined(separator: ", ")
             tap = .start(direction)
-        case .ambiguous:
+        case nil:
             detail = "\(origin.name) \u{2194} \(destination.name)"
             tap = .ask([
                 Choice(
@@ -62,15 +65,21 @@ struct CarPlayCommuteRow: Equatable {
     }
 
     static func active(in context: ModelContext, location: CLLocation?, now: Date = Date()) -> [CarPlayCommuteRow] {
-        activeCommutes(in: context).map { CarPlayCommuteRow(commute: $0, location: location, now: now) }
+        let unfinished = UnfinishedDrive.current(now: now)
+        return activeCommutes(in: context).map {
+            CarPlayCommuteRow(commute: $0, location: location, now: now, unfinished: unfinished)
+        }
     }
 
     /// What "Start Commute" means here and now.
     static func first(
-        in context: ModelContext, location: CLLocation?, now: Date = Date(), log: DepartureLog = DepartureLog()
+        in context: ModelContext, location: CLLocation?, now: Date = Date(), log: DepartureLog = DepartureLog(),
+        defaults: UserDefaults = .standard
     ) -> CarPlayCommuteRow? {
-        CommutePicker.pick(from: activeCommutes(in: context), at: location, now: now, log: log)
-            .map { CarPlayCommuteRow(commute: $0, location: location, now: now) }
+        let unfinished = UnfinishedDrive.current(in: defaults, now: now)
+        return CommutePicker.pick(
+            from: activeCommutes(in: context), at: location, now: now, log: log, unfinished: unfinished
+        ).map { CarPlayCommuteRow(commute: $0, location: location, now: now, unfinished: unfinished) }
     }
 
     private static func activeCommutes(in context: ModelContext) -> [Commute] {

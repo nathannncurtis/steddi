@@ -15,7 +15,7 @@ enum CommutePicker {
         let due: [CommuteDirection: Date]
 
         /// Nil for a commute that is paused or lost a place.
-        init?(_ commute: Commute, now: Date, log: DepartureLog = DepartureLog()) {
+        init?(_ commute: Commute, now: Date, log: DepartureLog = DepartureLog(), unfinished: UnfinishedDrive? = nil) {
             guard commute.isActive, let origin = commute.origin, let destination = commute.destination else {
                 return nil
             }
@@ -24,11 +24,15 @@ enum CommutePicker {
             self.origin = origin.coordinate
             self.destination = destination.coordinate
             let trips = commute.trips ?? []
-            due = [CommuteDirection.originToDestination, .destinationToOrigin].reduce(into: [:]) { due, direction in
+            var due: [CommuteDirection: Date] = [:]
+            for direction in [CommuteDirection.originToDestination, .destinationToOrigin] {
                 due[direction] = CommuteNotificationService.upcomingDeparture(
                     of: commute, trips: trips, now: now, log: log, waitsForLate: true, directions: [direction]
                 ).map { max($0.window.opens, now) }
             }
+            // A drive that stopped on the way is due before anything else.
+            if let unfinished, unfinished.commuteID == commute.id { due[unfinished.direction] = unfinished.endedAt }
+            self.due = due
         }
     }
 
@@ -54,9 +58,11 @@ enum CommutePicker {
 
 extension CommutePicker {
     static func pick(
-        from commutes: [Commute], at location: CLLocation?, now: Date, log: DepartureLog = DepartureLog()
+        from commutes: [Commute], at location: CLLocation?, now: Date, log: DepartureLog = DepartureLog(),
+        unfinished: UnfinishedDrive? = nil
     ) -> Commute? {
-        let id = pick(commutes.compactMap { Candidate($0, now: now, log: log) }, at: location, now: now)
+        let candidates = commutes.compactMap { Candidate($0, now: now, log: log, unfinished: unfinished) }
+        let id = pick(candidates, at: location, now: now)
         return commutes.first { $0.id == id }
     }
 }

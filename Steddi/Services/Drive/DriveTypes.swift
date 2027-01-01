@@ -353,6 +353,8 @@ protocol DriveDataStore: AnyObject {
     func offersRouteSave(points: [GPSPoint], commuteID: UUID, direction: CommuteDirection) -> Bool
     /// The no-go zones for a drive: the route's own rules when it is a saved one.
     func zones(for context: DriveContext, routeID: UUID?) -> ZoneAvoidanceService
+    func commuteDriveBegan(commuteID: UUID, direction: CommuteDirection)
+    func commuteDriveEnded(_ drive: CommuteDriveEnd)
     /// True when there are commutes and none of them is on.
     func areCommutesPaused() -> Bool
     /// Nil until enough days are known, and for a drive that did not begin near its usual start.

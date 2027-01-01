@@ -526,9 +526,9 @@ final class CommuteNotificationService {
         // No schedule and no habit yet: the oldest commute, from the end the phone is nearer to.
         guard let commute = commutes.min(by: { $0.createdAt < $1.createdAt }) else { return nil }
         let position = locationProvider().map { CLLocation(latitude: $0.latitude, longitude: $0.longitude) }
-        let direction = CommuteDirectionResolver.startDirection(
-            commute: commute, currentLocation: position, now: now
-        ) ?? .originToDestination
+        let direction = position.flatMap {
+            CommuteDirectionResolver.directionFromNearerEnd(commute: commute, location: $0)
+        } ?? .originToDestination
         return snapshot(of: commute, direction: direction, departures: [])
     }
 

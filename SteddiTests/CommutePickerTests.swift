@@ -128,6 +128,68 @@ struct CommutePickerTests {
         #expect(picked([cabin, work], east: nil, now: try at(hour: 8)) == "Cabin")
     }
 
+    private func driveEnd(
+        _ commute: Commute, minutes: Double, from start: Double, to end: Double, at now: Date, arrived: Bool = false
+    ) -> CommuteDriveEnd {
+        CommuteDriveEnd(
+            commuteID: commute.id, direction: .originToDestination, arrived: arrived,
+            startedAt: now.addingTimeInterval(-minutes * 60), endedAt: now,
+            start: DriveTestRoad.point(east: start), end: DriveTestRoad.point(east: end),
+            destination: DriveTestRoad.point(east: 10_000)
+        )
+    }
+
+    @Test("A drive that ended on the way is remembered for three hours; one that got there or nowhere is not")
+    func unfinishedDrive() throws {
+        let context = ModelContext(container)
+        let work = commute("Work", from: 0, to: 10_000, age: 10, in: context)
+        let name = "unfinished.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let noon = try at(hour: 12)
+        func current(after seconds: TimeInterval = 0) -> UnfinishedDrive? {
+            UnfinishedDrive.current(in: defaults, now: noon.addingTimeInterval(seconds))
+        }
+
+        UnfinishedDrive.ended(driveEnd(work, minutes: 1, from: 0, to: 500, at: noon), in: defaults)
+        #expect(current() == nil)
+        UnfinishedDrive.ended(driveEnd(work, minutes: 15, from: 0, to: 9_500, at: noon), in: defaults)
+        #expect(current() == nil)
+
+        UnfinishedDrive.ended(driveEnd(work, minutes: 10, from: 0, to: 5_000, at: noon), in: defaults)
+        #expect(current()?.direction == .originToDestination)
+        #expect(current(after: 3 * 3_600)?.asks == false)
+        #expect(current(after: 3 * 3_600 + 1) == nil)
+
+        // Going on from the store was wrong: ended again at once, so the next start asks.
+        UnfinishedDrive.ended(driveEnd(work, minutes: 1, from: 5_000, to: 5_100, at: noon), in: defaults)
+        #expect(current()?.asks == true)
+
+        UnfinishedDrive.ended(driveEnd(work, minutes: 10, from: 0, to: 5_000, at: noon), in: defaults)
+        UnfinishedDrive.began(commuteID: work.id, direction: .originToDestination, in: defaults)
+        #expect(current() != nil)
+        UnfinishedDrive.began(commuteID: work.id, direction: .destinationToOrigin, in: defaults)
+        #expect(current() == nil)
+
+        UnfinishedDrive.ended(driveEnd(work, minutes: 10, from: 0, to: 5_000, at: noon), in: defaults)
+        UnfinishedDrive.ended(driveEnd(work, minutes: 15, from: 5_000, to: 10_000, at: noon, arrived: true), in: defaults)
+        #expect(current() == nil)
+    }
+
+    @Test("From a store, the commute left unfinished wins over another that is due")
+    func unfinishedWins() throws {
+        let context = ModelContext(container)
+        let gym = commute("Gym", from: 40_000, to: 50_000, age: 90, out: 12...14, in: context)
+        let work = commute("Work", from: 0, to: 10_000, age: 10, in: context)
+        let noon = try at(hour: 12)
+        let unfinished = UnfinishedDrive(
+            commuteID: work.id, direction: .originToDestination, endedAt: noon.addingTimeInterval(-600)
+        )
+        let store = DriveTestRoad.fix(east: 5_000, speed: 0, at: noon)
+        #expect(CommutePicker.pick(from: [gym, work], at: store, now: noon, log: log)?.name == "Gym")
+        #expect(CommutePicker.pick(from: [gym, work], at: store, now: noon, log: log, unfinished: unfinished)?.name == "Work")
+    }
+
     @Test("With every commute turned off, Siri and the car say it is paused, not missing")
     @MainActor
     func paused() throws {

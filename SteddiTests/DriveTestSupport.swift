@@ -208,6 +208,10 @@ final class FakeStore: DriveDataStore {
         return commute
     }
     func areCommutesPaused() -> Bool { isPaused }
+    private(set) var begun: [CommuteDirection] = []
+    private(set) var endings: [CommuteDriveEnd] = []
+    func commuteDriveBegan(commuteID: UUID, direction: CommuteDirection) { begun.append(direction) }
+    func commuteDriveEnded(_ drive: CommuteDriveEnd) { endings.append(drive) }
     func logDeparture(commuteID: UUID, direction: CommuteDirection, startedAt start: Date) {
         departures.append((direction, start))
     }
