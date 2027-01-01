@@ -200,6 +200,68 @@ struct DriveSessionTests {
         #expect(h.store.loggedStarts == 1)
     }
 
+    private func previewed(_ h: DriveHarness) async {
+        h.placeFreshFix()
+        h.store.commute = CommuteStart(
+            context: h.commuteContext(), address: nil, savedPlan: nil, skipsPreview: false,
+            preferences: RoutePreferences(avoidsTolls: false, avoidsHighways: false)
+        )
+        if case .needsPreview(let preview) = await h.session.start(outbound, preview: .whenCommuteAsks) {
+            h.session.showPreview(preview)
+        }
+    }
+
+    @Test("A drive started in the car closes the route left open on the phone")
+    func driveClosesPreview() async {
+        let h = DriveHarness()
+        await previewed(h)
+        #expect(h.session.openPreview != nil)
+        h.useSavedCommute()
+        _ = await h.session.start(outbound)
+        #expect(h.session.phase == .active)
+        #expect(h.session.openPreview == nil)
+    }
+
+    @Test("The car shows the phone's open route only while it is recent and begins where the car is")
+    func previewForCar() async {
+        let h = DriveHarness()
+        await previewed(h)
+        #expect(h.session.previewForCar?.id == h.session.openPreview?.id)
+        #expect(h.session.previewForCar != nil)
+        h.placeFreshFix(east: 400)
+        #expect(h.session.previewForCar == nil)
+        h.placeFreshFix(east: 200)
+        #expect(h.session.previewForCar != nil)
+        h.clock.advance(31 * 60)
+        #expect(h.session.previewForCar == nil)
+    }
+
+    @Test("Asked to start while driving: the driver hears why nothing changes, and the drive goes on")
+    func startWhileDriving() async {
+        let h = DriveHarness()
+        h.useSavedCommute()
+        _ = await h.session.start(outbound)
+        let drive = h.session.drive?.id
+        h.commuteStarts.request(.firstActive, at: h.clock.now)
+        h.session.drainPendingStarts()
+        await h.session.pendingStartTask?.value
+        #expect(h.spoken == ["You're already driving to Work."])
+        #expect(h.session.drive?.id == drive)
+    }
+
+    @Test("A page counts as half filled in until its last form is closed")
+    func openForms() {
+        let forms = OpenForms()
+        #expect(!forms.isOpen)
+        forms.opened()
+        forms.opened()
+        forms.closed()
+        #expect(forms.isOpen)
+        forms.closed()
+        forms.closed()
+        #expect(!forms.isOpen)
+    }
+
     @Test("Siri start with the phone locked: the queued request starts the saved route with no view")
     func queuedCommuteStarts() async {
         let h = DriveHarness()

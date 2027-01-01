@@ -50,6 +50,7 @@ final class DriveSession {
     private(set) var activeTripID: UUID?
     private(set) var routeSaveOffer: EndedDrive?
     private(set) var failedStart: FailedStart?
+    private(set) var openPreview: OpenPreview?
     /// The time on screen comes from speed limits alone, until Apple's replaces it.
     private(set) var lacksLiveTraffic = false
     /// A start waiting for the driver to say which way; Siri and notifications have no screen of their own to ask on.
@@ -177,7 +178,35 @@ final class DriveSession {
         failedStart = nil
     }
 
+    // MARK: - Route choice
+
+    func showPreview(_ preview: DrivePreview) {
+        openPreview = OpenPreview(preview: preview, openedAt: effects.now())
+    }
+
+    func selectPreviewed(_ index: Int) {
+        guard openPreview?.preview.routes.indices.contains(index) == true else { return }
+        openPreview?.selectedIndex = index
+    }
+
+    func closePreview() {
+        openPreview = nil
+    }
+
+    /// The phone's open route choice, when it still fits where the car is.
+    var previewForCar: OpenPreview? {
+        guard drive == nil, phase == .idle, let openPreview,
+              effects.now().timeIntervalSince(openPreview.openedAt) <= OpenPreview.maxAge else { return nil }
+        if let here = location.currentLocation?.coordinate,
+           let start = openPreview.preview.routes.first?.polyline.first,
+           RouteGeometry.haversineDistance(from: here, to: start) > OpenPreview.maxMetersFromStart { return nil }
+        return openPreview
+    }
+
     private func reportUnattended(_ outcome: DriveStartOutcome, request: DriveStartRequest?) {
+        if case .busy = outcome, phase == .active, let drive {
+            effects.speak("You're already driving to \(drive.context.destinationName).")
+        }
         guard case .failed(let failure) = outcome else { return }
         failedStart = FailedStart(failure: failure, request: request, isUnattended: true)
         effects.speak(failure.message)
@@ -374,6 +403,7 @@ final class DriveSession {
         }
         savedDrive = nil
         zoneWarning = nil
+        openPreview = nil
         drive = ActiveDrive(
             id: id, engine: engine, plan: plan, context: context,
             zones: store.zones(for: context, routeID: plan.savedRouteID), startedAt: startedAt

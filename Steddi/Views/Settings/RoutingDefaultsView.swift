@@ -62,6 +62,7 @@ struct RoutingDefaultsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showNoGoEditor) {
             NoGoZoneEditorView()
+                .keepsPageOpen()
         }
         .sheet(isPresented: $showExplainer) {
             ThresholdExplainerView(settings: RerouteDefaults(percentage: percentage, floorMinutes: floorMinutes))

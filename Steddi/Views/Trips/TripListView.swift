@@ -83,6 +83,7 @@ struct TripListView: View {
         }
         .fullScreenCover(isPresented: $showPlanner) {
             TripPlannerView()
+                .keepsPageOpen()
         }
         .confirmsDeletion(of: $deletion, delete: deleteTrip)
         .alert("The trip wasn't deleted", isPresented: $deleteFailed) {

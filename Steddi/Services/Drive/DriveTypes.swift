@@ -135,6 +135,18 @@ struct DrivePreview {
     var preferences: RoutePreferences
 }
 
+/// The route choice open on the phone. The car can show the same one.
+struct OpenPreview: Identifiable {
+    /// After this the traffic behind it says little, and the driver has likely moved on.
+    static let maxAge: TimeInterval = 30 * 60
+    static let maxMetersFromStart: Double = 305
+
+    let id = UUID()
+    let preview: DrivePreview
+    let openedAt: Date
+    var selectedIndex = 0
+}
+
 /// Neither the driver's place nor the schedule says which way the commute goes.
 struct DriveDirectionQuestion: Identifiable, Equatable {
     struct Choice: Equatable {

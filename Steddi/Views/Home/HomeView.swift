@@ -53,7 +53,7 @@ struct HomeView: View {
     @State private var reconfirmConditions: [RoadCondition] = []
     @State private var showRoadConditionReconfirm = false
 
-    @State private var preview: DrivePreview?
+    private var preview: DrivePreview? { session.openPreview?.preview }
     // Camera state
     @State private var is3DNav = true
 
@@ -86,6 +86,11 @@ struct HomeView: View {
     @State private var emergency = DriveEmergencyScreen.shared
     /// True from when Emergency slides in until it has slid out again.
     @State private var emergencyIsOnScreen = false
+
+    @State private var forms = OpenForms.shared
+    /// True from when Settings or a list slides in until it has slid out again.
+    @State private var pageIsUp = false
+    @State private var closesPagesAfterForm = false
 
     private var isEmergencyShowing: Bool { emergency.visit != nil || emergencyIsOnScreen }
 
@@ -148,6 +153,10 @@ struct HomeView: View {
             }
         }
         .animation(TransitionKit.standardEntrance, value: session.isDriving)
+        .modifier(ClearsPagesForDrive(close: closePages))
+        .onChange(of: forms.isOpen) { _, isOpen in
+            if !isOpen, closesPagesAfterForm { closePages() }
+        }
         .onAppear {
             locationService.startUpdating()
             migrateExistingPinsToCategories()
@@ -173,13 +182,13 @@ struct HomeView: View {
             guard !Task.isCancelled else { return }
             withAnimation(.easeOut(duration: 0.3)) { session.dismissTripArrival() }
         }
-        .modifier(FailedStartAlert(isHidden: { session.awaitingNextLeg || isEmergencyShowing }) { run($0, preview: $1) })
+        .modifier(FailedStartAlert(isHidden: { session.awaitingNextLeg || isEmergencyShowing || pageIsUp }) { run($0, preview: $1) })
         .confirmationDialog(
             session.directionQuestion?.commuteName ?? "",
             isPresented: afterEmergency(Binding(
                 get: { session.directionQuestion != nil },
                 set: { if !$0 { session.dismissDirectionQuestion() } }
-            )),
+            )).waiting(while: { pageIsUp }),
             titleVisibility: .visible,
             presenting: session.directionQuestion
         ) { question in
@@ -192,7 +201,7 @@ struct HomeView: View {
         }
         .fullScreenCover(isPresented: afterEmergency(Binding(
             get: { preview != nil },
-            set: { if !$0 { preview = nil } }
+            set: { if !$0 { session.closePreview() } }
         ))) {
             if let preview, let first = preview.routes.first?.mkRoute {
                 RoutePreviewView(
@@ -200,17 +209,22 @@ struct HomeView: View {
                     destinationName: preview.context.destinationName,
                     alternateRoutes: preview.routes.dropFirst().compactMap(\.mkRoute),
                     preferences: preview.preferences,
+                    onSelect: { selected in
+                        guard let index = preview.routes.firstIndex(where: { $0.mkRoute === selected }) else { return }
+                        session.selectPreviewed(index)
+                    },
                     onStart: { selected in
                         beginPreviewed(selected, from: preview)
                     },
                     onCancel: {
-                        self.preview = nil
+                        session.closePreview()
                     }
                 )
             }
         }
-        .sheet(isPresented: afterEmergency($showSettings)) {
+        .sheet(isPresented: afterEmergency($showSettings), onDismiss: pageClosed) {
             SettingsView()
+                .onAppear { pageIsUp = true }
         }
         .sheet(isPresented: afterEmergency($showMilestoneDonation), onDismiss: {
             milestoneDonationDismissCount += 1
@@ -231,16 +245,19 @@ struct HomeView: View {
             )
             .presentationDetents([.medium, .large])
         }
-        .sheet(item: itemAfterEmergency($openedList)) { list in
-            switch list {
-            case .commutes: NavigationStack { CommuteListView() }
-            case .newCommute: NewCommuteSheet()
-            case .trips: NavigationStack { TripListView() }
-            case .trip(let id):
-                if let trip = trips.first(where: { $0.id == id }) {
-                    NavigationStack { TripEditorView(trip: trip, showsDone: true) }
+        .sheet(item: itemAfterEmergency($openedList), onDismiss: pageClosed) { list in
+            Group {
+                switch list {
+                case .commutes: NavigationStack { CommuteListView() }
+                case .newCommute: NewCommuteSheet().keepsPageOpen()
+                case .trips: NavigationStack { TripListView() }
+                case .trip(let id):
+                    if let trip = trips.first(where: { $0.id == id }) {
+                        NavigationStack { TripEditorView(trip: trip, showsDone: true) }
+                    }
                 }
             }
+            .onAppear { pageIsUp = true }
         }
         .fullScreenCover(isPresented: afterEmergency($showTripPlanner)) {
             TripPlannerView()
@@ -447,11 +464,28 @@ struct HomeView: View {
 
     // MARK: - Navigation
 
+    /// Nothing may lie over a drive that starts, except a form that is half filled in.
+    private func closePages() {
+        showSearch = false
+        searchSeedQuery = ""
+        showDirectionPicker = false
+        showMilestoneDonation = false
+        closesPagesAfterForm = forms.isOpen
+        guard !closesPagesAfterForm else { return }
+        showSettings = false
+        openedList = nil
+    }
+
+    private func pageClosed() {
+        pageIsUp = false
+        closesPagesAfterForm = false
+    }
+
     private func run(_ request: DriveStartRequest, preview policy: DrivePreviewPolicy) {
         Task {
             switch await session.start(request, preview: policy) {
             case .needsPreview(let routes):
-                preview = routes
+                session.showPreview(routes)
             case .started, .busy, .needsDirection, .failed:
                 break
             }
@@ -472,7 +506,7 @@ struct HomeView: View {
 
     private func beginPreviewed(_ selected: MKRoute, from preview: DrivePreview) {
         let chosen = preview.routes.first { $0.mkRoute === selected } ?? preview.routes.first
-        self.preview = nil
+        session.closePreview()
         guard let chosen else { return }
         var context = preview.context
         context.preferences = preview.preferences

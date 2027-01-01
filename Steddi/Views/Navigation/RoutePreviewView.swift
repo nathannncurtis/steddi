@@ -6,6 +6,7 @@ struct RoutePreviewView: View {
     let destinationName: String
     let alternateRoutes: [MKRoute]
     var preferences = RoutePreferences(avoidsTolls: false, avoidsHighways: false)
+    var onSelect: (MKRoute) -> Void = { _ in }
     let onStart: (MKRoute) -> Void
     let onCancel: () -> Void
 
@@ -42,6 +43,7 @@ struct RoutePreviewView: View {
             }
         }
         .preferredColorScheme(resolvedColorScheme)
+        .onChange(of: selectedIndex) { onSelect(activeRoute) }
     }
 
     private func card(_ layout: RoutePreviewLayout) -> some View {

@@ -232,6 +232,7 @@ struct SettingsView: View {
                 Section {
                     NavigationLink {
                         EmergencyContactView()
+                            .keepsPageOpen()
                     } label: {
                         LabeledContent("Emergency contact", value: emergencyContact.isEmpty ? "Not set" : emergencyContact)
                     }

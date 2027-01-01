@@ -101,6 +101,7 @@ struct CommuteDetailView: View {
         }
         .sheet(isPresented: $showAddRoute) {
             RoutePlannerView(commute: commute)
+                .keepsPageOpen()
         }
         .sheet(item: $editingPlace, onDismiss: reviewPickedPlace) { endpoint in
             LocationPickerView(title: endpoint.pickerTitle) { place in
