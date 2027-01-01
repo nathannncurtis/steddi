@@ -57,7 +57,8 @@ struct NowPlayingMiniBar: View {
                 .resizable()
                 .scaledToFill()
                 .frame(width: artSize, height: artSize)
-                .clipShape(RoundedRectangle(cornerRadius: 8))
+                // Spotify sets the corners of its covers.
+                .clipShape(RoundedRectangle(cornerRadius: spotifySong == nil ? 8 : 4))
         } else {
             RoundedRectangle(cornerRadius: 8)
                 .fill(SteddiTheme.accentSubtle)

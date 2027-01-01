@@ -15,6 +15,13 @@ enum RoadSigns {
         ref.replacingOccurrences(of: #"^([A-Z]{1,2}) (?=\d)"#, with: "$1-", options: .regularExpression)
     }
 
+    /// A ramp that serves several exits is mapped as "42A;42B".
+    static func exitNumber(_ label: EdgeLabel?) -> String? {
+        let numbers = parts(label?.exitNumber)
+        guard let first = numbers.first, let last = numbers.last else { return nil }
+        return first == last ? first : "\(first)-\(last)"
+    }
+
     static func destinationRoad(_ label: EdgeLabel?) -> String? {
         first(label?.destinationRef).map(routeNumber)
     }

@@ -106,8 +106,8 @@ enum RoadGraphSerializer {
         var prevLon: Int32 = 0
         for _ in 0..<geomCount {
             guard let dLat = reader.readVarintSigned(), let dLon = reader.readVarintSigned() else { return nil }
-            prevLat = Int32(truncatingIfNeeded: Int64(prevLat) + dLat)
-            prevLon = Int32(truncatingIfNeeded: Int64(prevLon) + dLon)
+            prevLat = Int32(truncatingIfNeeded: Int64(prevLat) &+ dLat)
+            prevLon = Int32(truncatingIfNeeded: Int64(prevLon) &+ dLon)
             let lat = Double(prevLat) / coordFactor
             let lon = Double(prevLon) / coordFactor
             guard latRange.contains(lat), lonRange.contains(lon) else { return nil }
@@ -245,7 +245,8 @@ enum RoadGraphSerializer {
             let upper = Int(edge.geometryRange.upperBound)
             guard lower >= 0, upper >= lower, upper <= totalGeometry,
                   upper - lower >= 2 else { return nil }
-            guard edge.freeFlowSpeedMPS.isFinite, edge.freeFlowSpeedMPS >= 0 else { return nil }
+            guard edge.freeFlowSpeedMPS.isFinite, edge.freeFlowSpeedMPS >= 0,
+                  edge.lengthMeters.isFinite, edge.lengthMeters >= 0 else { return nil }
             if edge.freeFlowSpeedMPS > derivedMax {
                 derivedMax = edge.freeFlowSpeedMPS
             }

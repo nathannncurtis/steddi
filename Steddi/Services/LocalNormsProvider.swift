@@ -62,7 +62,10 @@ struct LocalNormsProvider {
 
     /// Norm for the current calendar month at a coordinate.
     func getNormForToday(at coordinate: CLLocationCoordinate2D) -> TemperatureNorm {
-        norm(at: coordinate, month: calendar.component(.month, from: now()))
+        // The table's months are January to December, whatever calendar the phone is set to.
+        var gregorian = Calendar(identifier: .gregorian)
+        gregorian.timeZone = calendar.timeZone
+        return norm(at: coordinate, month: gregorian.component(.month, from: now()))
     }
 
     /// Full lookup: climate zones beat latitude bands beat the national average.

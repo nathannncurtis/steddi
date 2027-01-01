@@ -18,6 +18,10 @@ actor RoadFiles: RoadTileSource {
 
     static let manifestLife: TimeInterval = 24 * 3600
     static let restSeconds: TimeInterval = 300
+    /// The phone has no signal, which says nothing about the host.
+    private static let noSignal: Set<URLError.Code> = [
+        .notConnectedToInternet, .networkConnectionLost, .dataNotAllowed, .internationalRoamingOff, .callIsActive,
+    ]
     private static let joinGapBytes = 64 * 1024
     private static let maxRequestBytes = 4 * 1024 * 1024
     private static let maxHeldBytes = 16 * 1024 * 1024
@@ -342,24 +346,28 @@ actor RoadFiles: RoadTileSource {
 
     private func currentManifest() async -> RoadFileManifest? {
         if let manifest, now().timeIntervalSince(manifest.at) < Self.manifestLife { return manifest.value }
-        if let manifestTask { return await manifestTask.value }
+        if let manifestTask { return await manifestTask.value ?? manifest?.value }
         guard now() >= restingUntil else { return manifest?.value }
         let task = Task { () -> RoadFileManifest? in
-            guard case .success(let data) = await self.get("manifest.json"),
-                  let fresh = try? JSONDecoder().decode(RoadFileManifest.self, from: data),
-                  fresh.format == RoadFileFormat.version,
-                  fresh.regions.allSatisfy({ $0.pack.isPlain && $0.index.isPlain }) else { return nil }
-            return fresh
+            switch await self.get("manifest.json") {
+            case .success(let data):
+                if let fresh = try? JSONDecoder().decode(RoadFileManifest.self, from: data),
+                   fresh.format == RoadFileFormat.version,
+                   fresh.regions.allSatisfy({ $0.pack.isPlain && $0.index.isPlain }) { return fresh }
+                self.rest()
+            case .failure(.refused):
+                self.rest()
+            case .failure:
+                break
+            }
+            return nil
         }
         manifestTask = task
         let asked = erases
         let answer = await task.value
         manifestTask = nil
         guard asked == erases else { return nil }
-        guard let fresh = answer else {
-            restingUntil = now().addingTimeInterval(Self.restSeconds)
-            return manifest?.value
-        }
+        guard let fresh = answer else { return manifest?.value }
         manifest = (fresh, now())
         let current = Set(fresh.regions.map(\.index.file))
         indexes = indexes.filter { current.contains($0.key) }
@@ -425,7 +433,9 @@ actor RoadFiles: RoadTileSource {
             }
             return .success(data)
         } catch {
-            if !Task.isCancelled, (error as? URLError)?.code != .cancelled { rest() }
+            let code = (error as? URLError)?.code
+            let isHostDown = code.map { $0 != .cancelled && !Self.noSignal.contains($0) } ?? true
+            if !Task.isCancelled, isHostDown { rest() }
             return .failure(.unreachable)
         }
     }

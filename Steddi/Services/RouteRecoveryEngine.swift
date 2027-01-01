@@ -57,12 +57,13 @@ enum RouteRecoveryEngine {
     private static let macroPatterns = [
         "freeway", "fwy", "highway", "hwy", "interstate", "i-", "ca-", "sr-", "us-",
     ]
-    /// Steps at least this long carry macro intent regardless of wording
+    /// A road followed at least this far carries macro intent regardless of wording
     /// (covers nameless CustomRouteBuilder geometry steps).
     static let macroDistanceFloor: Double = 1500
 
-    static func isMacroStep(_ step: NavStep) -> Bool {
-        if step.distance >= macroDistanceFloor { return true }
+    /// - Parameter meters: how far the road after the step is followed. A step's own distance leads up to it.
+    static func isMacroStep(_ step: NavStep, meters: Double = 0) -> Bool {
+        if meters >= macroDistanceFloor { return true }
         let kind = step.kind ?? ManeuverText.kind(of: step.instruction, symbol: step.maneuverSymbol)
         if kind == .merge || kind == .rampOn || kind == .exit { return true }
         let lower = step.instruction.lowercased()
@@ -70,7 +71,7 @@ enum RouteRecoveryEngine {
     }
 
     /// Merge consecutive macro steps into legs, positioned by arc length.
-    /// `alongDistances` must align 1:1 with `steps` (step start positions).
+    /// `alongDistances` must align 1:1 with `steps` (where each maneuver is made).
     static func classifyLegs(
         steps: [NavStep],
         alongDistances: [Double],
@@ -83,7 +84,7 @@ enum RouteRecoveryEngine {
         for (i, step) in steps.enumerated() {
             let along = alongDistances[i]
             let exit = i + 1 < alongDistances.count ? alongDistances[i + 1] : totalDistance
-            if isMacroStep(step) {
+            if isMacroStep(step, meters: exit - along) {
                 if openEntry == nil {
                     openEntry = (step.coordinate, along, step.instruction)
                 }

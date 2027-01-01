@@ -40,7 +40,10 @@ final class RoadConditionAnnotation: NSObject, MKAnnotation {
     var subtitle: String? {
         let confirmed = lastConfirmedAt.flatMap { $0 > createdAt ? $0 : nil }
         let word = confirmed == nil ? "Reported" : "Confirmed"
-        let days = Int(Date().timeIntervalSince(confirmed ?? createdAt) / 86_400)
+        let calendar = Calendar.current
+        let days = calendar.dateComponents(
+            [.day], from: calendar.startOfDay(for: confirmed ?? createdAt), to: calendar.startOfDay(for: Date())
+        ).day ?? 0
         let age: String
         switch days {
         case ..<1: age = "\(word) today"

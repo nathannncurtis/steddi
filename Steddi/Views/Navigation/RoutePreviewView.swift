@@ -6,8 +6,8 @@ struct RoutePreviewView: View {
     let onStart: (Int) -> Void
     let onCancel: () -> Void
     let onSelect: (Int) -> Void
-    /// Back after a while away: shows newer routes and says where the picked one went, or nil.
-    let onReturn: (Int) async -> Int?
+    /// Back after a while away: shows newer routes and says where the one picked by then went, or nil.
+    let onReturn: @MainActor (@MainActor () -> Int) async -> Int?
 
     @AppStorage("accentColor") private var accentColor = "lavender"
     @AppStorage(ThemeModeEx.defaultsKey) private var themeModeEx: String = ThemeModeEx.dynamic.rawValue
@@ -18,7 +18,8 @@ struct RoutePreviewView: View {
 
     init(
         preview: DrivePreview, onStart: @escaping (Int) -> Void, onCancel: @escaping () -> Void,
-        onSelect: @escaping (Int) -> Void, onReturn: @escaping (Int) async -> Int?
+        onSelect: @escaping (Int) -> Void,
+        onReturn: @escaping @MainActor (@MainActor () -> Int) async -> Int?
     ) {
         self.preview = preview
         self.onStart = onStart
@@ -124,19 +125,20 @@ struct RoutePreviewView: View {
 
     private func figures(_ index: Int) -> some View {
         VStack(spacing: 16) {
-            VStack(spacing: 6) {
-                HStack(spacing: 24) {
-                    figure(minutes(index), caption: "time")
+            // The timeline's own date is the start of the minute, which would show the arrival a minute early.
+            TimelineView(.everyMinute) { _ in
+                VStack(spacing: 6) {
+                    HStack(spacing: 24) {
+                        figure(minutes(index), caption: "time")
 
-                    Rectangle()
-                        .fill(SteddiTheme.textMuted.opacity(0.3))
-                        .frame(width: 1, height: 40)
+                        Rectangle()
+                            .fill(SteddiTheme.textMuted.opacity(0.3))
+                            .frame(width: 1, height: 40)
 
-                    figure(NavigationEngine.formatDistance(routes[index].distance), caption: "distance")
-                }
+                        figure(NavigationEngine.formatDistance(routes[index].distance), caption: "distance")
+                    }
 
-                TimelineView(.everyMinute) { moment in
-                    Text("Arrives \(moment.date.addingTimeInterval(seconds(index)).formatted(date: .omitted, time: .shortened))")
+                    Text("Arrives \(Date().addingTimeInterval(seconds(index)).formatted(date: .omitted, time: .shortened))")
                         .font(SteddiTheme.body(15, highContrast: highContrast))
                         .foregroundStyle(
                             isLookingAgain
@@ -236,7 +238,7 @@ struct RoutePreviewView: View {
         guard preview.isOld(at: Date()), !isLookingAgain else { return }
         isLookingAgain = true
         Task {
-            if let kept = await onReturn(pickedIndex) { selectedIndex = kept }
+            if let kept = await onReturn({ pickedIndex }) { selectedIndex = kept }
             isLookingAgain = false
         }
     }
@@ -298,7 +300,7 @@ struct RoutePreviewView: View {
                         .lineLimit(2)
                         .multilineTextAlignment(.center)
                 }
-                Text(minutes(index))
+                TimelineView(.everyMinute) { _ in Text(minutes(index)) }
                     .font(SteddiTheme.mono(14))
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)

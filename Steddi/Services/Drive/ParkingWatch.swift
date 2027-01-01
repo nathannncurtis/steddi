@@ -62,6 +62,7 @@ struct ParkingWatch {
     private var lastGoodSpeed = 0.0
     private var lastSpeed = 0.0
     private var lastSpeedAt: Date?
+    private var lastFixAt: Date?
     private var rollingSince: Date?
     private var drivingSince: Date?
     private var hasBeenAway = false
@@ -78,7 +79,23 @@ struct ParkingWatch {
         clockStart = now
     }
 
+    private mutating func noteClock(_ time: Date) {
+        if let change = ClockChange.seconds(from: lastFixAt, to: time) {
+            clockStart = clockStart.addingTimeInterval(change)
+            lastRolledAt = lastRolledAt?.addingTimeInterval(change)
+            lastDroveAt = lastDroveAt?.addingTimeInterval(change)
+            standingSince = standingSince?.addingTimeInterval(change)
+            lastGoodAt = lastGoodAt?.addingTimeInterval(change)
+            lastSpeedAt = lastSpeedAt?.addingTimeInterval(change)
+            rollingSince = rollingSince?.addingTimeInterval(change)
+            drivingSince = drivingSince?.addingTimeInterval(change)
+            carLeftNearDoorAt = carLeftNearDoorAt?.addingTimeInterval(change)
+        }
+        lastFixAt = time
+    }
+
     mutating func note(_ fix: CLLocation) {
+        noteClock(fix.timestamp)
         let isGood = fix.horizontalAccuracy >= 0 && fix.horizontalAccuracy <= FixGate.weakAccuracyMeters
         if isGood || position == nil { position = fix.coordinate }
         if isGood {

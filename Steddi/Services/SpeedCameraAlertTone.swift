@@ -95,11 +95,28 @@ final class SpeedCameraAlertTone: NSObject {
         // alert duck we just took would be held forever and the user's media stays
         // at reduced volume. Release the duck and don't retain a dead player.
         guard let player = startPlayback(data) else {
-            AudioDuckingService.shared.deactivateAlert()
+            releaseDuck()
             return
         }
         player.delegate = self
         self.player = player
+    }
+
+    /// The system's audio service started over, and no player from before it works.
+    static func dropPlayers() {
+        for tone in [shared, nearTurn, atTurn] { tone.player = nil }
+    }
+
+    private func ended(_ id: ObjectIdentifier) {
+        if let player, ObjectIdentifier(player) == id { self.player = nil }
+        releaseDuck()
+    }
+
+    /// Giving the session back stops every sound in it, so the last tone to end does it.
+    private func releaseDuck() {
+        let tones = [self, Self.shared, Self.nearTurn, Self.atTurn]
+        guard !tones.contains(where: { $0.player?.isPlaying ?? false }) else { return }
+        AudioDuckingService.shared.deactivateAlert()
     }
 
     // MARK: - Tone synthesis
@@ -172,10 +189,12 @@ extension SpeedCameraAlertTone: AVAudioPlayerDelegate {
         // (interruption/route-change-driven completions can land on an internal
         // audio thread), so hop explicitly — `assumeIsolated` would FATAL-TRAP an
         // off-main delivery mid-drive.
-        Task { @MainActor in AudioDuckingService.shared.deactivateAlert() }
+        let id = ObjectIdentifier(player)
+        Task { @MainActor in self.ended(id) }
     }
 
     nonisolated func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {
-        Task { @MainActor in AudioDuckingService.shared.deactivateAlert() }
+        let id = ObjectIdentifier(player)
+        Task { @MainActor in self.ended(id) }
     }
 }

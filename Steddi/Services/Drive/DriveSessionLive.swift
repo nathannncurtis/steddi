@@ -138,6 +138,7 @@ final class LiveEngineWiring: DriveEngineWiring {
     }
 
     func rewarm(_ engine: NavigationEngine) {
+        cameraSounds.startNewRoad()
         let corridor = engine.routePolylineCoordinates
         guard corridor.count >= 2 else { return }
         if conditions.isEmpty {

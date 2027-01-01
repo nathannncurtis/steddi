@@ -31,7 +31,12 @@ enum ZoneTiming: Sendable {
             .compactMap { calendar.date(byAdding: .day, value: $0, to: today) }
             .filter { weekdays.contains(calendar.component(.weekday, from: $0)) }
             .flatMap { day in
-                (start...lastHour).compactMap { calendar.date(byAdding: .hour, value: $0, to: day) }
+                // By the clock: on the day it changes, adding hours to midnight lands an hour off.
+                (start...lastHour).compactMap { hour in
+                    calendar.date(byAdding: .day, value: hour / 24, to: day).flatMap {
+                        calendar.date(bySettingHour: hour % 24, minute: 0, second: 0, of: $0)
+                    }
+                }
             }
         return departures.isEmpty ? .anyTime : .departing(departures)
     }

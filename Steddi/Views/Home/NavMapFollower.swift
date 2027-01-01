@@ -341,7 +341,7 @@ final class NavMapFollower {
         CATransaction.commit()
         scaleLine(at: now)
 
-        publish(heading: frame.headingDegrees)
+        publish(heading: freeLook.isActive ? map.camera.heading : frame.headingDegrees)
         setIdle(!freeLook.isActive && now - lastCameraWrite > Self.settledInterval)
     }
 

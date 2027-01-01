@@ -54,6 +54,7 @@ struct TripEditorView: View {
     @State private var asksToStartOver = false
     /// Reading a trip after its delete is saved crashes, so the page stops drawing it first.
     @State private var isDeleted = false
+    @State private var lastName = "Trip"
 
     private var isDriving: Bool { session?.activeTripID == trip.id }
 
@@ -142,12 +143,18 @@ struct TripEditorView: View {
             Text("Its visited stops are cleared and it begins at the first one again.")
         }
         .task { await nameStops() }
+        .onAppear { if !Self.isBlank(trip.name) { lastName = trip.name } }
+        .onDisappear { if !isDeleted, Self.isBlank(trip.name) { trip.name = lastName } }
         .alert("The trip wasn't deleted", isPresented: $deleteFailed) {
             Button("OK", role: .cancel) {}
         } message: {
             Text("Steddi couldn't save the change. Try again.")
         }
         .preferredColorScheme(resolvedColorScheme)
+    }
+
+    fileprivate static func isBlank(_ name: String) -> Bool {
+        name.trimmingCharacters(in: .whitespaces).isEmpty
     }
 
     /// Stops planned without a signal get their names the next time there is one.
@@ -299,6 +306,11 @@ struct TripStopEditorView: View {
         }
         .navigationTitle(stop.name)
         .navigationBarTitleDisplayMode(.inline)
+        .onDisappear {
+            guard TripEditorView.isBlank(stop.name) else { return }
+            stop.name = TripStop.placeholder(at: stop.order)
+            stop.needsName = true
+        }
         .sheet(isPresented: $showPlacePicker) {
             LocationPickerView(title: "Change Stop") { place in
                 stop.move(to: place.name, address: place.address, coordinate: place.coordinate)

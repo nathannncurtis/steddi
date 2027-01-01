@@ -66,7 +66,7 @@ struct ClassifyLegsTests {
 
     @Test("Nameless long steps classify macro by distance")
     func longStepIsMacro() {
-        #expect(RouteRecoveryEngine.isMacroStep(step("Continue straight", distance: 2000, lat: 33)))
+        #expect(RouteRecoveryEngine.isMacroStep(step("Continue straight", distance: 200, lat: 33), meters: 2000))
     }
 
     @Test("Consecutive macro steps merge into one leg")

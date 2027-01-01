@@ -148,12 +148,14 @@ protocol RouteProvider: Sendable {
 
 extension DirectionsService: RouteProvider {
     /// Wrap the existing MKDirections path. Waypoints route via OSRM
-    /// (`fetchViaRoute`); no-go zones route via the zone-aware candidate filter
+    /// (`fetchViaRoute`), or not at all when tolls or highways are avoided, which
+    /// OSRM cannot do; no-go zones route via the zone-aware candidate filter
     /// (`fetchRouteWithExclusions`); otherwise a plain `fetchRoute`. Any thrown
     /// error becomes `nil` so the selector can fall through cleanly.
     func generateRoute(_ request: RouteRequest) async -> GeneratedRoute? {
         do {
             if !request.waypoints.isEmpty {
+                guard !request.preferences.isActive else { return nil }
                 let points = [request.origin] + request.waypoints + [request.destination]
                 let route = try await fetchViaRoute(points: points)
                 return GeneratedRoute.from(directionsRoute: route, source: .mapKit)

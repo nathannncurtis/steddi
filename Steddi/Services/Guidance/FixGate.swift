@@ -34,7 +34,8 @@ struct FixGate {
     mutating func evaluate(_ fix: CLLocation, receivedAt now: Date) -> Verdict {
         guard fix.horizontalAccuracy >= 0 else { return .rejected(.invalidAccuracy) }
         guard CLLocationCoordinate2DIsValid(fix.coordinate) else { return .rejected(.invalidCoordinate) }
-        if let lastTimestamp, let lastReceivedAt {
+        // After the phone's clock is set back, the last times would reject every fix until it catches up.
+        if let lastTimestamp, let lastReceivedAt, now >= lastReceivedAt {
             guard fix.timestamp > lastTimestamp else { return .rejected(.notNewer) }
             let lag = now.timeIntervalSince(lastReceivedAt) - fix.timestamp.timeIntervalSince(lastTimestamp)
             guard lag <= Self.staleSeconds else { return .rejected(.stale) }

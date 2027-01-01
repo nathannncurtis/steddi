@@ -77,7 +77,9 @@ struct CommuteDirectionResolver {
                 CommuteNotificationService.learnedDepartureMinutes(
                     commute: commute, trips: trips, direction: way, day: day
                 ).contains { minutes in
-                    let leaves = Calendar.current.startOfDay(for: day).addingTimeInterval(TimeInterval(minutes * 60))
+                    guard let leaves = Calendar.current.date(
+                        bySettingHour: minutes / 60, minute: minutes % 60, second: 0, of: day
+                    ) else { return false }
                     return abs(now.timeIntervalSince(leaves)) <= habitSeconds
                 }
             }

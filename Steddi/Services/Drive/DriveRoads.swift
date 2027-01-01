@@ -122,7 +122,7 @@ final class DriveRoads {
         trackTask = Task { [weak self] in
             let track = await Task.detached(priority: .userInitiated) { () -> RouteRoadTrack? in
                 guard let match = RoadLineMatcher().match(part, in: graph) else { return nil }
-                let track = RouteRoadTrack(polyline: line, match: match, graph: graph)
+                let track = RouteRoadTrack(polyline: line, match: match, graph: graph, from: held.range.lowerBound)
                 return track.isMatched ? track : nil
             }.value
             guard let self, !Task.isCancelled else { return }

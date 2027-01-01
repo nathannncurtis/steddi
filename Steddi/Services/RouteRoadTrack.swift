@@ -40,7 +40,8 @@ struct RouteRoadTrack: Sendable {
     /// - Parameters:
     ///   - match: the route line matched on `graph`; nil compares positions with the drawn line alone.
     ///   - graph: the graph `match` was made on.
-    init(polyline: [CLLocationCoordinate2D], match: RoadMatch? = nil, graph: RoadGraph? = nil) {
+    ///   - start: where along the route the matched part begins, in meters.
+    init(polyline: [CLLocationCoordinate2D], match: RoadMatch? = nil, graph: RoadGraph? = nil, from start: Double = 0) {
         self.polyline = polyline
         cumulative = RouteGeometry.cumulativeDistances(polyline)
         drawn = Self.pieces(of: polyline, alongs: cumulative)
@@ -52,7 +53,8 @@ struct RouteRoadTrack: Sendable {
             return
         }
 
-        var walker = Walker(pieces: drawn)
+        let startPlace = RouteGeometry.coordinate(atDistance: start, polyline: polyline, cumulative: cumulative)
+        var walker = Walker(pieces: drawn, from: start, at: startPlace)
         let anchors = match.line.map { walker.advance(to: $0) }
         var kept: [Piece] = []
         for i in 0..<(match.line.count - 1)
@@ -72,19 +74,22 @@ struct RouteRoadTrack: Sendable {
             return
         }
 
-        let edges = match.stretches.map(\.edge).filter { $0 >= 0 && Int($0) < graph.edges.count }
+        let stretches = match.stretches.filter { $0.edge >= 0 && Int($0.edge) < graph.edges.count }
         var routeRoads = Set<NodePair>()
-        for edge in edges {
-            let road = graph.edges[Int(edge)]
+        for stretch in stretches {
+            let road = graph.edges[Int(stretch.edge)]
             routeRoads.insert(NodePair(road.from, road.to))
             routeRoads.insert(NodePair(road.to, road.from))
         }
         var leaving: [Double] = []
         var covered: [ClosedRange<Double>] = []
-        walker = Walker(pieces: drawn)
-        for edge in edges {
-            let road = graph.edges[Int(edge)]
-            let start = walker.advance(to: graph.nodes[Int(road.from)].coordinate)
+        walker = Walker(pieces: drawn, from: start, at: startPlace)
+        for (index, stretch) in stretches.enumerated() {
+            let road = graph.edges[Int(stretch.edge)]
+            // The first road can begin behind the route, near a place the route only comes to later.
+            let start = walker.advance(
+                to: index == 0 && stretch.start > 0 ? match.line[0] : graph.nodes[Int(road.from)].coordinate
+            )
             let end = walker.advance(to: graph.nodes[Int(road.to)].coordinate)
             for (node, place) in [(road.from, start), (road.to, end)] {
                 let hasExit = graph.outEdgeRange(of: node).contains {
@@ -202,11 +207,13 @@ struct RouteRoadTrack: Sendable {
     /// itself resolves to the pass being walked.
     private struct Walker {
         let pieces: [Piece]
-        private var index = 0
+        private var index: Int
         private var last: CLLocationCoordinate2D?
 
-        init(pieces: [Piece]) {
+        init(pieces: [Piece], from start: Double, at place: CLLocationCoordinate2D?) {
             self.pieces = pieces
+            index = pieces.firstIndex { $0.end >= start } ?? max(0, pieces.count - 1)
+            last = place
         }
 
         mutating func advance(to point: CLLocationCoordinate2D) -> (along: Double, distance: Double) {

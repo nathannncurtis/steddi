@@ -271,18 +271,7 @@ struct GuidanceRoute {
 
     /// The maneuvers in transport form. Feeding this back into `init` gives the same maneuvers.
     var navSteps: [NavStep] {
-        maneuvers.map {
-            NavStep(
-                instruction: $0.display,
-                distance: $0.leadDistance,
-                coordinate: $0.coordinate,
-                maneuverSymbol: $0.symbol,
-                duration: $0.plannedLeadSeconds,
-                kind: $0.kind,
-                side: $0.side,
-                roadAfter: $0.roadAfter
-            )
-        }
+        maneuvers.map(\.navStep)
     }
 
     func bearing(at along: Double, lookAhead: Double = 25) -> Double? {

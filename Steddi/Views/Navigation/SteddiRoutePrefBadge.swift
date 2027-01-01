@@ -62,6 +62,7 @@ struct SteddiRoutePrefBadge: View {
                 .font(SteddiTheme.body(12 * textScale, highContrast: highContrast))
                 .foregroundStyle(SteddiTheme.textSecondary(highContrast: highContrast))
                 .lineLimit(1)
+                .minimumScaleFactor(0.7)
         }
         .legibleOverMap()
         .padding(.horizontal, 12)

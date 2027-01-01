@@ -225,6 +225,8 @@ final class DriveSession {
     @ObservationIgnored private var housekeepingTask: Task<Void, Never>?
     @ObservationIgnored private(set) var autoAdvanceTask: Task<Void, Never>?
     @ObservationIgnored private(set) var recoveryTask: Task<Void, Never>?
+    /// The route the last search for a way back was started on. Its answer is dropped on any other.
+    @ObservationIgnored private var recoveryToken: UUID?
     @ObservationIgnored private(set) var timeRefreshTask: Task<Void, Never>?
     @ObservationIgnored private(set) var switchTask: Task<Void, Never>?
     @ObservationIgnored var switchLookupSeconds = DriveSession.switchLookupSeconds
@@ -860,8 +862,8 @@ final class DriveSession {
 
     /// Without a precise position the driving screen opens and never moves or speaks.
     private func canFollowCar() async -> Bool {
-        // Asks iOS for the precise position for this drive.
-        if location.accessProblem == .approximate { _ = await freshFix(timeout: 0) }
+        // Waits for the answer to the question iOS shows, and asks for the precise position for this drive.
+        if [.approximate, .notAsked].contains(location.accessProblem) { _ = await freshFix(timeout: 0) }
         switch location.accessProblem {
         case nil, .notAsked, .waiting: return true
         case .off, .restricted, .approximate: return false
@@ -1159,6 +1161,7 @@ final class DriveSession {
         wiring.wire(engine, savedRouteID: plan.savedRouteID)
         engine.roadNameProvider = { [weak self] in self?.roads.name(of: $0) }
         feedFloor = effects.now().addingTimeInterval(-5)
+        lastFix = nil
         lastTouchAt = nil
         forgetArrival()
         hasDeparted = false
@@ -1291,6 +1294,7 @@ final class DriveSession {
 
     func ingest(_ fix: CLLocation) {
         guard let drive, fix.timestamp != lastFixStamp else { return }
+        noteClock(effects.now())
         guard fix.horizontalAccuracy >= 0, fix.timestamp >= feedFloor else { return }
         lastFixStamp = fix.timestamp
         lastFixSeenAt = effects.now()
@@ -1356,6 +1360,23 @@ final class DriveSession {
         case .idle, .routing:
             break
         }
+    }
+
+    /// After the phone's clock is set back, the times kept so far would hold everything up until it catches up.
+    private func noteClock(_ now: Date) {
+        guard now < max(feedFloor, lastFixSeenAt ?? .distantPast) else { return }
+        feedFloor = now.addingTimeInterval(-5)
+        lastTouchAt = nil
+        liveTime.askSoon()
+        if nextLiveCheck != nil { nextLiveCheck = now }
+        nextTurnLookup = .distantPast
+        nextLegLookAt = .distantPast
+        nextWayBackAt = .distantPast
+        guard let lastFixSeenAt, now < lastFixSeenAt else { return }
+        let change = now.timeIntervalSince(lastFixSeenAt)
+        arrivedAt = arrivedAt?.addingTimeInterval(change)
+        standingSince = standingSince?.addingTimeInterval(change)
+        drive?.underWayAt = drive?.underWayAt?.addingTimeInterval(change)
     }
 
     private func noteUnderWay(_ engine: NavigationEngine) {
@@ -1589,10 +1610,12 @@ final class DriveSession {
         if isTakingOtherRoad(event) { return }
         if recovery.isAttemptDue {
             launchRecovery(event, engine: engine)
-        } else if !recovery.isInFlight {
+        } else if !isRecovering {
             engine.clearOffRouteRecovery()
         }
     }
+
+    private var isRecovering: Bool { recovery.isInFlight && recoveryToken == routeToken }
 
     /// Redraws the line the way the driver went around here on an earlier day, with no word and no buzz.
     private func followUsualWayAround(_ event: OffRouteEvent, engine: NavigationEngine) -> Bool {
@@ -1691,6 +1714,7 @@ final class DriveSession {
             return
         }
         let token = routeToken
+        recoveryToken = token
         recoveryTask = Task { @MainActor [weak self] in
             guard let self else { return }
             let outcome = await self.recovery.attempt(input)
@@ -1719,7 +1743,7 @@ final class DriveSession {
 
     /// Looks for a way back before its turn when the signal, the distance or a stop makes it worthwhile.
     private func lookAgain(_ engine: NavigationEngine) {
-        guard trial == nil, mirror.switchingRouteID == nil, engine.isOffRoute, let missed = recovery.pendingEvent, recovery.isExtraTryDue(
+        guard !hush.isOn, trial == nil, mirror.switchingRouteID == nil, engine.isOffRoute, let missed = recovery.pendingEvent, recovery.isExtraTryDue(
             drivenMeters: drivenMeters,
             standingSeconds: standingSince.map { effects.now().timeIntervalSince($0) } ?? 0
         ) else { return }
@@ -1808,7 +1832,7 @@ final class DriveSession {
 
     private func settleTrial(_ engine: NavigationEngine) {
         // A way onto the road the driver asked for is being looked up.
-        guard let trial, mirror.switchingRouteID == nil else { return }
+        guard !hush.isOn, let trial, mirror.switchingRouteID == nil else { return }
         let seconds = effects.now().timeIntervalSince(trial.since)
         if !engine.isOffRoute {
             self.trial = nil
@@ -1830,8 +1854,12 @@ final class DriveSession {
     }
 
     private func launchRecovery(_ event: OffRouteEvent, engine: NavigationEngine) {
-        guard let input = recoveryInput(event, engine: engine), recovery.reserve() else { return }
+        guard let input = recoveryInput(event, engine: engine), recovery.reserve() else {
+            if !isRecovering { engine.clearOffRouteRecovery() }
+            return
+        }
         let token = routeToken
+        recoveryToken = token
         noteSearch()
         saySearching(engine, token: token)
         recoveryTask = Task { @MainActor [weak self] in
@@ -1907,6 +1935,8 @@ final class DriveSession {
     private func apply(_ outcome: OffRouteRecoveryController.Outcome, to engine: NavigationEngine, token: UUID) {
         guard isLive(engine, token: token) else { return }
         if let plan = outcome.plan {
+            pullOff = nil
+            startMiss = nil
             restart(engine, on: plan, saying: notice(for: plan))
             detour = Detour(
                 firstTurn: engine.upcomingManeuvers.first { ![.depart, .continueOn, .arrive].contains($0.kind) }?.id,
@@ -1954,7 +1984,8 @@ final class DriveSession {
         if plan.zoneNote == nil, let drive, let note = drive.plan.zoneNote, note.isAvoided,
            drive.zones.validate(plan.zoneCandidate).isValid { plan.zoneNote = note }
         put(engine, on: plan)
-        if let zones = noteZones(on: plan) { notice.after.append(zones) }
+        // At a trip stop they are named on leaving.
+        if !isAtTripStop, let zones = noteZones(on: plan) { notice.after.append(zones) }
         engine.introduceRoute(with: notice)
         persistSnapshot()
     }
@@ -2194,6 +2225,7 @@ final class DriveSession {
         if !wasPassed { tripStop = nil }
         tripArrival = nil
         setQuiet(false)
+        if !isCarConnected, parking?.isCarConnected == true { _ = parking?.carLeft(at: effects.now()) }
         parking?.forgetDriving()
         if isResting { wakeScreen() }
         if let drive {
@@ -2373,6 +2405,7 @@ final class DriveSession {
         tripArrival = nil
         parking?.forgetDriving()
         drive.engine.resumeAfterArrival()
+        if drive.engine.isOffRouteLatched { drive.engine.clearOffRouteRecovery() }
         drive.engine.marksDestination = drive.context.commuteID == nil
         location.enableNavigationMode()
         effects.keepScreenAwake(true)
@@ -2440,6 +2473,7 @@ final class DriveSession {
     /// fetch follows.
     func continueTrip() {
         guard phase == .betweenLegs, activeTripID != nil else { return }
+        failedStart = nil
         awaitingNextLeg = false
         Task { @MainActor [weak self] in await self?.advanceLeg() }
     }

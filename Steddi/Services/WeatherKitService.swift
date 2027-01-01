@@ -69,7 +69,7 @@ final class WeatherKitService {
         // Entitlement failures aren't permanent verdicts (provisioning can
         // change) — retry availability every 6 hours.
         if !isAvailable, let since = unavailableSince,
-           now().timeIntervalSince(since) > Tuning.availabilityRetryInterval {
+           abs(now().timeIntervalSince(since)) > Tuning.availabilityRetryInterval {
             isAvailable = true
             unavailableSince = nil
         }
@@ -107,7 +107,7 @@ final class WeatherKitService {
     /// Cached condition if it is still fresh enough to trust.
     func getCachedCondition() -> WeatherConditionSnapshot? {
         guard let currentCondition, let fetchedAt = currentCondition.fetchedAt,
-              now().timeIntervalSince(fetchedAt) < Tuning.cacheTTL else { return nil }
+              abs(now().timeIntervalSince(fetchedAt)) < Tuning.cacheTTL else { return nil }
         return currentCondition
     }
 
@@ -123,7 +123,8 @@ final class WeatherKitService {
     // MARK: - Budget guard
 
     private func budgetAllowsFetch() -> Bool {
-        if let lastAttemptTime, now().timeIntervalSince(lastAttemptTime) < Tuning.minFetchInterval {
+        // A clock set back must not hold up the weather until the old time comes round again.
+        if let lastAttemptTime, abs(now().timeIntervalSince(lastAttemptTime)) < Tuning.minFetchInterval {
             return false
         }
         let today = Calendar.current.startOfDay(for: now())

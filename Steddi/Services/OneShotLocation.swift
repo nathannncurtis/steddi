@@ -72,12 +72,6 @@ enum OneShotLocation {
         return await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<CLLocation?, Never>) in
                 Task { @MainActor in
-                    // If the wait was already cancelled before we got here, bail
-                    // without ever starting CoreLocation.
-                    if Task.isCancelled {
-                        continuation.resume(returning: nil)
-                        return
-                    }
                     bridge.start(continuation: continuation)
                 }
             }
@@ -99,8 +93,14 @@ private final class SingleFixBridge: NSObject, CLLocationManagerDelegate {
     /// the surrounding structured task tree drops its reference; cleared on
     /// resolution so there's no leak.
     private var retainSelf: SingleFixBridge?
+    private var isCancelled = false
 
     func start(continuation: CheckedContinuation<CLLocation?, Never>) {
+        // The cancellation can arrive first.
+        if isCancelled {
+            continuation.resume(returning: nil)
+            return
+        }
         self.continuation = continuation
         retainSelf = self
         let manager = CLLocationManager()
@@ -113,6 +113,7 @@ private final class SingleFixBridge: NSObject, CLLocationManagerDelegate {
     /// Cancellation path: stop the request and resolve nil immediately so the
     /// timeout doesn't wait on CoreLocation's own internal timeout.
     func cancel() {
+        isCancelled = true
         resolve(with: nil)
     }
 

@@ -72,8 +72,11 @@ struct DriveDetailView: View {
             PostArrivalSheet(drive: record) { _ in plansInstead = true }
                 .presentationDetents([.large])
         }
-        .fullScreenCover(isPresented: $isPlanning) {
-            if let commute = record.associatedCommute { RoutePlannerView(commute: commute) }
+        .fullScreenCover(isPresented: $isPlanning, onDismiss: { Task { await readDetail() } }) {
+            if let commute = record.associatedCommute {
+                RoutePlannerView(commute: commute, direction: record.direction)
+                    .keepsPageOpen()
+            }
         }
     }
 

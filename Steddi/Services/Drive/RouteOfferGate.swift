@@ -43,12 +43,12 @@ struct RouteOfferGate {
         if moment.hasCameraCard || moment.secondsToTurn.map({ $0 < Self.turnQuietSeconds }) == true {
             quietUntil = now.addingTimeInterval(Self.quietAfterSeconds)
         }
-        let isQuiet = quietUntil.map { now < $0 } ?? false
+        let isQuiet = quietUntil.map { now < $0 && $0.timeIntervalSince(now) <= Self.quietAfterSeconds } ?? false
         guard isQuiet || !moment.isInView else {
             hiddenSince = nil
             return .show
         }
-        let since = hiddenSince ?? now
+        let since = min(hiddenSince ?? now, now)
         hiddenSince = since
         return now.timeIntervalSince(since) >= Self.longestWaitSeconds ? .drop : .hide
     }

@@ -27,8 +27,6 @@ struct RerouteCardView: View {
     @State private var didSpringIn = false
     @State private var now = Date()
 
-    private let ticker = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
-
     private var glassAvailable: Bool {
         _ = glassRevision
         return SteddiGlass.isAvailable
@@ -56,9 +54,12 @@ struct RerouteCardView: View {
                 now = Date()
                 withAnimation(TransitionKit.rerouteSpringIn) { didSpringIn = true }
             }
-            .onReceive(ticker) { time in
-                guard !isSwitching else { return }
-                withAnimation(SteddiMotion.resolve(.linear(duration: 1))) { now = time }
+            .task(id: isSwitching) {
+                while !isSwitching {
+                    try? await Task.sleep(for: .seconds(1))
+                    guard !Task.isCancelled else { return }
+                    withAnimation(SteddiMotion.resolve(.linear(duration: 1))) { now = Date() }
+                }
             }
     }
 

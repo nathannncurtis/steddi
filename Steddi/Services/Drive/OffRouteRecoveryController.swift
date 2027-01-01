@@ -63,6 +63,8 @@ final class OffRouteRecoveryController {
     /// Where on the route the car last left it.
     private(set) var leftAt: Double?
     private(set) var isInFlight = false
+    /// Changes with every new route, so a search for the old one cannot hold up or settle the next.
+    private var flight = 0
     private(set) var failedAttempts = 0
     private(set) var rejoinTimes: [Date] = []
     private(set) var closed: [ClosedStretch] = []
@@ -71,6 +73,7 @@ final class OffRouteRecoveryController {
     private var announcedFailure = false
     private var lastTry: (at: Date, networkReturns: Int, drivenMeters: Double?)?
     private var triedStanding = false
+    private var clockSeenAt: Date?
 
     init(
         fetcher: RouteFetching,
@@ -89,6 +92,8 @@ final class OffRouteRecoveryController {
     /// A new engine: nothing pending, no backoff. `keepingBudget` holds the
     /// rejoin count across the legs of one trip.
     func reset(keepingBudget: Bool) {
+        isInFlight = false
+        flight += 1
         pendingEvent = nil
         failedAttempts = 0
         nextAttemptAt = nil
@@ -110,7 +115,21 @@ final class OffRouteRecoveryController {
 
     var hasGivenUp: Bool { RouteRecoveryEngine.budgetSpent(rejoinTimes: rejoinTimes, now: now()) }
 
+    /// After the phone's clock is set back, the times kept so far would hold the next search until it catches up.
+    private func noteClock() {
+        let time = now()
+        let last = clockSeenAt
+        clockSeenAt = time
+        guard let last, time < last else { return }
+        let change = time.timeIntervalSince(last)
+        nextAttemptAt = nextAttemptAt?.addingTimeInterval(change)
+        if let tried = lastTry?.at { lastTry?.at = tried.addingTimeInterval(change) }
+        rejoinTimes = rejoinTimes.map { $0.addingTimeInterval(change) }
+        misses = misses.map { ($0.place, $0.at.addingTimeInterval(change)) }
+    }
+
     func carMoved(to car: CLLocationCoordinate2D) {
+        noteClock()
         for index in closed.indices.reversed() where closed[index].isOpened(by: car) { closed.remove(at: index) }
     }
 
@@ -127,6 +146,7 @@ final class OffRouteRecoveryController {
 
     /// - Parameter route: the line that was left.
     func eventFired(_ event: OffRouteEvent, on route: [CLLocationCoordinate2D] = []) {
+        noteClock()
         if pendingEvent == nil {
             noteMiss(event, on: route)
             failedAttempts = 0
@@ -154,6 +174,7 @@ final class OffRouteRecoveryController {
     /// Whether to look again before the clock says so: the connection is back, the car has come a
     /// good way, or it has just stopped somewhere with a signal.
     func isExtraTryDue(drivenMeters: Double, standingSeconds: TimeInterval) -> Bool {
+        noteClock()
         if standingSeconds == 0 { triedStanding = false }
         guard pendingEvent != nil, !isInFlight, failedAttempts > 0, let lastTry else { return false }
         let driven = lastTry.drivenMeters ?? drivenMeters
@@ -173,7 +194,12 @@ final class OffRouteRecoveryController {
     }
 
     func attempt(_ input: Input) async -> Outcome {
+        guard input.isLive() else {
+            isInFlight = false
+            return .dropped
+        }
         isInFlight = true
+        let mine = flight
         lastTry = (now(), network.returns(), nil)
         let live = Task { await self.liveOutcome(input) }
         let outcome: Outcome
@@ -185,6 +211,7 @@ final class OffRouteRecoveryController {
         } else {
             outcome = await live.value
         }
+        guard mine == flight else { return .dropped }
         isInFlight = false
         settle(outcome, input: input)
         return outcome
@@ -284,21 +311,21 @@ final class OffRouteRecoveryController {
     }
 
     /// Asks from where the car is about to be. When nothing that comes back can be driven from
-    /// there, asks once more from farther ahead.
+    /// there, asks once more from farther ahead, and waits no longer for that than for a first answer.
     private func search(
-        _ input: Input, _ look: @MainActor (_ origin: CLLocationCoordinate2D, _ isFarther: Bool) async -> Look
+        _ input: Input, _ look: @escaping @MainActor (_ origin: CLLocationCoordinate2D, _ isFarther: Bool) async -> Look
     ) async -> Outcome {
         let near = await look(Self.leadOrigin(event: input.event, position: input.position()), false)
         guard near.turnsBack || near.isLate, let nearPlan = near.outcome.plan, let origin = Self.farOrigin(
             event: input.event, position: input.position(),
             seconds: near.isLate ? Self.lateLeadSeconds : Self.farLeadSeconds
         ) else { return near.outcome }
-        let far = await look(origin, true)
+        let answer = await TimeLimit.value(within: Self.liveAnswerSeconds) { await look(origin, true) }
         guard input.isLive(), input.isOffRoute() else { return .dropped }
-        guard !far.turnsBack, !far.isLate, let farPlan = far.outcome.plan else { return near.outcome }
+        guard let far = answer, !far.turnsBack, !far.isLate, let farPlan = far.outcome.plan else { return near.outcome }
         if !near.turnsBack, let soon = nearPlan.expectedTravelTime, let later = farPlan.expectedTravelTime,
            later > soon + RecoveryRules.latePenaltySeconds { return near.outcome }
-        return far.outcome
+        return far.outcome.beginning(at: input.position() ?? input.event.coordinate, course: input.event.courseDegrees)
     }
 
     // MARK: - The driver's own road
@@ -335,7 +362,7 @@ final class OffRouteRecoveryController {
             let leadsPast = answers.contains { index, route in
                 aimed[index].kind != .destination && !closed.contains { $0.isUsed(by: route.polyline) }
             }
-            if leadsPast { break }
+            if leadsPast || aimed.allSatisfy({ $0.kind == .destination }) { break }
         }
         guard !candidates.isEmpty else { return await direct() }
         guard !fetched.isEmpty else { return Look(outcome: .failed) }
@@ -413,16 +440,17 @@ final class OffRouteRecoveryController {
         }
     }
 
-    /// Where the closed part of the road ahead ends, nil when none of it is closed.
+    /// Where the closed part of the road ahead ends, nil when none of it is closed or it is behind the car.
     func closedUntil(
         on line: [CLLocationCoordinate2D], cumulative: [Double], after along: Double
     ) -> Double? {
         closed.filter { $0.isUsed(by: line) }.compactMap { stretch in
-            stretch.line.last.flatMap {
-                RouteGeometry.alongDistance(
-                    of: $0, polyline: line, cumulative: cumulative, notBefore: along, expected: nil
-                )?.along
-            }
+            stretch.line.reversed().lazy.compactMap { point -> Double? in
+                guard let spot = RouteGeometry.alongDistance(
+                    of: point, polyline: line, cumulative: cumulative, notBefore: along, expected: nil
+                ), spot.perpendicular <= 2 * ClosedStretch.onRoadMeters else { return nil }
+                return spot.along
+            }.first
         }.max()
     }
 
@@ -537,12 +565,11 @@ final class OffRouteRecoveryController {
         let recoverySteps = recovery.steps.filter {
             !$0.instruction.isEmpty && $0.maneuverSymbol != "flag.fill"
         }
-        let savedTailSteps = zip(steps, alongs)
-            .filter { $0.1 >= candidate.alongDistance }
-            .map(\.0)
-
         let combined = recovery.polyline + savedTail
-        let combinedSteps = recoverySteps + savedTailSteps
+        let combinedSteps = recoverySteps + turns(
+            after: candidate, on: saved, cumulative: cumulative, steps: steps, alongs: alongs,
+            following: recoverySteps, line: recovery.polyline, combined: combined
+        )
         guard combined.count >= 2, !combinedSteps.isEmpty else { return nil }
 
         let remaining = RouteRecoveryEngine.proratedRemainingETA(
@@ -565,10 +592,98 @@ final class OffRouteRecoveryController {
     }
 }
 
+extension OffRouteRecoveryController {
+    private static let joinMeters: Double = 30
+    private static let joinLookMeters: Double = 60
+    private static let sameCornerMeters: Double = 15
+    private static let joinDegrees: Double = 45
+
+    /// The route's turns from where a way back joins it. Its turn at that very place is right only for
+    /// a car that comes along the route; one from another street gets the turn its own line makes there.
+    private static func turns(
+        after candidate: RejoinCandidate, on saved: [CLLocationCoordinate2D], cumulative: [Double],
+        steps: [NavStep], alongs: [Double],
+        following before: [NavStep], line: [CLLocationCoordinate2D], combined: [CLLocationCoordinate2D]
+    ) -> [NavStep] {
+        let join = candidate.alongDistance
+        let tail = zip(steps, alongs).filter { $0.1 >= join }
+        let asSaved = tail.map { $0.0 }
+        let length = RouteGeometry.cumulativeDistances(line).last ?? 0
+        let back = min(25, join)
+        guard let end = line.last, DriveGeometry.meters(end, candidate.coordinate) <= joinMeters,
+              back > 1, length > 1,
+              let arriving = RouteGeometry.bearing(
+                  atDistance: length, polyline: line, cumulative: RouteGeometry.cumulativeDistances(line),
+                  lookAheadMeters: min(25, length)
+              ),
+              let along = RouteGeometry.bearing(
+                  atDistance: join - back, polyline: saved, cumulative: cumulative, lookAheadMeters: back
+              ),
+              RouteGeometry.angularDifference(arriving, along) > joinDegrees else { return asSaved }
+
+        let isArrival: (NavStep) -> Bool = { $0.maneuverSymbol == "flag.fill" }
+        let replaced = tail.first { $0.1 <= join + joinMeters && !isArrival($0.0) }?.0
+        let rest = tail.filter { $0.1 > join + joinMeters || isArrival($0.0) }.map { $0.0 }
+
+        func isSaid(at place: CLLocationCoordinate2D) -> Bool {
+            before.contains { DriveGeometry.meters($0.coordinate, place) <= sameCornerMeters }
+        }
+        if isSaid(at: end) { return rest }
+
+        let whole = RouteGeometry.cumulativeDistances(combined)
+        let from = max(0, length - joinLookMeters), to = min(whole.last ?? 0, length + joinLookMeters)
+        func point(_ distance: Double) -> [CLLocationCoordinate2D] {
+            RouteGeometry.coordinate(atDistance: distance, polyline: combined, cumulative: whole).map { [$0] } ?? []
+        }
+        let inside = zip(combined, whole).filter { $0.1 > from && $0.1 < to }.map { $0.0 }
+        let corners = CustomRouteBuilder.buildSteps(from: point(from) + inside + point(to)).dropFirst().dropLast()
+            .filter { DriveGeometry.meters($0.coordinate, end) <= joinMeters }
+        guard let corner = corners.first(where: { !isSaid(at: $0.coordinate) }) else {
+            if !corners.isEmpty { return asSaved }
+            // Going straight onto a ramp still has to be said.
+            let saysMore = replaced.map {
+                let kind = $0.kind ?? ManeuverText.kind(of: $0.instruction, symbol: $0.maneuverSymbol)
+                return [.rampOn, .merge, .exit, .fork, .roundabout].contains(kind)
+            } ?? false
+            return saysMore ? asSaved : rest
+        }
+        let road = replaced.flatMap { $0.roadAfter ?? ManeuverText.roadAfter($0.instruction) }
+        let isUTurn = ManeuverText.kind(of: corner.instruction) == .uturn
+        return [NavStep(
+            instruction: isUTurn ? corner.instruction : road.map { "\(corner.instruction) onto \($0)" } ?? corner.instruction,
+            distance: max(1, length - before.reduce(0) { $0 + $1.distance }),
+            coordinate: corner.coordinate, maneuverSymbol: corner.maneuverSymbol
+        )] + rest
+    }
+}
+
 extension OffRouteRecoveryController.Outcome {
     fileprivate var unlessFailed: Self? {
         if case .failed = self { return nil }
         return self
+    }
+
+    /// A line from farther ahead begins seconds away from the car, which would count as off the route
+    /// until it got there. The street in between is made part of it.
+    fileprivate func beginning(at car: CLLocationCoordinate2D, course: Double?) -> Self {
+        func led(_ plan: RoutePlan) -> RoutePlan {
+            guard let first = plan.polyline.first, let course else { return plan }
+            let meters = DriveGeometry.meters(car, first)
+            guard meters > 1, RouteGeometry.angularDifference(
+                RouteGeometry.bearing(from: car, to: first), course
+            ) <= 45 else { return plan }
+            var plan = plan
+            plan.polyline.insert(car, at: 0)
+            if let step = plan.steps.first { plan.steps[0] = step.lengthened(by: meters) }
+            plan.lastTollMeters = plan.lastTollMeters.map { $0 + meters }
+            return plan
+        }
+        switch self {
+        case .spliced(let plan, let routeID): return .spliced(led(plan), abandonedRouteID: routeID)
+        case .rerouted(let plan): return .rerouted(led(plan))
+        case .directToDestination(let plan): return .directToDestination(led(plan))
+        case .foundOnPhone, .failed, .dropped: return self
+        }
     }
 
     var plan: RoutePlan? {

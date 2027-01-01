@@ -293,7 +293,7 @@ struct PostArrivalSheet: View {
                     Image(systemName: "road.lanes")
                         .font(.caption)
                         .foregroundStyle(SteddiTheme.accent)
-                    Text(MeasurementUnit.current.formatDistance(meters: matched.distanceMeters))
+                    Text(MeasurementUnit.current.formatNavDistance(meters: matched.distanceMeters))
                         .font(SteddiTheme.mono(16))
                         .foregroundStyle(SteddiTheme.textPrimary)
                 }
@@ -543,6 +543,7 @@ struct PostArrivalSheet: View {
     // MARK: - Save Route
 
     private func saveRoute(_ matched: MatchedRoute, lineConfirmed: Bool) {
+        let name = routeName.trimmingCharacters(in: .whitespaces)
         let route: Route
         do {
             route = try RecordedRouteSaver.save(
@@ -550,7 +551,7 @@ struct PostArrivalSheet: View {
                 points: recordedPoints,
                 commute: commute,
                 direction: direction,
-                name: routeName.isEmpty ? nil : routeName,
+                name: name.isEmpty ? nil : name,
                 drive: drive,
                 lineConfirmed: lineConfirmed,
                 in: modelContext

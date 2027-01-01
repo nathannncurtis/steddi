@@ -130,16 +130,21 @@ final class ArrivalNotificationService {
 class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
     static let shared = NotificationDelegate()
 
+    // The async forms of these two answer iOS off the main thread, which crashes the app on a tap.
+
     // Show notification even when app is in foreground
     func userNotificationCenter(
         _ center: UNUserNotificationCenter,
-        willPresent notification: UNNotification
-    ) async -> UNNotificationPresentationOptions {
-        let isDriving = await MainActor.run { NavigationStateManager.shared.isNavigating }
-        return Self.presentation(
-            identifier: notification.request.identifier, isDriving: isDriving,
-            isQuiet: notification.request.content.sound == nil
-        )
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        let identifier = notification.request.identifier
+        let isQuiet = notification.request.content.sound == nil
+        Task { @MainActor in
+            completionHandler(Self.presentation(
+                identifier: identifier, isDriving: NavigationStateManager.shared.isNavigating, isQuiet: isQuiet
+            ))
+        }
     }
 
     /// Advice about leaving is no use to someone who has left.
@@ -153,36 +158,38 @@ class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
     // Handle notification tap
     func userNotificationCenter(
         _ center: UNUserNotificationCenter,
-        didReceive response: UNNotificationResponse
-    ) async {
-        let request = response.notification.request
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        let identifier = response.notification.request.identifier
+        let action = response.actionIdentifier
+        let info = response.notification.request.content.userInfo
+        Task { @MainActor in
+            await Self.answer(identifier: identifier, action: action, info: info)
+            completionHandler()
+        }
+    }
 
+    @MainActor
+    private static func answer(identifier: String, action: String, info: [AnyHashable: Any]) async {
         // SAVE_ROUTE — post-arrival "save this route?" prompt.
-        if request.identifier == ArrivalNotificationService.notificationIdentifier {
-            if response.actionIdentifier == "DISMISS" {
-                guard let recordID = ArrivalNotificationService.driveRecordID(from: request.content.userInfo) else { return }
-                await MainActor.run { RouteSaveAnswers.shared.declined(driveID: recordID) }
-            } else if response.actionIdentifier == "SAVE" || response.actionIdentifier == UNNotificationDefaultActionIdentifier {
-                guard let recordID = ArrivalNotificationService.driveRecordID(from: request.content.userInfo) else { return }
-                await MainActor.run { PendingRouteSaveStore.shared.request(driveRecordID: recordID) }
+        if identifier == ArrivalNotificationService.notificationIdentifier {
+            guard let recordID = ArrivalNotificationService.driveRecordID(from: info) else { return }
+            if action == "DISMISS" {
+                RouteSaveAnswers.shared.declined(driveID: recordID)
+            } else if action == "SAVE" || action == UNNotificationDefaultActionIdentifier {
+                PendingRouteSaveStore.shared.request(driveRecordID: recordID)
             }
             return
         }
 
         // COMMUTE_ALERT — smart-commute departure alert.
-        if request.identifier.hasPrefix(CommuteNotificationCenter.identifierPrefix) {
-            await handleCommuteAlert(response: response)
+        if identifier.hasPrefix(CommuteNotificationCenter.identifierPrefix) {
+            await answerCommuteAlert(action: action, info: info, starts: .shared, alerts: .shared)
         }
     }
 
     /// Only the button starts the drive. A tap on the alert itself opens the app, as it does for any alert.
-    private func handleCommuteAlert(response: UNNotificationResponse) async {
-        await Self.answerCommuteAlert(
-            action: response.actionIdentifier, info: response.notification.request.content.userInfo,
-            starts: .shared, alerts: .shared
-        )
-    }
-
     static func answerCommuteAlert(
         action: String, info: [AnyHashable: Any], starts: PendingCommuteStartStore, alerts: CommuteNotificationCenter
     ) async {

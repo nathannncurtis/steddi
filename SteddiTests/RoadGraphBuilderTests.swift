@@ -536,11 +536,11 @@ struct RoadGraphSnapTests {
 
     /// A way whose first and last node are the same OSM id (a closed loop, e.g. a
     /// cul-de-sac or roundabout drawn as a ring) must not emit a degenerate
-    /// self-edge from a node to itself; the `fromIdx != toIdx` guard drops it.
+    /// self-edge from a node to itself; it is split at two more of its nodes.
     @Test("Closed-loop way does not emit a self-edge")
     func closedLoopNoSelfEdge() {
-        // Ring 1-2-3-1: node 1 is the only promoted endpoint (start == end),
-        // nodes 2,3 are interior degree-1 within this single way.
+        // Ring 1-2-3-1: node 1 is the only endpoint (start == end), so nodes
+        // 2 and 3 become graph nodes as well and the ring can be driven.
         let graph = buildGraph(
             nodeJSON(1, 0.0, 0.0),
             nodeJSON(2, 0.0005, 0.0005),
