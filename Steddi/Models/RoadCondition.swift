@@ -61,9 +61,12 @@ final class RoadCondition {
 
     // MARK: - Derived state
 
-    /// Whole days since the user last confirmed (or created) this condition.
+    /// Calendar days since the user last confirmed (or created) this condition: 1 the next morning.
     func daysSinceConfirmed(now: Date = Date()) -> Int {
-        Int(now.timeIntervalSince(lastConfirmedAt) / 86_400)
+        let calendar = Calendar.current
+        return calendar.dateComponents(
+            [.day], from: calendar.startOfDay(for: lastConfirmedAt), to: calendar.startOfDay(for: now)
+        ).day ?? 0
     }
 
     func needsReconfirmation(now: Date = Date(), windowDays: Double = RoadConditionDecay.reconfirmWindowDays) -> Bool {
