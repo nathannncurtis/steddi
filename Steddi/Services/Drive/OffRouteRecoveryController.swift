@@ -284,18 +284,18 @@ final class OffRouteRecoveryController {
     }
 
     /// Asks from where the car is about to be. When nothing that comes back can be driven from
-    /// there, asks once more from farther ahead.
+    /// there, asks once more from farther ahead, and waits no longer for that than for a first answer.
     private func search(
-        _ input: Input, _ look: @MainActor (_ origin: CLLocationCoordinate2D, _ isFarther: Bool) async -> Look
+        _ input: Input, _ look: @escaping @MainActor (_ origin: CLLocationCoordinate2D, _ isFarther: Bool) async -> Look
     ) async -> Outcome {
         let near = await look(Self.leadOrigin(event: input.event, position: input.position()), false)
         guard near.turnsBack || near.isLate, let nearPlan = near.outcome.plan, let origin = Self.farOrigin(
             event: input.event, position: input.position(),
             seconds: near.isLate ? Self.lateLeadSeconds : Self.farLeadSeconds
         ) else { return near.outcome }
-        let far = await look(origin, true)
+        let answer = await TimeLimit.value(within: Self.liveAnswerSeconds) { await look(origin, true) }
         guard input.isLive(), input.isOffRoute() else { return .dropped }
-        guard !far.turnsBack, !far.isLate, let farPlan = far.outcome.plan else { return near.outcome }
+        guard let far = answer, !far.turnsBack, !far.isLate, let farPlan = far.outcome.plan else { return near.outcome }
         if !near.turnsBack, let soon = nearPlan.expectedTravelTime, let later = farPlan.expectedTravelTime,
            later > soon + RecoveryRules.latePenaltySeconds { return near.outcome }
         return far.outcome.beginning(at: input.position() ?? input.event.coordinate, course: input.event.courseDegrees)
