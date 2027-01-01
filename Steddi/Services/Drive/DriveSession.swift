@@ -2452,6 +2452,7 @@ final class DriveSession {
     /// fetch follows.
     func continueTrip() {
         guard phase == .betweenLegs, activeTripID != nil else { return }
+        failedStart = nil
         awaitingNextLeg = false
         Task { @MainActor [weak self] in await self?.advanceLeg() }
     }
