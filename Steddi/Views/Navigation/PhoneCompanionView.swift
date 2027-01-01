@@ -169,7 +169,7 @@ struct PhoneCompanionView: View {
                 divider
                 stat(trip.arrival, label: "arrival", isStrong: true, screen)
             }
-            .opacity(readout.hasArrived ? 0.4 : 1)
+            .opacity(readout.hasArrived ? 0.4 : readout.isTimeOld ? 0.6 : 1)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(trip.spoken)
             if !readout.roadName.isEmpty {

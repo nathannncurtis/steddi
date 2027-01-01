@@ -65,6 +65,10 @@ final class NavigationEngine {
     private(set) var guidanceState: GuidanceState = .onRoute
     /// True when the car is not on the route: off the corridor, driving it backward, or being rerouted.
     var isOffRoute: Bool { guidanceState != .onRoute }
+    /// Standing somewhere beside the route, as at a gas stop.
+    private(set) var isStandingAway = false
+    /// The car drives away from the route, so the time left and the arrival are those of a way it is not on.
+    var isTripTimeOld: Bool { isOffRoute && !isStandingAway }
     /// True from a reported deviation until the car is back on the route or guidance restarts.
     private(set) var isOffRouteLatched = false
     /// True when the car is driving the route's own road in the wrong direction.
@@ -86,6 +90,12 @@ final class NavigationEngine {
     /// a maneuver may have reversed the direction of travel.
     @ObservationIgnored
     var speedLimitProvider: ((CLLocationCoordinate2D, Double?, Bool) -> (mph: Double, isEstimated: Bool)?)? = nil
+
+    /// Name and limit of the road the car was matched to, for when that is not the route's.
+    @ObservationIgnored var roadNameProvider: ((RoadPosition) -> String?)?
+    @ObservationIgnored var roadLimitProvider: ((RoadPosition) -> (mph: Double, isEstimated: Bool)?)?
+    /// Tells a car standing in a tunnel from one driving through it.
+    @ObservationIgnored var motionSource: (any DriveMotionSource)?
 
     /// Conditions ahead of a position at a speed in m/s, nearest first. Snapshots, never model
     /// objects: it runs every fix and must survive the model being deleted mid-drive.
@@ -146,6 +156,11 @@ final class NavigationEngine {
     nonisolated static let restartGraceSeconds: TimeInterval = 3
     nonisolated static let movingMPS: Double = 2
     nonisolated static let coastSeconds: TimeInterval = 30
+    /// With no position for this long the car is moved on at its last speed.
+    nonisolated static let estimateAfterSeconds: TimeInterval = 2
+    nonisolated static let standingMPS: Double = 1
+    nonisolated static let standingSeconds: TimeInterval = 5
+    nonisolated static let sureRoadsInARow = 2
     nonisolated static let missedLimitLookupsBeforeClear = 3
     /// The car is drawn on a matched road only when the matcher is at least this sure of it.
     nonisolated static let placementConfidence = 0.8
@@ -193,6 +208,14 @@ final class NavigationEngine {
     @ObservationIgnored private var etaAtLastFix: TimeInterval = 0
     @ObservationIgnored private var lastAlong: Double?
     @ObservationIgnored private var lastGood: (along: Double, speed: Double, time: Date)?
+    /// Where the car should be by now, while no position comes.
+    @ObservationIgnored private var estimate: (along: Double, time: Date)?
+    @ObservationIgnored private var isReadingMotion = false
+    @ObservationIgnored private var isStandingStill = false
+    /// The last position was not on the route, so the car cannot be moved on along it.
+    @ObservationIgnored private var isGuidanceHeld = false
+    @ObservationIgnored private var standingSince: Date?
+    @ObservationIgnored private var sureRoads = 0
     @ObservationIgnored private var smoothedSpeed: Double = 0
     @ObservationIgnored private var missedLimitLookups = 0
     /// Moving time spent deviating in the current episode; nil when not deviating.
@@ -306,6 +329,7 @@ final class NavigationEngine {
         lastFixReceivedAt = nil
         lastAlong = nil
         lastGood = nil
+        forgetEstimate()
         weakFixesOffSide = 0
         lastSeenOnRouteAt = nil
         offRouteSeconds = nil
@@ -431,6 +455,8 @@ final class NavigationEngine {
         lastFixReceivedAt = nil
         lastAlong = nil
         lastGood = nil
+        forgetEstimate()
+        standingSince = nil
         smoothedSpeed = 0
         offRouteSeconds = nil
         wrongWaySeconds = 0
@@ -564,10 +590,74 @@ final class NavigationEngine {
     func tick(now: Date? = nil) {
         updateSignal(now: now)
         guard isNavigating, !hasArrived, let received = lastFixReceivedAt else { return }
-        let gap = (now ?? clock()).timeIntervalSince(received)
+        let time = now ?? clock()
+        let gap = time.timeIntervalSince(received)
         guard gap > 1.5 else { return }
-        etaSeconds = max(0, etaAtLastFix - gap)
-        showMinutesLeft(now: now ?? clock())
+        if isStandingAway {
+            holdMinutes(at: time)
+        } else {
+            etaSeconds = max(0, etaAtLastFix - gap)
+            showMinutesLeft(now: time)
+        }
+        if gap >= Self.estimateAfterSeconds { moveOn(at: time) }
+    }
+
+    /// Without positions the car goes on along the route at its last speed: through a tunnel the map knows up to
+    /// its far end, elsewhere for a while, and never past a turn.
+    private func moveOn(at time: Date) {
+        guard guidanceState == .onRoute, !isGuidanceHeld, let last = lastGood,
+              last.speed >= NavPoseInterpolator.stationarySpeedMPS else { return }
+        let from = estimate ?? (along: last.along, time: last.time)
+        let end = roadDetector?.track.tunnelEnd(at: from.along)
+        // The map itself runs on for the last few seconds.
+        let limit = Self.coastSeconds - NavPoseInterpolator.predictionHorizon
+        guard end != nil || time.timeIntervalSince(lastSeenOnRouteAt ?? last.time) <= limit else { return }
+        readMotion()
+
+        let wanted = from.along + (isStandingStill ? 0 : last.speed * max(0, time.timeIntervalSince(from.time)))
+        let turn = upcomingManeuvers.first { $0.kind != .continueOn }?.along ?? totalRouteDistance
+        let along = min(wanted, max(from.along, min(end ?? .infinity, turn)))
+        estimate = (along, time)
+        guard let projection = projector?.projection(atDistance: along) else { return }
+        publishPose(
+            projection, speed: isStandingStill || along < wanted ? 0 : last.speed, time: time, course: nil,
+            accuracy: navPose?.horizontalAccuracy
+        )
+        navPose?.isEstimated = true
+        currentCoordinate = projection.snappedCoordinate
+        leaveRoad()
+        updateHeading(course: nil, speedMPS: last.speed, dt: 1)
+        checkSpeedCameraProximity()
+        progress.update(route: route, along: along, speed: last.speed, time: time, mayAdvance: false)
+        roadName = route.road(at: along)
+        publishBanner()
+        announce(along: along, mayCallNow: false)
+        publishDistance(along: along)
+    }
+
+    private func readMotion() {
+        guard !isReadingMotion, let motionSource else { return }
+        isReadingMotion = true
+        motionSource.start { [weak self] in
+            guard let self, self.isReadingMotion else { return }
+            self.isStandingStill = $0.isStopped
+        }
+    }
+
+    private func forgetEstimate() {
+        estimate = nil
+        isStandingStill = false
+        guard isReadingMotion else { return }
+        isReadingMotion = false
+        motionSource?.stop()
+    }
+
+    /// Standing beside the route takes no time off the trip, so the arrival moves later.
+    private func holdMinutes(at now: Date) {
+        etaSeconds = etaAtLastFix
+        arrivalDate = now.addingTimeInterval(etaAtLastFix)
+        arrivalTime = Self.formatArrivalTime(etaAtLastFix, now: now)
+        showMinutesLeft(now: now)
     }
 
     private func startTicking() {
@@ -607,7 +697,10 @@ final class NavigationEngine {
             graceSince = fixTime
         }
         isGPSWeak = verdict == .weak
-        if verdict == .good { weakFixesOffSide = 0 }
+        if verdict == .good {
+            weakFixesOffSide = 0
+            forgetEstimate()
+        }
         lastSignalAt = now
         updateSignal(now: now)
 
@@ -643,14 +736,21 @@ final class NavigationEngine {
                 projection, location: location, road: road, speed: speed, course: course, time: fixTime, dt: dt
             )
         }
-        if holdGuidance || isOffRoute, let spot = placement(on: road, of: location) {
+        isGuidanceHeld = holdGuidance || isOffRoute
+        noteStanding(speed: speed, at: fixTime)
+        if isGuidanceHeld, let spot = placement(on: road, of: location) {
             place(on: spot)
         } else {
             leaveRoad()
         }
 
         updateHeading(course: course, speedMPS: speedMPS, dt: dt)
-        updateSpeedLimit(location: location)
+        if isOffRoute {
+            showRoadDriven(road)
+        } else {
+            sureRoads = 0
+            updateSpeedLimit(location: location)
+        }
 
         // Alerts probe the matched position, which means nothing once the car has left the route.
         let offCorridor = isDeviationOpen
@@ -672,9 +772,13 @@ final class NavigationEngine {
 
         if holdGuidance {
             // The matched position is not where the car is: hold the maneuver and let time run.
-            etaAtLastFix = max(0, etaAtLastFix - dt)
-            etaSeconds = etaAtLastFix
-            showMinutesLeft(now: clock())
+            if isStandingAway {
+                holdMinutes(at: clock())
+            } else {
+                etaAtLastFix = max(0, etaAtLastFix - dt)
+                etaSeconds = etaAtLastFix
+                showMinutesLeft(now: clock())
+            }
             publishBanner()
             settleRerouteNotice(isOffLine: true)
             return
@@ -692,6 +796,29 @@ final class NavigationEngine {
         publishBanner()
         announce(along: along)
         publishDistanceAndETA(along: along, eta: tripETA.update(along: along, speed: speedMPS, time: fixTime))
+    }
+
+    private func noteStanding(speed: Double?, at time: Date) {
+        if let speed { standingSince = speed < Self.standingMPS ? standingSince ?? time : nil }
+        let isStanding = standingSince.map { time.timeIntervalSince($0) >= Self.standingSeconds - timeEpsilon } ?? false
+        let next = isGuidanceHeld && isStanding
+        if isStandingAway != next { isStandingAway = next }
+    }
+
+    /// Off the route the street and its limit are those of the road the car was matched to, or none.
+    private func showRoadDriven(_ road: RoadReading) {
+        missedLimitLookups = 0
+        var position: RoadPosition?
+        if case .road(let found, _) = road, found.confidence >= Self.placementConfidence {
+            sureRoads += 1
+            if sureRoads >= Self.sureRoadsInARow { position = found }
+        } else {
+            sureRoads = 0
+        }
+        let limit = position.flatMap { roadLimitProvider?($0) }
+        roadName = position.flatMap { roadNameProvider?($0) } ?? ""
+        speedLimitMph = limit?.mph
+        speedLimitIsEstimated = limit?.isEstimated ?? false
     }
 
     private func publishPose(_ projection: RouteProjection, speed: Double, time: Date, course: Double?, accuracy: Double?) {
@@ -742,6 +869,7 @@ final class NavigationEngine {
             coastAlongRoute(on: location, road: road)
         } else {
             coastOffRoute(on: location, road: road, dt: dt)
+            showRoadDriven(road)
         }
         updateHeading(
             course: location.course >= 0 && location.courseAccuracy >= 0 ? location.course : nil,
@@ -754,7 +882,9 @@ final class NavigationEngine {
         guard let last = lastGood else { return }
         let elapsed = max(0, time.timeIntervalSince(last.time))
         let reportedSpeed = Self.reportedSpeed(of: location)
-        let expected = last.along + last.speed * elapsed
+        let from = estimate ?? (along: last.along, time: last.time)
+        var expected = from.along + last.speed * max(0, time.timeIntervalSince(from.time))
+        let tunnelEnd = roadDetector?.track.tunnelEnd(at: from.along)
         let seen = roughPosition(of: location, road: road, near: last.along, expected: expected)
         if seen != nil { lastSeenOnRouteAt = time }
         if hasLeftRoute(location, isSeen: seen != nil, expected: expected) {
@@ -766,19 +896,23 @@ final class NavigationEngine {
             publishBanner()
             return
         }
+        if seen == nil, let tunnelEnd { expected = min(expected, max(from.along, tunnelEnd)) }
         let guessing = lastSeenOnRouteAt.map { time.timeIntervalSince($0) } ?? 0
-        if seen != nil || (reportedSpeed != nil && guessing <= Self.coastSeconds) {
+        let mayGuess = guessing <= Self.coastSeconds || tunnelEnd != nil
+        var here = expected
+        if seen != nil || (reportedSpeed != nil && mayGuess) {
             let pull = reportedSpeed.map { $0 < Self.courseMinimumSpeedMPS } == true ? 0 : Self.weakFixPull
             let along = expected + pull * ((seen ?? expected) - expected)
             let farthest = last.along + 2 * last.speed * elapsed + 10
-            lastGood = (min(max(last.along, along), farthest), reportedSpeed ?? last.speed, time)
+            here = min(max(last.along, along), farthest)
+            lastGood = (here, reportedSpeed ?? last.speed, time)
+            estimate = nil
         }
-        guard let last = lastGood, guessing <= Self.coastSeconds,
-              let projection = projector?.projection(atDistance: last.along + last.speed * time.timeIntervalSince(last.time))
-        else { return }
+        guard let last = lastGood, mayGuess, let projection = projector?.projection(atDistance: here) else { return }
         publishPose(projection, speed: last.speed, time: time, course: nil, accuracy: location.horizontalAccuracy)
         currentCoordinate = projection.snappedCoordinate
         leaveRoad()
+        checkSpeedCameraProximity()
         let along = projection.distanceAlongRoute
         lastAlong = along
         if seen != nil, let target = currentManeuver {
@@ -789,6 +923,10 @@ final class NavigationEngine {
             roadName = route.road(at: along)
             publishBanner()
             announce(along: along)
+        } else if tunnelEnd != nil {
+            progress.update(route: route, along: along, speed: last.speed, time: time, mayAdvance: false)
+            publishBanner()
+            announce(along: along, mayCallNow: false)
         } else {
             stepDistanceRaw = max(0, (currentManeuver?.along ?? along) - along)
             stepDistance = MeasurementUnit.current.formatManeuverDistance(meters: stepDistanceRaw)
@@ -1196,7 +1334,7 @@ final class NavigationEngine {
 
     // MARK: - Prompts
 
-    private func announce(along: Double) {
+    private func announce(along: Double, mayCallNow: Bool = true) {
         speech.noteProgress(along: along)
         announcer.policy = guidancePolicy
         let announcements = announcer.update(GuidanceAnnouncer.Input(
@@ -1205,7 +1343,8 @@ final class NavigationEngine {
             distanceToTarget: progress.distanceToTarget,
             along: along,
             speed: smoothedSpeed,
-            isRestart: isRestart
+            isRestart: isRestart,
+            mayCallNow: mayCallNow
         ))
         for announcement in announcements {
             speech.announce(introducing(announcement))
@@ -1338,15 +1477,18 @@ final class NavigationEngine {
     // MARK: - Distance & ETA
 
     private func publishDistanceAndETA(along: Double, eta: TimeInterval) {
-        let remaining = max(0, totalRouteDistance - along)
-        distanceRemainingMeters = remaining
-        distanceRemaining = Self.formatDistance(remaining)
+        publishDistance(along: along)
         etaSeconds = eta
         etaAtLastFix = eta
         let now = clock()
         arrivalDate = now.addingTimeInterval(eta)
         arrivalTime = Self.formatArrivalTime(eta, now: now)
         showMinutesLeft(now: now)
+    }
+
+    private func publishDistance(along: Double) {
+        distanceRemainingMeters = max(0, totalRouteDistance - along)
+        distanceRemaining = MeasurementUnit.current.formatTripDistance(meters: distanceRemainingMeters)
     }
 
     private func showMinutesLeft(now: Date) {

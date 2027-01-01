@@ -13,6 +13,8 @@ struct NavFix {
     var isCourseSure = false
     /// The roads say the car is on another road than the route's.
     var isPlacedElsewhere = false
+    /// No position came: worked out from the last speed.
+    var isEstimated = false
 }
 
 extension NavFix {
@@ -44,7 +46,8 @@ extension NavFix {
             timestamp: pose.fixTimestamp,
             pose: engine.hasArrived ? nil : pose,
             isCourseSure: pose.courseAccuracyDegrees.map { $0 <= Self.sureCourseDegrees } ?? false,
-            isPlacedElsewhere: engine.placedBearing != nil
+            isPlacedElsewhere: engine.placedBearing != nil,
+            isEstimated: pose.isEstimated
         )
     }
 }
@@ -111,6 +114,7 @@ struct NavMotionModel {
 
     private var lastRaw: CLLocationCoordinate2D?
     private var lastFixTimestamp: Date?
+    private var lastEstimateTimestamp: Date?
     private var heading: Double?
     /// The car still faces the way it last drove, until it shows another.
     private var isHeadingKept = false
@@ -169,10 +173,18 @@ struct NavMotionModel {
     @discardableResult
     mutating func push(_ fix: NavFix, at now: TimeInterval, wallClock: Date) -> Bool {
         if let lastFixTimestamp, fix.timestamp <= lastFixTimestamp { return false }
+        // A real position counts even when it is a little older than the guess before it.
+        let endsGuess = lastEstimateTimestamp != nil && !fix.isEstimated
+        if fix.isEstimated, let lastEstimateTimestamp, fix.timestamp <= lastEstimateTimestamp { return false }
         let shown = position(at: now)
         let course = reportedCourse(of: fix)
         if course != nil { isHeadingKept = false }
-        lastFixTimestamp = fix.timestamp
+        if fix.isEstimated {
+            lastEstimateTimestamp = fix.timestamp
+        } else {
+            lastFixTimestamp = fix.timestamp
+            lastEstimateTimestamp = nil
+        }
         lastRaw = fix.coordinate
         let age = min(max(0, wallClock.timeIntervalSince(fix.timestamp)), Self.maximumFixAge)
 
@@ -181,7 +193,7 @@ struct NavMotionModel {
             if match(pose, fix: fix, course: course), space == .route {
                 if previousSpace == .free { along.reset() }
                 alongLimit = predictionLimit(from: pose.distanceAlongRoute, course: course)
-                along.push(pose, at: now, fixAge: age, maxDistance: alongLimit)
+                along.push(pose, at: now, fixAge: age, maxDistance: alongLimit, endsGuess: endsGuess)
             }
         } else {
             space = .free

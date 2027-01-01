@@ -449,6 +449,7 @@ final class DriveSession {
         guide(engine, on: plan, isNewDrive: true)
         lookForTurns(of: plan)
         wiring.wire(engine, savedRouteID: plan.savedRouteID)
+        engine.roadNameProvider = { [weak self] in self?.roads.name(of: $0) }
         feedFloor = effects.now().addingTimeInterval(-5)
         lastTouchAt = nil
         arrivedAt = nil

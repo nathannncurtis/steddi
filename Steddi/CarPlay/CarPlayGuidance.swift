@@ -221,13 +221,9 @@ enum CarPlayGuidance {
         )
     }
 
-    /// The same number as `formatNavDistance`, which the phone shows for the whole trip.
+    /// The same number as `formatTripDistance`, which the phone shows for the whole trip.
     static func tripDistance(meters: Double, unit: MeasurementUnit) -> Measurement<UnitLength> {
-        if meters < 160 {
-            return unit == .miles
-                ? Measurement(value: (meters * 3.281).rounded(.down), unit: .feet)
-                : Measurement(value: meters.rounded(), unit: .meters)
-        }
+        if meters < 160 { return displayDistance(meters: meters, unit: unit) }
         let long = meters / unit.metersPerUnit
         let tenths = (long * 10).rounded() / 10
         return Measurement(

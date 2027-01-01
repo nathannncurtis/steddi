@@ -67,6 +67,12 @@ final class DriveRoads {
         source.stop()
     }
 
+    func name(of position: RoadPosition) -> String? {
+        let label = source.roads(near: position.coordinate, radiusMeters: RoadMatcher.Tuning.reachMax)?
+            .label(of: position.edge)
+        return label?.name ?? label?.ref
+    }
+
     /// Call once per fix, before guidance sees it.
     func read(_ fix: CLLocation) -> RoadReading {
         position = source.position(for: fix)

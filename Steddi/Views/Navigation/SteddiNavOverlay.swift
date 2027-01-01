@@ -540,6 +540,7 @@ struct SteddiNavOverlay: View {
                         .minimumScaleFactor(0.7)
                 } else {
                     tripSummary(NavDisplay.trip(moment.readout), screen)
+                        .opacity(moment.readout.isTimeOld ? 0.6 : 1)
                 }
             }
             .frame(maxWidth: .infinity)

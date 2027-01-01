@@ -50,6 +50,8 @@ struct NavReadout {
     var isWrongWay = false
     var hasArrived = false
     var etaMinutes = 0
+    /// The time left is for a route the car is driving away from.
+    var isTimeOld = false
     var distanceRemaining = ""
     var arrivalTime = ""
     var roadName = ""
@@ -74,6 +76,7 @@ struct NavReadout {
         isWrongWay = engine.isWrongWay
         hasArrived = engine.hasArrived
         etaMinutes = engine.etaMinutes
+        isTimeOld = engine.isTripTimeOld
         distanceRemaining = engine.distanceRemaining
         arrivalTime = engine.arrivalTime
         roadName = engine.hasArrived ? "" : engine.roadName

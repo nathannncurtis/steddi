@@ -275,6 +275,31 @@ struct NavMotionModelTests {
         #expect(RouteGeometry.angleBetween(shown?.headingDegrees ?? 0, isSure ? 90 : 0) < 5)
     }
 
+    @Test("A real position counts even when it is a little older than the guess before it")
+    func realPositionEndsGuess() {
+        var model = NavMotionModel()
+        let route = [TestGrid.at(0, 0), TestGrid.at(0, 2_000)]
+        model.setRoute(route, at: 0)
+        var projector = RouteProjector(polyline: route)
+        func push(_ north: Double, time: Double, isEstimated: Bool) -> Bool {
+            let point = TestGrid.at(0, north)
+            return model.push(
+                NavFix(
+                    coordinate: point, courseDegrees: isEstimated ? nil : 0, speedMPS: 20, horizontalAccuracy: 5,
+                    timestamp: epoch.addingTimeInterval(time),
+                    pose: pose(point, speed: 20, time: time, projector: &projector), isEstimated: isEstimated
+                ),
+                at: 10, wallClock: epoch.addingTimeInterval(10)
+            )
+        }
+        let wasSeen = push(500, time: 1, isEstimated: false)
+        let wasGuessed = push(680, time: 10, isEstimated: true)
+        let isReal = push(600, time: 9.7, isEstimated: false)
+        #expect(wasSeen && wasGuessed && isReal)
+        let shown = model.frame(at: 11)
+        #expect(abs((shown?.distanceAlongRoute ?? 0) - (600 + 1.3 * 20)) < 1)
+    }
+
     @Test("Placed on the road beside the route, the arrow leaves the line at once")
     func leavesLineWhenPlacedElsewhere() throws {
         var model = NavMotionModel()

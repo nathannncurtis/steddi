@@ -25,6 +25,8 @@ struct NavPose {
     var horizontalAccuracy: Double? = nil
     /// How far the course may be off, in degrees.
     var courseAccuracyDegrees: Double? = nil
+    /// Worked out from the last speed, because no position came.
+    var isEstimated = false
 }
 
 /// Pure coordinate geometry shared by the navigation engine, the map chase-cam,
