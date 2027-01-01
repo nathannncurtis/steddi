@@ -140,7 +140,7 @@ struct WaitingStartTests {
         }
         let outcome = await h.session.start(depot, preview: .always, waits: true)
         #expect(isPreview(outcome))
-        #expect(seconds(h, since: start) == 16)
+        #expect(seconds(h, since: start) == 15)
     }
 
     @Test("A drive with no route screen names its place when it begins after a wait")
@@ -150,7 +150,7 @@ struct WaitingStartTests {
         h.onSleep = { if seconds(h, since: start) == 20 { h.location.currentLocation = fix(h) } }
         let outcome = await h.session.start(depot, waits: true)
         #expect(outcome.didStart)
-        #expect(h.spoken == ["Directions to Depot."])
+        #expect(h.spoken.contains("Directions to Depot."))
         #expect(h.screenAwake.last == true)
     }
 

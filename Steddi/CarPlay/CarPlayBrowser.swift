@@ -83,7 +83,11 @@ final class CarPlayBrowser {
     private let location: () -> CLLocation?
     private let locationProblem: () -> LocationProblem?
     private let showPreview: (DrivePreview) -> Void
-    private var isStarting = false
+    private var startID: UUID?
+    private weak var startedRow: CPListItem?
+    private var stopSpinner: (() -> Void)?
+    private weak var pressedRow: CPListItem?
+    private var pressedDetail: String?
 
     init(
         interfaceController: CPInterfaceController,
@@ -100,6 +104,7 @@ final class CarPlayBrowser {
         self.locationProblem = locationProblem
         self.showPreview = showPreview
         watchFailedStarts()
+        watchWaitingStart()
     }
 
     // MARK: - Lists
@@ -111,8 +116,9 @@ final class CarPlayBrowser {
             let item = CPListItem(text: row.name, detailText: row.detail)
             item.setImage(Self.icon("arrow.triangle.swap"))
             item.isEnabled = row.tap != .unavailable
-            item.handler = { [weak self, weak list] _, completion in
+            item.handler = { [weak self, weak list] pressed, completion in
                 guard let self else { return completion() }
+                self.press(pressed)
                 self.tapped(row, from: list, completion: completion)
             }
             return item
@@ -133,8 +139,9 @@ final class CarPlayBrowser {
             let address = place.address
             let item = CPListItem(text: name, detailText: address)
             item.setImage(Self.icon("mappin.circle.fill"))
-            item.handler = { [weak self, weak list] _, completion in
+            item.handler = { [weak self, weak list] pressed, completion in
                 guard let self else { return completion() }
+                self.press(pressed)
                 self.start(
                     .place(name: name, coordinate: coordinate, address: address),
                     name: name, preview: .always, from: list, completion: completion
@@ -153,8 +160,9 @@ final class CarPlayBrowser {
         let items = choices.map { choice in
             let item = CPListItem(text: choice.title, detailText: choice.detail)
             item.setImage(Self.icon("arrow.triangle.turn.up.right.diamond.fill"))
-            item.handler = { [weak self, weak list] _, completion in
+            item.handler = { [weak self, weak list] pressed, completion in
                 guard let self else { return completion() }
+                self.press(pressed)
                 self.startCommute(row, choice.direction, from: list, completion: completion)
             }
             return item
@@ -227,13 +235,32 @@ final class CarPlayBrowser {
         from list: CPListTemplate?,
         completion: @escaping () -> Void
     ) {
-        guard !isStarting || session.waitingStart != nil else { return completion() }
-        isStarting = true
+        if let waiting = session.waitingStart {
+            if waiting.isReady, list != nil, let startedRow, startedRow === pressedRow {
+                session.showWaitingRoute()
+                return completion()
+            }
+            session.cancelStart()
+        } else if startID != nil {
+            return completion()
+        }
+        let id = UUID()
+        startID = id
+        startedRow = list == nil ? nil : pressedRow
+        stopSpinner = completion
+        list?.trailingNavigationBarButtons = [CPBarButton(title: "Cancel") { [weak self] _ in
+            self?.session.cancelStart()
+        }]
         Task { @MainActor [weak self, weak list] in
             guard let self else { return completion() }
-            let outcome = await self.session.start(request, preview: preview, waits: true)
-            self.isStarting = false
-            completion()
+            // Without a list there is nowhere to show what the drive waits for.
+            let outcome = await self.session.start(request, preview: preview, waits: list != nil)
+            guard self.startID == id else { return }
+            self.startID = nil
+            self.startedRow?.setDetailText(self.pressedDetail)
+            self.startedRow = nil
+            self.endSpinner()
+            list?.trailingNavigationBarButtons = []
 
             switch outcome {
             case .started:
@@ -251,6 +278,30 @@ final class CarPlayBrowser {
                 self.showError(Self.messages(for: failure, name: name, access: self.locationProblem()))
             }
         }
+    }
+
+    private func endSpinner() {
+        stopSpinner?()
+        stopSpinner = nil
+    }
+
+    private func press(_ row: any CPSelectableListItem) {
+        guard row !== pressedRow else { return }
+        if let pressedRow { pressedRow.setDetailText(pressedDetail) }
+        pressedRow = row as? CPListItem
+        pressedDetail = pressedRow?.detailText
+    }
+
+    /// The pressed row says what its drive waits for, and can be pressed again once the route is ready.
+    private func watchWaitingStart() {
+        let waiting = withObservationTracking {
+            session.waitingStart
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in self?.watchWaitingStart() }
+        }
+        guard startID != nil else { return }
+        if waiting != nil { endSpinner() }
+        startedRow?.setDetailText(waiting?.message ?? pressedDetail)
     }
 
     /// Siri and notifications start a drive without this list, so their failures are shown as they happen.
