@@ -26,6 +26,12 @@ struct SpeedLimitWay: Codable {
     var opposite: RoadLimit? = nil
     var isOneway = false
     var isTunnel = false
+    /// Name, or number without one, to tell where one road ends and the next begins.
+    var road: String? = nil
+    /// A ramp or a turn lane between two roads.
+    var isLink: Bool? = nil
+    /// The map holds no number at all here, so the limit comes from the road class alone.
+    var isUnsigned: Bool? = nil
 }
 
 /// What is known about the roads under a route, in meters along it.
@@ -175,9 +181,10 @@ final class OSMSpeedLimitService {
         roads = matched
         carried = borrowed
         carriedIndexes = borrowed.isEmpty ? [] : previous
-        limits = Self.joined(pieces.flatMap { piece in
+        let found = Self.joined(pieces.flatMap { piece in
             (matched[piece.key]?.stretches ?? borrowed[piece.key] ?? []).map { $0.shifted(by: piece.start) }
         })
+        limits = Self.keepingSigns(found)
         loadedRouteKey = loaded.isEmpty ? nil : routeKey
         if publishedGeneration != generation {
             publishedGeneration = generation
@@ -188,7 +195,13 @@ final class OSMSpeedLimitService {
         onRoads(RouteRoads(
             polyline: polyline,
             loaded: pieces.filter { loaded[$0.key] != nil }.map { $0.start...$0.end },
-            tunnels: limits.filter(\.isTunnel).map { $0.start...$0.end }
+            tunnels: found.filter(\.isTunnel).reduce(into: []) { tunnels, next in
+                if let open = tunnels.last, next.start - open.upperBound < 1 {
+                    tunnels[tunnels.count - 1] = open.lowerBound...max(open.upperBound, next.end)
+                } else {
+                    tunnels.append(next.start...next.end)
+                }
+            }
         ))
     }
 
@@ -322,6 +335,9 @@ final class OSMSpeedLimitService {
                 opposite: way.opposite,
                 isOneway: way.isOneway,
                 isTunnel: way.isTunnel,
+                road: way.road,
+                isLink: way.isLink ?? false,
+                isUnsigned: way.isUnsigned ?? false,
                 nodes: Set(way.geometry.map(MapNode.init))
             ))
             for i in 0..<(way.geometry.count - 1) {
@@ -372,11 +388,13 @@ final class OSMSpeedLimitService {
             for (at, road) in path.reversed() {
                 let start = max(0, at - half), end = min(total, at + half)
                 if let open = stretches.last, open.limit == road.limit, open.isTunnel == road.way.isTunnel,
-                   start - open.end < 1 {
+                   open.road == road.way.road, open.isLink == road.way.isLink,
+                   open.isUnsigned == road.way.isUnsigned, start - open.end < 1 {
                     stretches[stretches.count - 1].end = end
                 } else {
                     stretches.append(RouteStretch(
-                        start: start, end: end, limit: road.limit, isTunnel: road.way.isTunnel
+                        start: start, end: end, limit: road.limit, isTunnel: road.way.isTunnel,
+                        road: road.way.road, isLink: road.way.isLink, isUnsigned: road.way.isUnsigned
                     ))
                 }
             }
@@ -445,6 +463,66 @@ final class OSMSpeedLimitService {
         return result
     }
 
+    /// Where the map leaves out a limit, the last sign the driver passed on this road still counts.
+    private nonisolated static func keepingSigns(_ stretches: [RouteStretch]) -> [RouteStretch] {
+        var result: [RouteStretch] = []
+        var sign: RouteStretch?
+        var next = 0
+        while next < stretches.count {
+            let here = stretches[next]
+            guard here.limit.isEstimated, let before = result.last, before.touches(here) else {
+                sign = here.limit.isEstimated ? nil : here
+                result.append(here)
+                next += 1
+                continue
+            }
+            let isTurnLane = here.isLink
+            var end = next + 1
+            while end < stretches.count, stretches[end].limit.isEstimated, stretches[end - 1].touches(stretches[end]),
+                  isTurnLane ? stretches[end].isLink : !stretches[end].isLink && stretches[end].road == here.road {
+                end += 1
+            }
+            let run = stretches[next..<end]
+            let runEnd = stretches[end - 1].end
+            next = end
+
+            if isTurnLane {
+                let isShort = runEnd - here.start <= Tuning.turnLaneMeters
+                result += run.map { isShort ? $0.posted(before.limit) : $0 }
+                continue
+            }
+            guard let last = sign, here.road != nil, last.road == here.road else {
+                sign = nil
+                result += run
+                continue
+            }
+            let after = end < stretches.count ? stretches[end] : nil
+            if let after, !after.limit.isEstimated, after.road == last.road, after.limit == last.limit,
+               stretches[end - 1].touches(after), after.start - last.end <= Tuning.signReachMeters {
+                result += run.map { $0.posted(last.limit) }
+                continue
+            }
+            let guess = RoadLimit(mph: last.limit.mph, isEstimated: true)
+            let reach = last.end + Tuning.signReachMeters
+            for stretch in run {
+                guard stretch.isUnsigned, stretch.start < reach else {
+                    result.append(stretch)
+                    continue
+                }
+                var near = stretch.posted(guess)
+                near.end = min(stretch.end, reach)
+                result.append(near)
+                if stretch.end > reach {
+                    var far = stretch
+                    far.start = reach
+                    result.append(far)
+                }
+            }
+            sign = nil
+        }
+        return result
+    }
+
     // MARK: - Overpass
 
     nonisolated static func overpassQuery(for points: [CLLocationCoordinate2D]) -> String {
@@ -490,6 +568,8 @@ final class OSMSpeedLimitService {
             )
             let isReversed = direction == .reverse
             let limit = isReversed ? backward : forward
+            let hasNumber = ["maxspeed", "maxspeed:forward", "maxspeed:backward"]
+                .contains { signedLimit(tags[$0], usesMph: usesMph) != nil }
             return SpeedLimitWay(
                 wayID: element.id,
                 limitMph: limit.mph,
@@ -497,7 +577,10 @@ final class OSMSpeedLimitService {
                 geometry: isReversed ? geometry.reversed() : geometry,
                 opposite: direction == .both && backward != forward ? backward : nil,
                 isOneway: direction != .both,
-                isTunnel: ["yes", "building_passage"].contains(tags["tunnel"]?.lowercased())
+                isTunnel: ["yes", "building_passage"].contains(tags["tunnel"]?.lowercased()),
+                road: tags["name"] ?? tags["ref"],
+                isLink: highway.hasSuffix("_link"),
+                isUnsigned: !hasNumber
             )
         }
     }
@@ -622,12 +705,26 @@ private struct PieceRoads {
 private struct RouteStretch {
     var start: Double
     var end: Double
-    let limit: RoadLimit
+    var limit: RoadLimit
     let isTunnel: Bool
+    let road: String?
+    let isLink: Bool
+    let isUnsigned: Bool
 
     func shifted(by offset: Double) -> RouteStretch {
-        RouteStretch(start: start + offset, end: end + offset, limit: limit, isTunnel: isTunnel)
+        var moved = self
+        moved.start += offset
+        moved.end += offset
+        return moved
     }
+
+    func posted(_ limit: RoadLimit) -> RouteStretch {
+        var changed = self
+        changed.limit = limit
+        return changed
+    }
+
+    func touches(_ next: RouteStretch) -> Bool { abs(next.start - end) < 1 }
 }
 
 private struct Candidate {
@@ -658,6 +755,9 @@ private struct IndexedWay {
     let opposite: RoadLimit?
     let isOneway: Bool
     let isTunnel: Bool
+    let road: String?
+    let isLink: Bool
+    let isUnsigned: Bool
     let nodes: Set<MapNode>
 
     func posted(heading: Double?, along segment: Segment) -> RoadLimit {
@@ -731,6 +831,10 @@ private enum Tuning {
     static let junctionCost: Double = 1
     static let jumpCost: Double = 8
     static let bridgeMeters: Double = 40
+    /// How far a sign still counts where the map has no limit for the same road: half a mile.
+    static let signReachMeters: Double = 805
+    /// Turn lanes up to 200 feet keep the limit of the road they leave.
+    static let turnLaneMeters: Double = 61
 
     /// Apart, so a fix that wobbles around one threshold does not switch lookups.
     static let leaveRouteMeters: Double = 35
