@@ -136,6 +136,10 @@ enum RoadReckoning {
         if wholeLength > Tuning.reckonLoopShare * moving, chordLength > 30 {
             speed = chordLength / wholeLength
             if before == nil { turn = wrap((atan2(chord.x, chord.y) - atan2(whole.x, whole.y)) * 180 / .pi) }
+        } else if before == nil {
+            // The chord is too short to show which way the car set off.
+            guard let after else { return nil }
+            turn = wrap(after + first.yaw)
         }
         guard speed >= Tuning.reckonMinSpeed, speed <= Tuning.maxSpeed else { return nil }
         let cosine = cos(turn * .pi / 180), sine = sin(turn * .pi / 180)
