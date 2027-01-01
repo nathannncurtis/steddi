@@ -310,7 +310,8 @@ final class VoiceGuidanceService: GuidanceSpeaking {
 
     func guidanceBegan() {
         isGuiding = true
-        arbiter.dropWaitingTurns()
+        arbiter.dropWaitingForLastRoute()
+        currentAlong = nil
         isInterrupted = false
         callHidTurn = callHidTurn && calls.isOnCall
         knownEnabled = enabled
