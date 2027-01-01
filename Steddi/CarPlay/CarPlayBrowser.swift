@@ -249,7 +249,7 @@ final class CarPlayBrowser {
         isStarting = true
         Task { @MainActor [weak self, weak list] in
             guard let self else { return completion() }
-            let outcome = await self.session.start(request, preview: preview)
+            let outcome = await self.session.start(request, preview: preview, saysStart: true)
             self.isStarting = false
             completion()
 

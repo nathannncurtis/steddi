@@ -120,6 +120,22 @@ final class OffRouteRecoveryController {
         return outcome
     }
 
+    /// The same search for a drive about to start off its route: nothing is said, and no try is counted.
+    /// Nil when neither Apple nor the roads on the phone answer in time.
+    func wayIn(_ input: Input, within seconds: Double) async -> Outcome? {
+        let asked = now()
+        let live = Task { await self.liveOutcome(input) }
+        let onPhone = Task { await self.outcomeOnPhone(input) }
+        if let quick = await TimeLimit.value(within: seconds, of: { await live.value.unlessFailed }) {
+            onPhone.cancel()
+            return quick
+        }
+        let left = max(0.5, seconds - now().timeIntervalSince(asked))
+        let found = await TimeLimit.value(within: left, of: { await onPhone.value })
+        live.cancel()
+        return found
+    }
+
     private func liveOutcome(_ input: Input) async -> Outcome {
         if input.plan.isSaved { return await recoverOntoSavedRoute(input) }
         return await rerouteToDestination(input, alternates: true).map(Outcome.rerouted) ?? missing(input)

@@ -258,6 +258,83 @@ struct DriveSessionTests {
         #expect(h.store.departures.first?.start == start)
     }
 
+    @Test("From a store off the route, the first turn is the way out of there, with no reroute and no buzz")
+    func startsFromAStore() async throws {
+        let h = DriveHarness()
+        h.useSavedCommute()
+        let routeID = try #require(h.store.commute?.savedPlan?.savedRouteID)
+        h.location.currentLocation = DriveTestRoad.fix(east: 4_000, north: 400, speed: 0, at: h.clock.now)
+        #expect(await h.session.start(.commute(id: nil, direction: .originToDestination)).didStart)
+
+        let plan = try #require(h.session.drive?.plan)
+        let first = try #require(plan.polyline.first)
+        #expect(DriveGeometry.meters(first, DriveTestRoad.point(east: 4_000, north: 400)) < 1)
+        #expect(plan.savedRouteID == routeID)
+        #expect(plan.steps.first?.instruction == "Turn right onto Detour Road")
+        // The stretch already behind the car is not in the time: about 6 of the 10 km are left.
+        #expect((plan.expectedTravelTime ?? 0) < 650)
+        #expect(h.fetcher.calls.allSatisfy { $0.destination.longitude > DriveTestRoad.point(east: 4_200).longitude })
+        #expect(h.session.guidance == .onRoute)
+        #expect(h.spoken.isEmpty && h.haptics.isEmpty)
+    }
+
+    @Test("With no way out of there known, the drive starts without showing the route's far first turn")
+    func startsFromAStoreWithNoAnswer() async throws {
+        let h = DriveHarness()
+        h.useSavedCommute()
+        h.fetcher.fails = true
+        h.location.currentLocation = DriveTestRoad.fix(east: 4_000, north: 400, speed: 0, at: h.clock.now)
+        #expect(await h.session.start(.commute(id: nil, direction: .originToDestination)).didStart)
+        #expect(h.session.guidance == .offRoute)
+        h.clock.advance(1)
+        h.session.ingest(DriveTestRoad.fix(east: 4_000, north: 400, speed: 0, at: h.clock.now))
+        #expect(h.session.guidance == .offRoute)
+        #expect(h.spoken.isEmpty && h.haptics.isEmpty)
+        #expect(!h.guidanceSpeech.texts.contains { $0.contains("Street") })
+    }
+
+    @Test("On the saved road or near its beginning the drive starts at once")
+    func startsOnTheRoad() async {
+        for (east, north) in [(4_000.0, 10.0), (0, 140)] {
+            let h = DriveHarness()
+            h.useSavedCommute()
+            h.location.currentLocation = DriveTestRoad.fix(east: east, north: north, speed: 0, at: h.clock.now)
+            _ = await h.session.start(.commute(id: nil, direction: .originToDestination))
+            #expect(h.fetcher.calls.isEmpty)
+            #expect(h.session.drive?.plan.polyline.count == 101)
+        }
+    }
+
+    @Test("A start by voice names the drive once; a start by touch says nothing")
+    func saysWhatStarted() async {
+        let h = DriveHarness()
+        h.useSavedCommute()
+        // The next turn from here is 1,000 m ahead, and half of the 15 minutes is behind the car.
+        h.placeFreshFix(east: 5_000)
+        h.commuteStarts.request(.firstActive, at: h.clock.now)
+        h.session.drainPendingStarts()
+        await h.session.pendingStartTask?.value
+        #expect(h.spoken == ["Starting your drive to Work, about 8 minutes."])
+
+        let touched = DriveHarness()
+        touched.useSavedCommute()
+        touched.placeFreshFix(east: 5_000)
+        _ = await touched.session.start(.commute(id: nil, direction: nil))
+        #expect(touched.spoken.isEmpty)
+    }
+
+    @Test("With the first turn close, the turn is said instead of the drive's name")
+    func closeFirstTurn() async {
+        let h = DriveHarness()
+        h.useSavedCommute()
+        h.placeFreshFix(east: 5_900)
+        h.commuteStarts.request(.firstActive, at: h.clock.now)
+        h.session.drainPendingStarts()
+        await h.session.pendingStartTask?.value
+        #expect(h.session.phase == .active)
+        #expect(h.spoken.isEmpty)
+    }
+
     @Test("Starting a paused commute by voice says it is paused")
     func pausedCommute() async {
         let h = DriveHarness()

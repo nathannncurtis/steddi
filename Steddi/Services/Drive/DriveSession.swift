@@ -145,7 +145,10 @@ final class DriveSession {
     // MARK: - Start
 
     @discardableResult
-    func start(_ request: DriveStartRequest, preview: DrivePreviewPolicy = .never) async -> DriveStartOutcome {
+    /// - Parameter saysStart: names the drive aloud once, for a start the driver did not touch the phone for.
+    func start(
+        _ request: DriveStartRequest, preview: DrivePreviewPolicy = .never, saysStart: Bool = false
+    ) async -> DriveStartOutcome {
         if phase == .arrived { end(.superseded) }
         let pausedTrip = phase == .betweenLegs && drive == nil
         guard (phase == .idle || pausedTrip), !isCalculatingRoute else { return .busy }
@@ -169,9 +172,18 @@ final class DriveSession {
         switch outcome {
         case .failed(let failure): failedStart = FailedStart(failure: failure, request: request, preview: preview)
         case .needsDirection(let question): directionQuestion = question
-        case .started, .needsPreview, .busy: break
+        case .started: if saysStart { sayStart() }
+        case .needsPreview, .busy: break
         }
         return outcome
+    }
+
+    private func sayStart() {
+        guard let drive, guidance == .onRoute, let line = StartLine.text(
+            plan: drive.plan, destination: drive.context.destinationName,
+            from: location.currentLocation?.coordinate, usualSeconds: drive.usualSeconds
+        ) else { return }
+        effects.speak(line)
     }
 
     func dismissDirectionQuestion() {
@@ -271,9 +283,85 @@ final class DriveSession {
                 return .started
             }
         }
+        if let fix = await freshFix(timeout: WayIn.answerSeconds), WayIn.isNeeded(for: plan, from: fix) {
+            guard routingToken == token else { return .busy }
+            let found = await wayIn(to: plan, from: fix, preferences: preferences, zones: zones, token: token)
+            guard routingToken == token else { return .busy }
+            begin(found, insteadOf: plan, context, fresh: fresh)
+            return .started
+        }
+        guard routingToken == token else { return .busy }
         begin(plan, context, fresh: fresh)
         warnOfZones(on: plan)
         return .started
+    }
+
+    private func wayIn(
+        to plan: RoutePlan, from fix: CLLocation, preferences: RoutePreferences,
+        zones: ZoneAvoidanceService, token: UUID
+    ) async -> OffRouteRecoveryController.Outcome? {
+        // Ways back passed up on the last drive say nothing about this one.
+        recovery.reset(keepingBudget: activeTripID != nil)
+        let route = GuidanceRoute(
+            polyline: plan.polyline, steps: plan.steps, expectedTravelTime: plan.expectedTravelTime
+        )
+        let along = RouteGeometry.alongDistance(
+            of: fix.coordinate, polyline: route.polyline, cumulative: route.cumulative
+        )
+        let speed = max(0, fix.speed)
+        let course = fix.course >= 0 && speed >= NavigationEngine.courseMinimumSpeedMPS ? fix.course : nil
+        let event = OffRouteEvent(
+            coordinate: fix.coordinate, courseDegrees: course, speedMPS: speed,
+            distanceAlongRoute: along, currentStepIndex: 0
+        )
+        return await recovery.wayIn(OffRouteRecoveryController.Input(
+            event: event,
+            plan: plan,
+            steps: route.navSteps,
+            expectedTravelTime: route.plan.total,
+            preferences: preferences,
+            zones: zones,
+            position: { fix.coordinate },
+            isLive: { [weak self] in self?.routingToken == token },
+            isOffRoute: { true },
+            wayBack: { [roads, effects] in
+                await roads.wayBack(WayBackRequest(
+                    coordinate: fix.coordinate, speedMPS: speed, courseDegrees: course, spot: nil,
+                    route: plan.polyline, distanceAlongRoute: along, expectedTravelTime: route.plan.total,
+                    context: CustomRouter.routingContext(
+                        preferences: preferences, zones: zones.zones,
+                        from: fix.coordinate, to: plan.polyline[plan.polyline.count - 1], departing: effects.now()
+                    )
+                ))
+            }
+        ), within: WayIn.answerSeconds)
+    }
+
+    /// With no way in, the drive begins on the saved route without showing a turn that is elsewhere.
+    private func begin(
+        _ found: OffRouteRecoveryController.Outcome?, insteadOf saved: RoutePlan,
+        _ context: DriveContext, fresh: Bool
+    ) {
+        let plan: RoutePlan
+        var isFromPhone = false
+        switch found {
+        case .spliced(let way, _), .rerouted(let way), .directToDestination(let way):
+            plan = way
+        case .foundOnPhone(let way, _):
+            plan = way
+            isFromPhone = true
+        case .failed, .dropped, nil:
+            begin(saved, context, fresh: fresh)
+            drive?.engine.beginOffRoute()
+            warnOfZones(on: saved)
+            return
+        }
+        begin(plan, context, fresh: fresh)
+        if !plan.isSaved {
+            mirror.suppressRerouteAfterRecovery(abandonedRouteID: saved.savedRouteID, at: effects.now())
+        }
+        warnOfZones(on: plan)
+        if isFromPhone { beginLiveCheck() }
     }
 
     private func routeAndBegin(
@@ -1099,7 +1187,7 @@ final class DriveSession {
     private func startUnattended(_ request: DriveStartRequest) {
         pendingStartTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            self.reportUnattended(await self.start(request), request: request)
+            self.reportUnattended(await self.start(request, saysStart: true), request: request)
         }
     }
 

@@ -422,6 +422,14 @@ final class NavigationEngine {
         alertedCameraIDs.removeAll()
     }
 
+    /// The drive begins away from its route with no way onto it known, so no turn of it is shown yet.
+    func beginOffRoute() {
+        guard isNavigating else { return }
+        isDeviationOpen = true
+        updateGuidanceState()
+        publishBanner()
+    }
+
     /// The reported deviation produced no new route. Guidance says "Off route" until the car is
     /// back, and the deviation is reported again if it goes on.
     func clearOffRouteRecovery() {
