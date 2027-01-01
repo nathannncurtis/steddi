@@ -34,12 +34,16 @@ final class MapMatchingService {
     }
 
     /// Hints are lines the drive probably followed; evidence is what else the same drive recorded.
+    /// `onLine` gets the finished line before its street names are looked up.
     func matchTrace(
         _ points: [GPSPoint],
         hints: [[CLLocationCoordinate2D]] = [],
-        evidence: DriveEvidence? = nil
+        evidence: DriveEvidence? = nil,
+        onLine: @MainActor (MatchedRoute) -> Void = { _ in }
     ) async throws -> MatchedRoute {
-        if let matched = await matchOnRoads(points, hints: hints, evidence: evidence) { return matched }
+        if let matched = await matchOnRoads(points, hints: hints, evidence: evidence) {
+            return await named(matched, onLine: onLine)
+        }
         let trace = Trace(points)
         guard trace.samples.count >= 2, trace.length > 0 else { throw MapMatchingError.insufficientPoints }
 
@@ -69,15 +73,22 @@ final class MapMatchingService {
         }
 
         guard let result = best, result.fit.error <= trace.length * 0.1 else { throw MapMatchingError.noMatch }
-        let turns = await namedTurns(along: result.line)
-        return MatchedRoute(
+        return await named(MatchedRoute(
             encodedPolyline: PolylineEncoder.encode(result.line),
             coordinates: result.line,
             distanceMeters: RouteGeometry.cumulativeDistances(result.line).last ?? 0,
-            steps: turns?.legs.flatMap(\.steps) ?? [],
+            steps: [],
             unmatchedMeters: result.fit.error,
-            gapMeters: trace.gapMeters
-        )
+            gapMeters: trace.gapMeters,
+            doubtful: trace.gapSpans(on: result.line)
+        ), onLine: onLine)
+    }
+
+    private func named(_ line: MatchedRoute, onLine: @MainActor (MatchedRoute) -> Void) async -> MatchedRoute {
+        await onLine(line)
+        var route = line
+        route.steps = await namedTurns(along: line.coordinates)?.legs.flatMap(\.steps) ?? []
+        return route
     }
 
     private func matchOnRoads(
@@ -106,14 +117,14 @@ final class MapMatchingService {
         }.value
         let length = RouteGeometry.cumulativeDistances(line).last ?? 0
         guard let match, match.line.count >= 2, match.offRoadMeters <= max(200, length * 0.1) else { return nil }
-        let turns = await namedTurns(along: match.line)
         return MatchedRoute(
             encodedPolyline: PolylineEncoder.encode(match.line),
             coordinates: match.line,
             distanceMeters: match.distanceMeters,
-            steps: turns?.legs.flatMap(\.steps) ?? [],
+            steps: [],
             unmatchedMeters: match.offRoadMeters,
-            gapMeters: match.uncertainMeters
+            gapMeters: match.uncertainMeters,
+            doubtful: match.uncertainSpans
         )
     }
 
@@ -209,6 +220,7 @@ extension MapMatchingService {
         private(set) var along: [Double] = []
         /// Distance covered while GPS was out.
         private(set) var gapMeters: Double = 0
+        private var gaps: [(from: CLLocationCoordinate2D, to: CLLocationCoordinate2D)] = []
 
         var length: Double { along.last ?? 0 }
 
@@ -216,7 +228,10 @@ extension MapMatchingService {
             for (previous, point) in zip(points, points.dropFirst()) {
                 let distance = RouteGeometry.haversineDistance(from: previous.coordinate, to: point.coordinate)
                 let seconds = point.timestamp.timeIntervalSince(previous.timestamp)
-                if seconds > DriveRecord.maxSampleGapSeconds, distance > 300 { gapMeters += distance }
+                if seconds > DriveMeasure.maxSampleGapSeconds, distance > 300 {
+                    gapMeters += distance
+                    gaps.append((previous.coordinate, point.coordinate))
+                }
             }
 
             for point in points {
@@ -233,6 +248,15 @@ extension MapMatchingService {
                 }
             }
             along = RouteGeometry.cumulativeDistances(samples.map(\.coordinate))
+        }
+
+        func gapSpans(on line: [CLLocationCoordinate2D]) -> [ClosedRange<Double>] {
+            let cumulative = RouteGeometry.cumulativeDistances(line)
+            return gaps.compactMap { gap in
+                let from = RouteGeometry.alongDistance(of: gap.from, polyline: line, cumulative: cumulative)
+                let to = RouteGeometry.alongDistance(of: gap.to, polyline: line, cumulative: cumulative)
+                return to > from ? from...to : nil
+            }
         }
 
         func firstVias(spacing: Double) -> [Int] {
@@ -350,6 +374,8 @@ struct MatchedRoute {
     var steps: [DirectionsStep] = []
     var unmatchedMeters: Double = 0
     var gapMeters: Double = 0
+    /// Where along the line, in meters, GPS was out and the road is a guess.
+    var doubtful: [ClosedRange<Double>] = []
 }
 
 enum MapMatchingError: Error, LocalizedError, Equatable {

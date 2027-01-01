@@ -106,7 +106,7 @@ class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate {
 
         NavigationStateManager.shared.isCarPlayActive = true
         NowPlayingService.shared.registerCommands()
-        session.carConnectionChanged()
+        session.carConnected()
         session.resumeInterruptedDrive()
 
         // The root stays this one map template: replacing it crashes the iOS 26 simulator.
@@ -132,7 +132,7 @@ class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate {
         mapController = nil
         carWindow = nil
         NavigationStateManager.shared.isCarPlayActive = false
-        DriveSession.shared?.carConnectionChanged()
+        DriveSession.shared?.carDisconnected()
     }
 
     // MARK: - Links

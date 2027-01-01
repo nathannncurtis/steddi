@@ -14,6 +14,7 @@ struct PhoneCompanionView: View {
     @State private var emergency = DriveEmergencyScreen.shared
     @State private var gps = NavGPS.ok
 
+    var tripContext: TripNavContext? = nil
     var onSwitchRoute: ((UUID) -> Void)? = nil
 
     private var engine: NavigationEngine? { session?.drive?.engine ?? navState.activeEngine }
@@ -28,7 +29,7 @@ struct PhoneCompanionView: View {
         let readout = self.readout
         let rows = NavDisplay.upcomingRows(
             engine?.upcomingManeuvers ?? [], instruction: readout.instruction,
-            stepDistance: readout.stepDistance, guidance: readout.guidance
+            stepDistance: readout.stepDistance, guidance: readout.guidance, hasArrived: readout.hasArrived
         )
         GeometryReader { space in
             let screen = NavScreen.live(size: space.size)
@@ -39,8 +40,9 @@ struct PhoneCompanionView: View {
                     HStack(spacing: 12) {
                         VStack(spacing: 10) {
                             header(readout, screen)
+                            tripLeg(screen)
                             Spacer(minLength: 0)
-                            overview(readout, screen)
+                            if !readout.hasArrived { overview(readout, screen) }
                             bottomBar(readout, screen)
                         }
                         turnList(rows, readout, screen)
@@ -51,9 +53,10 @@ struct PhoneCompanionView: View {
                 } else {
                     VStack(spacing: 12) {
                         header(readout, screen)
+                        tripLeg(screen)
                         turnList(rows, readout, screen)
                             .overlay(alignment: .bottom) { cards(readout, screen) }
-                        overview(readout, screen)
+                        if !readout.hasArrived { overview(readout, screen) }
                         bottomBar(readout, screen)
                     }
                     .padding(.horizontal, 16)
@@ -74,7 +77,7 @@ struct PhoneCompanionView: View {
     /// Over the turn list, so the time left and the arrival time stay in view.
     private func cards(_ readout: NavReadout, _ screen: NavScreen) -> some View {
         VStack(spacing: 8) {
-            if !readout.hasArrived, let alert = engine?.approachingCamera {
+            if session?.isParked != true, let alert = engine?.approachingCamera {
                 NavAheadCardView(
                     card: companionCard(alert), ahead: .camera(alert), screen: screen,
                     highContrast: highContrast, onNotThere: {}
@@ -105,6 +108,22 @@ struct PhoneCompanionView: View {
             banner: banner, screen: screen, titleLines: 3, showsToward: true,
             highContrast: highContrast, hasArrived: readout.hasArrived
         )
+    }
+
+    @ViewBuilder
+    private func tripLeg(_ screen: NavScreen) -> some View {
+        if let tripContext {
+            HStack(spacing: 8) {
+                Text("Stop \(tripContext.legIndex) of \(tripContext.totalLegs)")
+                Spacer(minLength: 4)
+                if let summary = tripContext.remainingSummary { Text(summary) }
+            }
+            .font(SteddiTheme.body(screen.base(.street), highContrast: highContrast).weight(.medium))
+            .foregroundStyle(SteddiTheme.textSecondary(highContrast: highContrast))
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+            .accessibilityElement(children: .combine)
+        }
     }
 
     // MARK: - Turn list
@@ -172,7 +191,7 @@ struct PhoneCompanionView: View {
                 divider
                 stat(trip.arrival.replacingOccurrences(of: " (", with: "\n("), label: "arrival", isStrong: true, screen)
             }
-            .opacity(readout.hasArrived ? 0.4 : readout.isTimeOld ? 0.6 : 1)
+            .opacity(readout.isTimeOld ? 0.6 : 1)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(trip.spoken)
             if !readout.roadName.isEmpty {
@@ -212,7 +231,7 @@ struct PhoneCompanionView: View {
     // MARK: - Bottom bar
 
     private func bottomBar(_ readout: NavReadout, _ screen: NavScreen) -> some View {
-        let isDone = readout.hasArrived && session?.drive?.context.tripID == nil
+        let isDone = readout.hasArrived && session?.phase == .arrived
         return HStack {
             NavSpeedometer(
                 readout: readout, gps: gps, size: min(screen.speedometer, 64), highContrast: highContrast

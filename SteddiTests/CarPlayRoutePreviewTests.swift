@@ -70,11 +70,12 @@ struct CarPlayRoutePreviewTests {
 
     @Test("A route's no-go zone is named beside its distance, also where there is little room")
     func zoneOnTheChoice() {
-        var route = drivePreview().routes[0]
-        #expect(CarPlayScreen.details(of: route, distance: "5 mi") == ["5 mi"])
-        route.zoneNote = ZoneNote(isAvoided: false, zoneIDs: [UUID()], names: "School zone")
-        #expect(CarPlayScreen.details(of: route, distance: "5 mi")
-            == ["5 mi, Goes through School zone", "Goes through School zone"])
+        var preview = drivePreview()
+        let plain = CarPlayScreen.details(of: preview.routes[0], labels: preview.labels(for: 0), distance: "5 mi")
+        #expect(plain == ["5 mi"])
+        preview.routes[0].zoneNote = ZoneNote(isAvoided: false, zoneIDs: [UUID()], names: "School zone")
+        let marked = CarPlayScreen.details(of: preview.routes[0], labels: preview.labels(for: 0), distance: "5 mi")
+        #expect(marked == ["5 mi, Goes through School zone", "Goes through School zone"])
     }
 
     @Test("The driver can pick a route and start while the minutes are still loading")

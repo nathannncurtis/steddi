@@ -79,6 +79,15 @@ enum ManeuverTrait: String, Sendable {
 
 enum ManeuverSide: String, Sendable {
     case left, right, none
+
+    /// Nil when the side is not known.
+    var words: String? {
+        switch self {
+        case .left: return "On the left"
+        case .right: return "On the right"
+        case .none: return nil
+        }
+    }
 }
 
 struct Maneuver {

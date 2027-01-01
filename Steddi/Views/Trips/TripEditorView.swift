@@ -9,7 +9,7 @@ enum TripEditing {
         if isDriving {
             message = "You're driving this trip now. Deleting it ends the directions. \(loss)"
         } else if trip.isInProgress {
-            message = "It's paused on the way to stop \(trip.currentStopIndex + 1) of \(trip.orderedStops.count). \(loss)"
+            message = "It's paused on the way to stop \(trip.legNumber) of \(trip.orderedStops.count). \(loss)"
         } else {
             message = loss
         }
@@ -51,6 +51,7 @@ struct TripEditorView: View {
 
     @State private var deletion: DeletionRequest?
     @State private var deleteFailed = false
+    @State private var asksToStartOver = false
     /// Reading a trip after its delete is saved crashes, so the page stops drawing it first.
     @State private var isDeleted = false
 
@@ -109,9 +110,7 @@ struct TripEditorView: View {
 
             Section {
                 if trip.isInProgress, !isDriving {
-                    Button("Start Over") {
-                        trip.resetProgress()
-                    }
+                    Button("Start Over") { asksToStartOver = true }
                 }
                 Button(trip.isArchived ? "Unarchive Trip" : "Archive Trip") {
                     trip.isArchived.toggle()
@@ -134,12 +133,31 @@ struct TripEditorView: View {
             ToolbarItem(placement: .topBarTrailing) { EditButton() }
         }
         .confirmsDeletion(of: $deletion) { _ in deleteTrip() }
+        .confirmationDialog(
+            "Start \u{201C}\(trip.name)\u{201D} over?", isPresented: $asksToStartOver, titleVisibility: .visible
+        ) {
+            Button("Start Over", role: .destructive) { trip.resetProgress() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Its visited stops are cleared and it begins at the first one again.")
+        }
+        .task { await nameStops() }
         .alert("The trip wasn't deleted", isPresented: $deleteFailed) {
             Button("OK", role: .cancel) {}
         } message: {
             Text("Steddi couldn't save the change. Try again.")
         }
         .preferredColorScheme(resolvedColorScheme)
+    }
+
+    /// Stops planned without a signal get their names the next time there is one.
+    private func nameStops() async {
+        for id in trip.orderedStops.filter({ $0.needsName == true }).map(\.id) {
+            guard !isDeleted, let stop = trip.orderedStops.first(where: { $0.id == id }),
+                  let found = await PlaceLookup.name(at: stop.coordinate),
+                  !Task.isCancelled, !isDeleted else { return }
+            trip.orderedStops.first { $0.id == id }?.take(found)
+        }
     }
 
     private var resolvedColorScheme: ColorScheme? {
@@ -196,14 +214,14 @@ struct TripEditorView: View {
     private func moveStops(from source: IndexSet, to destination: Int) {
         var ordered = trip.orderedStops
         ordered.move(fromOffsets: source, toOffset: destination)
-        trip.reorderStops(ordered)
+        trip.reorderStops(ordered, isDriving: isDriving)
     }
 
     private func deleteStops(at offsets: IndexSet) {
         let ordered = trip.orderedStops
         for index in offsets {
             let stop = ordered[index]
-            trip.removeStop(stop)       // rolls back mid-trip position if needed
+            trip.removeStop(stop)
             modelContext.delete(stop)
         }
     }
@@ -235,7 +253,7 @@ struct TripStopEditorView: View {
     var body: some View {
         SteddiForm {
             Section("Stop") {
-                TextField("Name", text: $stop.name)
+                TextField("Name", text: Binding(get: { stop.name }, set: { stop.rename(to: $0) }))
                 Button {
                     showPlacePicker = true
                 } label: {
@@ -268,10 +286,6 @@ struct TripStopEditorView: View {
                         .font(.caption)
                         .foregroundStyle(SteddiTheme.warmRedText)
                     }
-                } else {
-                    Text("No saved route. Steddi uses the fastest one.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
                 }
             }
 

@@ -254,7 +254,7 @@ struct SettingsView: View {
                     NavigationLink {
                         CommuteAnalyticsView()
                     } label: {
-                        Label("Commute analytics", systemImage: "chart.bar.fill")
+                        Label("Drive history", systemImage: "chart.bar.fill")
                     }
                 } header: {
                     Text("Commutes")

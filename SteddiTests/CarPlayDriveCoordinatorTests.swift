@@ -477,7 +477,7 @@ struct CarPlayDriveCoordinatorTests {
 
     // MARK: - Ending
 
-    @Test("Arriving shows the arrival, then clears, and leaves the session to close itself")
+    @Test("Arriving shows the sign for eight seconds, and the card and the line until the car has parked")
     func arrival() async {
         let h = await started(lengthMeters: 1_000)
         h.drive(from: 0, to: 950)
@@ -487,7 +487,7 @@ struct CarPlayDriveCoordinatorTests {
         car.refresh()
         #expect(surface.pauses == [.arrived("Work")])
         #expect(!surface.log.contains("finish"))
-        guard case .arrived(_, let name)? = surface.alert else {
+        guard case .arrived(_, let name, _)? = surface.alert else {
             Issue.record("No arrival alert, got \(String(describing: surface.alert))")
             return
         }
@@ -495,6 +495,12 @@ struct CarPlayDriveCoordinatorTests {
 
         await car.arrivalTask?.value
         #expect(surface.alert == nil)
+        #expect(!surface.log.contains("finish"))
+        #expect(CarPlayDashboardDelegate.buttons(for: h.session, accent: "sage", locationProblem: nil).kind
+            == .arrived(place: "Work"))
+
+        h.stand(at: 996, seconds: 70)
+        car.refresh()
         #expect(Array(surface.log.suffix(2)) == ["finish", "idle"])
         #expect(h.session.phase == .arrived)
         car.refresh()
@@ -508,6 +514,20 @@ struct CarPlayDriveCoordinatorTests {
         h.arrive(lengthMeters: 1_000)
         coordinator(h).start()
         #expect(surface.log == ["idle"])
+    }
+
+    @Test("End on the car after arriving closes the drive with one tap")
+    func endAfterArriving() async {
+        let h = await started(lengthMeters: 1_000)
+        h.drive(from: 0, to: 950)
+        let car = coordinator(h)
+        car.start()
+        h.arrive(lengthMeters: 1_000)
+        car.refresh()
+        await car.arrivalTask?.value
+        car.endTapped()
+        #expect(h.session.phase == .idle)
+        #expect(surface.log.last == "idle")
     }
 
     @Test("End on the car ends the drive and clears the card at once")
@@ -569,6 +589,9 @@ struct CarPlayDriveCoordinatorTests {
         let car = coordinator(h)
         car.start()
         h.arrive(lengthMeters: 1_000)
+        car.refresh()
+        #expect(surface.alert == nil)
+        h.stand(at: 996, seconds: 12, every: 1)
         car.refresh()
         return (h, car)
     }

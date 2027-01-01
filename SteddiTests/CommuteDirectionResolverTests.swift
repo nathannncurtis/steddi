@@ -79,47 +79,6 @@ struct ScheduledDirectionTests {
     }
 }
 
-// MARK: - Next Scheduled Direction Tests
-
-@Suite("CommuteDirectionResolver.nextScheduledDirection")
-struct NextScheduledDirectionTests {
-
-    @Test("Weekday midday: next window is the afternoon drive home")
-    func middayPicksAfternoon() throws {
-        let (container, commute) = try makeScheduledCommute()
-        _ = container
-        let mondayNoon = try date(day: 8, hour: 12)
-        #expect(CommuteDirectionResolver.nextScheduledDirection(commute: commute, now: mondayNoon) == .destinationToOrigin)
-    }
-
-    @Test("Weekday evening after both windows: next is tomorrow's drive to work")
-    func eveningPicksNextMorning() throws {
-        let (container, commute) = try makeScheduledCommute()
-        _ = container
-        let monday8pm = try date(day: 8, hour: 20)
-        #expect(CommuteDirectionResolver.nextScheduledDirection(commute: commute, now: monday8pm) == .originToDestination)
-    }
-
-    @Test("Saturday: next window is Monday's drive to work")
-    func weekendPicksMondayMorning() throws {
-        let (container, commute) = try makeScheduledCommute()
-        _ = container
-        let saturdayNoon = try date(day: 13, hour: 12)
-        #expect(CommuteDirectionResolver.nextScheduledDirection(commute: commute, now: saturdayNoon) == .originToDestination)
-    }
-
-    @Test("No schedule configured returns nil")
-    func noScheduleReturnsNil() throws {
-        let config = ModelConfiguration(isStoredInMemoryOnly: true)
-        let container = try ModelContainer(for: ModelStoreLocator.schema, configurations: [config])
-        let context = ModelContext(container)
-        let commute = Commute(name: "Unscheduled")
-        context.insert(commute)
-
-        #expect(CommuteDirectionResolver.nextScheduledDirection(commute: commute, now: Date()) == nil)
-    }
-}
-
 // MARK: - Proximity Resolution Tests
 
 @Suite("CommuteDirectionResolver.resolve")
@@ -330,6 +289,69 @@ struct StartDirectionTests {
         ) else { Issue.record("Expected the scheduled way"); return }
     }
 
+    private let store = CLLocation(latitude: 33.90, longitude: -118.00)
+
+    @Test("From a store on the way, an unfinished drive goes on, whatever the hours say")
+    func goesOnFromTheStore() throws {
+        let (container, commute) = try makeScheduledCommute()
+        _ = container
+        let monday8am = try date(day: 8, hour: 8)
+        let unfinished = UnfinishedDrive(commuteID: commute.id, direction: .destinationToOrigin, endedAt: monday8am)
+        func way(_ drive: UnfinishedDrive?, at location: CLLocation) -> CommuteDirection? {
+            CommuteDirectionResolver.startDirection(
+                commute: commute, currentLocation: location, now: monday8am, unfinished: drive
+            )
+        }
+        #expect(way(unfinished, at: store) == .destinationToOrigin)
+        #expect(way(nil, at: store) == .originToDestination)
+        #expect(way(unfinished, at: CLLocation(latitude: 34.05, longitude: -118.25)) == .originToDestination)
+
+        var mistaken = unfinished
+        mistaken.asks = true
+        #expect(way(mistaken, at: store) == nil)
+        let other = UnfinishedDrive(commuteID: UUID(), direction: .destinationToOrigin, endedAt: monday8am)
+        #expect(way(other, at: store) == .originToDestination)
+    }
+
+    @Test("Away from both ends, set hours count from an hour before they open, and then it asks")
+    func hoursWithinTheHour() throws {
+        let (container, commute) = try makeScheduledCommute()
+        _ = container
+        func way(hour: Int) throws -> CommuteDirection? {
+            CommuteDirectionResolver.startDirection(
+                commute: commute, currentLocation: store, now: try date(day: 8, hour: hour)
+            )
+        }
+        #expect(try way(hour: 14) == .destinationToOrigin)
+        #expect(try way(hour: 18) == .destinationToOrigin)
+        #expect(try way(hour: 5) == .originToDestination)
+        #expect(try way(hour: 12) == nil)
+        commute.scheduleToOriginStartHour = 9
+        #expect(try way(hour: 9) == nil)
+    }
+
+    @Test("With no hours set, the usual leaving time decides within 90 minutes")
+    func habitDecides() throws {
+        let (container, commute) = try makeScheduledCommute()
+        _ = container
+        commute.schedule = .off
+        for day in [1, 2, 3, 4, 5] {
+            let trip = CommuteTrip(
+                commute: commute, direction: .destinationToOrigin, startedAt: try date(day: day, hour: 17)
+            )
+            commute.modelContext?.insert(trip)
+        }
+        try commute.modelContext?.save()
+        func way(hour: Int) throws -> CommuteDirection? {
+            CommuteDirectionResolver.startDirection(
+                commute: commute, currentLocation: store, now: try date(day: 8, hour: hour)
+            )
+        }
+        #expect(try way(hour: 16) == .destinationToOrigin)
+        #expect(try way(hour: 18) == .destinationToOrigin)
+        #expect(try way(hour: 13) == nil)
+    }
+
     @Test("No fix and no schedule gives no guess")
     func nothingToGoOn() throws {
         let (container, commute) = try makeScheduledCommute()
@@ -356,14 +378,17 @@ struct StartDirectionTests {
         let (container, commute) = try makeScheduledCommute()
         _ = container
         let monday4pm = try date(day: 8, hour: 16)
-        guard case .confident(.destinationToOrigin, _) = HomeView.cardResult(commute, at: nil, now: monday4pm) else {
-            Issue.record("Expected the scheduled way")
-            return
-        }
+        #expect(CommuteCardState.of(commute, at: nil, now: monday4pm) == .going(.destinationToOrigin))
         let mondayNoon = try date(day: 8, hour: 12)
-        guard case .ambiguous = HomeView.cardResult(commute, at: nil, now: mondayNoon) else {
-            Issue.record("Expected to be asked")
-            return
-        }
+        #expect(CommuteCardState.of(commute, at: nil, now: mondayNoon) == .ask)
+    }
+
+    @Test("A card showing both ways has one button for each, the same place on the same side")
+    func bothWaysAreButtons() throws {
+        let (container, commute) = try makeScheduledCommute()
+        _ = container
+        let ways = CommuteWayButtons.ways(of: commute) { _ in "3 mi" }
+        #expect(ways.map(\.name) == [commute.origin, commute.destination].compactMap { $0?.name })
+        #expect(ways.map(\.direction) == [.destinationToOrigin, .originToDestination])
     }
 }

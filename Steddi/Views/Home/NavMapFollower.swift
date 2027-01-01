@@ -71,6 +71,7 @@ final class NavMapFollower {
     private var pinch: (center: CLLocationCoordinate2D, began: TimeInterval, zooms: Bool)?
 
     private var puck: SteddiPuckAnnotation?
+    private(set) var destinationMark: DestinationAnnotation?
     private weak var renderer: NavRouteRenderer?
     private var fading: (overlay: MKPolyline, renderer: NavRouteRenderer, since: TimeInterval)?
     private var traceStart: TimeInterval?
@@ -171,6 +172,7 @@ final class NavMapFollower {
         hideLine()
         if let puck { map.removeAnnotation(puck) }
         puck = nil
+        markDestination(at: nil)
         map.view(for: map.userLocation)?.isHidden = false
         freeLook.end()
         if publishesState {
@@ -287,6 +289,7 @@ final class NavMapFollower {
             fadeLine(at: now)
             showLine(engineRoute)
         }
+        markDestination(at: engine.destinationMark)
         advanceFade(at: now)
 
         if let fix = NavFix(engine: engine, mapLocation: map.userLocation.location),
@@ -393,6 +396,14 @@ final class NavMapFollower {
         if RouteGeometry.haversineDistance(from: puck.coordinate, to: coordinate) > 0.02 {
             puck.coordinate = coordinate
         }
+    }
+
+    private func markDestination(at coordinate: CLLocationCoordinate2D?) {
+        let shown = destinationMark?.coordinate
+        guard shown?.latitude != coordinate?.latitude || shown?.longitude != coordinate?.longitude else { return }
+        if let destinationMark { map.removeAnnotation(destinationMark) }
+        destinationMark = coordinate.map(DestinationAnnotation.init(coordinate:))
+        if let destinationMark { map.addAnnotation(destinationMark) }
     }
 
     /// A drive can begin before this map has a window, and so before its screen is known.
@@ -538,12 +549,14 @@ final class NavMapFollower {
     /// Pick up an accent or map style change without replacing the line.
     func refreshColors() {
         if let puck { map.view(for: puck)?.image = SteddiMapContainer.makePuckImage() }
+        if let destinationMark { map.view(for: destinationMark)?.image = DestinationAnnotation.image() }
         guard let renderer else { return }
         renderer.strokeColor = RouteLook.line(onDarkMap: map.isDark)
         renderer.setNeedsDisplay()
     }
 
-    func puckView(for annotation: MKAnnotation) -> MKAnnotationView? {
+    func annotationView(for annotation: MKAnnotation) -> MKAnnotationView? {
+        if annotation is DestinationAnnotation { return destinationView(for: annotation) }
         guard annotation is SteddiPuckAnnotation else { return nil }
         let identifier = "SteddiNavPuck"
         let view = map.dequeueReusableAnnotationView(withIdentifier: identifier)
@@ -553,6 +566,20 @@ final class NavMapFollower {
         view.canShowCallout = false
         view.centerOffset = .zero
         view.zPriority = .max
+        return view
+    }
+
+    private func destinationView(for annotation: MKAnnotation) -> MKAnnotationView {
+        let identifier = "SteddiDestination"
+        let view = map.dequeueReusableAnnotationView(withIdentifier: identifier)
+            ?? MKAnnotationView(annotation: annotation, reuseIdentifier: identifier)
+        view.annotation = annotation
+        let image = DestinationAnnotation.image()
+        view.image = image
+        view.canShowCallout = false
+        view.displayPriority = .required
+        // The foot of the pin stands on the place.
+        view.centerOffset = CGPoint(x: 0, y: -(image?.size.height ?? 0) * 0.35)
         return view
     }
 }
@@ -572,6 +599,24 @@ private final class FollowerLinkProxy: NSObject {
             return
         }
         follower.tick(link)
+    }
+}
+
+/// Marks the place being driven to.
+final class DestinationAnnotation: NSObject, MKAnnotation {
+    let coordinate: CLLocationCoordinate2D
+
+    init(coordinate: CLLocationCoordinate2D) {
+        self.coordinate = coordinate
+        super.init()
+    }
+
+    @MainActor
+    static func image() -> UIImage? {
+        UIImage(
+            systemName: NavigationAttributes.arrivalSymbol,
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 32, weight: .semibold)
+        )?.withTintColor(SteddiTheme.accentUIColor, renderingMode: .alwaysOriginal)
     }
 }
 

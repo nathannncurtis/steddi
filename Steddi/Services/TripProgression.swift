@@ -1,72 +1,57 @@
 import Foundation
 
-/// Pure leg-advancement state machine for trips — operates on stop UUIDs
-/// only, no SwiftData, so every transition is unit-testable. The Trip model
-/// and HomeView's nav orchestration both delegate position math here.
-///
-/// Position is UUID-based, not index-based: reordering stops mid-trip shifts
-/// the ordinals but the current stop keeps its identity.
+/// Where a trip stands, worked out from stop ids alone. The next stop is the first one in the list that
+/// was not visited, so moving or deleting stops can neither send the driver back nor drop one.
 struct TripProgression: Equatable {
     /// Stop ids in trip order.
-    var stopIds: [UUID]
-    /// The stop currently being navigated to. nil = trip not started.
-    var currentStopId: UUID?
+    private(set) var stopIds: [UUID]
+    private(set) var visited: Set<UUID>
+    /// The stop being driven to, or the next one. Nil when the trip is not started or is done.
+    private(set) var currentStopId: UUID?
 
-    /// Outcome of an arrival at the current stop.
+    init(stopIds: [UUID], visited: Set<UUID> = [], currentStopId: UUID?) {
+        self.stopIds = stopIds
+        self.visited = visited
+        self.currentStopId = currentStopId
+    }
+
     enum AdvanceResult: Equatable {
-        case nextLeg(UUID)  // Begin navigation to this stop
-        case completed      // That was the final stop
+        case nextLeg(UUID)
+        case completed
     }
 
-    /// Ordinal of the current stop. A nil or dangling id resolves to 0 — an
-    /// unstarted trip (or one whose current stop vanished without going
-    /// through removeStop) begins from the first stop.
+    var firstUnvisited: UUID? { stopIds.first { !visited.contains($0) } }
+
+    /// An id that is no longer in the list resolves to the first stop not visited.
     var currentIndex: Int {
-        guard let currentStopId, let index = stopIds.firstIndex(of: currentStopId) else { return 0 }
-        return index
+        currentStopId.flatMap { stopIds.firstIndex(of: $0) }
+            ?? firstUnvisited.flatMap { stopIds.firstIndex(of: $0) }
+            ?? 0
     }
 
-    /// Whether the current leg is the last one.
-    var isOnFinalLeg: Bool {
-        !stopIds.isEmpty && currentIndex == stopIds.count - 1
-    }
-
-    /// Ids of stops after the current one.
+    /// Stops still to come after the current one.
     var remainingStopIds: [UUID] {
-        guard currentIndex + 1 <= stopIds.count else { return [] }
-        return Array(stopIds.dropFirst(currentIndex + 1))
+        guard stopIds.indices.contains(currentIndex) else { return [] }
+        let current = stopIds[currentIndex]
+        return stopIds.filter { $0 != current && !visited.contains($0) }
     }
 
-    /// Arrival fired at the current stop — step to the next leg, or report
-    /// completion on the final stop (position is left unchanged so callers
-    /// decide how to record completion).
+    /// The current stop was reached.
     mutating func advance() -> AdvanceResult {
-        let next = currentIndex + 1
-        guard next < stopIds.count else { return .completed }
-        currentStopId = stopIds[next]
-        return .nextLeg(stopIds[next])
+        if stopIds.indices.contains(currentIndex) { visited.insert(stopIds[currentIndex]) }
+        currentStopId = firstUnvisited
+        return currentStopId.map { .nextLeg($0) } ?? .completed
     }
 
-    /// Remove a stop. Deleting a stop after the current one changes nothing;
-    /// deleting the current stop rolls the position back to the previous stop
-    /// (clamped to the first remaining stop), per the mid-trip edit rules.
     mutating func removeStop(id: UUID) {
-        guard let removedIndex = stopIds.firstIndex(of: id) else { return }
-        stopIds.remove(at: removedIndex)
-
-        guard currentStopId == id else { return }
-        guard !stopIds.isEmpty else {
-            currentStopId = nil
-            return
-        }
-        let rollbackIndex = min(max(0, removedIndex - 1), stopIds.count - 1)
-        currentStopId = stopIds[rollbackIndex]
+        stopIds.removeAll { $0 == id }
+        if currentStopId == id { currentStopId = firstUnvisited }
     }
 
-    /// Apply a new ordering. UUID identity keeps the current stop pinned —
-    /// only its ordinal moves.
-    mutating func reorder(to newOrder: [UUID]) {
+    /// The stop being driven to stays the target; a trip that waits goes to the first one not visited.
+    mutating func reorder(to newOrder: [UUID], isDriving: Bool) {
         stopIds = newOrder
+        if !isDriving, currentStopId != nil { currentStopId = firstUnvisited }
     }
 }
 
@@ -82,19 +67,32 @@ extension TripProgression {
         var straightLineMeters: Double
     }
 
-    /// Average driving speed assumed for legs without a saved duration
-    /// (m/s, ~30 mph — same baseline NavigationEngine uses).
-    static let fallbackSpeedMPS: Double = 13.4
+    /// Short legs are town streets and long ones are mostly freeway.
+    static let townSpeedMPS = 13.4112
+    static let freewaySpeedMPS = 26.8224
+    static let townMeters = 8_046.72
+    static let freewayMeters = 80_467.2
+    /// Roads bend more than the straight line, and less so on a long way.
+    static let shortRoadFactor = 1.3
+    static let longRoadFactor = 1.2
+    static let shortRoadMeters = 16_093.44
 
-    /// Road-network inflation over straight-line distance.
-    static let roadFactor: Double = 1.3
-
-    /// Seconds estimate for a single leg: saved duration when present,
-    /// otherwise straight-line distance inflated to road distance at the
-    /// fallback speed.
+    /// The leg's own time when it is known, otherwise one from its length.
     static func estimatedSeconds(for leg: LegEstimate) -> TimeInterval {
         if let saved = leg.savedDurationSeconds, saved > 0 { return saved }
-        return leg.straightLineMeters * roadFactor / fallbackSpeedMPS
+        let meters = leg.straightLineMeters
+        let share = min(1, max(0, (meters - townMeters) / (freewayMeters - townMeters)))
+        let speed = townSpeedMPS + share * (freewaySpeedMPS - townSpeedMPS)
+        return meters * (meters <= shortRoadMeters ? shortRoadFactor : longRoadFactor) / speed
+    }
+
+    /// "About" stays until every leg left has a real time, and an estimate over an hour is not given to the minute.
+    static func remainingText(seconds: TimeInterval, legs: [LegEstimate]) -> String {
+        typealias Time = NavigationAttributes.ContentState
+        let minutes = Time.minutes(seconds: seconds)
+        guard legs.contains(where: { ($0.savedDurationSeconds ?? 0) <= 0 }) else { return Time.duration(minutes: minutes) }
+        let rough = minutes > 60 ? Int((Double(minutes) / 15).rounded()) * 15 : minutes
+        return "About \(Time.duration(minutes: rough))"
     }
 
     /// Trip-aware ETA: the live ETA for the current leg plus estimates for

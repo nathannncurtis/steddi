@@ -166,9 +166,8 @@ struct OnboardingView: View {
             }
             .padding(.leading, HomeTopBar.margin)
             .padding(.trailing, HomeTopBar.margin + HomeTopBar.buttonsWidth)
-            .padding(.top, HomeTopBar.fieldTop)
+            .padding(.top, HomeTopBar.inset)
             .frame(maxHeight: .infinity, alignment: .top)
-            .ignoresSafeArea(edges: .top)
             .transition(.opacity)
             .accessibilityHidden(true)
         }

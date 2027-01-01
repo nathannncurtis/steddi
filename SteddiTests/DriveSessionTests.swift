@@ -88,23 +88,67 @@ struct DriveSessionTests {
         #expect(h.fetcher.calls.isEmpty)
     }
 
-    @Test("Traffic builds up: the arrival time follows a fresh time for the same road, not one for another road")
-    func timeIsRefreshed() async {
-        let h = await startedHarness()
-        h.drive(from: 0, to: 4_000)
-        h.fetcher.respond = { origin, target in
-            var other = DriveTestRoad.fetched(from: origin, to: target, seconds: 60)
-            other.polyline = [origin, DriveTestRoad.point(east: 7_000, north: 3_000), target]
-            return [other, DriveTestRoad.fetched(from: origin, to: target, seconds: 1_190)]
+    /// Drives like `DriveHarness.drive`, letting each answer about the live time come in.
+    private func driveAnswered(_ h: DriveHarness, from start: Double, to end: Double) async {
+        for east in stride(from: start, through: end, by: 13) {
+            h.drive(from: east, to: east)
+            await h.session.timeRefreshTask?.value
         }
-        h.session.housekeep()
-        await h.session.timeRefreshTask?.value
-        #expect(h.fetcher.calls.count == 1)
-        #expect(abs(h.engine.etaSeconds - 1_190) < 5)
-        #expect((19...20).contains(h.engine.etaMinutes))
+    }
 
-        h.session.housekeep()
-        #expect(h.fetcher.calls.count == 1)
+    @Test("Heavy traffic on a saved commute: the live time along the same road is in from the first fix")
+    func liveTimeAtStart() async throws {
+        let h = await startedHarness()
+        h.liveSeconds = 1_800
+        await driveAnswered(h, from: 0, to: 13)
+        #expect(abs(h.engine.etaSeconds - 1_800) < 5)
+        #expect(!h.session.lacksLiveTraffic)
+        let asked = try #require(h.liveAsks.first)
+        #expect(asked.line.last?.longitude == h.session.drive?.plan.polyline.last?.longitude)
+        #expect(h.fetcher.calls.isEmpty)
+    }
+
+    @Test("With a live time in, it is asked for again every five minutes, and under a minute of change moves nothing")
+    func liveTimeIsRefreshed() async {
+        let h = await startedHarness()
+        h.liveSeconds = 770
+        await driveAnswered(h, from: 0, to: 3_887)
+        #expect(h.liveAsks.count == 1)
+        let before = h.engine.etaSeconds
+        h.liveSeconds = before + 45
+        await driveAnswered(h, from: 3_900, to: 3_900)
+        #expect(h.liveAsks.count == 2)
+        #expect(h.engine.etaSeconds < before + 10)
+
+        h.liveSeconds = 600
+        await driveAnswered(h, from: 3_913, to: 7_800)
+        #expect(h.liveAsks.count == 3)
+        #expect(abs(h.engine.etaSeconds - 600) < 5)
+    }
+
+    @Test("No live time: the label comes after ten seconds, and it is asked for after 15 and 30 seconds, then every minute")
+    func noLiveTime() async throws {
+        let h = await startedHarness()
+        await driveAnswered(h, from: 0, to: 117)
+        #expect(!h.session.lacksLiveTraffic)
+        await driveAnswered(h, from: 130, to: 130)
+        #expect(h.session.lacksLiveTraffic)
+        await driveAnswered(h, from: 143, to: 1_950)
+        let first = try #require(h.liveAsks.first?.at)
+        #expect(h.liveAsks.map { Int($0.at.timeIntervalSince(first).rounded()) } == [0, 15, 30, 90, 150])
+
+        h.liveSeconds = 1_500
+        await driveAnswered(h, from: 1_963, to: 2_900)
+        #expect(!h.session.lacksLiveTraffic)
+        #expect(h.liveAsks.count == 6)
+    }
+
+    @Test("Reopened on a saved route that had no live time: the route is not compared with others")
+    func resumedSavedRouteIsNotChecked() async {
+        let first = await startedHarness()
+        await driveAnswered(first, from: 0, to: 300)
+        #expect(first.session.lacksLiveTraffic)
+        #expect(first.archive.snapshot?.lacksLiveTraffic == false)
     }
 
     @Test("A fix from where the app was last open is not fed into a new drive")
@@ -166,6 +210,20 @@ struct DriveSessionTests {
         #expect(h.activity == ["start:Depot"])
     }
 
+    @Test("Asking Siri for the commute during a drive: it says and shows why nothing starts")
+    func startDuringADrive() async {
+        let h = await startedHarness()
+        h.session.attach()
+        h.drive(from: 0, to: 650)
+        h.commuteStarts.request(.firstActive, at: h.clock.now)
+        h.session.drainPendingStarts()
+        await h.session.pendingStartTask?.value
+        #expect(h.spoken == ["You're still on a drive to Work. End it first."])
+        #expect(h.session.failedStart?.failure == .underway(to: "Work"))
+        #expect(h.session.failedStart?.request == nil)
+        #expect(h.session.phase == .active)
+    }
+
     @Test("No fresh position: the start fails and says why instead of routing from an old place")
     func startWithoutAFixFails() async {
         let h = DriveHarness()
@@ -194,11 +252,138 @@ struct DriveSessionTests {
         }
         #expect(preview.preferences.avoidsTolls)
         #expect(h.session.phase == .idle)
-        #expect(h.store.loggedStarts == 0)
+        #expect(h.clearedAlerts.isEmpty)
 
         h.session.begin(plan: preview.routes[0].adhocPlan, context: preview.context)
         #expect(h.session.phase == .active)
-        #expect(h.store.loggedStarts == 1)
+        #expect(h.clearedAlerts.count == 1)
+    }
+
+    @Test("Leaving counts once the car has gone 500 m, at the time the drive began")
+    func departureIsNotedOnTheRoad() async {
+        let h = DriveHarness()
+        h.useSavedCommute()
+        let start = h.clock.now
+        _ = await h.session.start(outbound)
+        #expect(h.clearedAlerts.count == 1)
+        h.drive(from: 0, to: 450)
+        #expect(h.store.departures.isEmpty)
+        h.drive(from: 460, to: 1_500)
+        #expect(h.store.departures.map(\.direction) == [.originToDestination])
+        #expect(h.store.departures.first?.start == start)
+    }
+
+    @Test("From a store off the route, the first turn is the way out of there, with no reroute and no buzz")
+    func startsFromAStore() async throws {
+        let h = DriveHarness()
+        h.useSavedCommute()
+        let routeID = try #require(h.store.commute?.savedPlan?.savedRouteID)
+        h.location.currentLocation = DriveTestRoad.fix(east: 4_000, north: 400, speed: 0, at: h.clock.now)
+        #expect(await h.session.start(.commute(id: nil, direction: .originToDestination)).didStart)
+
+        let plan = try #require(h.session.drive?.plan)
+        let first = try #require(plan.polyline.first)
+        #expect(DriveGeometry.meters(first, DriveTestRoad.point(east: 4_000, north: 400)) < 1)
+        #expect(plan.savedRouteID == routeID)
+        #expect(plan.steps.first?.instruction == "Turn right onto Detour Road")
+        // The stretch already behind the car is not in the time: about 6 of the 10 km are left.
+        #expect((plan.expectedTravelTime ?? 0) < 650)
+        #expect(h.fetcher.calls.allSatisfy { $0.destination.longitude > DriveTestRoad.point(east: 4_200).longitude })
+        #expect(h.session.guidance == .onRoute)
+        #expect(h.spoken.isEmpty && h.haptics.isEmpty)
+    }
+
+    @Test("With no way out of there known, the drive starts without showing the route's far first turn")
+    func startsFromAStoreWithNoAnswer() async throws {
+        let h = DriveHarness()
+        h.useSavedCommute()
+        h.fetcher.fails = true
+        h.location.currentLocation = DriveTestRoad.fix(east: 4_000, north: 400, speed: 0, at: h.clock.now)
+        #expect(await h.session.start(.commute(id: nil, direction: .originToDestination)).didStart)
+        #expect(h.session.guidance == .offRoute)
+        h.clock.advance(1)
+        h.session.ingest(DriveTestRoad.fix(east: 4_000, north: 400, speed: 0, at: h.clock.now))
+        #expect(h.session.guidance == .offRoute)
+        #expect(h.spoken.isEmpty && h.haptics.isEmpty)
+        #expect(!h.guidanceSpeech.texts.contains { $0.contains("Street") })
+    }
+
+    @Test("On the saved road or near its beginning the drive starts at once")
+    func startsOnTheRoad() async {
+        for (east, north) in [(4_000.0, 10.0), (0, 140)] {
+            let h = DriveHarness()
+            h.useSavedCommute()
+            h.location.currentLocation = DriveTestRoad.fix(east: east, north: north, speed: 0, at: h.clock.now)
+            _ = await h.session.start(.commute(id: nil, direction: .originToDestination))
+            #expect(h.fetcher.calls.isEmpty)
+            #expect(h.session.drive?.plan.polyline.count == 101)
+        }
+    }
+
+    @Test("A start by voice names the drive once; a start by touch says nothing")
+    func saysWhatStarted() async {
+        let h = DriveHarness()
+        h.useSavedCommute()
+        // The next turn from here is 1,000 m ahead, and half of the 15 minutes is behind the car.
+        h.placeFreshFix(east: 5_000)
+        h.commuteStarts.request(.firstActive, at: h.clock.now)
+        h.session.drainPendingStarts()
+        await h.session.pendingStartTask?.value
+        #expect(h.spoken == ["Starting your drive to Work, about 8 minutes."])
+
+        let touched = DriveHarness()
+        touched.useSavedCommute()
+        touched.placeFreshFix(east: 5_000)
+        _ = await touched.session.start(.commute(id: nil, direction: nil))
+        #expect(touched.spoken.isEmpty)
+    }
+
+    @Test("With the first turn close, the turn is said instead of the drive's name")
+    func closeFirstTurn() async {
+        let h = DriveHarness()
+        h.useSavedCommute()
+        h.placeFreshFix(east: 5_900)
+        h.commuteStarts.request(.firstActive, at: h.clock.now)
+        h.session.drainPendingStarts()
+        await h.session.pendingStartTask?.value
+        #expect(h.session.phase == .active)
+        #expect(h.spoken.isEmpty)
+    }
+
+    @Test("Ending a commute on the way tells the store where, and arriving tells it the drive is done")
+    func endingsReachTheStore() async throws {
+        let h = await startedHarness()
+        h.drive(from: 0, to: 4_000)
+        _ = h.session.end(.userEnded)
+        let ended = try #require(h.store.endings.first)
+        #expect(!ended.arrived && h.store.endings.count == 1)
+        #expect(h.store.begun == [.originToDestination])
+        #expect(ended.endedAt.timeIntervalSince(ended.startedAt) > 300)
+        let end = try #require(ended.end)
+        #expect(DriveGeometry.meters(end, DriveTestRoad.point(east: 4_000)) < 50)
+    }
+
+    @Test("Starting a paused commute by voice says it is paused")
+    func pausedCommute() async {
+        let h = DriveHarness()
+        h.store.isPaused = true
+        h.commuteStarts.request(.firstActive, at: h.clock.now)
+        h.session.drainPendingStarts()
+        await h.session.pendingStartTask?.value
+        #expect(h.session.failedStart?.failure == .paused)
+        #expect(h.spoken == ["Your commute is paused. Turn it on in Steddi."])
+    }
+
+    @Test("At work, the widget is asked for the time of the drive home, once")
+    func wayBackAfterArrival() async {
+        let h = DriveHarness()
+        h.useSavedCommute(lengthMeters: 1_000)
+        _ = await h.session.start(outbound)
+        h.drive(from: 0, to: 950)
+        #expect(h.waysBack.isEmpty)
+        h.arrive(lengthMeters: 1_000)
+        h.session.end(.userEnded)
+        #expect(h.waysBack == [.originToDestination])
     }
 
     private func previewed(_ h: DriveHarness) async {
@@ -246,7 +431,7 @@ struct DriveSessionTests {
         h.commuteStarts.request(.firstActive, at: h.clock.now)
         h.session.drainPendingStarts()
         await h.session.pendingStartTask?.value
-        #expect(h.spoken == ["You're already driving to Work."])
+        #expect(h.spoken == ["You're still on a drive to Work. End it first."])
         #expect(h.session.drive?.id == drive)
     }
 
@@ -292,7 +477,7 @@ struct DriveSessionTests {
         await h.session.pendingStartTask?.value
 
         #expect(h.session.phase == .idle)
-        #expect(h.store.loggedStarts == 0)
+        #expect(h.clearedAlerts.isEmpty)
         let question = try #require(h.session.directionQuestion)
         #expect(question.choices.map(\.destinationName) == ["Work", "Home"])
 
@@ -309,8 +494,11 @@ struct DriveSessionTests {
         known.placeFreshFix()
         known.store.usual = 300
         _ = await known.session.start(.commute(id: nil, direction: .originToDestination))
-        known.drive(from: 0, to: 130)
-        #expect((known.usualDelta ?? 0) >= 5)
+        await driveAnswered(known, from: 0, to: 130)
+        #expect(known.usualDelta == nil)
+        known.liveSeconds = 1_200
+        await driveAnswered(known, from: 143, to: 300)
+        #expect((known.usualDelta ?? 0) >= 14)
 
         let unknown = await startedHarness()
         unknown.drive(from: 0, to: 130)
@@ -325,6 +513,25 @@ struct DriveSessionTests {
         #expect(DriveSession.usualDelta(seconds: 205, shown: 4) == 4)
         #expect(DriveSession.usualDelta(seconds: 225, shown: 3) == 4)
         #expect(DriveSession.usualDelta(seconds: 60, shown: 3) == 1)
+    }
+
+    @Test("Switching to another saved route compares with that route's usual time, or with none")
+    func usualTimeFollowsTheRoute() async throws {
+        let h = DriveHarness()
+        h.useSavedCommute()
+        h.placeFreshFix()
+        h.liveSeconds = 1_200
+        let routeID = try #require(h.store.commute?.savedPlan?.savedRouteID)
+        h.store.usualByRoute[routeID] = 300
+        _ = await h.session.start(outbound)
+        await driveAnswered(h, from: 0, to: 52)
+        #expect(h.usualDelta != nil)
+
+        let other = UUID()
+        h.store.savedPlans[other] = DriveTestRoad.savedPlan(routeID: other)
+        #expect(h.session.switchRoute(to: other))
+        await driveAnswered(h, from: 65, to: 117)
+        #expect(h.usualDelta == nil)
     }
 
     @Test("Reopened mid-commute: the usual time is looked up from where the drive began")
@@ -456,6 +663,64 @@ struct DriveSessionTests {
         #expect(h.spoken.count == 1)
     }
 
+    @Test("The road given around a zone is still known for what it is when the drive is saved, also after an app kill")
+    func zoneDetourIsKept() async throws {
+        let h = DriveHarness()
+        h.placeFreshFix()
+        h.useSavedCommute()
+        h.store.zoneList = [zone(east: 5_000)]
+        h.fetcher.respond = { origin, target in
+            var around = DriveTestRoad.fetched(from: origin, to: target, seconds: 900)
+            around.polyline = [origin, DriveTestRoad.point(east: 5_000, north: 1_500), target]
+            return [DriveTestRoad.fetched(from: origin, to: target, seconds: 700), around]
+        }
+        _ = await h.session.start(outbound)
+        let detour = try #require(h.session.drive?.zoneDetour)
+        #expect(detour.lastingZones.map(\.name) == ["School"])
+        #expect(h.archive.snapshot?.zoneDetour == detour)
+        h.drive(from: 0, to: 150)
+        _ = h.session.end(.userEnded)
+        #expect(h.store.offeredDetours == [detour])
+    }
+
+    @Test("A road around a zone from newer routes on an open route choice is known for what it is too")
+    func zoneDetourFromNewerRoutes() async throws {
+        let h = DriveHarness()
+        h.placeFreshFix()
+        h.store.commute = CommuteStart(
+            context: h.commuteContext(), address: nil, savedPlan: nil, skipsPreview: false,
+            preferences: RoutePreferences(avoidsTolls: false, avoidsHighways: false)
+        )
+        h.store.zoneList = [zone(east: 5_000)]
+        func answer(north: Double) {
+            h.fetcher.respond = { origin, target in
+                var around = DriveTestRoad.fetched(from: origin, to: target, seconds: 900)
+                around.polyline = [origin, DriveTestRoad.point(east: 5_000, north: north), target]
+                return [DriveTestRoad.fetched(from: origin, to: target, seconds: 700), around]
+            }
+        }
+        answer(north: 1_500)
+        guard case .needsPreview(let old) = await h.session.start(outbound, preview: .always) else {
+            Issue.record("expected the route screen")
+            return
+        }
+        h.clock.advance(DrivePreview.oldSeconds)
+        h.placeFreshFix()
+        answer(north: 1_800)
+        let newer = try #require(await h.session.newerPreview(than: old))
+        h.session.begin(plan: newer.routes[0].adhocPlan, context: newer.context)
+        let detour = try #require(h.session.drive?.zoneDetour)
+        #expect(detour.begins(with: newer.routes[0].polyline))
+        #expect(detour.lastingZones.map(\.name) == ["School"])
+    }
+
+    @Test("A saved route that no zone blocks carries no such note")
+    func noZoneNoDetour() async {
+        let h = await startedHarness()
+        #expect(h.session.drive?.zoneDetour == nil)
+        #expect(h.archive.snapshot?.zoneDetour == nil)
+    }
+
     @Test("No signal and a no-go zone on the saved route: it is driven as saved and the zone is named")
     func savedRouteThroughZoneOffline() async {
         let h = DriveHarness()
@@ -468,6 +733,31 @@ struct DriveSessionTests {
         #expect(h.session.drive?.plan.isSaved == true)
         #expect(h.session.zoneWarning == "Your route goes through School")
         #expect(h.spoken == ["Your route goes through School."])
+    }
+
+    @Test("Canceled while a saved route with a zone waits for a position: nothing starts")
+    func cancelDuringPositionWait() async {
+        let h = DriveHarness()
+        h.useSavedCommute()
+        h.store.zoneList = [zone(east: 5_000)]
+        h.location.onWait = { [unowned h] in _ = h.session.end(.userEnded) }
+        let outcome = await h.session.start(outbound)
+        #expect(!outcome.didStart)
+        #expect(h.session.phase == .idle)
+        #expect(h.session.drive == nil)
+        #expect(h.clearedAlerts.isEmpty)
+        #expect(h.spoken.isEmpty)
+    }
+
+    @Test("A trip ended while the next stop's route waits for a position: nothing starts")
+    func endTripDuringPositionWait() async {
+        let h = await tripHarness(continuous: false)
+        h.store.zoneList = [zone(east: 500)]
+        h.location.onWait = { [unowned h] in _ = h.session.end(.userEnded) }
+        await h.session.advanceLeg()
+        #expect(h.session.phase == .idle)
+        #expect(h.session.drive == nil)
+        #expect(h.activity.filter { $0.hasPrefix("start") } == ["start:Stop 1"])
     }
 
     @Test("A no-go zone is named for a few seconds at the start, and once more just before it")
@@ -594,6 +884,33 @@ struct DriveSessionTests {
         #expect(preview.routes.map(\.zoneNote?.label) == ["Goes through School"])
     }
 
+    @Test("Each route on the route screen says whether it goes through the zone or around it")
+    func previewNamesZones() async {
+        let h = DriveHarness()
+        h.placeFreshFix()
+        h.store.zoneList = [zone(east: 2_500)]
+        h.fetcher.respond = { origin, target in
+            var around = DriveTestRoad.fetched(from: origin, to: target, seconds: 900)
+            around.polyline = [origin, DriveTestRoad.point(east: 2_500, north: 1_500), target]
+            return [DriveTestRoad.fetched(from: origin, to: target, seconds: 400), around]
+        }
+        let depot = DriveStartRequest.place(name: "Depot", coordinate: DriveTestRoad.point(east: 5_000), address: nil)
+        guard case .needsPreview(let preview) = await h.session.start(depot, preview: .always) else {
+            Issue.record("expected the route screen")
+            return
+        }
+        #expect(preview.labels(for: 0) == ["Avoiding School"])
+        #expect(preview.labels(for: 1) == ["Goes through School"])
+        #expect(preview.passesThroughZone(1))
+
+        h.store.zoneList = []
+        guard case .needsPreview(let plain) = await h.session.start(depot, preview: .always) else {
+            Issue.record("expected the route screen")
+            return
+        }
+        #expect(plain.labels(for: 0).isEmpty)
+    }
+
     // MARK: - End and saving
 
     @Test("Saved data that would not open: the drive's recording is kept, and the next good launch stores it")
@@ -643,16 +960,28 @@ struct DriveSessionTests {
         #expect(h.wiring.cancelled == 1)
     }
 
-    @Test("Arrive and walk away: the drive is saved at arrival and its clock stops there")
+    @Test("Arrive, look for a space and park: map, exact position and a lit screen stay until then, and the drive ends at the door")
     func arrivalSavesOnce() async {
         let h = await startedHarness(lengthMeters: 1_000)
         h.drive(from: 0, to: 950)
         h.arrive(lengthMeters: 1_000)
         #expect(h.session.phase == .arrived)
+        #expect(h.activity.last == "arrived")
+        h.drive(from: 1_000, to: 1_040, speed: 4)
+        h.stand(at: 1_042, seconds: 30)
+        #expect(!h.session.isParked)
+        #expect(h.screenAwake.last == true)
+        #expect(h.location.navigationMode && !h.location.isEased)
+        #expect(h.records.isEmpty)
+        #expect(h.routeSavePrompts.isEmpty)
+
+        h.stand(at: 1_042, seconds: 35)
+        #expect(h.session.isParked)
+        #expect(h.session.phase == .arrived)
         #expect(h.records.count == 1)
         #expect(h.records.first?.completed == true)
         #expect(h.screenAwake.last == false)
-        #expect(!h.location.navigationMode)
+        #expect(h.location.isEased)
 
         h.clock.advance(65 * 60)
         h.session.ingest(DriveTestRoad.fix(east: 996, speed: 0, at: h.clock.now))
@@ -689,14 +1018,162 @@ struct DriveSessionTests {
         #expect(h.session.drive == nil)
     }
 
-    @Test("An arrived drive ends once the car has left")
-    func arrivedDriveEndsOnLeaving() async {
+    @Test("Someone is dropped off: the drive closes by itself half a kilometer on, and only the reminder asks")
+    func dropOff() async {
+        let h = DriveHarness()
+        h.useSavedCommute(lengthMeters: 1_000)
+        h.store.wantsRoute = true
+        _ = await h.session.start(outbound)
+        h.drive(from: 0, to: 950)
+        h.arrive(lengthMeters: 1_000)
+        h.stand(at: 996, seconds: 12, every: 1)
+        h.drive(from: 1_010, to: 1_480)
+        #expect(h.session.phase == .arrived)
+        h.drive(from: 1_493, to: 1_520)
+        #expect(h.session.phase == .idle)
+        #expect(!h.session.wasEndedByDriver)
+        #expect(h.session.routeSaveOffer == nil)
+        #expect(h.routeSavePrompts.count == 1)
+    }
+
+    @Test("A lap around the block without stopping keeps the map, up to half a mile")
+    func lapAroundTheBlock() async {
         let h = await startedHarness(lengthMeters: 1_000)
         h.drive(from: 0, to: 950)
         h.arrive(lengthMeters: 1_000)
-        h.clock.advance(30)
-        h.session.ingest(DriveTestRoad.fix(east: 1_300, at: h.clock.now))
+        h.drive(from: 1_010, to: 1_700)
+        #expect(h.session.phase == .arrived)
+        #expect(h.fetcher.calls.isEmpty)
+        h.drive(from: 1_713, to: 1_820)
         #expect(h.session.phase == .idle)
+    }
+
+    /// Drives 1,000 m to a place and 153 m past its entrance, with a way around the block to be found.
+    private func missedEntrance(stopping: Bool = false) async -> DriveHarness {
+        let h = DriveHarness()
+        h.placeFreshFix()
+        _ = await h.session.start(.place(
+            name: "Bakery", coordinate: DriveTestRoad.point(east: 1_000), address: nil
+        ))
+        h.drive(from: 0, to: 950)
+        h.arrive(lengthMeters: 1_000)
+        if stopping { h.stand(at: 1_005, seconds: 12, every: 1) }
+        h.guidanceSpeech.clear()
+        h.fetcher.respond = { origin, _ in
+            let corners = [
+                origin, DriveTestRoad.point(east: 1_500), DriveTestRoad.point(east: 1_500, north: 200),
+                DriveTestRoad.point(east: 1_000, north: 200), DriveTestRoad.point(east: 1_000),
+            ]
+            let streets = ["", "Turn left onto North Street", "Turn left onto West Street",
+                           "Turn left onto South Street", "Arrive at your destination"]
+            return [FetchedRoute(
+                polyline: corners,
+                steps: zip(streets, corners).enumerated().map { index, step in
+                    NavStep(
+                        instruction: step.0, distance: index == 0 ? 0 : 250, coordinate: step.1,
+                        maneuverSymbol: index == 4 ? "flag.fill" : "arrow.turn.up.left"
+                    )
+                },
+                expectedTravelTime: 120, distance: 1_200, name: "North Street", mkRoute: nil
+            )]
+        }
+        h.drive(from: 1_010, to: 1_160)
+        await h.session.wayBackTask?.value
+        return h
+    }
+
+    @Test("Past the entrance of a new place: the way back is given, and it arrives again at the door")
+    func wayBack() async {
+        let h = await missedEntrance()
+        #expect(h.fetcher.calls.count == 2)
+        #expect(h.session.phase == .active)
+        #expect(h.activity.last == "start:Bakery")
+        h.drive(from: 1_166, to: 1_320)
+        #expect(h.guidanceSpeech.texts.first?.hasPrefix("To get back, in ") == true)
+        #expect(h.guidanceSpeech.texts.first?.hasSuffix(" turn left onto North Street") == true)
+        #expect(h.guidanceSpeech.texts.dropFirst().allSatisfy { !$0.contains("To get back") })
+
+        h.stand(at: 1_060, seconds: 12, every: 1)
+        #expect(h.session.phase == .arrived)
+        h.drive(from: 1_070, to: 1_300)
+        #expect(h.session.phase == .arrived)
+        #expect(h.fetcher.calls.count == 2)
+    }
+
+    @Test("The way back is ignored: half a mile on, the drive closes as one that arrived")
+    func wayBackIgnored() async {
+        let h = await missedEntrance()
+        h.drive(from: 1_166, to: 1_830)
+        #expect(h.session.phase == .idle)
+        #expect(h.records.count == 1)
+        #expect(h.records.first?.completed == true)
+        #expect(h.spoken.isEmpty)
+    }
+
+    @Test("Stopped at the door and driving on is a drop-off, not a missed entrance")
+    func noWayBackAfterStopping() async {
+        let h = await missedEntrance(stopping: true)
+        #expect(h.fetcher.calls.count == 1)
+        #expect(h.session.phase == .arrived)
+    }
+
+    @Test("Stopped at a light one street short: the arrival goes away when the car drives on, and comes again at the door")
+    func arrivedAtALight() async {
+        let h = DriveHarness()
+        h.useSavedCommute(lengthMeters: 1_000)
+        h.store.commute?.context.destination = DriveTestRoad.point(east: 1_200)
+        _ = await h.session.start(outbound)
+        h.drive(from: 0, to: 890)
+        h.stand(at: 895, north: 40, seconds: 12, every: 1)
+        #expect(h.session.phase == .arrived)
+        h.guidanceSpeech.clear()
+        h.drive(from: 900, to: 940)
+        #expect(h.session.phase == .active)
+        #expect(!h.engine.hasArrived)
+        #expect(h.spoken.isEmpty)
+        #expect(!h.guidanceSpeech.texts.contains { $0.contains("arrived") })
+        h.drive(from: 953, to: 990)
+        #expect(h.session.phase == .arrived)
+        _ = h.session.end(.userEnded)
+        #expect(h.records.count == 1)
+    }
+
+    @Test("The car's screen goes off after arriving: parked at once")
+    func carLeavesAfterArriving() async {
+        let h = await startedHarness(lengthMeters: 1_000)
+        h.session.carConnected()
+        h.drive(from: 0, to: 950)
+        h.arrive(lengthMeters: 1_000)
+        h.stand(at: 996, seconds: 3, every: 1)
+        #expect(!h.session.isParked)
+        h.session.carDisconnected()
+        #expect(h.session.isParked)
+        #expect(h.records.count == 1)
+    }
+
+    @Test("A new drive drops the question about the one before, and its reminder")
+    func newDriveDropsTheOffer() async {
+        let h = DriveHarness()
+        h.useSavedCommute(lengthMeters: 1_000)
+        h.store.wantsRoute = true
+        _ = await h.session.start(outbound)
+        h.drive(from: 0, to: 950)
+        h.arrive(lengthMeters: 1_000)
+        h.stand(at: 996, seconds: 70)
+        #expect(h.session.routeSaveOffer != nil)
+        let cancelled = h.cancelledPrompts
+        _ = await h.session.start(outbound)
+        #expect(h.session.routeSaveOffer == nil)
+        #expect(h.cancelledPrompts == cancelled + 1)
+    }
+
+    @Test("The save page is about the tapped reminder first, then the page already open, then the offer")
+    func routeSavePage() {
+        let (tapped, shown, offered) = (UUID(), UUID(), UUID())
+        #expect(HomeView.routeSaveDrive(tapped: tapped, offered: offered, shown: shown, phase: .idle) == tapped)
+        #expect(HomeView.routeSaveDrive(tapped: nil, offered: offered, shown: shown, phase: .idle) == shown)
+        #expect(HomeView.routeSaveDrive(tapped: nil, offered: offered, shown: nil, phase: .arrived) == offered)
+        #expect(HomeView.routeSaveDrive(tapped: tapped, offered: nil, shown: nil, phase: .active) == nil)
     }
 
     @Test("Arrival is at the real destination, not only where the route line ends")
@@ -722,6 +1199,8 @@ struct DriveSessionTests {
         _ = await h.session.start(outbound)
         h.drive(from: 0, to: 950)
         h.arrive(lengthMeters: 1_000)
+        h.stand(at: 996, seconds: 70)
+        let cancelled = h.cancelledPrompts
         #expect(h.session.routeSaveOffer?.points.count == 75)
         #expect(h.session.routeSaveOffer?.recordID == h.records.first?.id)
         #expect(h.routeSavePrompts == h.records.map(\.id))
@@ -731,7 +1210,7 @@ struct DriveSessionTests {
 
         h.session.clearRouteSaveOffer()
         #expect(h.session.routeSaveOffer == nil)
-        #expect(h.cancelledPrompts == 1)
+        #expect(h.cancelledPrompts == cancelled + 1)
     }
 
     @Test("A drive the store does not want as a route is saved without an offer")
@@ -1231,14 +1710,19 @@ struct DriveSessionTests {
         return h
     }
 
-    @Test("Continuous trip, phone locked: the next leg starts by itself")
+    @Test("Continuous trip, phone locked: once the car stands, the next leg is there by itself, without a word")
     func continuousTripAdvances() async {
         let h = await tripHarness(continuous: true)
+        #expect(h.session.phase == .betweenLegs)
+        #expect(h.session.autoAdvanceTask == nil)
+        h.stand(at: 996, seconds: 12, every: 1)
         await h.session.autoAdvanceTask?.value
 
         #expect(h.session.phase == .active)
         #expect(h.session.drive?.context.destinationName == "Stop 2")
-        #expect(h.activity == ["start:Stop 1", "hold", "start:Stop 2"])
+        #expect(h.activity == ["start:Stop 1", "hold", "start:Stop 2", "hold"])
+        #expect(h.session.isAtTripStop)
+        #expect(h.location.timesSwitchedOff == 0)
         #expect(h.records.isEmpty)
         #expect(h.traceFiles.isEmpty)
     }
@@ -1246,6 +1730,7 @@ struct DriveSessionTests {
     @Test("The next leg's route cannot be fetched: the trip waits for the driver and the Live Activity is cancelled")
     func failedAdvanceAsksTheDriver() async {
         let h = await tripHarness(continuous: true, secondLegSaved: false)
+        h.stand(at: 996, seconds: 12, every: 1)
         await h.session.autoAdvanceTask?.value
 
         #expect(h.session.phase == .betweenLegs)
@@ -1253,6 +1738,7 @@ struct DriveSessionTests {
         #expect(h.session.drive == nil)
         #expect(h.session.tripArrival?.arrivedStopName == "Stop 1")
         #expect(h.activity.last == "end:cancelled")
+        #expect(!h.location.navigationMode)
 
         _ = h.session.end(.tripPaused)
         #expect(h.store.pausedTrips == 1)
@@ -1262,6 +1748,10 @@ struct DriveSessionTests {
     @Test("Manual trip: the leg stands down and the driver starts the next one")
     func manualTripWaits() async {
         let h = await tripHarness(continuous: false)
+        #expect(h.store.legIndex == 1)
+        #expect(!h.session.awaitingNextLeg)
+        #expect(h.engine.hasArrived)
+        h.stand(at: 996, seconds: 12, every: 1)
         #expect(h.session.awaitingNextLeg)
         #expect(h.session.drive == nil)
         #expect(h.activity.last == "hold")
@@ -1272,12 +1762,40 @@ struct DriveSessionTests {
         #expect(!h.session.awaitingNextLeg)
     }
 
+    @Test("Driving on past a stop: 500 feet later the question about the next leg comes up")
+    func manualStopPassed() async {
+        let h = await tripHarness(continuous: false)
+        h.drive(from: 1_010, to: 1_140)
+        #expect(!h.session.awaitingNextLeg)
+        h.drive(from: 1_153, to: 1_153)
+        #expect(h.session.awaitingNextLeg)
+    }
+
     @Test("The driver stops at a trip stop and does not go on: the Live Activity closes and the trip is paused")
     func pausedTripClosesTheActivity() async {
         let h = await tripHarness(continuous: false)
         _ = h.session.end(.tripPaused)
         #expect(h.activity.last == "end:cancelled")
         #expect(h.store.pausedTrips == 1)
+    }
+
+    @Test("A trip ended within two minutes and half a mile of its start counts as not started", arguments: [
+        (700.0, false), (900.0, true),
+    ])
+    func startedByMistake(meters: Double, counts: Bool) async {
+        let h = DriveHarness()
+        let trip = UUID()
+        var first = leg("Stop 1", trip: trip, index: 1, continuous: true)
+        first = TripLeg(
+            context: first.context, address: nil, savedPlan: DriveTestRoad.savedPlan(lengthMeters: 5_000),
+            preferences: first.preferences, isContinuous: true
+        )
+        h.store.legs = [first, leg("Stop 2", trip: trip, index: 2, continuous: true)]
+        _ = await h.session.start(.trip(id: trip))
+        h.drive(from: 0, to: meters)
+        _ = h.session.end(.userEnded)
+        #expect(h.store.undoneTrips == (counts ? 0 : 1))
+        #expect(h.store.pausedTrips == (counts ? 1 : 0))
     }
 
     @Test("Final stop: the trip ends with the arrival message")
@@ -1287,10 +1805,16 @@ struct DriveSessionTests {
         h.drive(from: 0, to: 950)
         h.arrive(lengthMeters: 1_000)
 
-        #expect(h.session.phase == .idle)
+        #expect(h.session.phase == .arrived)
+        #expect(h.session.drive != nil)
         #expect(h.session.tripArrival?.tripCompleted == true)
-        #expect(h.session.activeTripID == nil)
+
+        h.stand(at: 996, seconds: 70)
+        #expect(h.session.isParked)
         #expect(h.activity.last == "end:arrived")
+        _ = h.session.end(.userEnded)
+        #expect(h.session.phase == .idle)
+        #expect(h.session.activeTripID == nil)
         #expect(h.store.pausedTrips == 0)
     }
 
@@ -1408,8 +1932,7 @@ struct DriveSessionTests {
     func closedInTheCar(seconds: Double) async {
         let first = await startedHarness()
         first.drive(from: 0, to: 780)
-        first.mirror.isCarPlayActive = true
-        first.session.carConnectionChanged()
+        first.session.carConnected()
         first.session.appWasClosed(.now)
         #expect(first.archive.load() != nil)
 
@@ -1425,10 +1948,8 @@ struct DriveSessionTests {
     func closedJustAfterTheCarWent() async {
         let first = await startedHarness()
         first.drive(from: 0, to: 780)
-        first.mirror.isCarPlayActive = true
-        first.session.carConnectionChanged()
-        first.mirror.isCarPlayActive = false
-        first.session.carConnectionChanged()
+        first.session.carConnected()
+        first.session.carDisconnected()
 
         let relaunched = DriveHarness(relaunching: first)
         relaunched.clock.now = first.clock.now.addingTimeInterval(120)
@@ -1440,22 +1961,25 @@ struct DriveSessionTests {
     }
 
     @Test("Time spent parked after tapping Go does not count against the usual time")
-    func usualCountsFromDrivingOff() async {
+    func usualCountsFromDrivingOff() async throws {
         func delta(parkedSeconds: Int) async -> Int? {
             let h = DriveHarness()
             h.useSavedCommute()
             h.placeFreshFix()
             h.store.usual = 300
+            h.liveSeconds = 1_200
             _ = await h.session.start(.commute(id: nil, direction: .originToDestination))
             for _ in 0..<parkedSeconds {
                 h.clock.advance(1)
                 h.session.ingest(DriveTestRoad.fix(east: 0, speed: 0, at: h.clock.now))
+                await h.session.timeRefreshTask?.value
             }
-            h.drive(from: 0, to: 130)
+            await driveAnswered(h, from: 0, to: 130)
             return h.usualDelta
         }
-        let atOnce = await delta(parkedSeconds: 0) ?? 0
-        let late = await delta(parkedSeconds: 600) ?? 0
+        let first = await delta(parkedSeconds: 0)
+        let second = await delta(parkedSeconds: 600)
+        let atOnce = try #require(first), late = try #require(second)
         #expect(abs(late - atOnce) <= 1)
     }
 
@@ -1545,6 +2069,7 @@ struct DriveSessionTests {
         relaunched.arrive(lengthMeters: 2_000)
         #expect(relaunched.session.phase == .arrived)
         #expect(!relaunched.motion.isRunning)
+        _ = relaunched.session.end(.userEnded)
         let kept = relaunched.traces.evidence(for: relaunched.records.first?.rawGPSPoints ?? [])
         #expect(kept?.coarse.count == 10)
         #expect(kept?.motion.count == 10)

@@ -26,6 +26,8 @@ struct ArrivalDetector {
     static let parkedSeconds = 10.0
     static let longStopSeconds = 180.0
 
+    /// Arrived because the car stood still, which a red light one street short does too.
+    private(set) var isByStopping = false
     private var closestApproach = Double.greatestFiniteMagnitude
     private var stoppedSince: Date?
     private var lastTime: Date?
@@ -71,8 +73,9 @@ struct ArrivalDetector {
         if let toPin, toPin < Self.reachMeters { return true }
         if passed { return true }
         if stoppedFor >= Self.parkedSeconds - 0.05, nearest <= Self.parkedRadiusMeters, input.offLine > 30 || atEnd {
-            return true
+            isByStopping = true
         }
-        return stoppedFor >= Self.longStopSeconds
+        if stoppedFor >= Self.longStopSeconds { isByStopping = true }
+        return isByStopping
     }
 }

@@ -138,8 +138,21 @@ enum RoadMatcher {
         var builder: LineBuilder
         var filled = 0.0
         var uncertain = 0.0
+        /// Points of the line at the two ends of each such stretch.
+        var filledSpans: [ClosedRange<Int>] = []
+        var uncertainSpans: [ClosedRange<Int>] = []
         /// Edges of the line in order, with whether each lies in or beside a stretch without fixes.
         var checked: [(edge: EdgeIndex, isClose: Bool)] = []
+
+        mutating func markFilled(from first: Int, meters: Double) {
+            filled += meters
+            if let last = builder.line.indices.last, last >= first { filledSpans.append(first...last) }
+        }
+
+        mutating func markUncertain(from first: Int, meters: Double) {
+            uncertain += meters
+            if let last = builder.line.indices.last, last >= first { uncertainSpans.append(first...last) }
+        }
     }
 
     /// Hints settle a tie and never outweigh the fixes; motion and coarse fixes rebuild stretches with none.
@@ -196,14 +209,18 @@ enum RoadMatcher {
                 line: plain.line, stretches: plain.stretches, positions: plain.positions,
                 distanceMeters: plain.distanceMeters, filledMeters: plain.filledMeters,
                 uncertainMeters: max(plain.uncertainMeters, plain.filledMeters),
-                offRoadMeters: plain.offRoadMeters, confidence: plain.confidence
+                offRoadMeters: plain.offRoadMeters, confidence: plain.confidence,
+                filledSpans: plain.filledSpans,
+                uncertainSpans: plain.filledMeters > plain.uncertainMeters ? plain.filledSpans : plain.uncertainSpans
             )
         }
         var uncertain = built.uncertain
+        var uncertainSpans = built.uncertainSpans
         if trace.looksAgain, built.filled > 0 || built.checked.contains(where: { $0.isClose }) {
             let fit = trace.fit(of: best)
             let margin = trace.margin(of: best, built)
             if fit > Tuning.askFit || (margin.map { $0 < Tuning.askMargin } ?? false) {
+                if built.filled > uncertain { uncertainSpans = built.filledSpans }
                 uncertain = max(uncertain, built.filled)
             }
         }
@@ -222,16 +239,32 @@ enum RoadMatcher {
         }
 
         let line = built.builder.line.map(net.coordinate)
+        let along = RouteGeometry.cumulativeDistances(line)
         return RoadMatch(
             line: line,
             stretches: built.builder.stretches,
             positions: positions,
-            distanceMeters: RouteGeometry.cumulativeDistances(line).last ?? 0,
+            distanceMeters: along.last ?? 0,
             filledMeters: built.filled,
             uncertainMeters: uncertain,
             offRoadMeters: trace.offRoad,
-            confidence: lowest
+            confidence: lowest,
+            filledSpans: joined(built.filledSpans, along: along),
+            uncertainSpans: joined(uncertainSpans, along: along)
         )
+    }
+
+    /// Stretches that touch become one.
+    private static func joined(_ spans: [ClosedRange<Int>], along: [Double]) -> [ClosedRange<Double>] {
+        var joined: [ClosedRange<Int>] = []
+        for span in spans {
+            if let last = joined.last, span.lowerBound <= last.upperBound {
+                joined[joined.count - 1] = last.lowerBound...max(last.upperBound, span.upperBound)
+            } else {
+                joined.append(span)
+            }
+        }
+        return joined.map { along[$0.lowerBound]...along[$0.upperBound] }.filter { $0.upperBound > $0.lowerBound }
     }
 
     /// One trace being placed: its fixes, their candidate places, and the joins between them.
@@ -379,6 +412,7 @@ enum RoadMatcher {
                 let isGap = step.isGap && move.join != .backward
                 let isFilled = isGap || (step.isReckoned && move.join != .backward)
                 let isClose = isFilled || beside[used[n]] || beside[used[n + 1]]
+                let first = max(0, built.builder.line.count - 1)
                 let isSlow = isGap && (step.elapsed.map { $0 > move.seconds * Tuning.slowRatio + Tuning.slowExtra } ?? false)
                 switch move.join {
                 case .backward:
@@ -386,8 +420,8 @@ enum RoadMatcher {
                 case .sameEdge:
                     built.builder.add(a.edge, from: a.fraction, to: b.fraction, isFilled: isFilled)
                     built.checked.append((a.edge, isClose))
-                    if isFilled { built.filled += move.length }
-                    if isSlow { built.uncertain += move.length }
+                    if isFilled { built.markFilled(from: first, meters: move.length) }
+                    if isSlow { built.markUncertain(from: first, meters: move.length) }
                 case .path:
                     let found = net.search(
                         from: a.edge, at: a.fraction, to: [(b.edge, b.fraction)], bound: step.bound, rules: step.rules
@@ -402,10 +436,10 @@ enum RoadMatcher {
                     }
                     built.builder.add(b.edge, from: 0, to: b.fraction, isFilled: step.isReckoned)
                     built.checked.append((b.edge, isClose))
-                    if isFilled { built.filled += move.length }
+                    if isFilled { built.markFilled(from: first, meters: move.length) }
                     guard isGap else { continue }
                     if isSlow {
-                        built.uncertain += move.length
+                        built.markUncertain(from: first, meters: move.length)
                     } else if step.elapsed != nil {
                         let inner = Set(path.dropFirst()).union([b.edge])
                         if let other = net.detour(
@@ -415,7 +449,7 @@ enum RoadMatcher {
                             let whole = other.edges.reduce(0.0) { $0 + net.length(of: $1) }
                             let shared = other.edges.filter { inner.contains($0) }.reduce(0.0) { $0 + net.length(of: $1) }
                             if whole > 0, shared / whole < 0.7, other.seconds <= move.seconds * Tuning.detourRatio {
-                                built.uncertain += move.length
+                                built.markUncertain(from: first, meters: move.length)
                             }
                         }
                     }

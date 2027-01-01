@@ -22,6 +22,10 @@ struct RoadReckoningTests {
         let match = try #require(RoadMatcher.match(fixes, on: RoadFixture.graph))
         #expect(RoadFixture.wayIDs(of: match) == [RoadFixture.frontage])
         #expect(match.uncertainMeters > 0)
+        let stretch = try #require(match.uncertainSpans.first)
+        #expect(match.uncertainSpans.count == 1)
+        #expect(abs(stretch.lowerBound - 1500) < 100)
+        #expect(abs(stretch.upperBound - 2500) < 100)
     }
 
     @Test("The same side trip is drawn from the turns the phone felt, and nothing is asked")

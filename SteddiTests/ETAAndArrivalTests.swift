@@ -282,6 +282,76 @@ struct ArrivalReplayTests {
         #expect(reports(step: { Double($0) * 12 }, accuracy: 5) == 1)
     }
 
+    private func arriveOnTheRight() -> (NavigationEngine, RecordingSpeech, ReplayClock, DriveReplay) {
+        let (engine, speech, clock) = DriveReplay.makeEngine()
+        let replay = DriveReplay(polyline: street)
+        engine.startNavigation(polyline: street, steps: [NavStep(
+            instruction: "Your destination is on the right", distance: 1_000,
+            coordinate: street[street.count - 1], maneuverSymbol: "flag.fill"
+        )])
+        DriveReplay.feed(replay.fixes(speed: 10, to: 980), to: engine, clock: clock)
+        return (engine, speech, clock, replay)
+    }
+
+    @Test("The side is said first and stays up while the car rolls to the door, until it has stood ten seconds")
+    func sideOfTheStreet() {
+        let (engine, speech, clock, replay) = arriveOnTheRight()
+        #expect(engine.hasArrived)
+        #expect(speech.texts.last == "Your destination is on the right. You have arrived")
+        #expect(engine.arrivalSide == .right)
+        let banner = NavDisplay.banner(NavReadout(engine: engine, session: nil), destination: "Bakery")
+        #expect(banner.headline == "On the right" && banner.title == "Bakery")
+
+        var time = clock.now
+        for second in 0...11 {
+            time = time.addingTimeInterval(1)
+            DriveReplay.feed([replay.fix(at: 995, speed: 0, time: time)], to: engine, clock: clock)
+            if second == 5 { #expect(engine.arrivalSide == .right) }
+        }
+        #expect(engine.arrivalSide == .none)
+        engine.stopNavigation()
+    }
+
+    @Test("Past the door, the side is no longer true")
+    func sidePassed() {
+        let (engine, _, clock, _) = arriveOnTheRight()
+        let end = street[street.count - 1]
+        for (second, meters) in [10.0, 25, 40].enumerated() {
+            DriveReplay.feed([DriveReplay.fix(
+                RouteGeometry.offsetCoordinate(end, distanceMeters: meters, bearingDegrees: 0),
+                speed: 10, course: 0, time: clock.now.addingTimeInterval(1)
+            )], to: engine, clock: clock)
+            #expect(engine.arrivalSide == (second < 2 ? .right : .none))
+        }
+        engine.stopNavigation()
+    }
+
+    @Test("A place is marked for the last 400 m, at the end of the line when it lies far from it")
+    func destinationMark() throws {
+        let (engine, _, clock) = DriveReplay.makeEngine()
+        let replay = DriveReplay(polyline: street)
+        let end = street[street.count - 1]
+        let pin = RouteGeometry.offsetCoordinate(end, distanceMeters: 90, bearingDegrees: 90)
+        engine.startNavigation(polyline: street, steps: [], destination: pin)
+        DriveReplay.feed(replay.fixes(speed: 10, to: 500), to: engine, clock: clock)
+        engine.marksDestination = true
+        #expect(engine.destinationMark == nil)
+        DriveReplay.feed(
+            replay.fixes(speed: 10, from: 510, to: 650, startingAt: clock.now.addingTimeInterval(1)),
+            to: engine, clock: clock
+        )
+        engine.marksDestination = false
+        #expect(engine.destinationMark == nil)
+        engine.marksDestination = true
+        let mark = try #require(engine.destinationMark)
+        #expect(RouteGeometry.haversineDistance(from: mark, to: pin) < 1)
+        engine.destinationPin = RouteGeometry.offsetCoordinate(end, distanceMeters: 300, bearingDegrees: 90)
+        let atEnd = try #require(engine.destinationMark)
+        #expect(RouteGeometry.haversineDistance(from: atEnd, to: end) < 1)
+        engine.stopNavigation()
+        #expect(engine.destinationMark == nil)
+    }
+
     @Test("Fixes after arrival change nothing and say nothing more")
     func arrivalFiresOnce() {
         let (engine, speech, clock) = DriveReplay.makeEngine()

@@ -28,12 +28,16 @@ struct DataEraser {
     static let personalKeys = [
         "steddi.commuteNotificationLastSchedule",
         PendingRouteSaveStore.key,
+        StoredPosition.key,
+        UnfinishedDrive.key,
+        RouteSaveAnswers.key,
         PlaceTimeZones.key,
-        ZoneLineMemory.key,
-        SunPlace.key
+        ZoneLineMemory.key
     ]
     static let personalKeyPrefixes = [
-        CommuteNotificationCenter.cooldownKeyPrefix,
+        "steddi.lastCommuteNotificationTime.",
+        CommuteAlertHistory.keyPrefix,
+        DepartureLog.keyPrefix,
         CommuteETABaseline.keyPrefix,
         "steddi.learnedWeights."
     ]
@@ -43,7 +47,10 @@ struct DataEraser {
         NavigationStateManager.kDestinationZone,
         NavigationStateManager.kIsNavigating,
         NavigationStateManager.kETAMinutes,
-        NavigationStateManager.kETAUpdatedAt
+        NavigationStateManager.kETAUpdatedAt,
+        NavigationStateManager.kETAIsSaved,
+        NavigationStateManager.kLeavingFrom,
+        NavigationStateManager.kLeavingUntil
     ]
 
     let context: ModelContext
@@ -66,6 +73,7 @@ struct DataEraser {
                 URL.documentsDirectory.appending(path: "DownloadedRoutes"),
                 DriveTraceStore.folder,
                 RoadAheadCache.folder,
+                SunPlace.folder,
                 caches.appending(path: "RoadFiles"),
                 caches.appending(path: "SteadyRouteCache"),
                 caches.appending(path: "SpeedLimits"),

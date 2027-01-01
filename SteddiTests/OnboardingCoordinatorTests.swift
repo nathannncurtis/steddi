@@ -163,7 +163,8 @@ struct OnboardingCoordinatorTests {
 
     @Test("Setup's last animation ends on Home's search field")
     func landsOnTheSearchField() {
-        #expect(HomeTopBar.fieldTop == 62)
+        #expect(HomeTopBar.top(below: 59) == 59)
+        #expect(HomeTopBar.top(below: 0) == 20)
         #expect(HomeTopBar.buttonsWidth == 112)
     }
 

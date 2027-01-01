@@ -2,6 +2,8 @@ import SwiftUI
 import CoreLocation
 import UIKit
 
+private let navScreenSpace = "nav.screen"
+
 /// The driving screen's controls and readouts, drawn over the map.
 /// What each piece says is decided in `NavDisplay`, what fits in `NavLayout`.
 struct SteddiNavOverlay: View {
@@ -14,6 +16,8 @@ struct SteddiNavOverlay: View {
     var commute: Commute? = nil
     var direction: CommuteDirection? = nil
     var tripContext: TripNavContext? = nil
+    /// Told how much of the map the bar and the cards on it cover.
+    var onCover: (MapCover) -> Void = { _ in }
 
     @AppStorage("accentColor") private var accentColor = "lavender"
     @AppStorage("steddi.voiceGuidanceEnabled") var isVoiceOn: Bool = true
@@ -76,8 +80,9 @@ struct SteddiNavOverlay: View {
                 zoneWarning: session?.zoneWarning,
                 simplified: DisplayModeService.shared.useSimplifiedInstructions
             ),
-            ahead: readout.hasArrived ? nil : NavDisplay.ahead(
-                camera: camera, condition: engine.approachingRoadCondition, position: engine.currentCoordinate
+            ahead: NavDisplay.ahead(
+                camera: camera, condition: engine.approachingRoadCondition, position: engine.currentCoordinate,
+                hasArrived: readout.hasArrived, isParked: session?.isParked == true
             ),
             suggestion: readout.hasArrived ? nil : navState.rerouteSuggestion,
             isFreeLook: mapState.isFreeLook,
@@ -85,7 +90,7 @@ struct SteddiNavOverlay: View {
             hasWeather: WeatherKitService.shared.getCachedCondition()?.symbol != nil,
             badges: RoutePreferences.resolve(commute: commute)
                 .labels(for: session?.drive?.plan, lacksLiveTraffic: session?.lacksLiveTraffic == true),
-            isDone: readout.hasArrived && tripContext == nil
+            isDone: readout.hasArrived && session?.phase == .arrived
         )
     }
 
@@ -223,6 +228,9 @@ struct SteddiNavOverlay: View {
             }
             .frame(minHeight: screen.buttonSize + (moment.isFreeLook ? NavLayout.pillHeight + 8 : 0))
             .padding(.vertical, NavLayout.controlGap / 2)
+            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(navScreenSpace)).maxY } action: { top in
+                onCover(MapCover(bottom: max(0, CGFloat(screen.height) - top)))
+            }
 
             if let ahead = moment.ahead, let card = moment.aheadCard {
                 aheadCard(ahead, card, screen).padding(.bottom, 8)
@@ -238,6 +246,7 @@ struct SteddiNavOverlay: View {
         }
         .padding(.top, screen.top)
         .padding(.horizontal, 16)
+        .coordinateSpace(.named(navScreenSpace))
     }
 
     // MARK: - Landscape
@@ -252,6 +261,9 @@ struct SteddiNavOverlay: View {
                 }
                 Spacer(minLength: 0)
                 controls(.row, isFreeLook: false, screen)
+                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(navScreenSpace)).minY } action: { top in
+                        onCover(.besideDrive(on: screen, controlsTop: top))
+                    }
                 bottomBar(moment, screen)
                     .overlay(alignment: .top) { toastView(screen) }
             }
@@ -287,6 +299,7 @@ struct SteddiNavOverlay: View {
         .padding(.bottom, screen.bottom)
         .padding(.leading, screen.leading)
         .padding(.trailing, screen.trailing)
+        .coordinateSpace(.named(navScreenSpace))
     }
 
     // MARK: - Banners
@@ -550,6 +563,8 @@ struct SteddiNavOverlay: View {
                         .legibleOverMap()
                         .lineLimit(2)
                         .minimumScaleFactor(0.7)
+                } else if moment.readout.hasArrived {
+                    Color.clear.frame(height: 1)
                 } else {
                     tripSummary(NavDisplay.trip(moment.readout), screen)
                         .opacity(moment.readout.isTimeOld ? 0.6 : 1)

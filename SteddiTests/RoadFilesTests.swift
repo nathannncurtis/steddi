@@ -390,6 +390,27 @@ struct RoadFilesTests {
         #expect(cameras[1].travelBearing != nil)
     }
 
+    @Test("Limits in Steddi's own files arrive while another request holds the map servers' line")
+    @MainActor
+    func limitsDoNotWait() async throws {
+        let line = OverpassQueue()
+        await line.enter()
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("RoadFilesTests-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let service = OSMSpeedLimitService(
+            transport: { _ in throw URLError(.notConnectedToInternet) },
+            cacheDirectory: folder, queue: line, files: try town().roadFiles()
+        )
+        let finished = await TimeLimit.value(within: 20) { () -> Bool? in
+            await service.prefetch(for: mainLine, routeKey: "main")
+            return true
+        }
+        #expect(finished == true)
+        #expect(service.loadedRouteKey == "main")
+        #expect(service.speedLimit(at: mainLine[0], heading: 90)?.mph == 45)
+    }
+
     @Test("A route that leaves the files gets no half answer")
     func partlyOutside() async throws {
         let long = mainLine + [CLLocationCoordinate2D(latitude: 39.05, longitude: -97.8)]

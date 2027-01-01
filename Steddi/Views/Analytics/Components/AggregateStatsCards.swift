@@ -1,55 +1,54 @@
 import SwiftUI
 
-/// Window-level stat card grid: drive count, average, total time, traffic
-/// time, and a typical-vs-slow-day split (median / p90).
+/// Drives, time driving and slow time of a window, and what each way of the main commute usually takes.
+/// Dashes stand in until the drives have been counted.
 struct AggregateStatsCards: View {
-    let stats: AggregateStats
+    static let dash = "\u{2014}"
+    /// A fifth of the time at the wheel.
+    static let heavyShare = 0.2
+    static let leastSlowSeconds = 30.0
+
+    let stats: AggregateStats?
 
     var body: some View {
         VStack(spacing: 12) {
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
-                StatCard(value: "\(stats.driveCount)", label: "Drives", icon: "car.fill")
+            HStack(spacing: 12) {
                 StatCard(
-                    value: AnalyticsFormat.duration(seconds: stats.averageDurationSeconds),
-                    label: "Avg drive", icon: "clock"
+                    value: stats.map { "\($0.driveCount)" } ?? Self.dash,
+                    label: stats?.driveCount == 1 ? "Drive" : "Drives", icon: "car.fill"
                 )
                 StatCard(
-                    value: AnalyticsFormat.duration(seconds: stats.totalDrivingSeconds),
+                    value: stats.map { AnalyticsFormat.duration(seconds: $0.totalDrivingSeconds) } ?? Self.dash,
                     label: "Time driving", icon: "steeringwheel"
                 )
+            }
+            if let stats, stats.totalTrafficSeconds >= Self.leastSlowSeconds {
+                let isHeavy = stats.totalTrafficSeconds >= stats.totalDrivingSeconds * Self.heavyShare
                 StatCard(
                     value: AnalyticsFormat.duration(seconds: stats.totalTrafficSeconds),
-                    label: "In traffic", icon: "car.rear.waves.up",
-                    tint: stats.totalTrafficSeconds > 0 ? SteddiTheme.warmRedText : SteddiTheme.sageText
+                    label: "Slow or stopped", icon: "car.rear.waves.up",
+                    tint: isHeavy ? SteddiTheme.warmRedText : SteddiTheme.textPrimary
                 )
             }
-
-            // Median vs p90 only means something once there's a spread of
-            // drives to take percentiles over.
-            if stats.driveCount >= 5 {
-                splitRow
+            ForEach(stats?.ways ?? []) { way in
+                wayRow(way)
             }
         }
     }
 
-    /// "Typical drive" (median) vs "slow day" (p90) split.
-    private var splitRow: some View {
-        HStack(spacing: 0) {
-            splitCell(
-                value: AnalyticsFormat.duration(seconds: stats.medianDurationSeconds),
-                label: "Typical drive",
-                tint: SteddiTheme.sageText
-            )
-            Rectangle()
-                .fill(SteddiTheme.textMuted.opacity(0.2))
-                .frame(width: 1, height: 36)
-            splitCell(
-                value: AnalyticsFormat.duration(seconds: stats.p90DurationSeconds),
-                label: "Slow day (90th)",
-                tint: SteddiTheme.warmRedText
-            )
+    private func wayRow(_ way: WayStats) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(way.label)
+                .font(SteddiTheme.heading(15))
+                .foregroundStyle(SteddiTheme.textPrimary)
+                .lineLimit(2)
+            HStack(spacing: 12) {
+                figure("Typical", AnalyticsFormat.duration(seconds: way.typicalSeconds), tint: SteddiTheme.textPrimary)
+                figure("Slow", AnalyticsFormat.duration(seconds: way.slowSeconds), tint: SteddiTheme.warmRedText)
+            }
         }
-        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(StatCard.padding)
         .background {
             RoundedRectangle(cornerRadius: SteddiTheme.radiusCard)
                 .fill(SteddiTheme.surfaceSecondary)
@@ -58,23 +57,21 @@ struct AggregateStatsCards: View {
                         .stroke(SteddiTheme.accent.opacity(0.08), lineWidth: 1)
                 )
         }
+        .accessibilityElement(children: .combine)
     }
 
-    private func splitCell(value: String, label: String, tint: Color) -> some View {
-        VStack(spacing: 4) {
+    private func figure(_ label: String, _ value: String, tint: Color) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text(label)
+                .font(SteddiTheme.body(13))
+                .foregroundStyle(SteddiTheme.textSecondary)
             Text(value)
                 .font(SteddiTheme.mono(17))
                 .foregroundStyle(tint)
-                .lineLimit(1)
-                .minimumScaleFactor(0.5)
-            Text(label)
-                .font(SteddiTheme.text(11, .medium))
-                .foregroundStyle(SteddiTheme.textSecondary)
-                .textCase(.uppercase)
-                .kerning(0.5)
         }
-        .padding(.horizontal, 4)
-        .frame(maxWidth: .infinity)
+        .lineLimit(1)
+        .minimumScaleFactor(0.5)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -85,10 +82,9 @@ struct AggregateStatsCards: View {
             driveCount: 24,
             totalDrivingSeconds: 24 * 32 * 60,
             totalTrafficSeconds: 24 * 7 * 60,
-            averageDurationSeconds: 32 * 60,
-            medianDurationSeconds: 30 * 60,
-            p90DurationSeconds: 44 * 60,
-            weekdayAverages: []
+            ways: [WayStats(
+                id: "work", label: "To Work", typicalSeconds: 35 * 60, slowSeconds: 48 * 60, driveCount: 12
+            )]
         ))
         .padding()
     }

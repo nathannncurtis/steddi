@@ -28,6 +28,8 @@ struct SpeechRequest {
     /// Identifies a maneuver prompt so a lost one can be reported.
     var key: String? = nil
     var isSample = false
+    /// Why the driver is told this, said before it.
+    var lead: String? = nil
 
     static let secondsPerCharacter = 0.07
     static let maxLookaheadSeconds = 4.0
@@ -37,15 +39,24 @@ struct SpeechRequest {
 
     /// The words to speak with the car at `along`, with the distance that is left when the sentence ends.
     func text(at along: Double?, speed: Double = 0, leadIn: TimeInterval = 0) -> String {
-        guard let distanceToAlong, let along else { return body }
+        switch (lead, distanceAmount(at: along, speed: speed, leadIn: leadIn)) {
+        case (nil, nil): return body
+        case (nil, let amount?): return "In \(amount), \(SpokenText.midSentence(body))"
+        case (let lead?, nil): return "\(lead), \(SpokenText.midSentence(body))"
+        case (let lead?, let amount?): return "\(lead), in \(amount) \(SpokenText.midSentence(body))"
+        }
+    }
+
+    private func distanceAmount(at along: Double?, speed: Double, leadIn: TimeInterval) -> String? {
+        guard let distanceToAlong, let along else { return nil }
         var distance = distanceToAlong - along
-        guard SpokenText.distanceAmount(meters: distance) != nil else { return body }
+        guard SpokenText.distanceAmount(meters: distance) != nil else { return nil }
         if speed >= Self.lookaheadMinimumSpeed {
-            let sentence = leadIn + Double(body.count + 15) * Self.secondsPerCharacter
+            let characters = body.count + (lead?.count ?? 0) + 15
+            let sentence = leadIn + Double(characters) * Self.secondsPerCharacter
             distance = max(Self.smallestSpokenMeters, distance - speed * min(Self.maxLookaheadSeconds, sentence))
         }
-        guard let amount = SpokenText.distanceAmount(meters: distance) else { return body }
-        return "In \(amount), \(SpokenText.midSentence(body))"
+        return SpokenText.distanceAmount(meters: distance)
     }
 }
 
@@ -86,9 +97,9 @@ struct SpeechArbiter {
         return keys
     }
 
-    /// Nothing but an arrival line is still worth waiting for once the drive is over.
-    mutating func keepOnlyArrivalWaiting() {
-        waiting.removeAll { $0.request.priority != .arrival }
+    /// Turns and alerts mean nothing once the drive is over. An arrival, or why the next leg did not start, still does.
+    mutating func dropWaitingGuidance() {
+        waiting.removeAll { $0.request.priority.isTurn || $0.request.priority.isAlert }
     }
 
     mutating func dropWaitingTurns() {

@@ -319,7 +319,7 @@ final class VoiceGuidanceService: GuidanceSpeaking {
         isGuiding = false
         ducking.setRingingKeepsSound(false)
         waitingForQuiet.removeAll()
-        arbiter.keepOnlyArrivalWaiting()
+        arbiter.dropWaitingGuidance()
         guard finishingSentence, !arbiter.isIdle else {
             stop()
             return

@@ -50,4 +50,38 @@ struct GeocodingServiceRankTests {
         #expect(ranked.count == limit)
         #expect(ranked.map(\.name) == ["place-0", "place-1", "place-2"])
     }
+
+    private func named(_ name: String, rank: Int, eastDegrees: Double) -> (result: GeocodingResult, apiRank: Int) {
+        let at = CLLocationCoordinate2D(latitude: 34.0, longitude: -118.0 + eastDegrees)
+        return (GeocodingResult(name: name, address: "addr", coordinate: at), rank)
+    }
+
+    @Test("Apple's first answer stays in the list when ten nearer places outscore it")
+    func firstAnswerStays() {
+        let far = named("Juniper Lake Lodge", rank: 0, eastDegrees: 0.9)
+        let window = [far] + (1...15).map { entry(rank: $0, eastDegrees: 0.001) }
+        let ranked = GeocodingService.rank(window, proximity: Self.user, limit: 10, query: "juniper lodge")
+        #expect(ranked.count == 10)
+        #expect(ranked.last?.name == "Juniper Lake Lodge")
+    }
+
+    @Test("A place whose name is exactly what was typed is at the top, however far it is")
+    func exactNameLeads() {
+        let window = (0..<15).map { entry(rank: $0, eastDegrees: 0.001) }
+            + [named("Café Juniper", rank: 15, eastDegrees: 0.9)]
+        let ranked = GeocodingService.rank(window, proximity: Self.user, limit: 10, query: " cafe juniper ")
+        #expect(ranked.count == 10)
+        #expect(ranked.first?.name == "Café Juniper")
+        #expect(ranked.contains { $0.name == "place-0" })
+    }
+
+    @Test("Of several places with the name that was typed, the nearest leads")
+    func nearestExactNameLeads() {
+        let window = [
+            named("Corner Coffee", rank: 0, eastDegrees: 0.8), named("Corner Coffee", rank: 1, eastDegrees: 0.01),
+            entry(rank: 2, eastDegrees: 0.001),
+        ]
+        let ranked = GeocodingService.rank(window, proximity: Self.user, limit: 10, query: "corner coffee")
+        #expect(ranked.map(\.coordinate.longitude) == [-117.99, -117.2, -117.999])
+    }
 }

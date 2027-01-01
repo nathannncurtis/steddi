@@ -150,7 +150,7 @@ struct LiveActivityServiceTests {
             tripContext: TripActivityContext(tripName: "Errands", legIndex: 1, totalLegs: 2)
         )
         client.refusesRequests = true
-        service.holdForNextLeg()
+        service.holdForNextLeg(nextStop: "Library")
         service.startActivity(
             destinationName: "Library", engine: engine,
             tripContext: TripActivityContext(tripName: "Errands", legIndex: 2, totalLegs: 2)
@@ -161,17 +161,15 @@ struct LiveActivityServiceTests {
         #expect(client.shown.map(\.destinationName) == ["Bakery", "Bakery", "Library"])
         #expect(client.shown[1].phase == .stopReached)
         #expect(client.shown.last?.legIndex == 2)
-    }
+        #expect(client.shown.last?.nextStopName == nil)
+        #expect(client.shown[1].display(isStale: false).detail == "Next stop: Library")
+        // Standing at a stop with nothing to update is not a fault.
+        #expect(client.shown[1].display(isStale: true).headline == "Arrived at Bakery")
 
-    @Test("A stop with no next leg closes the activity")
-    func abandonedHandoffCloses() async throws {
-        let service = LiveActivityService(client: client, legHandoffTimeout: .milliseconds(1))
-        service.startActivity(destinationName: "Bakery", engine: engine)
-        service.holdForNextLeg()
-        while !service.sessionEnded { await Task.yield() }
+        // The next leg is already loaded while the car still stands at the stop.
+        service.holdForNextLeg(nextStop: "Library")
         await service.drain()
-        #expect(client.log.last == "end")
-        #expect(client.ends.last?.state == nil)
+        #expect(client.shown.last?.display(isStale: false).headline == "Arrived at Bakery")
     }
 
     @Test("Switching routes mid-drive leaves one activity")

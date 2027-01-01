@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// One drive in the analytics list: name, date, duration, and a traffic
-/// chip when meaningful. Reads only cached summary fields — tapping it is
+/// One drive in the history list: where it went, when, how long it took, and its slow time
+/// when there was a lot of it. Reads only cached summary fields — tapping it is
 /// what triggers the (lazy) GPS decode in DriveDetailView.
 struct DriveRowCard: View {
     let record: DriveRecord
@@ -9,22 +9,23 @@ struct DriveRowCard: View {
     var body: some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
-                Text(record.associatedCommute?.name ?? "Drive")
+                Text(record.title)
                     .font(SteddiTheme.text(15, .medium))
                     .foregroundStyle(SteddiTheme.textPrimary)
-                Text(record.startedAt.formatted(.dateTime.weekday(.wide).month(.abbreviated).day().hour().minute()))
+                Text(record.endedEarly == true ? "\(record.dateText()) \u{00B7} ended early" : record.dateText())
                     .font(SteddiTheme.text(12))
                     .foregroundStyle(SteddiTheme.textSecondary)
             }
 
             Spacer(minLength: 8)
 
-            if let traffic = record.trafficDurationSeconds, traffic >= 60 {
-                trafficChip(seconds: traffic)
+            if let slow = record.trafficDurationSeconds,
+               DriveMeasure.isHeavy(slow: slow, driving: record.drivingSeconds) {
+                trafficChip(seconds: slow)
             }
 
-            if let duration = record.totalDurationSeconds {
-                Text(AnalyticsFormat.duration(seconds: duration))
+            if record.drivingSeconds > 0 {
+                Text(AnalyticsFormat.duration(seconds: record.drivingSeconds))
                     .font(SteddiTheme.mono(15))
                     .foregroundStyle(SteddiTheme.textPrimary)
             }
@@ -51,10 +52,12 @@ struct DriveRowCard: View {
         HStack(spacing: 3) {
             Image(systemName: "car.rear.waves.up")
                 .font(SteddiTheme.text(9, .semibold))
-            Text("\(AnalyticsFormat.minutesValue(seconds: seconds))m")
+            Text(AnalyticsFormat.duration(seconds: seconds))
                 .font(SteddiTheme.mono(11))
         }
         .foregroundStyle(SteddiTheme.warmRedText)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Slow or stopped for \(AnalyticsFormat.duration(seconds: seconds))")
         .padding(.horizontal, 7)
         .padding(.vertical, 3)
         .background(Capsule().fill(SteddiTheme.warmRedSubtle))

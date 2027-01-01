@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Manual-mode continuation between trip legs: confirms the next leg, offers
-/// a switch to continuous flow for the remaining stops, or ends the trip
+/// a switch to continuous flow for the remaining stops, pauses the trip, or ends it
 /// here. Intermediate stops never route through the commute PostArrivalSheet
 /// — leg routes are saved from the trip editor instead.
 struct TripArrivalPromptSheet: View {
@@ -11,7 +11,13 @@ struct TripArrivalPromptSheet: View {
     let totalLegs: Int
     let onNextLeg: () -> Void
     let onSwitchToContinuous: () -> Void
+    /// From here to the next stop, in a straight line.
+    var distance: String?
+    let stopsLeft: Int
+    let onPause: () -> Void
     let onEndTrip: () -> Void
+
+    @State private var asksToEnd = false
 
     @AppStorage("accentColor") private var accentColor = "lavender"
     @AppStorage(ThemeModeEx.defaultsKey) private var themeModeEx: String = ThemeModeEx.dynamic.rawValue
@@ -66,6 +72,12 @@ struct TripArrivalPromptSheet: View {
                     .foregroundStyle(SteddiTheme.textPrimary)
                     .multilineTextAlignment(.center)
 
+                if let distance {
+                    Text("\(distance) away")
+                        .font(SteddiTheme.mono(13))
+                        .foregroundStyle(SteddiTheme.textSecondary)
+                }
+
                 if let address = nextStop.address, !address.isEmpty {
                     Text(address)
                         .font(SteddiTheme.body(13))
@@ -99,6 +111,19 @@ struct TripArrivalPromptSheet: View {
                 }
                 .buttonStyle(.steddiPrimary)
 
+                Button(action: onPause) {
+                    VStack(spacing: 2) {
+                        Text("Pause Trip")
+                            .font(SteddiTheme.heading(14))
+                            .foregroundStyle(SteddiTheme.textPrimary)
+                        Text("Pick it up later from Home")
+                            .font(SteddiTheme.body(12))
+                            .foregroundStyle(SteddiTheme.textSecondary)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+
                 Button(action: onSwitchToContinuous) {
                     Text("Keep going at every stop")
                         .font(SteddiTheme.body(14))
@@ -113,7 +138,9 @@ struct TripArrivalPromptSheet: View {
                         .contentShape(Rectangle())
                 }
 
-                Button(action: onEndTrip) {
+                Button {
+                    if Self.asksBeforeEnding(stopsLeft: stopsLeft) { asksToEnd = true } else { onEndTrip() }
+                } label: {
                     Text("End Trip Here")
                         .font(SteddiTheme.body(14))
                         // Surface-adaptive legible red — raw warmRed as text on
@@ -133,6 +160,14 @@ struct TripArrivalPromptSheet: View {
             .background(SteddiTheme.surfacePrimary)
         }
         .background(SteddiTheme.surfacePrimary)
+        .alert("End this trip?", isPresented: $asksToEnd) {
+            Button("End Trip", role: .destructive, action: onEndTrip)
+            Button("Pause Instead", role: .cancel, action: onPause)
+        } message: {
+            Text("\(stopsLeft) stops are left.")
+        }
         .preferredColorScheme(resolvedColorScheme)
     }
+
+    static func asksBeforeEnding(stopsLeft: Int) -> Bool { stopsLeft >= 2 }
 }

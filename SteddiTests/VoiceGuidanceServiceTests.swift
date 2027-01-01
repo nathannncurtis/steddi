@@ -452,6 +452,19 @@ struct VoiceGuidanceOrderingTests {
         #expect(rig.output.texts.last == "Turn left onto Main Street")
     }
 
+    @Test("Why the next leg did not start is said after the arrival line, and a turn that was waiting is not")
+    func failureIsSaidAfterTheArrival() {
+        let rig = VoiceRig()
+        rig.service.guidanceBegan()
+        rig.service.announce(SpeechRequest(priority: .arrival, body: "You have arrived"))
+        rig.service.announce(rig.turn(.maneuverNear, key: "0-2"))
+        rig.service.speak("No route to Library right now")
+        rig.service.guidanceEnded(finishingSentence: true)
+        rig.output.finish()
+        rig.output.finish()
+        #expect(rig.output.texts == ["You have arrived", "No route to Library right now"])
+    }
+
     @Test("Ending the drive yourself stops the voice at once")
     func endStopsTheVoice() {
         let rig = VoiceRig()

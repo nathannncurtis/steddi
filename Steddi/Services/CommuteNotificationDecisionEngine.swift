@@ -71,17 +71,40 @@ struct DepartureWindow: Equatable, Sendable {
 }
 
 /// What kind of notification we'd send — drives copy.
-enum NotificationActionType: Equatable {
+enum NotificationActionType: Equatable, Sendable {
     case leaveEarly
     case harshWeather
     case combinedDelay
 }
 
+/// What today's drive time is held against.
+enum DelayBasis: Equatable {
+    /// Traffic on earlier days at this time.
+    case usual
+    /// The saved route's own time, which may have no traffic in it.
+    case saved
+}
+
+struct CommuteAdvice: Equatable, Sendable {
+    let words: LeaveWords
+    let actionType: NotificationActionType
+    let delayMinutes: Int
+    /// How much earlier to leave, or nil for a weather-only heads up.
+    let minutesEarly: Int?
+}
+
+/// What an alert that is already out was about.
+enum EarlierNews: Equatable {
+    case traffic
+    case weather
+}
+
 /// The decision engine's verdict for a single commute evaluation.
 enum NotificationDecision: Equatable {
     case skip(reason: String)
-    /// `minutesEarly` is how much earlier to leave, or nil for a weather-only heads up.
-    case notify(message: String, actionType: NotificationActionType, minutesEarly: Int?)
+    /// What the driver was told before no longer holds.
+    case eased
+    case notify(CommuteAdvice)
 }
 
 // MARK: - Decision Engine
@@ -95,13 +118,19 @@ struct CommuteNotificationDecisionEngine {
 
     static let trafficDelayHardFloorMinutes: Int = 6
 
+    // A saved time may come from an empty road, so it takes much more to call traffic heavy.
+    static let savedTimeDelayThreshold: Double = 0.50
+    static let savedTimeDelayFloorMinutes: Int = 15
+
+    // An alert that is already out stays until the delay is smaller than either of these.
+    static let easedDelayThreshold: Double = 0.10
+    static let easedDelayFloorMinutes: Int = 3
+
     // Lower than the traffic-only threshold because harsh weather is itself a signal.
     static let weatherDelayThreshold: Double = 0.15
 
     // iOS picks the real wake time, so checks start this much before the lead time.
     static let departureWindowMinutes: Int = 30
-
-    static let cooldownSeconds: TimeInterval = 2 * 60 * 60
 
     // MARK: Inputs
 
@@ -116,9 +145,10 @@ struct CommuteNotificationDecisionEngine {
         var departures: [DepartureWindow]
         var currentETA: TimeInterval?
         var typicalDuration: TimeInterval?
+        var basis = DelayBasis.usual
         var weather: WeatherCondition
         var weatherSensitivity: WeatherSensitivity
-        var lastNotificationTime: Date?
+        var earlier: EarlierNews?
         var now: Date
         var destinationName: String
     }
@@ -136,13 +166,6 @@ struct CommuteNotificationDecisionEngine {
             return .skip(reason: "within quiet hours")
         }
 
-        // Resets at midnight so a late alert never mutes the next morning.
-        if let last = input.lastNotificationTime,
-           cal.isDate(last, inSameDayAs: input.now),
-           input.now.timeIntervalSince(last) < cooldownSeconds {
-            return .skip(reason: "within cooldown window")
-        }
-
         guard !input.departures.isEmpty else {
             return .skip(reason: "no learned pattern or schedule for today")
         }
@@ -156,43 +179,87 @@ struct CommuteNotificationDecisionEngine {
         let delayFraction = Self.delayFraction(eta: input.currentETA, typical: input.typicalDuration)
         let delayMinutes = Self.delayMinutes(eta: input.currentETA, typical: input.typicalDuration) ?? 0
 
-        let trafficTriggered = (delayFraction ?? 0) >= trafficDelayThreshold
-            && delayMinutes >= trafficDelayHardFloorMinutes
+        let neededShare: Double
+        let neededMinutes: Int
+        switch (input.basis, input.earlier) {
+        case (.saved, _):
+            neededShare = savedTimeDelayThreshold
+            neededMinutes = savedTimeDelayFloorMinutes
+        case (.usual, .traffic):
+            neededShare = easedDelayThreshold
+            neededMinutes = easedDelayFloorMinutes
+        case (.usual, _):
+            neededShare = trafficDelayThreshold
+            neededMinutes = trafficDelayHardFloorMinutes
+        }
+        let trafficTriggered = (delayFraction ?? 0) >= neededShare && delayMinutes >= neededMinutes
 
         // With no ETA to check against, harsh weather stands alone.
         let weatherTriggered = input.weather.available
             && input.weather.severity >= input.weatherSensitivity.threshold
             && (delayFraction ?? weatherDelayThreshold) >= weatherDelayThreshold
 
-        let minutesEarly = roundedUpToFive(delayMinutes)
-        let delayText = NavigationAttributes.ContentState.duration(minutes: delayMinutes)
-        let advice = leaveAdvice(minutesEarly: minutesEarly, departure: departure, now: input.now)
-
-        switch (trafficTriggered, weatherTriggered) {
-        case (true, true):
-            let phrase = input.weather.summary.isEmpty
-                ? "Rough weather" : input.weather.summary.replacingOccurrences(of: " expected", with: "")
-            return .notify(
-                message: "\(phrase) and about \(delayText) slower than usual to \(input.destinationName).\(advice)",
-                actionType: .combinedDelay,
-                minutesEarly: minutesEarly
-            )
-        case (true, false):
-            return .notify(
-                message: "About \(delayText) slower than usual to \(input.destinationName).\(advice)",
-                actionType: .leaveEarly,
-                minutesEarly: minutesEarly
-            )
-        case (false, true):
-            let phrase = input.weather.summary.isEmpty ? "Rough weather expected" : input.weather.summary
-            return .notify(
-                message: "\(phrase) on your way to \(input.destinationName).",
-                actionType: .harshWeather,
-                minutesEarly: nil
-            )
-        case (false, false):
-            return .skip(reason: "no traffic delay or harsh weather")
+        guard trafficTriggered || weatherTriggered else {
+            let isKnown = delayFraction != nil || (input.earlier == .weather && input.weather.available)
+            return input.earlier != nil && isKnown
+                ? .eased
+                : .skip(reason: "no traffic delay or harsh weather")
         }
+        return .notify(advice(
+            input, departure: departure, delayMinutes: delayMinutes,
+            hasTraffic: trafficTriggered, hasWeather: weatherTriggered
+        ))
+    }
+
+    private static func advice(
+        _ input: Input, departure: DepartureWindow, delayMinutes: Int, hasTraffic: Bool, hasWeather: Bool
+    ) -> CommuteAdvice {
+        let place = input.destinationName
+        var lines: [String] = []
+        if let eta = input.currentETA {
+            if input.basis == .usual, delayMinutes > 0 {
+                lines.append("About \(NavigationAttributes.ContentState.duration(minutes: delayMinutes)) slower than usual.")
+            } else if hasTraffic {
+                let minutes = NavigationAttributes.ContentState.minutes(seconds: eta)
+                lines.append("About \(NavigationAttributes.ContentState.duration(minutes: minutes)) right now.")
+            }
+        }
+        let weather = hasWeather
+            ? ["\(input.weather.summary.isEmpty ? "Rough weather" : input.weather.summary) at \(place)."]
+            : []
+
+        guard hasTraffic else {
+            return CommuteAdvice(
+                words: LeaveWords(
+                    title: "Heads up before you head out", detail: (weather + lines).joined(separator: " "),
+                    destinationName: place
+                ),
+                actionType: .harshWeather, delayMinutes: max(0, delayMinutes), minutesEarly: nil
+            )
+        }
+
+        let minutesEarly = roundedUpToFive(delayMinutes)
+        let title: String
+        var leaveBy: Date?
+        if input.basis == .saved {
+            title = "Heavy traffic to \(place)"
+        } else {
+            title = "\(NavigationAttributes.ContentState.duration(minutes: delayMinutes)) slower to \(place) right now"
+            if departure.isExact {
+                leaveBy = departure.opens.addingTimeInterval(TimeInterval(-minutesEarly * 60))
+            } else {
+                let minutes = NavigationAttributes.ContentState.minutes(seconds: input.currentETA ?? 0)
+                lines = ["The drive takes about \(NavigationAttributes.ContentState.duration(minutes: minutes))."]
+            }
+        }
+        return CommuteAdvice(
+            words: LeaveWords(
+                title: title, detail: (lines + weather).joined(separator: " "), leaveBy: leaveBy,
+                driveSeconds: input.currentETA, destinationName: place
+            ),
+            actionType: hasWeather ? .combinedDelay : .leaveEarly, delayMinutes: delayMinutes,
+            minutesEarly: minutesEarly
+        )
     }
 
     // MARK: - Helpers (internal for testing)
@@ -233,12 +300,5 @@ struct CommuteNotificationDecisionEngine {
 
     static func roundedUpToFive(_ minutes: Int) -> Int {
         max(0, (minutes + 4) / 5 * 5)
-    }
-
-    private static func leaveAdvice(minutesEarly: Int, departure: DepartureWindow, now: Date) -> String {
-        guard departure.isExact else { return "" }
-        let leaveBy = departure.opens.addingTimeInterval(TimeInterval(-minutesEarly * 60))
-        guard leaveBy > now else { return " Leave now to arrive close to your usual time." }
-        return " Leave by \(leaveBy.formatted(date: .omitted, time: .shortened)) to arrive at your usual time."
     }
 }

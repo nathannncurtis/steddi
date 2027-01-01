@@ -32,6 +32,11 @@ final class Trip {
 
     /// Held by id so that reordering stops mid-trip keeps the position. nil = not started.
     var currentStopId: UUID?
+    /// Nil on trips from versions that went by position alone and may have passed a stop without checking it.
+    var goesByChecks: Bool?
+    /// When the offer to resume was closed.
+    var resumeDismissedAt: Date?
+    var changedAt: Date?
 
     init(name: String, flowMode: TripFlowMode = .continuous) {
         self.id = UUID()
@@ -39,6 +44,7 @@ final class Trip {
         self.createdAt = Date()
         self.flowModeRaw = flowMode.rawValue
         self.isArchived = false
+        self.goesByChecks = true
     }
 
     // MARK: - Ordered Stops
@@ -50,7 +56,12 @@ final class Trip {
 
     /// Pure state-machine view of this trip's position.
     var progression: TripProgression {
-        TripProgression(stopIds: orderedStops.map(\.id), currentStopId: currentStopId)
+        let ordered = orderedStops
+        return TripProgression(
+            stopIds: ordered.map(\.id),
+            visited: isInProgress ? Set(ordered.filter { $0.arrivalTime != nil }.map(\.id)) : [],
+            currentStopId: currentStopId
+        )
     }
 
     /// Clamped, because a stop can be deleted without going through `removeStop`.
@@ -74,12 +85,20 @@ final class Trip {
         return ordered[currentStopIndex]
     }
 
-    /// Stops after the current one (for ETA summing and leg counts).
+    /// Stops still to come after the current one.
     var remainingStops: [TripStop] {
-        let ordered = orderedStops
-        guard currentStopIndex < ordered.count else { return [] }
-        return Array(ordered.dropFirst(currentStopIndex + 1))
+        let ids = Set(progression.remainingStopIds)
+        return orderedStops.filter { ids.contains($0.id) }
     }
+
+    /// The stop a start or a resume would drive to.
+    var nextStop: TripStop? { currentStop ?? orderedStops.first }
+
+    /// 1 on the way to the first stop, and one more for every stop visited.
+    var legNumber: Int { min(progression.visited.count + 1, max(1, orderedStops.count)) }
+
+    /// Last driven, changed or made.
+    var lastUsedAt: Date { [lastNavigatedAt, changedAt, createdAt].compactMap { $0 }.max() ?? createdAt }
 
     /// Whether navigation has begun and the trip hasn't been completed.
     var isInProgress: Bool {
@@ -88,8 +107,10 @@ final class Trip {
 
     // MARK: - Lifecycle
 
-    /// Begin (or restart) the trip from its first stop.
+    /// Begin (or restart) the trip from its first stop, without the checks of the last time.
     func start() {
+        for stop in orderedStops { stop.arrivalTime = nil }
+        goesByChecks = true
         currentStopId = orderedStops.first?.id
         completedAt = nil
         isArchived = false
@@ -98,36 +119,53 @@ final class Trip {
 
     /// The position moves at once, so a relaunch after arrival resumes on the right leg.
     @discardableResult
-    func advanceAfterArrival() -> TripProgression.AdvanceResult {
+    func advanceAfterArrival(now: Date = Date()) -> TripProgression.AdvanceResult {
+        checkPassedStops()
+        if let currentStop, currentStop.arrivalTime == nil { currentStop.arrivalTime = now }
         var progression = progression
         let result = progression.advance()
-        switch result {
-        case .nextLeg(let nextId):
-            currentStopId = nextId
-        case .completed:
-            currentStopId = nil
-            completedAt = Date()
-            isArchived = true
-        }
-        lastNavigatedAt = Date()
+        settle(progression, now: now)
+        lastNavigatedAt = now
         return result
     }
 
-    /// Deleting the current stop resumes from the one before it.
+    /// Deleting the next stop moves on to the one after it; with none left the trip is done.
     func removeStop(_ stop: TripStop) {
+        checkPassedStops()
         var progression = progression
         progression.removeStop(id: stop.id)
-        currentStopId = progression.currentStopId
-
         stops?.removeAll { $0.id == stop.id }
+        if isInProgress { settle(progression, now: Date()) }
         renumberStops()
+        changedAt = Date()
     }
 
-    /// Apply a new stop ordering (drag reorder). The current stop keeps its
-    /// identity — only the ordinals shift.
-    func reorderStops(_ newOrder: [TripStop]) {
-        for (index, stop) in newOrder.enumerated() {
-            stop.order = index
+    /// While a stop is being driven to, it stays the target whatever the order.
+    func reorderStops(_ newOrder: [TripStop], isDriving: Bool) {
+        checkPassedStops()
+        var progression = progression
+        progression.reorder(to: newOrder.map(\.id), isDriving: isDriving)
+        for (index, stop) in newOrder.enumerated() { stop.order = index }
+        currentStopId = progression.currentStopId
+        renumberStops()
+        changedAt = Date()
+    }
+
+    private func settle(_ progression: TripProgression, now: Date) {
+        currentStopId = progression.currentStopId
+        if progression.currentStopId == nil {
+            completedAt = now
+            isArchived = true
+        }
+    }
+
+    /// Once, for a trip already under way: everything before its place counts as visited.
+    func checkPassedStops() {
+        guard goesByChecks == nil else { return }
+        goesByChecks = true
+        guard isInProgress else { return }
+        for stop in orderedStops.prefix(currentStopIndex) where stop.arrivalTime == nil {
+            stop.arrivalTime = lastNavigatedAt ?? Date()
         }
     }
 
@@ -136,13 +174,24 @@ final class Trip {
         currentStopId = nil
         completedAt = nil
         isArchived = false
+        lastNavigatedAt = nil
         for stop in orderedStops { stop.arrivalTime = nil }
+    }
+
+    /// Resuming is offered for a week, and not again after it was closed until the trip is driven.
+    static let resumeOfferDays = 7.0
+
+    func offersResume(now: Date = Date()) -> Bool {
+        guard isInProgress, !isArchived, let lastNavigatedAt,
+              now.timeIntervalSince(lastNavigatedAt) <= Self.resumeOfferDays * 86_400 else { return false }
+        return resumeDismissedAt.map { $0 < lastNavigatedAt } ?? true
     }
 
     /// Keep order values contiguous after a removal.
     private func renumberStops() {
         for (index, stop) in orderedStops.enumerated() {
             stop.order = index
+            if stop.needsName == true { stop.name = TripStop.placeholder(at: index) }
         }
     }
 }

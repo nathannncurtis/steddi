@@ -31,6 +31,8 @@ struct PickedPlace {
         return places.first(where: { picked.isSame(as: $0) }).map { PickedPlace($0) } ?? picked
     }
 
+    var isSaved: Bool { saved != nil }
+
     func isSameSpot(as other: CLLocationCoordinate2D) -> Bool {
         RouteGeometry.haversineDistance(from: coordinate, to: other) <= Self.sameSpotMeters
     }
@@ -51,7 +53,8 @@ struct PickedPlace {
         let places = (try? context.fetch(FetchDescriptor<PinnedLocation>())) ?? []
         if let match = places.first(where: { isSame(as: $0) }) { return match }
         let place = PinnedLocation(
-            name: name, latitude: coordinate.latitude, longitude: coordinate.longitude, address: address
+            name: name, latitude: coordinate.latitude, longitude: coordinate.longitude, address: address,
+            sortOrder: PinnedLocation.nextSortOrder(in: context)
         )
         context.insert(place)
         return place
@@ -66,7 +69,7 @@ struct LocationPickerView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
     @Environment(LocationService.self) private var locationService: LocationService?
-    @Query(sort: \PinnedLocation.sortOrder) private var places: [PinnedLocation]
+    @Query(sort: PinnedLocation.listOrder) private var places: [PinnedLocation]
     @AppStorage("accentColor") private var accentColor = "lavender"
     @AppStorage(ThemeModeEx.defaultsKey) private var themeModeEx: String = ThemeModeEx.dynamic.rawValue
 
