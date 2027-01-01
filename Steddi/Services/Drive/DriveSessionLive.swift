@@ -246,7 +246,10 @@ extension DriveSession {
             uiRoutes: .shared,
             roads: RoadAheadCache.shared,
             phoneRoutes: PhoneRouteFinder.shared,
-            makeEngine: { NavigationEngine() }
+            makeEngine: { NavigationEngine() },
+            network: DriveNetwork(
+                returns: { NetworkReturns.shared.count }, isConnected: { NetworkReturns.shared.isOnline }
+            )
         ))
     }
 

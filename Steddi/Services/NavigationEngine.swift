@@ -444,6 +444,14 @@ final class NavigationEngine {
         alertedCameraIDs.removeAll()
     }
 
+    /// A new route is being looked for without a fresh report. Guidance says "Rerouting" meanwhile.
+    func beginOffRouteRecovery() {
+        guard isNavigating, isOffRoute else { return }
+        isOffRouteLatched = true
+        updateGuidanceState()
+        publishBanner()
+    }
+
     /// The reported deviation produced no new route. Guidance says "Off route" until the car is
     /// back, and the deviation is reported again if it goes on.
     func clearOffRouteRecovery() {

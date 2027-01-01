@@ -140,6 +140,26 @@ struct DriveRoadsTests {
         #expect(h.session.drive?.plan.isSaved == true)
     }
 
+    @Test("The signal returns and Apple goes another way: a saved road stays")
+    func savedRoadIsNotTraded() async throws {
+        let h = DriveHarness()
+        h.fetcher.fails = true
+        try await h.startSaved(freewayPath, on: RoadFixture.graph)
+        await h.replay(wrongExitPath, speed: 25) { _ in !h.guidanceSpeech.texts.contains { $0.hasPrefix("Rerouting") } }
+        let line = h.session.drive?.plan.polyline.count
+        h.fetcher.fails = false
+        h.fetcher.respond = { origin, _ in
+            [FetchedRoute(
+                polyline: [origin] + RoadFixture.line([(3_000, -30), (3_000, -600), (4_000, -600), (4_000, 0)]),
+                steps: [], expectedTravelTime: 400, distance: 3_500, name: "", mkRoute: nil
+            )]
+        }
+        await h.replay([(1900, -30), (2600, -30)], speed: 25)
+        #expect(!h.mirror.holdsSuggestions)
+        #expect(h.session.drive?.plan.isSaved == true)
+        #expect(h.session.drive?.plan.polyline.count == line)
+    }
+
     @Test("No signal and no roads says so once, and the drive goes on")
     func deadZone() async throws {
         let h = DriveHarness()

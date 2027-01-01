@@ -11,6 +11,12 @@ struct WayBackRequest: Sendable {
     let distanceAlongRoute: Double
     let expectedTravelTime: TimeInterval?
     var context = RoutingContext()
+    /// Parts of the road that are closed today. Used only when nothing leads around them.
+    var closed: [RoutedZone] = []
+    /// The route is not joined again before this distance along it.
+    var notBefore: Double = 0
+    /// The driver has passed up enough ways back to the route, so the destination comes first.
+    var goesDirect = false
 }
 
 struct WayBack: Sendable {
@@ -60,9 +66,9 @@ struct WayBackSearch {
     private static let farHorizonMeters: Double = 20_000
     private static let sampleMeters: Double = 40
     private static let longWayBackSeconds: Double = 240
-    private static let directTimeRatio: Double = 1.2
-    private static let directTimeMargin: Double = 180
     private static let leadSeconds: Double = 4
+    /// Where the search begins when the first turn of the way back found is too close to make.
+    private static let lateLeadSeconds: Double = 11
     private static let maxGoals = 32
     private static let maxFrontier = 48
     private static let movingSpeedMPS: Double = 3
@@ -83,17 +89,54 @@ struct WayBackSearch {
         cost makeCost: (RoutingContext) -> SearchCost = WayBackSearch.standardCost
     ) -> WayBack? {
         guard request.route.count >= 2, !roads.graph.edges.isEmpty else { return nil }
+        let near = find(request, in: roads, leadSeconds: leadSeconds, cost: makeCost)
+        guard let near, !near.beginsWithUTurn, isLate(near, for: request),
+              let far = find(request, in: roads, leadSeconds: lateLeadSeconds, cost: makeCost),
+              !far.beginsWithUTurn, !isLate(far, for: request),
+              seconds(of: far, for: request) <= seconds(of: near, for: request) + RecoveryRules.latePenaltySeconds
+        else { return near }
+        return far
+    }
+
+    /// Going forward through a zone comes before turning back.
+    private static func find(
+        _ request: WayBackRequest, in roads: CachedRoads, leadSeconds: Double,
+        cost makeCost: (RoutingContext) -> SearchCost
+    ) -> WayBack? {
         let cumulative = RouteGeometry.cumulativeDistances(request.route)
         let edge = carEdge(request, in: roads.graph)
+        var turningBack: WayBack?
         for context in contexts(for: request, edge: edge, in: roads.graph) {
             let cost = makeCost(context)
-            guard let start = Start(request, edge: edge, cost: cost, in: roads.graph) else { return nil }
+            guard let start = Start(request, edge: edge, leadSeconds: leadSeconds, cost: cost, in: roads.graph) else {
+                return nil
+            }
             let search = WayBackSearch(
                 request: request, roads: roads, cost: cost, start: start, cumulative: cumulative
             )
-            if let found = search.solve() { return found }
+            guard let found = search.solve() else { continue }
+            if !found.beginsWithUTurn { return found }
+            turningBack = turningBack ?? found
         }
-        return nil
+        return turningBack
+    }
+
+    private static func isLate(_ found: WayBack, for request: WayBackRequest) -> Bool {
+        RecoveryRules.isLate(
+            steps: found.steps, polyline: found.polyline, car: request.coordinate, speedMPS: request.speedMPS
+        )
+    }
+
+    /// From the car to the destination, the part on the route at its usual speed.
+    private static func seconds(of found: WayBack, for request: WayBackRequest) -> TimeInterval {
+        let total = RouteGeometry.cumulativeDistances(request.route).last ?? 0
+        switch found.reach {
+        case .destination: return found.expectedTravelTime
+        case .towardRoute(let short): return found.expectedTravelTime + short / unknownRoadSpeedMPS
+        case .route(let along):
+            let speed = request.expectedTravelTime.flatMap { $0 > 0 ? total / $0 : nil } ?? unknownRoadSpeedMPS
+            return found.expectedTravelTime + max(0, total - along) / speed
+        }
     }
 
     static func standardCost(_ context: RoutingContext) -> SearchCost {
@@ -112,7 +155,10 @@ struct WayBackSearch {
         var startFraction: Double = 0
         var leadFraction: Double = 0
 
-        init?(_ request: WayBackRequest, edge: (index: EdgeIndex, fraction: Double)?, cost: SearchCost, in graph: RoadGraph) {
+        init?(
+            _ request: WayBackRequest, edge: (index: EdgeIndex, fraction: Double)?, leadSeconds: Double,
+            cost: SearchCost, in graph: RoadGraph
+        ) {
             guard let edge else {
                 guard request.speedMPS < WayBackSearch.movingSpeedMPS else { return nil }
                 endpoint = .coordinate(request.coordinate)
@@ -122,7 +168,7 @@ struct WayBackSearch {
             // Never the very end: an untrimmed first edge would be drawn from behind the car.
             let position = min(0.9999, max(0, edge.fraction))
             var fraction = position
-            var meters = max(0, request.speedMPS) * WayBackSearch.leadSeconds
+            var meters = max(0, request.speedMPS) * leadSeconds
             let maxLeadEdges = 40
             while true {
                 let length = graph.edges[Int(path[path.count - 1])].lengthMeters
@@ -182,7 +228,8 @@ struct WayBackSearch {
     }
 
     /// The driver's zones as given, except that a zone the car is already inside becomes one to
-    /// leave quickly. When the car's own road runs into a zone and nothing else works, that zone too.
+    /// leave quickly. When the car's own road runs into a zone and nothing else leads forward, that
+    /// zone too, then every zone, and last the closed parts of the road.
     private static func contexts(
         for request: WayBackRequest,
         edge: (index: EdgeIndex, fraction: Double)?,
@@ -194,10 +241,25 @@ struct WayBackSearch {
             eased.hardZones.removeAll { $0.intersects(geometry) }
             return eased
         }
-        let given = easing(request.context, over: [request.coordinate])
-        guard let edge else { return [given] }
-        let ownRoad = easing(given, over: graph.geometry(of: edge.index))
-        return ownRoad == given ? [given] : [given, ownRoad]
+        var shut = request.context
+        shut.hardZones += request.closed
+        let given = easing(shut, over: [request.coordinate])
+        var steps = [given]
+        if let edge { steps.append(easing(given, over: graph.geometry(of: edge.index))) }
+        var through = given
+        through.softZones += given.hardZones.filter { !request.closed.contains($0) }
+        through.hardZones.removeAll { !request.closed.contains($0) }
+        steps.append(through)
+        // Slowed down by a zone, the way through it could still lose to turning back.
+        through.softZones = request.context.softZones
+        steps.append(through)
+        var all = through
+        all.softZones += through.hardZones
+        all.hardZones = []
+        steps.append(all)
+        return steps.reduce(into: []) { kept, next in
+            if !kept.contains(next) { kept.append(next) }
+        }
     }
 
     // MARK: - Choosing
@@ -210,8 +272,14 @@ struct WayBackSearch {
     private func solve() -> WayBack? {
         let floor = min(
             totalDistance,
-            max(0, request.distanceAlongRoute) + RouteRecoveryEngine.minForwardOffset(speedMPS: request.speedMPS)
+            max(
+                request.notBefore,
+                max(0, request.distanceAlongRoute) + RouteRecoveryEngine.minForwardOffset(speedMPS: request.speedMPS)
+            )
         )
+        if request.goesDirect, let direct = directRoute(unlessSlowerThan: nil) {
+            return wayBack(direct, reach: .destination)
+        }
         let near = min(totalDistance, floor + max(Self.nearHorizonMeters, request.speedMPS * 150))
         let far = min(totalDistance, floor + Self.farHorizonMeters)
 
@@ -222,7 +290,13 @@ struct WayBackSearch {
         if let rejoin, rejoin.result.totalCost <= Self.longWayBackSeconds { return wayBack(rejoin) }
 
         let rest = ahead(from: floor, to: totalDistance, spacing: max(250, (totalDistance - floor) / 400))
-        if let direct = directRoute(unlessSlowerThan: rejoin, rest: rest) {
+        let viaRoute = rejoin.map { $0.result.totalCost + rest.secondsLeft(from: $0.distanceAlong) }
+        if let rejoin, let viaRoute {
+            let fromFloor = rest.secondsLeft(from: floor)
+            let left = fromFloor * (totalDistance - max(0, request.distanceAlongRoute)) / max(1, totalDistance - floor)
+            if RouteRecoveryEngine.keepsRoute(addedSeconds: viaRoute - left, left: left) { return wayBack(rejoin) }
+        }
+        if let direct = directRoute(unlessSlowerThan: viaRoute) {
             return wayBack(direct, reach: .destination)
         }
         if let rejoin { return wayBack(rejoin) }
@@ -318,15 +392,9 @@ struct WayBackSearch {
         return true
     }
 
-    private func directRoute(unlessSlowerThan rejoin: Rejoin?, rest: RouteAhead) -> SearchResult? {
+    private func directRoute(unlessSlowerThan seconds: Double?) -> SearchResult? {
         guard let destination = request.route.last, roads.covers(destination) else { return nil }
-        var ceiling = Double.infinity
-        if let rejoin {
-            let viaRoute = rejoin.result.totalCost + rest.secondsLeft(from: rejoin.distanceAlong)
-            ceiling = (viaRoute - Self.directTimeMargin) / Self.directTimeRatio
-        }
-        guard ceiling > 0 else { return nil }
-        return search(to: .coordinate(destination), below: ceiling)
+        return search(to: .coordinate(destination), below: seconds ?? .infinity)
     }
 
     // MARK: - Roads that run out

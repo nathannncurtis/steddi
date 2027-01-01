@@ -217,6 +217,10 @@ final class FakeStore: DriveDataStore {
         return usual
     }
     func savedPlan(routeID: UUID) -> RoutePlan? { savedPlans[routeID] }
+    var others: [SavedLine] = []
+    func otherRoutes(for context: DriveContext, than routeID: UUID?) -> [SavedLine] {
+        others.filter { $0.id != routeID }
+    }
     var routesNeedingTurns: Set<UUID> = []
     private(set) var roadTurns: [UUID: [Maneuver]] = [:]
     func needsRoadTurns(routeID: UUID) -> Bool { routesNeedingTurns.contains(routeID) }
@@ -309,6 +313,8 @@ final class DriveHarness {
     let mirror = NavigationStateManager()
     let commuteStarts = PendingCommuteStartStore()
     let uiRoutes = PendingUIRouteStore()
+    var networkReturns = 0
+    var isConnected = true
 
     private(set) var spoken: [String] = []
     private(set) var haptics: [HapticEvent] = []
@@ -371,7 +377,10 @@ final class DriveHarness {
             uiRoutes: uiRoutes,
             roads: roads,
             phoneRoutes: PhoneRouteFinder(directory: savedRoads),
-            makeEngine: { NavigationEngine(speech: guidanceSpeech, clock: { clock.now }) }
+            makeEngine: { NavigationEngine(speech: guidanceSpeech, clock: { clock.now }) },
+            network: DriveNetwork(
+                returns: { [unowned self] in self.networkReturns }, isConnected: { [unowned self] in self.isConnected }
+            )
         ))
     }
 
@@ -402,6 +411,15 @@ final class DriveHarness {
             skipsPreview: true,
             preferences: RoutePreferences(avoidsTolls: false, avoidsHighways: false)
         )
+    }
+
+    /// A started commute on the saved road, with another saved route beside it.
+    static func withOtherRoute(add: (DriveHarness) -> UUID) async -> DriveHarness {
+        let h = DriveHarness()
+        h.useSavedCommute()
+        _ = add(h)
+        _ = await h.session.start(.commute(id: UUID(), direction: .originToDestination))
+        return h
     }
 
     func placeFreshFix(east meters: Double = 0) {

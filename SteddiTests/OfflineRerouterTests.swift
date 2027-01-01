@@ -179,6 +179,50 @@ struct WayBackTests {
         #expect(found.rejoinDistance != nil)
     }
 
+    @Test("A closed part of the road is driven around, and the route joined where it was asked for")
+    func closedPart() throws {
+        var request = Town.missedTurn()
+        request.closed = [RoutedZone(shape: .circle(center: Town.corner(3, 3.5), radiusMeters: 60))]
+        request.notBefore = Town.metersToTurn + 700
+        let found = try wayBack(request)
+        #expect(!found.drives((3, 4), (3, 3)))
+        #expect(try #require(found.rejoinDistance) >= request.notBefore)
+    }
+
+    @Test("After enough ways back passed up, it leads straight to the destination")
+    func goesDirect() throws {
+        var request = Town.missedTurn()
+        #expect(try wayBack(request).rejoinDistance != nil)
+        request.goesDirect = true
+        #expect(try wayBack(request).reach == .destination)
+    }
+
+    @Test("A corner five seconds away is too close: the next one is given")
+    func cornerTooSoon() throws {
+        let found = try wayBack(Town.missedTurn(column: 3.75))
+        #expect(found.drives((2, 4), (2, 5)))
+        #expect(!found.beginsWithUTurn)
+    }
+
+    @Test("The only way forward runs through a no-go zone: it comes before a U-turn")
+    func forwardThroughZone() throws {
+        let graph = RoadGraphBuilder.buildGraph(from: OverpassGraphResponse(elements: [
+            node(1, 0, 0), node(2, 0, 0.004), node(3, 0, 0.012), node(4, 0.008, 0.004),
+            node(5, 0.008, 0.012), node(6, 0.03, 0.004),
+            way(10, [1, 2]), way(11, [2, 3]), way(12, [2, 4]), way(13, [3, 5]), way(14, [5, 4]), way(15, [4, 6])
+        ]))
+        var context = RoutingContext()
+        context.hardZones = [RoutedZone(shape: .circle(center: at(0.004, 0.012), radiusMeters: 100))]
+        let request = WayBackRequest(
+            coordinate: at(0, 0.006), speedMPS: 11, courseDegrees: 90,
+            route: [at(0, 0), at(0, 0.004), at(0.008, 0.004), at(0.03, 0.004)],
+            distanceAlongRoute: 445, expectedTravelTime: nil, context: context
+        )
+        let found = try #require(WayBackSearch.find(request, in: everywhere(graph)))
+        #expect(!found.beginsWithUTurn)
+        #expect(found.polyline.contains { RouteGeometry.haversineDistance(from: $0, to: at(0.008, 0.012)) < 5 })
+    }
+
     @Test("A car already inside a no-go zone is still led out")
     func insideZone() throws {
         var context = RoutingContext()

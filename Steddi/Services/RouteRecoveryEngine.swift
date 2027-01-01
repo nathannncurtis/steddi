@@ -27,6 +27,8 @@ struct RecoveryOption {
     let initialBearingDegrees: Double?
     /// True when the first steps read as a U-turn.
     let beginsWithUTurn: Bool
+    /// True when its first turn comes too soon to make.
+    var isLate = false
 }
 
 enum RecoveryDecision: Equatable {
@@ -108,14 +110,15 @@ enum RouteRecoveryEngine {
         steps: [NavStep],
         alongDistances: [Double],
         polyline: [CLLocationCoordinate2D],
-        totalDistance: Double
+        totalDistance: Double,
+        notBefore: Double = 0
     ) -> [RejoinCandidate] {
         // No polyline means no destination fallback and no look-ahead — the
         // docstring's "destination is always present" guarantee can't be met, so
         // return nothing rather than emit candidates with no geometry to anchor.
         guard !polyline.isEmpty else { return [] }
 
-        let floorAlong = event.distanceAlongRoute + minForwardOffset(speedMPS: event.speedMPS)
+        let floorAlong = max(notBefore, event.distanceAlongRoute + minForwardOffset(speedMPS: event.speedMPS))
         var candidates: [RejoinCandidate] = []
 
         // 1. Entry of the nearest macro leg at/ahead of the deviation —
@@ -133,7 +136,7 @@ enum RouteRecoveryEngine {
         }
 
         // 3. Pure look-ahead point on the polyline.
-        let lookAhead = event.distanceAlongRoute + max(500, event.speedMPS * 60)
+        let lookAhead = max(notBefore, event.distanceAlongRoute + max(500, event.speedMPS * 60))
         if lookAhead < totalDistance,
            let coord = RouteGeometry.coordinate(
                atDistance: lookAhead,
@@ -212,6 +215,16 @@ enum RouteRecoveryEngine {
         rejoinTimes.filter { now.timeIntervalSince($0) < recoveryBudgetWindow }.count >= recoveryBudget
     }
 
+    /// The driver's own road is kept while getting back to it adds no more than this, or than this
+    /// share of the time left.
+    static let addedSecondsKept: TimeInterval = 300
+    static let addedShareKept = 0.15
+
+    /// - Parameter left: the time the route had left when the car left it.
+    static func keepsRoute(addedSeconds: TimeInterval, left: TimeInterval) -> Bool {
+        addedSeconds <= max(addedSecondsKept, left * addedShareKept)
+    }
+
     /// A rejoin this close to the end is the destination in all but name.
     static let rejoinEndWindow: Double = 400
 
@@ -228,18 +241,21 @@ enum RouteRecoveryEngine {
 
         var bestIndex: Int?
         var bestScore = Double.greatestFiniteMagnitude
-        var destinationScore = Double.greatestFiniteMagnitude
+        var bestSeconds = Double.greatestFiniteMagnitude
+        var destinationSeconds = Double.greatestFiniteMagnitude
 
         for option in options {
             guard option.candidateIndex < candidates.count else { continue }
             let candidate = candidates[option.candidateIndex]
-            var score = option.etaSeconds
+            let seconds = option.etaSeconds
                 + proratedRemainingETA(fromAlong: candidate.alongDistance, totalDistance: totalDistance, expectedTravelTime: expectedTravelTime)
+            var score = seconds
                 + reversalPenalty(courseDegrees: event.courseDegrees, initialBearing: option.initialBearingDegrees, speedMPS: event.speedMPS)
             if option.beginsWithUTurn { score += uTurnTextPenalty }
+            if option.isLate { score += RecoveryRules.latePenaltySeconds }
 
             if candidate.kind == .destination {
-                destinationScore = min(destinationScore, score)
+                destinationSeconds = min(destinationSeconds, seconds)
                 continue
             }
 
@@ -247,15 +263,17 @@ enum RouteRecoveryEngine {
 
             if score < bestScore {
                 bestScore = score
+                bestSeconds = seconds
                 bestIndex = option.candidateIndex
             }
         }
 
         guard let bestIndex else { return .abandonToDestination }
 
-        // Give-up rule: the best rejoin must beat going direct by enough.
-        if destinationScore < .greatestFiniteMagnitude,
-           bestScore > destinationScore * 1.2 + 180 {
+        let left = proratedRemainingETA(
+            fromAlong: event.distanceAlongRoute, totalDistance: totalDistance, expectedTravelTime: expectedTravelTime
+        )
+        if destinationSeconds < bestSeconds, !keepsRoute(addedSeconds: bestSeconds - left, left: left) {
             return .abandonToDestination
         }
         return .rejoin(candidateIndex: bestIndex)
