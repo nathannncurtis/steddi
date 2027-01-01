@@ -32,6 +32,7 @@ struct RoutePreviewView: View {
                     routes: routes,
                     selectedIndex: selectedIndex,
                     padding: cardHeight > 0 ? layout.mapPadding(cardHeight: cardHeight) : nil,
+                    margins: layout.mapMargins(cardHeight: cardHeight),
                     onSelect: { selectedIndex = $0 }
                 )
                 .ignoresSafeArea()
@@ -277,6 +278,16 @@ struct RoutePreviewLayout: Equatable {
         )
     }
 
+    /// Keeps Apple's Maps and Legal label above the card, or sideways in the corner the card leaves free.
+    func mapMargins(cardHeight: CGFloat) -> UIEdgeInsets {
+        UIEdgeInsets(
+            top: insets.top + 8,
+            left: insets.leading + 8,
+            bottom: (isSideCard ? insets.bottom : min(cardHeight, maxCardHeight)) + MapCover.labelGap,
+            right: insets.trailing + 8
+        )
+    }
+
     /// Edges to keep clear when the routes are fitted.
     func mapPadding(cardHeight: CGFloat) -> UIEdgeInsets {
         UIEdgeInsets(
@@ -348,6 +359,7 @@ struct NavigationPreviewMap: UIViewRepresentable {
     let selectedIndex: Int
     /// Nil until the card has been measured.
     let padding: UIEdgeInsets?
+    let margins: UIEdgeInsets
     let onSelect: (Int) -> Void
 
     func makeUIView(context: Context) -> SizedMapView {
@@ -358,6 +370,8 @@ struct NavigationPreviewMap: UIViewRepresentable {
         view.map.showsUserLocation = true
         view.map.showsCompass = false
         view.map.showsScale = false
+        view.map.insetsLayoutMarginsFromSafeArea = false
+        view.map.layoutMargins = margins
         view.map.overrideUserInterfaceStyle = SteddiTheme.currentThemeMode.mapInterfaceStyle
         view.map.addGestureRecognizer(
             UITapGestureRecognizer(target: coordinator, action: #selector(Coordinator.handleTap(_:)))
@@ -371,9 +385,10 @@ struct NavigationPreviewMap: UIViewRepresentable {
         let coordinator = context.coordinator
         coordinator.onSelect = onSelect
         coordinator.show(routes.map(\.polyline), selected: selectedIndex)
-        if coordinator.padding != padding {
+        if coordinator.padding != padding || view.map.layoutMargins != margins {
             let isFirst = coordinator.padding == nil
             coordinator.padding = padding
+            view.map.layoutMargins = margins
             coordinator.fit(animated: !isFirst)
         }
     }
@@ -404,7 +419,16 @@ struct NavigationPreviewMap: UIViewRepresentable {
             guard let map, let padding, !lines.isEmpty,
                   padding.left + padding.right < map.bounds.width,
                   padding.top + padding.bottom < map.bounds.height else { return }
-            map.setVisibleMapRect(RoutePreviewLines.bounds(of: lines), edgePadding: padding, animated: animated)
+            // MapKit adds the map's margins to the padding.
+            let margins = map.layoutMargins
+            map.setVisibleMapRect(
+                RoutePreviewLines.bounds(of: lines),
+                edgePadding: UIEdgeInsets(
+                    top: max(0, padding.top - margins.top), left: max(0, padding.left - margins.left),
+                    bottom: max(0, padding.bottom - margins.bottom), right: max(0, padding.right - margins.right)
+                ),
+                animated: animated
+            )
         }
 
         @objc func handleTap(_ recognizer: UITapGestureRecognizer) {

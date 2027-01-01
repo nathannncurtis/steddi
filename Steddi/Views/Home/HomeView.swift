@@ -82,6 +82,22 @@ struct HomeView: View {
 
     @State private var dismissedResumeBanners: Set<UUID> = []
     @State private var homeMap = HomeMapState()
+    /// What the driving screen and the upright home panel cover of the map.
+    @State private var driveCover = MapCover()
+    @State private var panelHeight: CGFloat = 0
+    @State private var safeArea = EdgeInsets(top: 54, leading: 0, bottom: 34, trailing: 0)
+    /// Two whole cards and the top of a third.
+    @ScaledMetric(relativeTo: .body) private var scaledListHeight: CGFloat = 176
+
+    private static let sidePanelWidth: CGFloat = 324
+    private static let panelRowHeight: CGFloat = 60
+    private var panelListHeight: CGFloat { min(max(scaledListHeight, 176), 280) }
+
+    private var mapCover: MapCover {
+        if session.isDriving { return driveCover }
+        return isLandscape
+            ? MapCover(leading: Self.sidePanelWidth) : MapCover(bottom: panelHeight + safeArea.bottom)
+    }
 
     @State private var emergency = DriveEmergencyScreen.shared
     /// True from when Emergency slides in until it has slid out again.
@@ -139,6 +155,9 @@ struct HomeView: View {
     var body: some View {
         let _ = accentColor // force SwiftUI re-render on accent change
         ZStack {
+            Color.clear
+                .ignoresSafeArea(.keyboard)
+                .onGeometryChange(for: EdgeInsets.self) { $0.safeAreaInsets } action: { safeArea = $0 }
             mainScreen
             if showsCompanion {
                 PhoneCompanionView(onSwitchRoute: { routeID in
@@ -354,6 +373,7 @@ struct HomeView: View {
                 engine: session.drive?.engine,
                 roadConditions: activeRoadConditions,
                 home: homeMap,
+                cover: mapCover,
                 onLongPress: { coord in
                     guard !session.isDriving else { return }
                     longPressCoordinate = coord
@@ -377,7 +397,8 @@ struct HomeView: View {
                     },
                     commute: activeCommute,
                     direction: activeDirection,
-                    tripContext: tripNavContext(engine: drive.engine)
+                    tripContext: tripNavContext(engine: drive.engine),
+                    onCover: { driveCover = $0 }
                 )
                 .transition(TransitionKit.steddiSheet)
             }
@@ -659,7 +680,7 @@ struct HomeView: View {
                 }
                 Spacer()
             }
-            .padding(.top, isLandscape ? 0 : 54) // keep UI below status bar in portrait only
+            .padding(.top, max(safeArea.top, 20))
 
             VStack(spacing: 10) {
                 if showsRecenter {
@@ -667,12 +688,15 @@ struct HomeView: View {
                         .padding(.trailing, 16)
                         .frame(maxWidth: .infinity, alignment: .trailing)
                 }
-                if let trip = resumableTrip {
-                    resumeTripBanner(trip)
+                VStack(spacing: 10) {
+                    if let trip = resumableTrip {
+                        resumeTripBanner(trip)
+                    }
+                    bottomSheet
                 }
-                bottomSheet
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { panelHeight = $0 }
             }
-            .padding(.bottom, isLandscape ? 0 : 34) // keep sheet above home indicator in portrait only
+            .padding(.bottom, safeArea.bottom)
         }
     }
 
@@ -795,20 +819,8 @@ struct HomeView: View {
                         .padding(.horizontal, 20)
 
                     // Content — compact, crossfades between tabs.
-                    ScrollView {
-                        Group {
-                            switch sheetTab {
-                            case .commutes:
-                                commutesTab
-                            case .places:
-                                placesTab
-                            case .trips:
-                                tripsTab
-                            }
-                        }
-                        .id(sheetTab)
-                        .transition(.opacity)
-                    }
+                    tabContent
+                        .frame(maxHeight: .infinity)
                 }
             }
             .frame(width: 280)
@@ -913,18 +925,8 @@ struct HomeView: View {
                 .padding(.top, 4)
 
             // Content — crossfades between tabs.
-            Group {
-                switch sheetTab {
-                case .commutes:
-                    commutesTab
-                case .places:
-                    placesTab
-                case .trips:
-                    tripsTab
-                }
-            }
-            .id(sheetTab)
-            .transition(.opacity)
+            tabContent
+                .frame(height: panelListHeight + Self.panelRowHeight)
         }
         .background(SteddiTheme.surfacePrimary)
         .clipShape(UnevenRoundedRectangle(topLeadingRadius: SteddiTheme.radiusLarge, topTrailingRadius: SteddiTheme.radiusLarge))
@@ -937,12 +939,46 @@ struct HomeView: View {
         }
     }
 
+    private var tabContent: some View {
+        Group {
+            switch sheetTab {
+            case .commutes: commutesTab
+            case .places: placesTab
+            case .trips: tripsTab
+            }
+        }
+        .id(sheetTab)
+        .transition(.opacity)
+    }
+
+    /// In the middle of the panel, scrolling only where large text makes it too tall.
+    private func emptyTab<Content: View>(
+        spacing: CGFloat = 10, @ViewBuilder _ content: () -> Content
+    ) -> some View {
+        let words = VStack(spacing: spacing, content: content)
+            .padding(.vertical, 8)
+            .padding(.horizontal, 20)
+            .frame(maxWidth: .infinity)
+        return ViewThatFits(in: .vertical) {
+            words
+            ScrollView { words }
+        }
+        .frame(maxHeight: .infinity)
+    }
+
+    private func panelRow<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        HStack(spacing: 0) { content() }
+            .padding(.horizontal, 16)
+            .frame(maxWidth: .infinity)
+            .frame(height: Self.panelRowHeight)
+    }
+
     // MARK: - Commutes Tab
 
     private var commutesTab: some View {
-        Group {
+        VStack(spacing: 0) {
             if commutes.isEmpty {
-                VStack(spacing: 10) {
+                emptyTab {
                     Image(systemName: "arrow.triangle.swap")
                         .font(.title2)
                         .foregroundStyle(SteddiTheme.accent)
@@ -972,8 +1008,6 @@ struct HomeView: View {
                     }
                     .padding(.top, 4)
                 }
-                .padding(.vertical, 24)
-                .padding(.horizontal, 20)
             } else {
                 ScrollView {
                     VStack(spacing: 8) {
@@ -983,16 +1017,10 @@ struct HomeView: View {
                                 .offset(x: commuteCardsAppeared ? 0 : -24)
                                 .animation(TransitionKit.cardStagger(index: index), value: commuteCardsAppeared)
                         }
-                        HStack(spacing: 0) {
-                            listLink("New Commute", icon: "plus") { openedList = .newCommute }
-                            listLink("All Commutes", icon: "list.bullet") { openedList = .commutes }
-                        }
-                        .padding(.top, 4)
                     }
                     .padding(.horizontal, 16)
                     .padding(.vertical, 12)
                 }
-                .frame(maxHeight: isLandscape ? .infinity : 160)
                 .onAppear {
                     guard !commuteCardsAppeared else { return }
                     if SteddiMotion.shouldAnimate {
@@ -1003,6 +1031,10 @@ struct HomeView: View {
                         txn.disablesAnimations = true
                         withTransaction(txn) { commuteCardsAppeared = true }
                     }
+                }
+                panelRow {
+                    listLink("New Commute", icon: "plus") { openedList = .newCommute }
+                    listLink("All Commutes", icon: "list.bullet") { openedList = .commutes }
                 }
             }
         }
@@ -1169,14 +1201,12 @@ struct HomeView: View {
     private var placesTab: some View {
         Group {
             if pinnedLocations.isEmpty {
-                VStack(spacing: 14) {
+                emptyTab(spacing: 14) {
                     emptyState
                     addPlaceMenu(compact: false)
                 }
-                .padding(.vertical, 24)
-                .padding(.horizontal, 20)
             } else {
-                VStack(spacing: 8) {
+                VStack(spacing: 0) {
                     List {
                         ForEach(pinnedLocations) { location in
                             LocationCardView(
@@ -1202,10 +1232,8 @@ struct HomeView: View {
                     }
                     .listStyle(.plain)
                     .scrollContentBackground(.hidden)
-                    .frame(maxHeight: isLandscape ? .infinity : 160)
 
-                    addPlaceMenu(compact: true)
-                        .padding(.bottom, 8)
+                    panelRow { addPlaceMenu(compact: true) }
                 }
             }
         }
@@ -1322,9 +1350,9 @@ struct HomeView: View {
     }
 
     private var tripsTab: some View {
-        Group {
+        VStack(spacing: 0) {
             if activeTrips.isEmpty {
-                VStack(spacing: 10) {
+                emptyTab {
                     Image(systemName: "map")
                         .font(.title2)
                         .foregroundStyle(SteddiTheme.accent)
@@ -1351,24 +1379,20 @@ struct HomeView: View {
                         listLink("Archived Trips", icon: "archivebox") { openedList = .trips }
                     }
                 }
-                .padding(.vertical, 24)
-                .padding(.horizontal, 20)
             } else {
                 ScrollView {
                     VStack(spacing: 8) {
                         ForEach(activeTrips) { trip in
                             tripCard(trip)
                         }
-                        HStack(spacing: 0) {
-                            listLink("New Trip", icon: "plus") { showTripPlanner = true }
-                            listLink("All Trips", icon: "list.bullet") { openedList = .trips }
-                        }
-                        .padding(.top, 4)
                     }
                     .padding(.horizontal, 16)
                     .padding(.vertical, 12)
                 }
-                .frame(maxHeight: isLandscape ? .infinity : 160)
+                panelRow {
+                    listLink("New Trip", icon: "plus") { showTripPlanner = true }
+                    listLink("All Trips", icon: "list.bullet") { openedList = .trips }
+                }
             }
         }
         .confirmsDeletion(of: $tripDeletion, delete: deleteTrip)

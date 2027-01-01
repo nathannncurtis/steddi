@@ -30,6 +30,8 @@ struct SteddiMapView: UIViewControllerRepresentable {
     /// Active conditions for the displayed route, rendered as map badges.
     var roadConditions: [RoadCondition] = []
     var home: HomeMapState?
+    /// The panels over the map, so that Apple's label stays clear of them.
+    var cover = MapCover()
     let onLongPress: (CLLocationCoordinate2D) -> Void
 
     func makeUIViewController(context: Context) -> SteddiMapContainer {
@@ -48,6 +50,7 @@ struct SteddiMapView: UIViewControllerRepresentable {
     func apply(to vc: SteddiMapContainer) {
         vc.navigationEngine = engine
         vc.setRoadConditions(roadConditions)
+        vc.setCover(cover, isDriving: isNavigating)
         guard isNavigating else {
             vc.stopNavigation()
             return
@@ -78,6 +81,8 @@ class SteddiMapContainer: UIViewController, UIGestureRecognizerDelegate {
     private(set) var follower: NavMapFollower?
     var isInNavigation: Bool { follower?.isActive ?? false }
     private var currentIs3D = true
+    private var cover = MapCover()
+    private var coversDrive = false
 
     weak var navigationEngine: NavigationEngine?
 
@@ -119,6 +124,38 @@ class SteddiMapContainer: UIViewController, UIGestureRecognizerDelegate {
             width: view.bounds.width + insets.left + insets.right,
             height: view.bounds.height + insets.top
         )
+        applyMargins()
+    }
+
+    func setCover(_ cover: MapCover, isDriving: Bool) {
+        guard cover != self.cover || isDriving != coversDrive else { return }
+        let startsDrive = isDriving && !coversDrive
+        self.cover = cover
+        coversDrive = isDriving
+        applyMargins(keepsPicture: startsDrive)
+    }
+
+    /// The margins move the map's middle. `keepsPicture` leaves the map where it is on screen all the same,
+    /// so the driving camera glides from what the driver sees.
+    private func applyMargins(keepsPicture: Bool = false) {
+        guard let mapView, !mapView.bounds.isEmpty else { return }
+        let insets = view.safeAreaInsets
+        let margins = cover.margins(
+            mapSize: mapView.bounds.size,
+            overhang: UIEdgeInsets(top: insets.top, left: insets.left, bottom: 0, right: insets.right),
+            isDriving: coversDrive
+        )
+        guard mapView.layoutMargins != margins else { return }
+        guard keepsPicture, let camera = mapView.camera.copy() as? MKMapCamera else {
+            mapView.layoutMargins = margins
+            return
+        }
+        let room = mapView.bounds.inset(by: margins)
+        let middle = mapView.convert(CGPoint(x: room.midX, y: room.midY), toCoordinateFrom: mapView)
+        mapView.layoutMargins = margins
+        guard CLLocationCoordinate2DIsValid(middle) else { return }
+        camera.centerCoordinate = middle
+        mapView.setCamera(camera, animated: false)
     }
 
     override func viewDidLoad() {
@@ -322,7 +359,7 @@ class SteddiMapContainer: UIViewController, UIGestureRecognizerDelegate {
 extension SteddiMapContainer: MKMapViewDelegate {
 
     func mapView(_ mapView: MKMapView, didChange mode: MKUserTrackingMode, animated: Bool) {
-        home?.trackingChanged(to: mode, isDriving: isInNavigation)
+        home?.trackingChanged(to: mode, isDriving: isInNavigation || coversDrive)
     }
 
     func mapView(_ mapView: MKMapView, viewFor annotation: MKAnnotation) -> MKAnnotationView? {
