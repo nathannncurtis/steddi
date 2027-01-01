@@ -457,6 +457,8 @@ enum NavDisplay {
 
     // MARK: - Compass
 
+    static let compassLetters = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
+
     /// 45-degree sector, 0 = north. It changes only 9 degrees past a boundary, so the letter cannot flicker.
     static func compassSector(current: Int?, degrees: Double) -> Int {
         let bearing = RouteGeometry.normalizeBearing(degrees)
