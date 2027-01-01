@@ -242,7 +242,7 @@ struct TripRoadTests {
         MKError.Code.loadingThrottled, .serverFailure,
     ])
     func searchBusy(_ code: MKError.Code) async {
-        let search = PlaceSearch(isOnline: { true }) { _, _ in throw MKError(code) }
+        let search = PlaceSearch(ask: { _, _ in throw MKError(code) }, isOnline: { true })
         search.search("lib", near: nil) { [self.place("City Library"), self.place("Gym")] }
         await search.task?.value
         #expect(search.status == .busy)
@@ -253,10 +253,10 @@ struct TripRoadTests {
 
     @Test("A connection that carries nothing ends the search too")
     func searchHangs() async {
-        let search = PlaceSearch(isOnline: { false }) { _, _ in
+        let search = PlaceSearch(ask: { _, _ in
             try await Task.sleep(for: .seconds(60))
             return []
-        }
+        }, isOnline: { false })
         search.search("lib", near: nil)
         await search.task?.value
         #expect(search.status == .unreachable)

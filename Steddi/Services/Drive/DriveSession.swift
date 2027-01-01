@@ -28,6 +28,8 @@ final class DriveSession {
 
     static let maxFixAge: TimeInterval = 10
     static let startAccuracy: CLLocationAccuracy = 100
+    /// How long a start waits for the driver to turn location on in Settings.
+    static let settingsReturnSeconds: TimeInterval = 5 * 60
     static let weakFixAccuracy: Double = 65
     static let snapshotSeconds: TimeInterval = 10
     static let timeRefreshSeconds: TimeInterval = 5 * 60
@@ -96,6 +98,8 @@ final class DriveSession {
     @ObservationIgnored private var arrivedAt: Date?
     @ObservationIgnored private var arrivedCoordinate: CLLocationCoordinate2D?
     @ObservationIgnored private var routingToken: UUID?
+    /// The start the driver went to Settings for, and when.
+    @ObservationIgnored private var leftForSettings: (start: FailedStart, at: Date)?
     @ObservationIgnored private var housekeepingTask: Task<Void, Never>?
     @ObservationIgnored private(set) var autoAdvanceTask: Task<Void, Never>?
     @ObservationIgnored private(set) var recoveryTask: Task<Void, Never>?
@@ -151,6 +155,7 @@ final class DriveSession {
         phase = .routing
         isCalculatingRoute = true
         failedStart = nil
+        leftForSettings = nil
         directionQuestion = nil
         if location.wasNeverAsked { location.requestPermission() }
 
@@ -175,6 +180,22 @@ final class DriveSession {
 
     func dismissFailedStart() {
         failedStart = nil
+    }
+
+    func leaveForSettings(_ failed: FailedStart) {
+        leftForSettings = (failed, effects.now())
+    }
+
+    /// The start to carry on with, once, if location was turned on soon enough.
+    func startAfterSettings() -> FailedStart? {
+        guard let left = leftForSettings else { return nil }
+        guard phase == .idle, effects.now().timeIntervalSince(left.at) <= Self.settingsReturnSeconds else {
+            leftForSettings = nil
+            return nil
+        }
+        guard location.accessProblem == nil else { return nil }
+        leftForSettings = nil
+        return left.start
     }
 
     private func reportUnattended(_ outcome: DriveStartOutcome, request: DriveStartRequest?) {
@@ -254,6 +275,8 @@ final class DriveSession {
         fresh: Bool,
         token: UUID
     ) async -> DriveStartOutcome {
+        guard await canFollowCar() else { return .failed(.noLocation) }
+        guard routingToken == token else { return .busy }
         let zones = store.zones(for: context, routeID: plan.savedRouteID)
         let check = zones.validate(plan.zoneCandidate)
         let fix = check.isValid ? nil : await freshFix(timeout: 10)
@@ -271,6 +294,16 @@ final class DriveSession {
         begin(plan, context, fresh: fresh)
         warnOfZones(on: plan)
         return .started
+    }
+
+    /// Without a precise position the driving screen opens and never moves or speaks.
+    private func canFollowCar() async -> Bool {
+        // Asks iOS for the precise position for this drive.
+        if location.accessProblem == .approximate { _ = await freshFix(timeout: 0) }
+        switch location.accessProblem {
+        case nil, .notAsked, .waiting: return true
+        case .off, .restricted, .approximate: return false
+        }
     }
 
     private func routeAndBegin(

@@ -31,8 +31,8 @@ final class PlaceSearch {
     @ObservationIgnored private let isOnline: @MainActor () -> Bool
 
     init(
-        isOnline: @escaping @MainActor () -> Bool = { NetworkReturns.shared.isOnline },
-        ask: @escaping Ask = { try await GeocodingService().search(query: $0, proximity: $1) }
+        ask: @escaping Ask = { try await GeocodingService().search(query: $0, proximity: $1) },
+        isOnline: @escaping @MainActor () -> Bool = { NetworkReturns.shared.isOnline }
     ) {
         self.ask = ask
         self.isOnline = isOnline
@@ -92,7 +92,7 @@ final class PlaceSearch {
 
     /// Saved places, then trip stops that are not among them.
     static func kept(in context: ModelContext) -> [GeocodingResult] {
-        let pins = (try? context.fetch(FetchDescriptor<PinnedLocation>(sortBy: [SortDescriptor(\.sortOrder)]))) ?? []
+        let pins = (try? context.fetch(FetchDescriptor<PinnedLocation>(sortBy: PinnedLocation.listOrder))) ?? []
         let trips = (try? context.fetch(FetchDescriptor<Trip>())) ?? []
         let all = pins.map { GeocodingResult(name: $0.name, address: $0.address ?? "", coordinate: $0.coordinate) }
             + trips.flatMap(\.orderedStops).map {

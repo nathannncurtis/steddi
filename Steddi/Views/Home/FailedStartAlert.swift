@@ -16,10 +16,22 @@ struct FailedStartAlert: ViewModifier {
             ).waiting(while: isHidden),
             presenting: session.failedStart
         ) { failed in
-            if let request = failed.request {
-                Button("Retry") { retry(request, failed.preview) }
+            switch failed.failure.remedy(cause: .current()) {
+            case .settings:
+                Button("Open Settings") {
+                    session.leaveForSettings(failed)
+                    guard let settings = URL(string: UIApplication.openSettingsURLString) else { return }
+                    UIApplication.shared.open(settings)
+                }
                 Button("Cancel", role: .cancel) {}
-            } else {
+            case .retry:
+                if let request = failed.request {
+                    Button("Retry") { retry(request, failed.preview) }
+                    Button("Cancel", role: .cancel) {}
+                } else {
+                    Button("OK", role: .cancel) {}
+                }
+            case .none:
                 Button("OK", role: .cancel) {}
             }
         } message: { failed in

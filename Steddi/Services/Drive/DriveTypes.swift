@@ -206,6 +206,24 @@ enum DriveStartFailure: Equatable {
         case .notFound: return "That destination is no longer available."
         }
     }
+
+    enum Remedy: Equatable {
+        case retry, settings, none
+    }
+
+    /// The button that can help. `cause` is why there is no position.
+    func remedy(cause: LocationProblem) -> Remedy {
+        switch self {
+        case .noRoute(_, .nothingFound, _), .notFound: return .none
+        case .noRoute: return .retry
+        case .noLocation:
+            switch cause {
+            case .off, .approximate: return .settings
+            case .restricted: return .none
+            case .waiting, .notAsked: return .retry
+            }
+        }
+    }
 }
 
 /// A start that failed, kept until the driver has seen why.
@@ -342,6 +360,7 @@ protocol DriveLocationSource: AnyObject {
         maxAge: TimeInterval, maxAccuracy: CLLocationAccuracy, timeout: TimeInterval
     ) async -> CLLocation?
     func health(now: Date) -> LocationHealth
+    var accessProblem: LocationProblem? { get }
     /// iOS shows its question only once.
     var wasNeverAsked: Bool { get }
     func requestPermission()

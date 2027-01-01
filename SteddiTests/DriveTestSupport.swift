@@ -160,6 +160,7 @@ final class FakeLocation: DriveLocationSource {
         return fix
     }
     func health(now: Date) -> LocationHealth { state }
+    var accessProblem: LocationProblem?
     var wasNeverAsked = true
     func requestPermission() {
         permissionRequests += 1

@@ -9,7 +9,7 @@ struct HomeView: View {
     @Environment(NavigationStateManager.self) private var navStateManager
     @Environment(PendingCommuteStartStore.self) private var pendingCommuteStart
     @Environment(PendingUIRouteStore.self) private var pendingUIRoute
-    @Query(sort: \PinnedLocation.sortOrder) private var pinnedLocations: [PinnedLocation]
+    @Query(sort: PinnedLocation.listOrder) private var pinnedLocations: [PinnedLocation]
     @Query(sort: \Commute.createdAt) private var commutes: [Commute]
     @Query private var commuteTrips: [CommuteTrip]
     @Query(sort: \Trip.createdAt) private var trips: [Trip]
@@ -31,6 +31,11 @@ struct HomeView: View {
     }
 
     @Environment(DriveSession.self) private var session
+
+    @State private var cameToFront = Date()
+    @State private var cardTurns = CommuteCardTurns()
+    /// The commute that was tapped while its card was still finding out which way.
+    @State private var heldCommuteID: UUID?
 
     private var isNavigating: Bool { session.isDriving }
     private var isCalculatingRoute: Bool { session.isCalculatingRoute }
@@ -59,11 +64,7 @@ struct HomeView: View {
 
     // UI state
     @State private var showSettings = false
-    @State private var showSearch = false
-    /// Seeds the expanded search field's query when search is opened from a deep
-    /// link (`steddi://search?q=`). Empty for a manual tap. Consumed once when
-    /// `ExpandedSearchView` appears.
-    @State private var searchSeedQuery = ""
+    @State private var search = HomeSearch()
     @State private var showAddLocation = false
     // Add Place save flow — seeds AddLocationSheet from a search result or
     // the current location (reverse-geocoded).
@@ -144,7 +145,7 @@ struct HomeView: View {
 
     /// Ids, not models: reading a trip after its delete is saved crashes.
     private enum OpenedList: Identifiable, Hashable {
-        case commutes, newCommute, trips, trip(UUID)
+        case commutes, newCommute, commute(UUID), trips, trip(UUID)
         var id: Self { self }
     }
 
@@ -155,9 +156,7 @@ struct HomeView: View {
     var body: some View {
         let _ = accentColor // force SwiftUI re-render on accent change
         ZStack {
-            Color.clear
-                .ignoresSafeArea(.keyboard)
-                .onGeometryChange(for: EdgeInsets.self) { $0.safeAreaInsets } action: { safeArea = $0 }
+            watcher
             mainScreen
             if showsCompanion {
                 PhoneCompanionView(onSwitchRoute: { routeID in
@@ -251,6 +250,17 @@ struct HomeView: View {
             switch list {
             case .commutes: NavigationStack { CommuteListView() }
             case .newCommute: NewCommuteSheet()
+            case .commute(let id):
+                if let commute = commutes.first(where: { $0.id == id }) {
+                    NavigationStack {
+                        CommuteDetailView(commute: commute)
+                            .toolbar {
+                                ToolbarItem(placement: .topBarLeading) {
+                                    Button("Done") { openedList = nil }
+                                }
+                            }
+                    }
+                }
             case .trips: NavigationStack { TripListView() }
             case .trip(let id):
                 if let trip = trips.first(where: { $0.id == id }) {
@@ -353,6 +363,35 @@ struct HomeView: View {
         }
     }
 
+    /// Draws nothing: the room around the notch, the app coming to the front and the search left open.
+    private var watcher: some View {
+        Color.clear
+            .ignoresSafeArea(.keyboard)
+            .onGeometryChange(for: EdgeInsets.self) { $0.safeAreaInsets } action: { safeArea = $0 }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+                cameToFront = Date()
+                search.closeIfUntouched()
+                startAfterSettings()
+                findCar()
+            }
+            .onChange(of: locationService.accessProblem) { _, _ in startAfterSettings() }
+            .task(id: search.touchedAt) {
+                guard search.isOpen else { return }
+                try? await Task.sleep(for: .seconds(HomeSearch.keepSeconds + 1))
+                if !Task.isCancelled { search.closeIfUntouched() }
+            }
+    }
+
+    /// A parked phone may send no new position by itself, and the commute cards wait for one.
+    private func findCar() {
+        guard !session.isDriving, locationService.accessProblem == nil else { return }
+        Task {
+            _ = await locationService.freshLocation(
+                maxAge: CommuteCardState.oldestPosition, maxAccuracy: CommuteCardState.roughestPosition
+            )
+        }
+    }
+
     /// While CarPlay shows the map, the phone lists the turns instead.
     private var showsCompanion: Bool { navStateManager.isCarPlayActive && session.isDriving }
 
@@ -372,7 +411,7 @@ struct HomeView: View {
                 home: homeMap,
                 cover: mapCover,
                 onLongPress: { coord in
-                    guard !session.isDriving else { return }
+                    guard opensPlaceForm else { return }
                     longPressCoordinate = coord
                     showAddLocation = true
                 }
@@ -476,6 +515,13 @@ struct HomeView: View {
         }
     }
 
+    /// The driver came back from Settings with location on: the drive asked for before carries on.
+    private func startAfterSettings() {
+        guard UIApplication.shared.applicationState == .active,
+              let failed = session.startAfterSettings(), let request = failed.request else { return }
+        run(request, preview: failed.preview)
+    }
+
     private func navigateTo(name: String, coordinate: CLLocationCoordinate2D, address: String? = nil) {
         run(.place(name: name, coordinate: coordinate, address: address), preview: .always)
     }
@@ -499,6 +545,7 @@ struct HomeView: View {
     /// Mirrors the session's drive into what only this screen shows: map
     /// badges, the camera mode and the save-route sheet.
     private func syncDrivePresentation() {
+        if session.drive != nil { search.close() }
         guard let drive = session.drive else {
             syncedDriveID = nil
             activeRoadConditions = []
@@ -571,7 +618,7 @@ struct HomeView: View {
         GlassEffectContainer(spacing: 12) {
             HStack(spacing: 12) {
                 Button {
-                    showSearch = true
+                    search.open()
                 } label: {
                     HStack(spacing: 10) {
                         Image(systemName: "magnifyingglass")
@@ -637,7 +684,7 @@ struct HomeView: View {
     }
 
     private var showsRecenter: Bool {
-        homeMap.isAway && !showSearch && locationService.currentLocation != nil
+        homeMap.isAway && !search.isOpen && locationService.currentLocation != nil
     }
 
     private var recenterButton: some View {
@@ -647,27 +694,22 @@ struct HomeView: View {
         .buttonStyle(MapCircleButtonStyle(diameter: 44, font: .body.weight(.medium), color: SteddiTheme.accent))
     }
 
+    private var searchView: some View {
+        ExpandedSearchView(
+            search: search,
+            currentLocation: locationService.currentLocation?.coordinate,
+            onSelectResult: { navigateTo(name: $0.name, coordinate: $0.coordinate, address: $0.address) },
+            onPinResult: { pinLocation(from: $0) }
+        )
+    }
+
     // MARK: - Portrait Layout
 
     private var portraitLayout: some View {
         Group {
             VStack {
-                if showSearch {
-                    ExpandedSearchView(
-                        currentLocation: locationService.currentLocation?.coordinate,
-                        initialQuery: searchSeedQuery,
-                        onSelectResult: { result in
-                            showSearch = false
-                            searchSeedQuery = ""
-                            navigateTo(name: result.name, coordinate: result.coordinate, address: result.address)
-                        },
-                        onPinResult: { result in
-                            showSearch = false
-                            searchSeedQuery = ""
-                            pinLocation(from: result)
-                        },
-                        onDismiss: { showSearch = false; searchSeedQuery = "" }
-                    )
+                if search.isOpen {
+                    searchView
                 } else {
                     topBar
                     WeatherChip(highContrast: highContrast)
@@ -703,27 +745,13 @@ struct HomeView: View {
             // Side panel on the left
             VStack(spacing: 0) {
                 // Search bar compact
-                if showSearch {
-                    ExpandedSearchView(
-                        currentLocation: locationService.currentLocation?.coordinate,
-                        initialQuery: searchSeedQuery,
-                        onSelectResult: { result in
-                            showSearch = false
-                            searchSeedQuery = ""
-                            navigateTo(name: result.name, coordinate: result.coordinate, address: result.address)
-                        },
-                        onPinResult: { result in
-                            showSearch = false
-                            searchSeedQuery = ""
-                            pinLocation(from: result)
-                        },
-                        onDismiss: { showSearch = false; searchSeedQuery = "" }
-                    )
+                if search.isOpen {
+                    searchView
                 } else {
                     // Search + settings row — grouped glass cluster.
                     GlassEffectContainer(spacing: 8) {
                         HStack(spacing: 8) {
-                            Button { showSearch = true } label: {
+                            Button { search.open() } label: {
                                 HStack(spacing: 8) {
                                     Image(systemName: "magnifyingglass")
                                         .font(.body.weight(.medium))
@@ -838,7 +866,7 @@ struct HomeView: View {
                         .padding(.trailing, 16)
                         .frame(maxWidth: .infinity, alignment: .trailing)
                 }
-                if !showSearch, let trip = resumableTrip {
+                if !search.isOpen, let trip = resumableTrip {
                     resumeTripBanner(trip).frame(maxWidth: 440)
                 }
             }
@@ -1048,13 +1076,6 @@ struct HomeView: View {
         }
     }
 
-    /// Which way a tap on the card goes, or that it has to ask.
-    static func cardResult(
-        _ commute: Commute, at location: CLLocation?, now: Date = Date()
-    ) -> CommuteDirectionResolver.Result {
-        CommuteDirectionResolver.resolve(commute: commute, currentLocation: location, now: now)
-    }
-
     /// Routes that only change what this screen shows. Starts are the session's.
     private func consumePresentationRoute() {
         guard let route = pendingUIRoute.consumePresentation() else { return }
@@ -1063,8 +1084,11 @@ struct HomeView: View {
             withAnimation(TransitionKit.quickFade) { sheetTab = .places }
         case .search(let query):
             guard !isNavigating else { return }
-            searchSeedQuery = query
-            withAnimation(TransitionKit.quickFade) { showSearch = true }
+            withAnimation(TransitionKit.quickFade) {
+                search.open(asking: query, near: locationService.currentLocation?.coordinate) {
+                    PlaceSearch.kept(in: modelContext)
+                }
+            }
         case .navigate:
             break
         }
@@ -1102,29 +1126,56 @@ struct HomeView: View {
         commuteCard(commute)
     }
 
-    private func commuteCard(_ commute: Commute) -> some View {
-        let result = Self.cardResult(commute, at: locationService.currentLocation)
-        let isConfident: Bool
-        let confidentDirection: CommuteDirection?
+    private func cardState(_ commute: Commute) -> CommuteCardState {
+        CommuteCardState.of(
+            commute, at: locationService.currentLocation, cameToFront: cameToFront,
+            canBePlaced: locationService.accessProblem == nil
+        )
+    }
 
-        switch result {
-        case .confident(let dir, _):
-            isConfident = true
-            confidentDirection = dir
-        case .ambiguous:
-            isConfident = false
-            confidentDirection = nil
+    private func tapCard(_ commute: Commute, _ state: CommuteCardState) {
+        switch state {
+        case .missingPlace:
+            openedList = .commute(commute.id)
+        case .checking:
+            startOnceKnown(commute)
+        case .going(let direction):
+            if cardTurns.isSettled(commute.id, at: Date()) { startCommute(commute, direction: direction) }
+        case .ask:
+            if cardTurns.isSettled(commute.id, at: Date()) { askDirection(of: commute) }
         }
+    }
 
+    private func askDirection(of commute: Commute) {
+        directionPickerCommute = commute
+        showDirectionPicker = true
+    }
+
+    private func startOnceKnown(_ tapped: Commute) {
+        guard heldCommuteID == nil else { return }
+        let id = tapped.id
+        heldCommuteID = id
+        Task {
+            let fix = await locationService.freshLocation(
+                maxAge: CommuteCardState.oldestPosition, maxAccuracy: CommuteCardState.roughestPosition,
+                timeout: CommuteCardState.holdSeconds
+            )
+            heldCommuteID = nil
+            guard opensPlaceForm, openedList == nil, !search.isOpen,
+                  let commute = commutes.first(where: { $0.id == id }) else { return }
+            if let fix, case .going(let direction) = CommuteCardState.of(commute, at: fix) {
+                startCommute(commute, direction: direction)
+            } else {
+                askDirection(of: commute)
+            }
+        }
+    }
+
+    private func commuteCard(_ commute: Commute) -> some View {
+        let state = cardState(commute)
         return Button {
             HapticService.shared.fire(.uiToggle)
-            // Tapping the card body — if confident, go directly; if ambiguous, show picker
-            if isConfident, let dir = confidentDirection {
-                startCommute(commute, direction: dir)
-            } else {
-                directionPickerCommute = commute
-                showDirectionPicker = true
-            }
+            tapCard(commute, state)
         } label: {
             VStack(spacing: 0) {
                 // Commute name header + ETA summary
@@ -1133,25 +1184,37 @@ struct HomeView: View {
                         .font(SteddiTheme.heading(15))
                         .foregroundStyle(SteddiTheme.textPrimary)
                     Spacer()
-                    Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(SteddiTheme.textMuted)
+                    if heldCommuteID == commute.id {
+                        ProgressView().controlSize(.mini)
+                    } else {
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(SteddiTheme.textMuted)
+                    }
                 }
                 .padding(.horizontal, 14)
                 .padding(.top, 12)
                 .padding(.bottom, 6)
 
-                // Direction rows with ETAs
-                if isConfident, let dir = confidentDirection {
-                    let dest = dir == .originToDestination ? commute.destination : commute.origin
-                    commuteDistanceRow(destName: dest?.name ?? "—", coord: dest?.coordinate)
+                switch state {
+                case .missingPlace:
+                    commuteDistanceRow("One of its places was removed", icon: "exclamationmark.triangle.fill")
                         .padding(.bottom, 10)
-                } else {
-                    if let dest = commute.destination {
-                        commuteDistanceRow(destName: dest.name, coord: dest.coordinate)
+                case .checking:
+                    let origin = commute.origin?.name ?? "", destination = commute.destination?.name ?? ""
+                    commuteDistanceRow("\(origin) \u{2194} \(destination)", icon: nil)
+                        .accessibilityLabel("\(origin) or \(destination)")
+                        .padding(.bottom, 10)
+                case .going(let direction):
+                    let end = direction == .originToDestination ? commute.destination : commute.origin
+                    commuteDistanceRow(end?.name ?? "—", coord: end?.coordinate)
+                        .padding(.bottom, 10)
+                case .ask:
+                    if let destination = commute.destination {
+                        commuteDistanceRow(destination.name, coord: destination.coordinate)
                     }
                     if let origin = commute.origin {
-                        commuteDistanceRow(destName: origin.name, coord: origin.coordinate)
+                        commuteDistanceRow(origin.name, coord: origin.coordinate)
                     }
                     Spacer().frame(height: 10)
                 }
@@ -1166,16 +1229,23 @@ struct HomeView: View {
             }
         }
         .buttonStyle(.steddiPress)
+        .onChange(of: state) { old, new in
+            cardTurns.note(commute.id, from: old, to: new, at: Date())
+        }
     }
 
     /// Distance display row within a commute card
-    private func commuteDistanceRow(destName: String, coord: CLLocationCoordinate2D?) -> some View {
+    private func commuteDistanceRow(
+        _ text: String, icon: String? = "arrow.right", coord: CLLocationCoordinate2D? = nil
+    ) -> some View {
         HStack(spacing: 6) {
-            Image(systemName: "arrow.right")
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(SteddiTheme.accent)
+            if let icon {
+                Image(systemName: icon)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(SteddiTheme.accent)
+            }
 
-            Text(destName)
+            Text(text)
                 .font(SteddiTheme.body(13))
                 .foregroundStyle(SteddiTheme.textSecondary)
                 .lineLimit(1)
@@ -1243,7 +1313,7 @@ struct HomeView: View {
     private func addPlaceMenu(compact: Bool) -> some View {
         Menu {
             Button {
-                showSearch = true
+                search.open()
             } label: {
                 Label("Search", systemImage: "magnifyingglass")
             }
@@ -1614,6 +1684,15 @@ struct HomeView: View {
         }
     }
 
+    /// Nothing opens over a drive, or over one that is about to start.
+    static func opensPlaceForm(phase: DrivePhase, isPreviewing: Bool) -> Bool {
+        phase == .idle && !isPreviewing
+    }
+
+    private var opensPlaceForm: Bool {
+        Self.opensPlaceForm(phase: session.phase, isPreviewing: preview != nil)
+    }
+
     /// Save a searched place: open the category + icon picker seeded from the
     /// result rather than inserting blindly, so every saved place gets a
     /// category.
@@ -1632,9 +1711,7 @@ struct HomeView: View {
             defer { isResolvingCurrentLocation = false }
             if locationService.wasNeverAsked { locationService.requestPermission() }
             guard let location = await locationService.freshLocation(maxAge: 60) else {
-                problem = .noPosition(LocationProblem.access(
-                    locationService.authorizationStatus, isReducedAccuracy: locationService.isReducedAccuracy
-                ) ?? .waiting)
+                if opensPlaceForm { problem = .noPosition(locationService.accessProblem ?? .waiting) }
                 return
             }
 
@@ -1650,6 +1727,7 @@ struct HomeView: View {
                 if let name = placemark.name, !name.isEmpty { resolvedName = name }
             }
 
+            guard opensPlaceForm else { return }
             addPlaceCoordinate = coord
             addPlaceName = resolvedName
             addPlaceAddress = resolvedAddress
@@ -1729,26 +1807,32 @@ enum PinnedLocationCategoryMigration {
 // MARK: - Expanded Search
 
 private struct ExpandedSearchView: View {
+    @Bindable var search: HomeSearch
     let currentLocation: CLLocationCoordinate2D?
-    /// Seeds the query field (e.g. from a `steddi://search?q=` deep link). Empty
-    /// for a manual open. Applied once on appear.
-    var initialQuery: String = ""
     let onSelectResult: (GeocodingResult) -> Void
     let onPinResult: (GeocodingResult) -> Void
-    let onDismiss: () -> Void
 
     @Environment(\.modelContext) private var modelContext
-    @State private var query = ""
-    @State private var search = PlaceSearch()
-    @State private var selectedResult: GeocodingResult?
     @FocusState private var isSearchFocused: Bool
 
-    private var results: [GeocodingResult] { search.results }
+    private var results: [GeocodingResult] { search.places.results }
+
+    private var words: Binding<String> {
+        Binding(get: { search.query }, set: { text in
+            search.type(text, near: currentLocation) { PlaceSearch.kept(in: modelContext) }
+        })
+    }
+
+    private func pin(_ result: GeocodingResult) {
+        isSearchFocused = false
+        search.pick(result)
+        onPinResult(result)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
-                Button(action: onDismiss) {
+                Button { search.close() } label: {
                     Image(systemName: "arrow.left")
                         .font(.body.weight(.medium))
                         .foregroundStyle(SteddiTheme.accent)
@@ -1760,20 +1844,14 @@ private struct ExpandedSearchView: View {
                 }
                 .accessibilityLabel("Close search")
 
-                TextField("Search an address", text: $query)
+                TextField("Search an address", text: words)
                     .font(SteddiTheme.body(17))
                     .foregroundStyle(SteddiTheme.textPrimary)
                     .focused($isSearchFocused)
                     .autocorrectionDisabled()
-                    .onChange(of: query) { _, newValue in
-                        look(for: newValue)
-                    }
 
-                if !query.isEmpty {
-                    Button {
-                        query = ""
-                        search.clear()
-                    } label: {
+                if !search.query.isEmpty {
+                    Button { words.wrappedValue = "" } label: {
                         Image(systemName: "xmark.circle.fill")
                             .foregroundStyle(SteddiTheme.textMuted)
                             // Icon-only glyph is ~22pt; expand the hit area to
@@ -1793,15 +1871,19 @@ private struct ExpandedSearchView: View {
             .padding(.horizontal, 16)
             .padding(.top, 8)
 
-            if let selected = selectedResult {
+            if let selected = search.picked {
                 SearchResultActionCard(
                     name: selected.name,
                     address: selected.address,
                     distanceText: formattedDistance(to: selected),
-                    onNavigate: { onSelectResult(selected) },
-                    onSave: { onPinResult(selected) },
+                    onNavigate: {
+                        isSearchFocused = false
+                        search.touch()
+                        onSelectResult(selected)
+                    },
+                    onSave: { pin(selected) },
                     onCancel: {
-                        withAnimation(.easeOut(duration: 0.2)) { selectedResult = nil }
+                        withAnimation(.easeOut(duration: 0.2)) { search.putBack() }
                     }
                 )
                 .padding(.horizontal, 16)
@@ -1810,7 +1892,7 @@ private struct ExpandedSearchView: View {
             } else if !results.isEmpty {
                 ScrollView {
                     VStack(spacing: 2) {
-                        if let message = search.message {
+                        if let message = search.places.message {
                             Text(message)
                                 .font(SteddiTheme.body(14))
                                 .foregroundStyle(SteddiTheme.textSecondary)
@@ -1820,7 +1902,8 @@ private struct ExpandedSearchView: View {
                         }
                         ForEach(results) { result in
                             Button {
-                                withAnimation(.easeOut(duration: 0.2)) { selectedResult = result }
+                                isSearchFocused = false
+                                withAnimation(.easeOut(duration: 0.2)) { search.pick(result) }
                             } label: {
                                 HStack(spacing: 12) {
                                     Image(systemName: "mappin")
@@ -1848,7 +1931,7 @@ private struct ExpandedSearchView: View {
                                             .foregroundStyle(SteddiTheme.textMuted)
                                     }
 
-                                    Button { onPinResult(result) } label: {
+                                    Button { pin(result) } label: {
                                         Image(systemName: "mappin.circle.fill")
                                             .font(.title3)
                                             .foregroundStyle(SteddiTheme.accent)
@@ -1873,7 +1956,12 @@ private struct ExpandedSearchView: View {
                             }
                         }
                     }
+                    .scrollTargetLayout()
                     .padding(.top, 8)
+                }
+                .scrollPosition(id: $search.topResult, anchor: .top)
+                .onScrollPhaseChange { _, phase in
+                    if phase == .interacting { search.touch() }
                 }
                 .background {
                     RoundedRectangle(cornerRadius: SteddiTheme.radiusMedium)
@@ -1885,11 +1973,11 @@ private struct ExpandedSearchView: View {
                 .padding(.top, 6)
                 .frame(maxHeight: 360)
                 .transition(.opacity.combined(with: .scale(scale: 0.95, anchor: .top)))
-            } else if search.status == .searching {
+            } else if search.places.status == .searching {
                 ProgressView()
                     .tint(SteddiTheme.accent)
                     .padding(.top, 24)
-            } else if let message = search.message {
+            } else if let message = search.places.message {
                 // The empty-state string floats over the live map, so back it with
                 // the same surface the results card uses (surfacePrimary wash +
                 // hairline stroke + soft shadow) and draw it in textSecondary, which
@@ -1911,20 +1999,9 @@ private struct ExpandedSearchView: View {
             }
         }
         .onAppear {
-            // Seed from a deep link before focusing so the field opens pre-filled
-            // and the results populate immediately. The `query` onChange fires the
-            // debounced search; run it directly too so it isn't missed if the
-            // assignment doesn't register as a change.
-            if !initialQuery.isEmpty, query.isEmpty {
-                query = initialQuery
-                look(for: initialQuery)
-            }
+            guard search.takesKeyboard() else { return }
             DispatchQueue.main.async { isSearchFocused = true }
         }
-    }
-
-    private func look(for text: String) {
-        search.search(text, near: currentLocation) { PlaceSearch.kept(in: modelContext) }
     }
 
     private func formattedDistance(to result: GeocodingResult) -> String? {
@@ -1949,10 +2026,9 @@ private struct AddLocationSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
     @AppStorage(ThemeModeEx.defaultsKey) private var themeModeEx: String = ThemeModeEx.dynamic.rawValue
-    @State private var name = ""
-    @State private var selectedIcon = "mappin.circle.fill"
-    @State private var selectedCategory: PlaceCategory = .other
+    @State private var draft = PlaceDraft()
     @State private var didSeed = false
+    @State private var saveFailed = false
 
     /// A presented sheet gets its own presentation context and does not reliably
     /// inherit the presenter's `.preferredColorScheme`, so pin the app theme here
@@ -1965,12 +2041,15 @@ private struct AddLocationSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section { TextField("Location name", text: $name) }
+                Section { TextField("Location name", text: $draft.name) }
                 Section("Category") {
                     categoryPicker
                 }
                 Section("Icon") {
-                    PlaceIconPickerView(selectedIcon: $selectedIcon, category: selectedCategory)
+                    PlaceIconPickerView(
+                        selectedIcon: Binding(get: { draft.icon }, set: { draft.pick(icon: $0) }),
+                        category: draft.category
+                    )
                 }
                 if let address = prefilledAddress, !address.isEmpty {
                     Section("Address") {
@@ -1988,55 +2067,41 @@ private struct AddLocationSheet: View {
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("Save") { save(); dismiss() }
+                    Button("Save", action: save)
                         .fontWeight(.semibold)
-                        .disabled(name.isEmpty || coordinate == nil)
+                        .disabled(draft.name.isEmpty || coordinate == nil)
                 }
             }
             .onAppear {
                 guard !didSeed else { return }
                 didSeed = true
-                if let prefilledName, name.isEmpty { name = prefilledName }
-                selectedCategory = initialCategory
-                selectedIcon = initialCategory.symbol
+                draft = PlaceDraft(name: prefilledName ?? "", category: initialCategory)
+            }
+            .alert("The place wasn't saved", isPresented: $saveFailed) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text("Steddi couldn't save it. Try again.")
             }
         }
         .preferredColorScheme(resolvedColorScheme)
     }
 
     private var categoryPicker: some View {
-        Picker("Category", selection: $selectedCategory) {
+        Picker("Category", selection: Binding(get: { draft.category }, set: { draft.choose($0) })) {
             ForEach(PlaceCategory.allCategories) { category in
                 Label(category.displayName, systemImage: category.symbol)
                     .tag(category)
             }
         }
-        .onChange(of: selectedCategory) { _, newValue in
-            // Default the icon to the category's symbol when the user hasn't
-            // deliberately picked one outside the new category's set.
-            selectedIcon = newValue.symbol
-        }
     }
 
     private func save() {
         guard let coord = coordinate else { return }
-        modelContext.insert(PinnedLocation(
-            name: name,
-            latitude: coord.latitude,
-            longitude: coord.longitude,
-            address: prefilledAddress,
-            icon: selectedIcon,
-            category: selectedCategory.key
-        ))
-        // Persist explicitly so the new pin is durable the moment the user
-        // commits — relying on SwiftData autosave can lose it to suspension or
-        // an OOM kill before the next run-loop tick. Matches the explicit save
-        // for the same PinnedLocation type in LocationPickerView and the
-        // other write paths in this view.
         do {
-            try modelContext.save()
+            try draft.save(at: coord, address: prefilledAddress, in: modelContext)
+            dismiss()
         } catch {
-            print("[STEDDI] failed to save PinnedLocation: \(error.localizedDescription)")
+            saveFailed = true
         }
     }
 }
