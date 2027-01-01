@@ -300,7 +300,7 @@ struct SettingsView: View {
                         ScrollView {
                             DataCreditsView()
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(20)
+                                .padding(SteddiTheme.pageMargin)
                         }
                         .navigationTitle("Map and Weather Data")
                         .navigationBarTitleDisplayMode(.inline)

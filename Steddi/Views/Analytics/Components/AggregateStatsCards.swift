@@ -68,7 +68,7 @@ struct AggregateStatsCards: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.5)
             Text(label)
-                .font(.system(size: 11, weight: .medium))
+                .font(SteddiTheme.text(11, .medium))
                 .foregroundStyle(SteddiTheme.textSecondary)
                 .textCase(.uppercase)
                 .kerning(0.5)

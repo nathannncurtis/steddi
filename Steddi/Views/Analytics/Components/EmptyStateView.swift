@@ -14,7 +14,7 @@ struct AnalyticsEmptyStateView: View {
                     .fill(SteddiTheme.accentSubtle)
                     .frame(width: 84, height: 84)
                 Image(systemName: icon)
-                    .font(.system(size: 34, weight: .medium))
+                    .font(SteddiTheme.text(34, .medium))
                     .foregroundStyle(SteddiTheme.accent)
             }
 

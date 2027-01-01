@@ -199,7 +199,7 @@ struct DriveDetailView: View {
     private var chartPlaceholder: some View {
         VStack(spacing: 8) {
             Image(systemName: "waveform.slash")
-                .font(.system(size: 28))
+                .font(SteddiTheme.text(28))
                 .foregroundStyle(SteddiTheme.textMuted)
             Text("No GPS trace for this drive")
                 .font(SteddiTheme.body(14))
@@ -249,7 +249,7 @@ struct DriveDetailView: View {
         HStack(spacing: 4) {
             Circle().fill(color).frame(width: 7, height: 7)
             Text(label)
-                .font(.system(size: 11))
+                .font(SteddiTheme.text(11))
                 .foregroundStyle(SteddiTheme.textSecondary)
         }
     }

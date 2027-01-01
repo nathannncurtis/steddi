@@ -236,7 +236,7 @@ struct DonationView: View {
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 14)
-            .background(tipRowFill, in: RoundedRectangle(cornerRadius: 12))
+            .background(tipRowFill, in: RoundedRectangle(cornerRadius: SteddiTheme.radiusButton))
         }
         // `.plain` so the label/price keep their explicit theme colors instead of
         // the default button tint painting them link-blue.

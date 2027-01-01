@@ -496,6 +496,11 @@ enum SteddiTheme {
         return UIFontMetrics.default.scaledValue(for: size, compatibleWith: metrics)
     }
 
+    /// A weight or shape the styles below don't have. It grows with Larger Text like they do.
+    static func text(_ size: CGFloat, _ weight: Font.Weight = .regular, design: Font.Design = .default) -> Font {
+        .system(size: scaled(size), weight: weight, design: design)
+    }
+
     /// Confident, weighted heading style
     static func heading(_ size: CGFloat = 20) -> Font {
         .system(size: scaled(size), weight: .bold, design: .rounded)

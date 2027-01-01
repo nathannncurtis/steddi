@@ -263,7 +263,7 @@ struct EmergencyView: View {
                     Image(systemName: "pencil")
                         .foregroundStyle(SteddiTheme.accent)
                         .frame(width: 52, height: 60)
-                        .background(SteddiTheme.surfaceSecondary, in: RoundedRectangle(cornerRadius: 14))
+                        .background(SteddiTheme.surfaceSecondary, in: RoundedRectangle(cornerRadius: SteddiTheme.radiusButton))
                 }
                 .accessibilityLabel("Change emergency contact")
             }
@@ -363,7 +363,7 @@ struct EmergencyView: View {
             .foregroundStyle(SteddiTheme.textPrimary)
             .frame(maxWidth: .infinity, minHeight: 28)
             .padding(.vertical, 16)
-            .background(SteddiTheme.surfaceSecondary, in: RoundedRectangle(cornerRadius: 14))
+            .background(SteddiTheme.surfaceSecondary, in: RoundedRectangle(cornerRadius: SteddiTheme.radiusButton))
     }
 
     // MARK: - Actions

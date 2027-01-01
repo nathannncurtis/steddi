@@ -74,6 +74,24 @@ struct ComplianceTests {
         }
     }
 
+    @Test("The widget and the Lock Screen card sit on the app's own dark")
+    func backgroundsMatch() {
+        let shade = SharedAccent.backgroundShade
+        #expect(RGBColor(shade.red, shade.green, shade.blue) == ThemePalette.dark.surfacePrimary)
+    }
+
+    @Test("Text on cards grows with Larger Text")
+    func cardTextGrows() {
+        var fonts: [Font] = []
+        for size in [UIContentSizeCategory.large, .extraExtraLarge] {
+            UITraitCollection(preferredContentSizeCategory: size).performAsCurrent {
+                fonts.append(SteddiTheme.text(12, .medium))
+            }
+        }
+        #expect(fonts[0] == Font.system(size: 12, weight: .medium, design: .default))
+        #expect(fonts[0] != fonts[1])
+    }
+
     @Test("Opening the phone app refreshes the widget through the scene")
     func sceneHandlesActivation() {
         #expect(PhoneSceneDelegate().responds(to: #selector(UISceneDelegate.sceneDidBecomeActive(_:))))

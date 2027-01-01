@@ -957,7 +957,7 @@ struct HomeView: View {
         }
         .background(SteddiTheme.surfacePrimary)
         .clipShape(UnevenRoundedRectangle(topLeadingRadius: SteddiTheme.radiusLarge, topTrailingRadius: SteddiTheme.radiusLarge))
-        .shadow(color: .black.opacity(0.3), radius: 20, y: -5)
+        .floatingShadow(rising: true)
         .overlay(alignment: .bottom) {
             // Solid color strip below the clipped sheet to fill the safe area gap
             SteddiTheme.surfacePrimary
@@ -1579,7 +1579,7 @@ struct HomeView: View {
                     RoundedRectangle(cornerRadius: SteddiTheme.radiusMedium)
                         .stroke(SteddiTheme.accent.opacity(0.2), lineWidth: 1)
                 )
-                .shadow(color: .black.opacity(0.25), radius: 10, y: 4)
+                .floatingShadow()
         }
         .padding(.horizontal, 16)
     }
@@ -1602,7 +1602,7 @@ struct HomeView: View {
         .background {
             RoundedRectangle(cornerRadius: SteddiTheme.radiusCard)
                 .fill(SteddiTheme.surfacePrimary.opacity(0.95))
-                .shadow(color: .black.opacity(0.3), radius: 16)
+                .floatingShadow()
         }
     }
 
@@ -1888,7 +1888,7 @@ private struct ExpandedSearchView: View {
                     RoundedRectangle(cornerRadius: SteddiTheme.radiusMedium)
                         .fill(SteddiTheme.surfacePrimary.opacity(0.95))
                         .overlay(RoundedRectangle(cornerRadius: SteddiTheme.radiusMedium).stroke(SteddiTheme.accent.opacity(0.08), lineWidth: 1))
-                        .shadow(color: .black.opacity(0.3), radius: 12, y: 4)
+                        .floatingShadow()
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 6)
@@ -1914,7 +1914,7 @@ private struct ExpandedSearchView: View {
                         RoundedRectangle(cornerRadius: SteddiTheme.radiusMedium)
                             .fill(SteddiTheme.surfacePrimary.opacity(0.95))
                             .overlay(RoundedRectangle(cornerRadius: SteddiTheme.radiusMedium).stroke(SteddiTheme.accent.opacity(0.08), lineWidth: 1))
-                            .shadow(color: .black.opacity(0.3), radius: 12, y: 4)
+                            .floatingShadow()
                     }
                     .padding(.top, 24)
             }

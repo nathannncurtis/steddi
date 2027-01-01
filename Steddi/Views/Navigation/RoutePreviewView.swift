@@ -184,7 +184,7 @@ struct RoutePreviewView: View {
         let isActive = indicator.tone == .active
         return HStack(spacing: 6) {
             Image(systemName: indicator.symbol)
-                .font(.system(size: 12, weight: .semibold))
+                .font(SteddiTheme.text(12, .semibold))
             Text(indicator.label)
                 .font(SteddiTheme.body(13, highContrast: highContrast))
                 .lineLimit(1)
@@ -222,11 +222,11 @@ struct RoutePreviewView: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
             .background(
-                RoundedRectangle(cornerRadius: 12)
+                RoundedRectangle(cornerRadius: SteddiTheme.radiusButton)
                     .fill(isSelected ? SteddiTheme.accentSubtle : SteddiTheme.surfaceSecondary)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 12)
+                RoundedRectangle(cornerRadius: SteddiTheme.radiusButton)
                     .stroke(isSelected ? SteddiTheme.accent.opacity(0.3) : .clear, lineWidth: 1)
             )
         }

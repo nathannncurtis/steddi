@@ -66,7 +66,7 @@ struct TripPlannerView: View {
                 zoomButton("plus") { zoom(factor: 0.5) }
                 zoomButton("minus") { zoom(factor: 2) }
             }
-            .shadow(color: .black.opacity(0.3), radius: 8, y: 3)
+            .floatingShadow()
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
             .padding(.trailing, 16)
             .padding(.top, isLandscape ? 64 : 180)
@@ -153,8 +153,8 @@ struct TripPlannerView: View {
                 // Increase Contrast instead of a translucent fill the cartography
                 // bleeds through. The theme-aware over-map scrim (same shape, behind
                 // the glass) keeps the glyph legible over a dark map in DARK theme.
-                .mapGlassScrim(in: RoundedRectangle(cornerRadius: 12))
-                .steddiGlass(interactive: true, in: RoundedRectangle(cornerRadius: 12))
+                .mapGlassScrim(in: RoundedRectangle(cornerRadius: SteddiTheme.radiusButton))
+                .steddiGlass(interactive: true, in: RoundedRectangle(cornerRadius: SteddiTheme.radiusButton))
         }
     }
 
@@ -178,7 +178,7 @@ struct TripPlannerView: View {
             TextField("Trip name", text: $tripName)
                 .font(SteddiTheme.body(15))
                 .padding(10)
-                .background(SteddiTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 10))
+                .background(SteddiTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: SteddiTheme.radiusSmall))
 
             if draftStops.isEmpty {
                 Text("Tap the map to add stops in order")
@@ -239,7 +239,7 @@ struct TripPlannerView: View {
         .clipShape(bottomCardShape)
         // Lift the card off the map (kept from the prior look). Applied outside the
         // glass so the shadow sits behind the surface, not on top of its content.
-        .shadow(color: .black.opacity(0.3), radius: 16, y: -4)
+        .floatingShadow(rising: true)
     }
 
     /// Draggable, editable stop list — order here is trip order.
