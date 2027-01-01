@@ -900,7 +900,7 @@ struct HomeView: View {
             if tapped != nil { closePages() }
             postArrivalDrive = drive
         }
-        session.clearRouteSaveOffer()
+        if session.routeSaveOffer.map({ $0.recordID == id }) ?? true { session.clearRouteSaveOffer() }
         return true
     }
 
