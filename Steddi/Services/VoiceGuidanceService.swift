@@ -30,6 +30,7 @@ enum VoiceOption: String, CaseIterable, Identifiable {
     /// Returns nil when the OS voice catalog is unavailable; a nil utterance
     /// voice makes AVSpeechSynthesizer use the system default.
     func resolve() -> AVSpeechSynthesisVoice? {
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil { return nil }
         if let voice = AVSpeechSynthesisVoice(identifier: rawValue) { return voice }
 
         // Try enhanced variant

@@ -301,6 +301,41 @@ struct CarPlayCardsTests {
         return last
     }
 
+    @available(iOS 27.0, *)
+    private func panel(_ name: String, _ sections: [CPMapPanelSection]) async throws {
+        let (screen, host) = try await begin(overWire: true)
+        guide(screen)
+        await host.settle(2)
+        let panel = CPMapPanel(title: nil, sections: sections, buttonConfiguration: nil)
+        panel.showsCloseButton = false
+        screen.mapTemplate.showPanel(panel) { done, error in print("CARDS panel \(name) \(done) \(String(describing: error))") }
+        await host.settle(3)
+        host.picture(name)
+        print("\(name) \(host.summary)")
+    }
+
+    @Test func panelArrival() async throws {
+        guard #available(iOS 27.0, *) else { return }
+        let sent = CarPlayScreen.estimates(estimate(20_000, 1500, trip: true), speed: speed(45))
+        try await panel("panel-arrival", [CPMapPanelSection(title: nil, items: [CPMapPanelItem(travelEstimates: sent, handler: nil)])])
+    }
+
+    @Test func panelArrivalAndSpeed() async throws {
+        guard #available(iOS 27.0, *) else { return }
+        let sent = CarPlayScreen.estimates(estimate(20_000, 1500, trip: true), speed: nil)
+        try await panel("panel-both", [CPMapPanelSection(title: nil, items: [
+            CPMapPanelItem(travelEstimates: sent, handler: nil),
+            CPMapPanelItem(routeDetails: [CPRouteDetail(symbolName: "speedometer", value: "45 mph")], handler: nil),
+        ])])
+    }
+
+    @Test func panelSpeed() async throws {
+        guard #available(iOS 27.0, *) else { return }
+        try await panel("panel-speed", [CPMapPanelSection(title: nil, items: [
+            CPMapPanelItem(routeDetails: [CPRouteDetail(symbolName: "speedometer", value: "45 mph")], handler: nil),
+        ])])
+    }
+
     @Test func plain() async throws { _ = try await drive("plain", speed: nil) }
     @Test func withSpeed() async throws { _ = try await drive("speed", speed: speed(45)) }
     @Test func withRedSpeed() async throws { _ = try await drive("red", speed: speed(80, .wellOver)) }
