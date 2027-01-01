@@ -141,6 +141,32 @@ struct OnboardingCoordinatorTests {
         #expect(c.currentBeat == .routeRules)
     }
 
+    // MARK: - Done
+
+    @Test("Closing the app after Skip or Get Started does not start setup over")
+    func interruptedAfterTheTap() throws {
+        let name = "setup-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+
+        OnboardingCoordinator.completeInterruptedSetup(in: defaults)
+        #expect(!defaults.bool(forKey: "hasCompletedOnboarding"))
+        OnboardingCoordinator.markFinished(in: defaults)
+        #expect(!defaults.bool(forKey: "hasCompletedOnboarding"), "The tip page is still on screen")
+        OnboardingCoordinator.completeInterruptedSetup(in: defaults)
+        #expect(defaults.bool(forKey: "hasCompletedOnboarding"))
+
+        defaults.set(false, forKey: "hasCompletedOnboarding")
+        OnboardingCoordinator.completeInterruptedSetup(in: defaults)
+        #expect(!defaults.bool(forKey: "hasCompletedOnboarding"), "A reset still starts setup over")
+    }
+
+    @Test("Setup's last animation ends on Home's search field")
+    func landsOnTheSearchField() {
+        #expect(HomeTopBar.fieldTop == 62)
+        #expect(HomeTopBar.buttonsWidth == 112)
+    }
+
     // MARK: - Location
 
     private func onLocationPage() -> OnboardingCoordinator {

@@ -1,3 +1,4 @@
+import StoreKit
 import SwiftUI
 
 /// Steddi's first-run flow: a cinematic-but-fast 4-beat experience that
@@ -23,9 +24,11 @@ struct OnboardingView: View {
     @Environment(LocationService.self) private var locationService
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     @State private var coordinator = OnboardingCoordinator(offersSpotify: SpotifyAccount.shared.isOffered)
     @State private var showDonation = false
+    @State private var tips: [Product] = []
 
     // MARK: - Autoplay (showcase reel)
 
@@ -71,7 +74,14 @@ struct OnboardingView: View {
         // Scheme returns `.dark` while onboarding is active). See that comment.
         .preferredColorScheme(.dark)
         .sheet(isPresented: $showDonation, onDismiss: beginSettle) {
-            DonationView(fromOnboarding: true)
+            DonationView(fromOnboarding: true, products: tips)
+        }
+        .task { tips = await DonationView.loadTips() }
+        .onChange(of: coordinator.currentBeat) { _, beat in
+            // Home then opens on the driver's position instead of flying there.
+            if beat == .music || beat == .emergency, !locationService.wasNeverAsked {
+                locationService.startUpdating()
+            }
         }
         .onChange(of: scenePhase, initial: true) { _, phase in
             coordinator.isAppActive = phase == .active
@@ -154,8 +164,11 @@ struct OnboardingView: View {
                 .glassEffectID("onboarding.beatCard", in: beatCardNamespace)
                 .glassEffectTransition(.matchedGeometry)
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 62) // align with Home's top bar (status-bar inset + 8)
+            .padding(.leading, HomeTopBar.margin)
+            .padding(.trailing, HomeTopBar.margin + HomeTopBar.buttonsWidth)
+            .padding(.top, HomeTopBar.fieldTop)
+            .frame(maxHeight: .infinity, alignment: .top)
+            .ignoresSafeArea(edges: .top)
             .transition(.opacity)
             .accessibilityHidden(true)
         }
@@ -415,19 +428,21 @@ struct OnboardingView: View {
     private func skip() {
         guard !coordinator.isTransitioning else { return }
         cancelAutoplay()
-        finishFlow()
+        persistSelections()
+        beginSettle()
     }
 
     /// Persist selections, post deferred theme/accent notifications, then run the
-    /// completion path (donation sheet, which flips the gate on dismiss).
+    /// completion path: the tip sheet when its tips have loaded, and then Home.
     private func finishFlow() {
         persistSelections()
-        showDonation = true
+        if tips.isEmpty { beginSettle() } else { showDonation = true }
     }
 
     /// Write the in-flight accent/theme picks to their shared stores and notify
     /// observers — only now, so the home screen renders the final palette once.
     private func persistSelections() {
+        OnboardingCoordinator.markFinished()
         accentColor = coordinator.selectedAccent.rawValue
         NotificationCenter.default.post(name: .steddiAccentColorChanged, object: nil)
 
@@ -436,13 +451,14 @@ struct OnboardingView: View {
         ThemeEngine.shared.baseMode = coordinator.selectedTheme
     }
 
-    /// After the donation sheet dismisses, play the fall-into-Home settle (the
+    /// Play the fall-into-Home settle (the
     /// beat card morphs into the "Where to?" pill) and *then* flip the gate so the
     /// root swaps to Home — whose search pill is already glass at the same spot —
     /// reading as one continuous move. Under Reduce Motion the morph is skipped and
     /// the gate flips on the next runloop (an instant cross-dissolve to Home).
     private func beginSettle() {
-        guard SteddiMotion.shouldAnimate else {
+        // Home has no search field at the top in landscape.
+        guard SteddiMotion.shouldAnimate, verticalSizeClass != .compact else {
             completeOnboarding()
             return
         }

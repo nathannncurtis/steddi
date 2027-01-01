@@ -6,24 +6,35 @@ struct DonationView: View {
     /// backdrop, so the sheet is pinned dark to avoid a bright-white flash at the
     /// end of the dark onboarding regardless of the chosen theme. From Settings /
     /// Home it honors the resolved Steddi theme like every other sheet.
-    var fromOnboarding = false
+    let fromOnboarding: Bool
 
     @Environment(\.dismiss) private var dismiss
     @AppStorage(ThemeModeEx.defaultsKey) private var themeModeEx: String = ThemeModeEx.dynamic.rawValue
     @AppStorage("accentColor") private var accentColor: String = SteddiTheme.AccentOption.lavender.rawValue
 
     // StoreKit product IDs — configure in App Store Connect
-    private let tipProductIDs = [
+    private static let tipProductIDs = [
         "com.steddi.tip.small",
         "com.steddi.tip.medium",
         "com.steddi.tip.large"
     ]
 
-    @State private var products: [Product] = []
-    @State private var isLoadingProducts = true
+    @State private var products: [Product]
+    @State private var isLoadingProducts: Bool
     @State private var purchaseInProgress = false
     @State private var purchaseFailed = false
     @State private var showThankYou = false
+
+    /// Setup passes the tips it has already loaded, so the page opens complete.
+    init(fromOnboarding: Bool = false, products: [Product] = []) {
+        self.fromOnboarding = fromOnboarding
+        _products = State(initialValue: products)
+        _isLoadingProducts = State(initialValue: products.isEmpty)
+    }
+
+    static func loadTips() async -> [Product] {
+        (try? await Product.products(for: tipProductIDs)) ?? []
+    }
 
     /// A presented sheet gets its own presentation context and does not reliably
     /// inherit the presenter's `.preferredColorScheme`, so pin the app theme here
@@ -165,6 +176,9 @@ struct DonationView: View {
                 .font(.body)
                 .foregroundStyle(sheetTextSecondary)
                 .padding(.bottom, 32)
+                .opacity(showThankYou ? 0 : 1)
+                .disabled(showThankYou)
+                .accessibilityHidden(showThankYou)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(sheetSurface.ignoresSafeArea())
@@ -180,7 +194,7 @@ struct DonationView: View {
                 }
             }
             .task {
-                await loadProducts()
+                if products.isEmpty { await loadProducts() }
             }
             .alert("The tip didn't go through", isPresented: $purchaseFailed) {
                 Button("OK", role: .cancel) {}
@@ -233,7 +247,7 @@ struct DonationView: View {
     private func loadProducts() async {
         isLoadingProducts = true
         defer { isLoadingProducts = false }
-        products = (try? await Product.products(for: tipProductIDs)) ?? []
+        products = await Self.loadTips()
     }
 
     private func purchase(_ product: Product) async {

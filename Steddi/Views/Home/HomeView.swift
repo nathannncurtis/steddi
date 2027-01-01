@@ -3,6 +3,19 @@ import SwiftData
 import MapKit
 import CoreLocation
 
+/// Home's top row in portrait. Setup's last animation lands on its search field.
+enum HomeTopBar {
+    static let statusBar: CGFloat = 54
+    static let inset: CGFloat = 8
+    static let margin: CGFloat = 16
+    static let gap: CGFloat = 12
+    static let button: CGFloat = 44
+
+    /// From the top edge of the screen.
+    static let fieldTop = statusBar + inset
+    static let buttonsWidth = 2 * (button + gap)
+}
+
 struct HomeView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(LocationService.self) private var locationService
@@ -354,6 +367,7 @@ struct HomeView: View {
                 engine: session.drive?.engine,
                 roadConditions: activeRoadConditions,
                 home: homeMap,
+                opensAt: locationService.currentLocation?.coordinate,
                 onLongPress: { coord in
                     guard !session.isDriving else { return }
                     longPressCoordinate = coord
@@ -552,7 +566,7 @@ struct HomeView: View {
     private var topBar: some View {
         // Search pill + gear grouped as one floating glass cluster over the map.
         GlassEffectContainer(spacing: 12) {
-            HStack(spacing: 12) {
+            HStack(spacing: HomeTopBar.gap) {
                 Button {
                     showSearch = true
                 } label: {
@@ -592,7 +606,7 @@ struct HomeView: View {
                         // under Increase Contrast.
                         .foregroundStyle(SteddiTheme.textSecondary(highContrast: highContrast))
                         .legibleOverMap()
-                        .frame(width: 44, height: 44)
+                        .frame(width: HomeTopBar.button, height: HomeTopBar.button)
                         // Over-map scrim behind the glass — the same nav-chrome
                         // hardening the adjacent search pill carries (theme-aware:
                         // near-opaque dark in dark theme). Without it the neutral
@@ -605,11 +619,11 @@ struct HomeView: View {
                 .accessibilityLabel("Settings")
 
                 emergencyButton
-                    .buttonStyle(MapCircleButtonStyle(diameter: 44, font: .body.weight(.medium)))
+                    .buttonStyle(MapCircleButtonStyle(diameter: HomeTopBar.button, font: .body.weight(.medium)))
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 8)
+        .padding(.horizontal, HomeTopBar.margin)
+        .padding(.top, HomeTopBar.inset)
     }
 
     private var emergencyButton: some View {
@@ -659,7 +673,7 @@ struct HomeView: View {
                 }
                 Spacer()
             }
-            .padding(.top, isLandscape ? 0 : 54) // keep UI below status bar in portrait only
+            .padding(.top, isLandscape ? 0 : HomeTopBar.statusBar) // keep UI below status bar in portrait only
 
             VStack(spacing: 10) {
                 if showsRecenter {
@@ -949,7 +963,7 @@ struct HomeView: View {
                     Text("No commutes yet")
                         .font(SteddiTheme.heading(16))
                         .foregroundStyle(SteddiTheme.textPrimary)
-                    Text("Create a commute to get started")
+                    Text("Add the drive you make most.")
                         .font(SteddiTheme.body(14))
                         .foregroundStyle(SteddiTheme.textSecondary)
                     Button {

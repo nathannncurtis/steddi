@@ -35,7 +35,7 @@ struct OnboardingHeroView: View {
                     .padding(.bottom, 18)
 
                 VStack(spacing: 8) {
-                    Text("Your route, your rules")
+                    Text("Welcome")
                         .font(SteddiTheme.heading(30))
                         .foregroundStyle(.white)
                         .multilineTextAlignment(.center)

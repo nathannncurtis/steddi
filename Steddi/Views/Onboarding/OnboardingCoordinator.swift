@@ -149,6 +149,22 @@ final class OnboardingCoordinator {
         currentBeat == .permissions && locationStep != .refused ? "Continue" : currentBeat.primaryLabel
     }
 
+    // MARK: - Done
+
+    private static let finishedKey = "steddi.setupFinished"
+
+    /// Setup counts as done at the tap, while `hasCompletedOnboarding` also decides what is on screen.
+    static func markFinished(in defaults: UserDefaults = .standard) {
+        defaults.set(true, forKey: finishedKey)
+    }
+
+    /// For an app closed on the last page, after the tap. Called before the first screen is made.
+    static func completeInterruptedSetup(in defaults: UserDefaults = .standard) {
+        guard defaults.bool(forKey: finishedKey) else { return }
+        defaults.removeObject(forKey: finishedKey)
+        defaults.set(true, forKey: "hasCompletedOnboarding")
+    }
+
     // MARK: - Transitions
 
     /// True while a beat transition is in flight, so the footer can disable its
