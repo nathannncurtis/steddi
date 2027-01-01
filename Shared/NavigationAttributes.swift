@@ -11,6 +11,11 @@ struct NavigationAttributes: ActivityAttributes {
         case arrived
     }
 
+    enum GPSNotice: String, Codable, Hashable {
+        case waiting
+        case lost
+    }
+
     struct Suggestion: Codable, Hashable {
         var routeName: String
         var minutesSaved: Int
@@ -37,6 +42,8 @@ struct NavigationAttributes: ActivityAttributes {
         var usualDeltaMinutes: Int? = nil
         var suggestion: Suggestion? = nil
         var quiet: Bool? = nil
+        /// Set while the app is running without a position.
+        var gps: GPSNotice? = nil
     }
 }
 
@@ -76,6 +83,15 @@ extension NavigationAttributes.ContentState {
             return Display(
                 symbol: "location.slash.fill", headline: "Not updating",
                 detail: "Tap to open Steddi", compact: "Paused", leg: legText
+            )
+        }
+        if let gps, phase != .stopReached {
+            return Display(
+                symbol: NavigationAttributes.shownSymbol(maneuverSymbol),
+                headline: gps == .lost ? "GPS signal lost" : "Waiting for GPS",
+                detail: instruction, compact: "No GPS",
+                duration: durationText, arrival: arrivalTime.isEmpty ? nil : "Arrive \(arrivalTime)",
+                road: roadName.isEmpty ? nil : roadName, leg: legText
             )
         }
         switch phase {

@@ -34,7 +34,6 @@ final class DriveSession {
     static let resumeWindow: TimeInterval = 30 * 60
     static let arrivedAutoEndSeconds: TimeInterval = 10 * 60
     static let arrivedLeaveMeters: Double = 150
-    static let feedSilenceSeconds: TimeInterval = 5
     static let turnLookupSeconds: TimeInterval = 10
     /// New turns are not swapped in this close to the next one.
     static let turnSwapMeters: Double = 400
@@ -92,7 +91,6 @@ final class DriveSession {
     @ObservationIgnored private(set) var liveCheckTask: Task<Void, Never>?
     @ObservationIgnored private var feedFloor = Date.distantPast
     @ObservationIgnored private var lastFixStamp: Date?
-    @ObservationIgnored private var lastFixSeenAt: Date?
     @ObservationIgnored private var arrivedAt: Date?
     @ObservationIgnored private var arrivedCoordinate: CLLocationCoordinate2D?
     @ObservationIgnored private var routingToken: UUID?
@@ -470,7 +468,6 @@ final class DriveSession {
         guard let drive, fix.timestamp != lastFixStamp else { return }
         guard fix.horizontalAccuracy >= 0, fix.timestamp >= feedFloor else { return }
         lastFixStamp = fix.timestamp
-        lastFixSeenAt = effects.now()
         lastFix = fix
         updateLocationHealth()
         let engine = drive.engine
@@ -1023,12 +1020,13 @@ final class DriveSession {
         guard let drive else { return }
         updateLocationHealth()
         let now = effects.now()
-        if let lastFixSeenAt, now.timeIntervalSince(lastFixSeenAt) > Self.feedSilenceSeconds,
-           drive.engine.currentSpeedMph != 0 {
-            drive.engine.currentSpeedMph = 0
-        }
+        drive.engine.updateSignal(now: now)
         switch phase {
         case .active:
+            // Fixes update the Lock Screen; without them nothing else would say so there.
+            if drive.engine.signal == .lost || drive.engine.signal == .waiting {
+                activity.update(drive.engine, usualDeltaMinutes(of: drive))
+            }
             if now.timeIntervalSince(lastTimeRefreshAt) >= Self.timeRefreshSeconds,
                guidance == .onRoute, locationHealth == .ok {
                 lastTimeRefreshAt = now

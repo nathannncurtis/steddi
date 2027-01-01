@@ -71,6 +71,11 @@ final class NavigationEngine {
     private(set) var isWrongWay = false
     /// True while fixes are too imprecise to match; the position coasts along the route.
     private(set) var isGPSWeak = false
+    private(set) var signal = GPSSignal.good
+    /// False when the last fixes came without a speed. `currentSpeedMph` then still holds the last one.
+    private(set) var isSpeedKnown = false
+    /// The speed to show, nil when it is not known.
+    var knownSpeedMph: Double? { isSpeedKnown && signal != .lost ? currentSpeedMph : nil }
 
     /// The enforcement camera currently being approached, for the overlay banner.
     var approachingCamera: SpeedCameraAlert? = nil
@@ -170,6 +175,10 @@ final class NavigationEngine {
     @ObservationIgnored private var firstFixTime: Date?
     @ObservationIgnored private var lastFixTime: Date?
     @ObservationIgnored private var lastFixReceivedAt: Date?
+    /// Kept across a reroute, unlike the times above, so a new route never looks like a lost signal.
+    @ObservationIgnored private var lastSignalAt: Date?
+    @ObservationIgnored private var lastSpeedAt: Date?
+    @ObservationIgnored private var waitingSince: Date?
     @ObservationIgnored private var etaAtLastFix: TimeInterval = 0
     @ObservationIgnored private var lastAlong: Double?
     @ObservationIgnored private var lastGood: (along: Double, speed: Double, time: Date)?
@@ -272,6 +281,10 @@ final class NavigationEngine {
         arrival = ArrivalDetector()
         fixGate.reset()
 
+        if !preservingAlerts || waitingSince == nil {
+            resetSignal()
+            waitingSince = clock()
+        }
         isRestart = preservingAlerts
         self.offRouteGrace = offRouteGrace ?? (preservingAlerts ? Self.restartGraceSeconds : Self.offRouteGraceSeconds)
         firstFixTime = nil
@@ -380,6 +393,7 @@ final class NavigationEngine {
         followOnInstruction = ""
         followOnManeuverSymbol = ""
         currentSpeedMph = 0
+        resetSignal()
         speedLimitMph = nil
         speedLimitIsEstimated = false
         approachingCamera = nil
@@ -483,8 +497,41 @@ final class NavigationEngine {
         publishDistanceAndETA(along: along, eta: tripETA.remaining(along: along))
     }
 
+    // MARK: - Signal
+
+    func secondsWithoutFix(now: Date) -> TimeInterval {
+        (lastSignalAt ?? waitingSince).map { now.timeIntervalSince($0) } ?? 0
+    }
+
+    /// Runs on every fix and every second between them.
+    func updateSignal(now: Date? = nil) {
+        guard isNavigating else { return }
+        let silence = secondsWithoutFix(now: now ?? clock())
+        let next: GPSSignal = hasArrived ? .good : .evaluate(
+            secondsWithoutFix: silence, hasFix: lastSignalAt != nil,
+            wasMoving: currentSpeedMph >= GPSSignal.movingSpeedMPS * 2.23694, isWeak: isGPSWeak
+        )
+        if signal != next { signal = next }
+
+        var isKnown = false
+        if let lastSpeedAt, let lastSignalAt {
+            isKnown = lastSignalAt.timeIntervalSince(lastSpeedAt) <= GPSSignal.speedHoldSeconds
+                && !(hasArrived && silence > GPSSignal.speedHoldSeconds)
+        }
+        if isSpeedKnown != isKnown { isSpeedKnown = isKnown }
+    }
+
+    private func resetSignal() {
+        signal = .good
+        isSpeedKnown = false
+        lastSignalAt = nil
+        lastSpeedAt = nil
+        waitingSince = nil
+    }
+
     /// Keep the ETA honest between fixes: time passes even when no fix arrives.
     func tick(now: Date? = nil) {
+        updateSignal(now: now)
         guard isNavigating, !hasArrived, let received = lastFixReceivedAt else { return }
         let gap = (now ?? clock()).timeIntervalSince(received)
         guard gap > 1.5 else { return }
@@ -521,13 +568,18 @@ final class NavigationEngine {
 
         let speed: Double? = location.speed >= 0 ? location.speed : nil
         let speedMPS = speed ?? 0
-        currentSpeedMph = speedMPS * 2.23694
+        if let speed {
+            currentSpeedMph = speed * 2.23694
+            lastSpeedAt = now
+        }
+        isGPSWeak = verdict == .weak
+        lastSignalAt = now
+        updateSignal(now: now)
 
         if verdict == .weak {
             coast(on: location, road: road, dt: dt)
             return
         }
-        isGPSWeak = false
 
         LastKnownLocation.update(location.coordinate)
         currentCoordinate = location.coordinate
@@ -645,7 +697,6 @@ final class NavigationEngine {
     /// along the line at its speed; off it, along its course. Either is drawn a little toward the
     /// matched road, or toward the fix itself, so the guess cannot run away from the car.
     private func coast(on location: CLLocation, road: RoadReading, dt: Double) {
-        isGPSWeak = true
         etaAtLastFix = max(0, etaAtLastFix - dt)
         etaSeconds = etaAtLastFix
         guard !hasArrived else { return }

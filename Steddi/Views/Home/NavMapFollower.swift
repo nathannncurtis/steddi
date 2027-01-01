@@ -251,6 +251,8 @@ final class NavMapFollower {
         }
         if let puck, let view = map.view(for: puck) {
             view.transform = CGAffineTransform(rotationAngle: puckAngle(for: frame))
+            let opacity = Self.puckOpacity(engine.signal)
+            if view.alpha != opacity { view.alpha = opacity }
         }
         CATransaction.commit()
         scaleLine(at: now)
@@ -258,6 +260,9 @@ final class NavMapFollower {
         publish(heading: frame.headingDegrees)
         setIdle(!freeLook.isActive && now - lastCameraWrite > Self.settledInterval)
     }
+
+    /// Half as strong while nobody knows where the car really is.
+    static func puckOpacity(_ signal: GPSSignal) -> CGFloat { signal == .lost ? 0.5 : 1 }
 
     /// The road's direction as it looks on screen. The tilted camera slants a road that is not in the middle
     /// of the view, so the compass alone leaves the arrow crooked on it.

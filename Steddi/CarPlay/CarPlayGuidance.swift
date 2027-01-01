@@ -54,10 +54,14 @@ struct CarPlaySpeed: Equatable {
     let limit: String?
     let level: SpeedWarning.Level
 
-    init(mph: Double, limitMph: Double?, isEstimated: Bool, level: SpeedWarning.Level, unit: MeasurementUnit) {
-        text = unit.formatSpeed(mph: mph)
-        limit = limitMph.map { (isEstimated ? "~" : "") + "\(unit.speedValue(mph: $0))" }
-        self.level = level
+    /// `mph` is nil when the speed is not known.
+    init(
+        mph: Double?, limitMph: Double?, isEstimated: Bool, level: SpeedWarning.Level, unit: MeasurementUnit,
+        signal: GPSSignal = .good
+    ) {
+        text = signal == .lost ? "No GPS" : mph.map { unit.formatSpeed(mph: $0) } ?? "--"
+        limit = signal == .lost ? nil : limitMph.map { (isEstimated ? "~" : "") + "\(unit.speedValue(mph: $0))" }
+        self.level = mph == nil ? .none : level
     }
 
     var display: String { limit.map { "\(text) · limit \($0)" } ?? text }
@@ -69,6 +73,7 @@ enum CarPlayPause: Equatable {
     case arrived(String)
     case loadingLeg(String)
     case noPosition(LocationProblem)
+    case waitingForGPS
 
     var text: String {
         switch self {
@@ -77,6 +82,7 @@ enum CarPlayPause: Equatable {
         case .arrived(let name): return "Arrived at \(name)"
         case .loadingLeg(let name): return "Finding the route to \(name)"
         case .noPosition(let problem): return problem.shortMessage
+        case .waitingForGPS: return "Waiting for GPS"
         }
     }
 }
@@ -174,9 +180,10 @@ enum CarPlayGuidance {
     /// The engine keeps saying "rerouting" between attempts; the session knows whether one is running.
     /// Without access to the position no turn can be trusted, so that comes first.
     static func pause(
-        engine: GuidanceState, session: GuidanceStatus, locationProblem: LocationProblem?
+        engine: GuidanceState, session: GuidanceStatus, locationProblem: LocationProblem?, signal: GPSSignal = .good
     ) -> CarPlayPause? {
         if let locationProblem { return .noPosition(locationProblem) }
+        if signal == .waiting { return .waitingForGPS }
         guard engine != .onRoute else { return nil }
         switch session {
         case .rerouting: return .rerouting

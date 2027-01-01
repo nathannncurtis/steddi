@@ -156,7 +156,7 @@ struct SteddiNavOverlay: View {
         .onChange(of: navState.isCarPlayActive) { _, isActive in
             if isActive { showReportSheet = false }
         }
-        .task(id: [engine.hasArrived, engine.currentCoordinate == nil]) { await watchGPS() }
+        .task(id: [engine.hasArrived, engine.signal == .waiting]) { await watchGPS() }
         .task { await watchOtherAudio() }
         .task(id: toast) {
             guard let toast else { return }
@@ -168,8 +168,6 @@ struct SteddiNavOverlay: View {
 
     /// Nothing else redraws the screen once fixes stop, so this checks every second.
     private func watchGPS() async {
-        // The first fix normally follows the start at once; only a real wait is worth showing.
-        if engine.currentCoordinate == nil { try? await Task.sleep(for: .seconds(2)) }
         while !Task.isCancelled {
             let state = NavGPS.current(engine: engine, location: location)
             if gps != state { gps = state }

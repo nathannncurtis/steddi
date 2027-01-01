@@ -68,7 +68,7 @@ struct DriveSessionTests {
         #expect(h.fetcher.calls.isEmpty)
     }
 
-    @Test("Lost GPS: the driver is told, the speed drops to zero, and guidance goes on when fixes return")
+    @Test("Lost GPS: the driver is told, the speed is unknown, and guidance goes on when fixes return")
     func lostGPS() async {
         let h = await startedHarness()
         h.drive(from: 0, to: 650)
@@ -77,7 +77,8 @@ struct DriveSessionTests {
         h.clock.advance(12)
         h.session.housekeep()
         #expect(h.session.locationHealth == .lost)
-        #expect(h.engine.currentSpeedMph == 0)
+        #expect(h.engine.signal == .lost)
+        #expect(h.engine.knownSpeedMph == nil)
 
         h.location.state = .ok
         h.drive(from: 819, to: 1_000)

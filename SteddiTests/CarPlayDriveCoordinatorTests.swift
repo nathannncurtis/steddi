@@ -202,6 +202,41 @@ struct CarPlayDriveCoordinatorTests {
         #expect(!surface.log.contains("resume"))
     }
 
+    // MARK: - No signal
+
+    @Test("A tunnel: the speed turns into No GPS, the turn stays up, and the first position brings it back")
+    func tunnel() async {
+        let h = await started()
+        let car = coordinator(h)
+        car.start()
+        h.drive(from: 0, to: 500)
+        car.refresh()
+        surface.clearLog()
+        h.clock.advance(6)
+        h.session.housekeep()
+        car.refresh()
+        #expect(surface.speed?.display == "No GPS")
+        #expect(surface.pauses.isEmpty)
+        h.drive(from: 600, to: 613)
+        car.refresh()
+        #expect(surface.speed?.text == MeasurementUnit.miles.formatSpeed(mph: h.engine.currentSpeedMph))
+    }
+
+    @Test("Started in a garage: the car waits for GPS, then guides")
+    func garage() async {
+        let h = await started()
+        let car = coordinator(h)
+        car.start()
+        #expect(surface.pauses.isEmpty)
+        h.clock.advance(3)
+        h.session.housekeep()
+        car.refresh()
+        #expect(surface.pauses == [.waitingForGPS])
+        h.drive(from: 0, to: 260)
+        car.refresh()
+        #expect(surface.log.contains("resume"))
+    }
+
     // MARK: - No access to the position
 
     private final class Access {

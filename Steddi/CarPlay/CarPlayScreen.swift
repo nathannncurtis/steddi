@@ -124,7 +124,7 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
         case .offRoute: navigation?.pauseTrip(for: .proceedToRoute, description: text, turnCardColor: color)
         case .arrived: navigation?.pauseTrip(for: .arrived, description: text, turnCardColor: color)
         case .loadingLeg: navigation?.pauseTrip(for: .loading, description: text, turnCardColor: color)
-        case .noPosition: navigation?.pauseTrip(for: .locating, description: text, turnCardColor: color)
+        case .noPosition, .waitingForGPS: navigation?.pauseTrip(for: .locating, description: text, turnCardColor: color)
         }
     }
 
