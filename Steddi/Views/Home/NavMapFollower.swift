@@ -36,6 +36,9 @@ final class NavMapFollower {
     var engine: @MainActor () -> NavigationEngine? = { nil }
     /// False while nobody can see this map.
     var isVisible: @MainActor () -> Bool = { true }
+    /// The screen that times the frames. The default follows the phone's own, which stops when it is locked.
+    var screen: @MainActor () -> UIScreen? = { nil }
+    private(set) weak var timingScreen: UIScreen?
     var onFollowingChanged: (@MainActor () -> Void)?
     var onNewFix: (@MainActor () -> Void)?
     /// The way this map faces, in degrees.
@@ -111,6 +114,7 @@ final class NavMapFollower {
         traceStart = tracesRoute && SteddiMotion.shouldAnimate ? now : nil
         traceProgress = traceStart == nil ? 1 : 0
         showLine(route)
+        if let coordinate = engine()?.snappedCoordinate ?? engine()?.currentCoordinate { movePuck(to: coordinate) }
         glide()
         startLink()
 
@@ -302,10 +306,22 @@ final class NavMapFollower {
         }
     }
 
+    /// A drive can begin before this map has a window, and so before its screen is known.
+    func screenChanged() {
+        guard isActive, let now = screen(), now !== timingScreen else { return }
+        let wasPaused = isPaused
+        startLink()
+        isPaused = wasPaused
+    }
+
     private func startLink() {
         link?.invalidate()
         isIdle = false
-        let created = CADisplayLink(target: FollowerLinkProxy(self), selector: #selector(FollowerLinkProxy.tick(_:)))
+        let proxy = FollowerLinkProxy(self)
+        let tick = #selector(FollowerLinkProxy.tick(_:))
+        timingScreen = screen()
+        let created = timingScreen?.displayLink(withTarget: proxy, selector: tick)
+            ?? CADisplayLink(target: proxy, selector: tick)
         created.preferredFrameRateRange = CAFrameRateRange(minimum: 15, maximum: 30, preferred: 30)
         created.add(to: .main, forMode: .common)
         link = created

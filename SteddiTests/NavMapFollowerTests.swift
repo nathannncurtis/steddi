@@ -311,6 +311,47 @@ struct CarPlayMapControllerTests {
         #expect(speedometer.isHidden)
     }
 
+    @Test("The car's map runs on the car's screen, also when the drive began before the map had one")
+    func carScreen() throws {
+        let screen = try #require(UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.screen }.first)
+        var current: UIScreen?
+        let controller = CarPlayMapController()
+        controller.engine = { nil }
+        controller.screen = { current }
+        controller.loadViewIfNeeded()
+        controller.startNavigation(routeCoords: [TestGrid.at(0, 0), TestGrid.at(0, 500)])
+        defer { controller.stopNavigation() }
+        let follower = try #require(controller.follower)
+        #expect(follower.timingScreen == nil && !follower.isPaused)
+        current = screen
+        controller.viewDidLayoutSubviews()
+        #expect(follower.timingScreen === screen && !follower.isPaused)
+        current = nil
+        controller.viewDidLayoutSubviews()
+        #expect(follower.timingScreen === screen)
+    }
+
+    @Test("The arrow is there as soon as a map joins a running drive, before the first frame")
+    func arrowAtOnce() {
+        let engine = NavigationEngine()
+        let route = [TestGrid.at(0, 0), TestGrid.at(0, 500), TestGrid.at(0, 1_000)]
+        engine.startNavigation(polyline: route, steps: [
+            NavStep(instruction: "", distance: 1_000, coordinate: route[0], maneuverSymbol: "arrow.up"),
+            NavStep(instruction: "", distance: 0, coordinate: route[2], maneuverSymbol: "flag.fill")
+        ])
+        defer { engine.stopNavigation() }
+        engine.updateLocation(CLLocation(
+            coordinate: TestGrid.at(0, 200), altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5,
+            course: 0, courseAccuracy: 5, speed: 10, speedAccuracy: 1, timestamp: Date()
+        ))
+        let controller = CarPlayMapController()
+        controller.engine = { engine }
+        controller.loadViewIfNeeded()
+        controller.startNavigation(routeCoords: route)
+        defer { controller.stopNavigation() }
+        #expect(controller.follower?.puckCoordinate != nil)
+    }
+
     @Test("The compass shows the direction in the top right corner, only during a drive")
     func compass() throws {
         #expect(makeController().compass == nil)

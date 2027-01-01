@@ -44,6 +44,7 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
 
     /// False while another app fills the car's screen.
     var isOnScreen: @MainActor () -> Bool = { true }
+    lazy var screen: @MainActor () -> UIScreen? = { [weak self] in self?.view.window?.windowScene?.screen }
     /// Called with true when the driver looks away from the car, false when the map follows it again.
     var onFreeLookChanged: (@MainActor (Bool) -> Void)?
 
@@ -71,6 +72,7 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
         let follower = NavMapFollower(map: map, tracesRoute: false, publishesState: false)
         follower.engine = { [weak self] in self?.engine() }
         follower.isVisible = { [weak self] in self?.isOnScreen() ?? false }
+        follower.screen = { [weak self] in self?.screen() }
         follower.onNewFix = { [weak self] in self?.applyMapStyle() }
         follower.onFollowingChanged = { [weak self] in
             guard let self else { return }
@@ -103,11 +105,13 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        follower?.screenChanged()
         applyMapStyle()
     }
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        follower?.screenChanged()
         mapView?.frame = view.bounds
         mapView?.directionalLayoutMargins = Self.mapMargins(isFullScreen: isFullScreen, showsSpeed: showsSpeed)
         songCard?.layout(in: view, room: songCardRoom)
