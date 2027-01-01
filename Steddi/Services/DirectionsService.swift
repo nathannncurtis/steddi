@@ -179,6 +179,8 @@ final class DirectionsService {
 
         let (data, response) = try await session.data(for: request)
 
+        // OSRM answers 400 when it finds no road near a point or no way between them.
+        if (response as? HTTPURLResponse)?.statusCode == 400 { throw DirectionsError.noRoute }
         guard let httpResponse = response as? HTTPURLResponse, httpResponse.statusCode == 200 else {
             throw DirectionsError.apiError
         }
