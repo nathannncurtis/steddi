@@ -388,4 +388,21 @@ struct StartDirectionTests {
             return
         }
     }
+
+    @Test("A card showing both ways has one button for each, the same place on the same side")
+    func bothWaysAreButtons() throws {
+        let (container, commute) = try makeScheduledCommute()
+        _ = container
+        let ways = CommuteWayButtons.ways(of: commute) { _ in "3 mi" }
+        #expect(ways.map(\.name) == [commute.origin, commute.destination].compactMap { $0?.name })
+        #expect(ways.map(\.direction) == [.destinationToOrigin, .originToDestination])
+    }
+
+    @Test("Just after two buttons became one, a tap meant for a half starts nothing")
+    func cardSettles() {
+        let now = Date()
+        #expect(CommuteWayButtons.takesTap(becameOneAt: nil, now: now))
+        #expect(!CommuteWayButtons.takesTap(becameOneAt: now.addingTimeInterval(-0.4), now: now))
+        #expect(CommuteWayButtons.takesTap(becameOneAt: now.addingTimeInterval(-0.6), now: now))
+    }
 }

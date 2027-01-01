@@ -110,9 +110,8 @@ struct HomeView: View {
         return (MeasurementUnit(rawValue: units) ?? .miles).formatDistance(meters: meters)
     }
 
-    // Direction picker for ambiguous commutes
-    @State private var showDirectionPicker = false
-    @State private var directionPickerCommute: Commute?
+    /// When a commute's card last turned from two buttons into one.
+    @State private var cardsBecameOne: [UUID: Date] = [:]
 
     // Post-arrival → route planner handoff
     @State private var showRoutePlanner = false
@@ -283,21 +282,6 @@ struct HomeView: View {
                 )
                 .modifier(FailedStartAlert(isHidden: { isEmergencyShowing }))
                 .presentationDetents([.medium, .large])
-            }
-        }
-        .confirmationDialog(
-            "Where are you headed?",
-            isPresented: afterEmergency($showDirectionPicker),
-            titleVisibility: .visible
-        ) {
-            if let commute = directionPickerCommute {
-                Button(commute.origin?.name ?? "Origin") {
-                    startCommute(commute, direction: .destinationToOrigin)
-                }
-                Button(commute.destination?.name ?? "Destination") {
-                    startCommute(commute, direction: .originToDestination)
-                }
-                Button("Cancel", role: .cancel) {}
             }
         }
         .sheet(item: itemAfterEmergency($postArrivalDrive), onDismiss: {
@@ -1004,7 +988,7 @@ struct HomeView: View {
                 ScrollView {
                     VStack(spacing: 8) {
                         ForEach(Array(commutes.enumerated()), id: \.element.id) { index, commute in
-                            commuteRows(commute)
+                            commuteCard(commute)
                                 .opacity(commuteCardsAppeared ? 1 : 0)
                                 .offset(x: commuteCardsAppeared ? 0 : -24)
                                 .animation(TransitionKit.cardStagger(index: index), value: commuteCardsAppeared)
@@ -1093,77 +1077,73 @@ struct HomeView: View {
         }
     }
 
-    /// Produces one or two rows for a commute depending on direction resolution.
-    /// When ambiguous (not near either endpoint), shows two rows — one per direction.
-    @ViewBuilder
-    private func commuteRows(_ commute: Commute) -> some View {
-        commuteCard(commute)
+    private func commuteCard(_ commute: Commute) -> some View {
+        var known: CommuteDirection?
+        if case .confident(let direction, _) = Self.cardResult(commute, at: locationService.currentLocation) {
+            known = direction
+        }
+        return Group {
+            if let known {
+                let place = commute.targetPlace(for: known)
+                Button {
+                    guard CommuteWayButtons.takesTap(becameOneAt: cardsBecameOne[commute.id], now: Date()) else { return }
+                    HapticService.shared.fire(.uiToggle)
+                    startCommute(commute, direction: known)
+                } label: {
+                    VStack(spacing: 0) {
+                        commuteCardHeader(commute, pointsOn: true)
+                        commuteDistanceRow(destName: place?.name ?? "—", coord: place?.coordinate)
+                            .padding(.bottom, 10)
+                    }
+                    .background { commuteCardBackground }
+                }
+                .buttonStyle(.steddiPress)
+            } else {
+                VStack(spacing: 0) {
+                    commuteCardHeader(commute, pointsOn: false)
+                    CommuteWayButtons(
+                        ways: CommuteWayButtons.ways(of: commute) { formattedDistance(to: $0.coordinate) }
+                    ) { startCommute(commute, direction: $0) }
+                        .padding(.horizontal, 8)
+                        .padding(.bottom, 8)
+                }
+                .background { commuteCardBackground }
+            }
+        }
+        .onChange(of: known == nil) { wasTwo, isTwo in
+            if wasTwo, !isTwo { cardsBecameOne[commute.id] = Date() }
+        }
     }
 
-    private func commuteCard(_ commute: Commute) -> some View {
-        let result = Self.cardResult(commute, at: locationService.currentLocation)
-        let isConfident: Bool
-        let confidentDirection: CommuteDirection?
-
-        switch result {
-        case .confident(let dir, _):
-            isConfident = true
-            confidentDirection = dir
-        case .ambiguous:
-            isConfident = false
-            confidentDirection = nil
+    private func commuteCardHeader(_ commute: Commute, pointsOn: Bool) -> some View {
+        HStack {
+            Text(commute.name)
+                .font(SteddiTheme.heading(15))
+                .foregroundStyle(SteddiTheme.textPrimary)
+            if !commute.isActive {
+                Text("Paused")
+                    .font(SteddiTheme.body(12))
+                    .foregroundStyle(SteddiTheme.textMuted)
+            }
+            Spacer()
+            if pointsOn {
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(SteddiTheme.textMuted)
+            }
         }
+        .padding(.horizontal, 14)
+        .padding(.top, 12)
+        .padding(.bottom, 6)
+    }
 
-        return Button {
-            HapticService.shared.fire(.uiToggle)
-            // Tapping the card body — if confident, go directly; if ambiguous, show picker
-            if isConfident, let dir = confidentDirection {
-                startCommute(commute, direction: dir)
-            } else {
-                directionPickerCommute = commute
-                showDirectionPicker = true
-            }
-        } label: {
-            VStack(spacing: 0) {
-                // Commute name header + ETA summary
-                HStack {
-                    Text(commute.name)
-                        .font(SteddiTheme.heading(15))
-                        .foregroundStyle(SteddiTheme.textPrimary)
-                    Spacer()
-                    Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(SteddiTheme.textMuted)
-                }
-                .padding(.horizontal, 14)
-                .padding(.top, 12)
-                .padding(.bottom, 6)
-
-                // Direction rows with ETAs
-                if isConfident, let dir = confidentDirection {
-                    let dest = dir == .originToDestination ? commute.destination : commute.origin
-                    commuteDistanceRow(destName: dest?.name ?? "—", coord: dest?.coordinate)
-                        .padding(.bottom, 10)
-                } else {
-                    if let dest = commute.destination {
-                        commuteDistanceRow(destName: dest.name, coord: dest.coordinate)
-                    }
-                    if let origin = commute.origin {
-                        commuteDistanceRow(destName: origin.name, coord: origin.coordinate)
-                    }
-                    Spacer().frame(height: 10)
-                }
-            }
-            .background {
+    private var commuteCardBackground: some View {
+        RoundedRectangle(cornerRadius: SteddiTheme.radiusMedium)
+            .fill(SteddiTheme.surfaceSecondary.opacity(0.6))
+            .overlay(
                 RoundedRectangle(cornerRadius: SteddiTheme.radiusMedium)
-                    .fill(SteddiTheme.surfaceSecondary.opacity(0.6))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: SteddiTheme.radiusMedium)
-                            .stroke(SteddiTheme.accent.opacity(0.06), lineWidth: 1)
-                    )
-            }
-        }
-        .buttonStyle(.steddiPress)
+                    .stroke(SteddiTheme.accent.opacity(0.06), lineWidth: 1)
+            )
     }
 
     /// Distance display row within a commute card
