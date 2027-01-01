@@ -31,6 +31,7 @@ struct HomeView: View {
     }
 
     @Environment(DriveSession.self) private var session
+    @Environment(\.savedDataIsClosed) private var savedDataIsClosed
 
     private var isNavigating: Bool { session.isDriving }
     private var isCalculatingRoute: Bool { session.isCalculatingRoute }
@@ -140,6 +141,8 @@ struct HomeView: View {
         let _ = accentColor // force SwiftUI re-render on accent change
         ZStack {
             mainScreen
+                // Under a part-height Emergency the map and the turn card are there to be seen, not touched.
+                .allowsHitTesting(emergency.visit?.leavesTurnInView != true)
             if showsCompanion {
                 PhoneCompanionView(onSwitchRoute: { routeID in
                     _ = session.switchRoute(to: routeID)
@@ -194,11 +197,10 @@ struct HomeView: View {
             get: { preview != nil },
             set: { if !$0 { preview = nil } }
         ))) {
-            if let preview, let first = preview.routes.first?.mkRoute {
+            if let preview, !preview.routes.isEmpty {
                 RoutePreviewView(
-                    route: first,
+                    routes: preview.routes,
                     destinationName: preview.context.destinationName,
-                    alternateRoutes: preview.routes.dropFirst().compactMap(\.mkRoute),
                     preferences: preview.preferences,
                     onStart: { selected in
                         beginPreviewed(selected, from: preview)
@@ -331,9 +333,16 @@ struct HomeView: View {
         .sheet(
             item: Binding(get: { emergency.visit }, set: { if $0 == nil { emergency.close() } }),
             onDismiss: { emergencyIsOnScreen = false }
-        ) { _ in
+        ) { visit in
             EmergencyView()
                 .onAppear { emergencyIsOnScreen = true }
+                .presentationDetents([
+                    visit.leavesTurnInView ? .fraction(DriveEmergencyScreen.partHeight) : .large
+                ])
+                .presentationBackgroundInteraction(
+                    visit.leavesTurnInView
+                        ? .enabled(upThrough: .fraction(DriveEmergencyScreen.partHeight)) : .automatic
+                )
         }
     }
 
@@ -470,10 +479,8 @@ struct HomeView: View {
         run(.trip(id: trip.id), preview: .never)
     }
 
-    private func beginPreviewed(_ selected: MKRoute, from preview: DrivePreview) {
-        let chosen = preview.routes.first { $0.mkRoute === selected } ?? preview.routes.first
+    private func beginPreviewed(_ chosen: FetchedRoute, from preview: DrivePreview) {
         self.preview = nil
-        guard let chosen else { return }
         var context = preview.context
         context.preferences = preview.preferences
         session.begin(plan: chosen.adhocPlan, context: context)
@@ -941,7 +948,9 @@ struct HomeView: View {
 
     private var commutesTab: some View {
         Group {
-            if commutes.isEmpty {
+            if commutes.isEmpty, savedDataIsClosed {
+                SavedDataNotice(isDriving: isNavigating)
+            } else if commutes.isEmpty {
                 VStack(spacing: 10) {
                     Image(systemName: "arrow.triangle.swap")
                         .font(.title2)
@@ -977,6 +986,7 @@ struct HomeView: View {
             } else {
                 ScrollView {
                     VStack(spacing: 8) {
+                        if savedDataIsClosed { SavedDataNotice(isDriving: isNavigating) }
                         ForEach(Array(commutes.enumerated()), id: \.element.id) { index, commute in
                             commuteRows(commute)
                                 .opacity(commuteCardsAppeared ? 1 : 0)
@@ -1168,7 +1178,9 @@ struct HomeView: View {
 
     private var placesTab: some View {
         Group {
-            if pinnedLocations.isEmpty {
+            if pinnedLocations.isEmpty, savedDataIsClosed {
+                SavedDataNotice(isDriving: isNavigating)
+            } else if pinnedLocations.isEmpty {
                 VStack(spacing: 14) {
                     emptyState
                     addPlaceMenu(compact: false)
@@ -1177,6 +1189,7 @@ struct HomeView: View {
                 .padding(.horizontal, 20)
             } else {
                 VStack(spacing: 8) {
+                    if savedDataIsClosed { SavedDataNotice(isDriving: isNavigating) }
                     List {
                         ForEach(pinnedLocations) { location in
                             LocationCardView(
@@ -1323,7 +1336,9 @@ struct HomeView: View {
 
     private var tripsTab: some View {
         Group {
-            if activeTrips.isEmpty {
+            if activeTrips.isEmpty, savedDataIsClosed {
+                SavedDataNotice(isDriving: isNavigating)
+            } else if activeTrips.isEmpty {
                 VStack(spacing: 10) {
                     Image(systemName: "map")
                         .font(.title2)
@@ -1356,6 +1371,7 @@ struct HomeView: View {
             } else {
                 ScrollView {
                     VStack(spacing: 8) {
+                        if savedDataIsClosed { SavedDataNotice(isDriving: isNavigating) }
                         ForEach(activeTrips) { trip in
                             tripCard(trip)
                         }
@@ -2095,7 +2111,7 @@ struct HomeProblem: Equatable {
 
     static func noPosition(_ cause: LocationProblem) -> HomeProblem {
         HomeProblem(
-            title: "Couldn’t Use Your Location", message: cause.message,
+            title: "Couldn’t Use Your Location", message: cause.phoneMessage,
             isFixedInSettings: cause == .off || cause == .approximate
         )
     }

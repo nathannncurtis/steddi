@@ -38,6 +38,24 @@ struct CarPlayRoutePreviewTests {
         #expect(asked.last?.longitude == DriveTestRoad.point(east: 8_000).longitude)
     }
 
+    @Test("With the way around a zone first, the live time still belongs to the quickest route")
+    func liveMinutesBehindADetour() async {
+        let preview = CarPlayRoutePreview(preview: drivePreview(planned: [960, 600])) { _, _ in 700 }
+        preview.load()
+        await preview.loadTask?.value
+        #expect(preview.seconds(for: 0) == 1060)
+        #expect(preview.seconds(for: 1) == 700)
+    }
+
+    @Test("A route's no-go zone is named beside its distance, also where there is little room")
+    func zoneOnTheChoice() {
+        var route = drivePreview().routes[0]
+        #expect(CarPlayScreen.details(of: route, distance: "5 mi") == ["5 mi"])
+        route.zoneNote = ZoneNote(isAvoided: false, zoneIDs: [UUID()], names: "School zone")
+        #expect(CarPlayScreen.details(of: route, distance: "5 mi")
+            == ["5 mi, Passes through School zone", "Passes through School zone"])
+    }
+
     @Test("The driver can pick a route and start while the minutes are still loading")
     func usableWhileLoading() {
         let preview = CarPlayRoutePreview(preview: drivePreview()) { _, _ in 900 }

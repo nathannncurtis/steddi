@@ -85,6 +85,7 @@ class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate {
             interfaceController: interfaceController,
             container: app.modelContainer,
             session: session,
+            savedDataIsClosed: app.savedDataIsClosed,
             location: { [weak map] in map?.currentUserLocation },
             locationProblem: locationProblem,
             showPreview: { [weak screen] in screen?.showPreview($0) }

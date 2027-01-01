@@ -35,6 +35,10 @@ struct ThresholdExplainerView: View {
                             .foregroundStyle(.secondary)
                     }
 
+                    Text("Only other routes you saved for the same commute are suggested.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+
                     RerouteExamplesView(settings: settings)
                         .padding(12)
                         .background(SteddiTheme.surfaceSecondary, in: RoundedRectangle(cornerRadius: 10))

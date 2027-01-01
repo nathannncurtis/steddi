@@ -2,11 +2,11 @@ import SwiftUI
 import MapKit
 
 struct RoutePreviewView: View {
-    let route: MKRoute
+    /// Never empty.
+    let routes: [FetchedRoute]
     let destinationName: String
-    let alternateRoutes: [MKRoute]
     var preferences = RoutePreferences(avoidsTolls: false, avoidsHighways: false)
-    let onStart: (MKRoute) -> Void
+    let onStart: (FetchedRoute) -> Void
     let onCancel: () -> Void
 
     @AppStorage("accentColor") private var accentColor = "lavender"
@@ -14,8 +14,7 @@ struct RoutePreviewView: View {
     @State private var selectedIndex = 0
     @State private var cardHeight: CGFloat = 0
 
-    private var routes: [MKRoute] { [route] + alternateRoutes }
-    private var activeRoute: MKRoute { routes.indices.contains(selectedIndex) ? routes[selectedIndex] : route }
+    private var activeRoute: FetchedRoute { routes.indices.contains(selectedIndex) ? routes[selectedIndex] : routes[0] }
 
     private var highContrast: Bool { DisplayModeService.shared.useHighContrast }
 
@@ -167,7 +166,10 @@ struct RoutePreviewView: View {
     // MARK: - Route Indicators
 
     private var routeIndicators: [RoutePreviewIndicator] {
-        preferences.labels(hasTolls: activeRoute.hasTolls, hasHighways: activeRoute.hasHighways).map {
+        let facts = preferences.labels(
+            hasTolls: activeRoute.mkRoute?.hasTolls, hasHighways: activeRoute.mkRoute?.hasHighways
+        )
+        return ([activeRoute.zoneNote?.label].compactMap { $0 } + facts).map {
             RoutePreviewIndicator(
                 symbol: SteddiRoutePrefBadge.symbol(for: $0),
                 label: $0,
@@ -203,7 +205,7 @@ struct RoutePreviewView: View {
         )
     }
 
-    private func routeChip(_ route: MKRoute, index: Int) -> some View {
+    private func routeChip(_ route: FetchedRoute, index: Int) -> some View {
         let isSelected = index == selectedIndex
         return Button {
             selectedIndex = index
@@ -217,6 +219,12 @@ struct RoutePreviewView: View {
                     .font(SteddiTheme.mono(14))
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
+                if let note = route.zoneNote {
+                    Text(note.label)
+                        .font(SteddiTheme.body(11, highContrast: highContrast))
+                        .lineLimit(1)
+                        .frame(maxWidth: 180)
+                }
             }
             .foregroundStyle(isSelected ? SteddiTheme.textPrimary : SteddiTheme.textMuted(highContrast: highContrast))
             .padding(.horizontal, 16)
@@ -344,7 +352,7 @@ final class SizedMapView: UIView {
 
 /// Every offered route, the selected one on top, fitted beside the card.
 struct NavigationPreviewMap: UIViewRepresentable {
-    let routes: [MKRoute]
+    let routes: [FetchedRoute]
     let selectedIndex: Int
     /// Nil until the card has been measured.
     let padding: UIEdgeInsets?
@@ -370,7 +378,7 @@ struct NavigationPreviewMap: UIViewRepresentable {
     func updateUIView(_ view: SizedMapView, context: Context) {
         let coordinator = context.coordinator
         coordinator.onSelect = onSelect
-        coordinator.show(routes.map(\.polyline), selected: selectedIndex)
+        coordinator.show(routes.map(Self.line(of:)), selected: selectedIndex)
         if coordinator.padding != padding {
             let isFirst = coordinator.padding == nil
             coordinator.padding = padding
@@ -379,6 +387,11 @@ struct NavigationPreviewMap: UIViewRepresentable {
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
+
+    /// Only Apple's own routes come with a line ready to draw.
+    static func line(of route: FetchedRoute) -> MKPolyline {
+        route.mkRoute?.polyline ?? MKPolyline(coordinates: route.polyline, count: route.polyline.count)
+    }
 
     @MainActor
     final class Coordinator: NSObject, MKMapViewDelegate {

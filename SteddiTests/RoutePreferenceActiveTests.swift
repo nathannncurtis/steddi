@@ -179,6 +179,19 @@ struct RoutePreferenceActiveTests {
         #expect(prefs.labels(for: nil, lacksLiveTraffic: false).isEmpty)
     }
 
+    @Test("A route around a no-go zone names it; one through it is named by the banner instead")
+    func zoneIsNamed() {
+        let prefs = RoutePreferences(avoidsTolls: false, avoidsHighways: false)
+        func plan(isAvoided: Bool) -> RoutePlan {
+            RoutePlan(
+                kind: .adhoc, polyline: [], steps: [], expectedTravelTime: nil,
+                zoneNote: ZoneNote(isAvoided: isAvoided, zoneIDs: [UUID()], names: "School zone")
+            )
+        }
+        #expect(prefs.labels(for: plan(isAvoided: true), lacksLiveTraffic: false) == ["Avoiding School zone"])
+        #expect(prefs.labels(for: plan(isAvoided: false), lacksLiveTraffic: false).isEmpty)
+    }
+
     @Test("A route found on the phone says its time has no live traffic")
     func phoneRouteNamesMissingTraffic() {
         let plan = RoutePlan(kind: .adhoc, polyline: [], steps: [], expectedTravelTime: nil, mkRoute: nil)

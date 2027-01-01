@@ -204,6 +204,13 @@ struct RoutePlannerView: View {
                 }
             }
 
+            if let warning = model.zoneWarning {
+                Label(warning, systemImage: "exclamationmark.triangle.fill")
+                    .font(SteddiTheme.body(14))
+                    .foregroundStyle(SteddiTheme.textPrimary)
+                    .multilineTextAlignment(.center)
+            }
+
             if let message = model.message {
                 VStack(spacing: 4) {
                     Text(message)

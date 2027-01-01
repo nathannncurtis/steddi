@@ -85,6 +85,14 @@ final class LocationService {
     private let locationManager: CLLocationManager
     private let access: LocationAccess
     @ObservationIgnored private var isNavigationMode = false
+    /// The position is being read out to someone, so outside a drive it has to be good too.
+    @ObservationIgnored var wantsBestPosition = false {
+        didSet { if !isNavigationMode { locationManager.desiredAccuracy = restingAccuracy } }
+    }
+    private var restingAccuracy: CLLocationAccuracy {
+        wantsBestPosition ? kCLLocationAccuracyBest : kCLLocationAccuracyHundredMeters
+    }
+    var desiredAccuracy: CLLocationAccuracy { locationManager.desiredAccuracy }
     @ObservationIgnored private var hasAskedPermission = false
     @ObservationIgnored private var askedForFullAccuracyAt: Date?
     nonisolated(unsafe) private var orientationObserver: NSObjectProtocol?
@@ -201,10 +209,17 @@ final class LocationService {
         }
     }
 
+    /// The coarser settings come without a speed, and the speed is what tells that the car drives off.
+    func easeNavigationMode() {
+        isNavigationMode = true
+        locationManager.desiredAccuracy = kCLLocationAccuracyNearestTenMeters
+        locationManager.allowsBackgroundLocationUpdates = true
+    }
+
     /// Foreground-only, lower accuracy: enough for the map dot when not navigating.
     func disableNavigationMode() {
         isNavigationMode = false
-        locationManager.desiredAccuracy = kCLLocationAccuracyHundredMeters
+        locationManager.desiredAccuracy = restingAccuracy
         locationManager.allowsBackgroundLocationUpdates = false
     }
 
@@ -230,7 +245,7 @@ final class LocationService {
         startUpdating()
         if !isNavigationMode { locationManager.desiredAccuracy = kCLLocationAccuracyBest }
         defer {
-            if !isNavigationMode { locationManager.desiredAccuracy = kCLLocationAccuracyHundredMeters }
+            if !isNavigationMode { locationManager.desiredAccuracy = restingAccuracy }
         }
 
         // Time the driver spends reading a permission question is not time spent waiting for a position.

@@ -218,6 +218,8 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
             )
         case .camera(_, let title, let detail, _):
             return ([title], [detail])
+        case .zone(_, let name):
+            return (["No-go zone ahead"], ["Your route goes through \(name)", name])
         case .fasterRoute(_, let name, let minutes):
             return (
                 ["Save \(NavigationAttributes.ContentState.duration(minutes: minutes))"],
@@ -233,6 +235,7 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
         switch alert {
         case .nextLeg: parts = ("Continue", "End Trip", NavigationAttributes.arrivalSymbol)
         case .camera(_, _, _, let symbol): parts = ("OK", nil, symbol)
+        case .zone: parts = ("OK", nil, "exclamationmark.triangle.fill")
         case .fasterRoute: parts = ("Switch", "Stay", "arrow.triangle.branch")
         case .arrived: parts = ("OK", nil, NavigationAttributes.arrivalSymbol)
         }
@@ -265,7 +268,9 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
             let summary = route.name.isEmpty ? "Route \(index + 1)" : "Via \(route.name)"
             let choice = CPRouteChoice(
                 summaryVariants: [summary],
-                additionalInformationVariants: [unit.formatNavDistance(meters: route.distance)],
+                additionalInformationVariants: Self.details(
+                    of: route, distance: unit.formatNavDistance(meters: route.distance)
+                ),
                 selectionSummaryVariants: [summary]
             )
             choice.userInfo = index
@@ -288,6 +293,12 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
             self.refreshPreview()
         }
         preview.load()
+    }
+
+    /// Longest first; a route's no-go zone stays in the short one.
+    static func details(of route: FetchedRoute, distance: String) -> [String] {
+        guard let note = route.zoneNote else { return [distance] }
+        return ["\(distance), \(note.label)", note.label]
     }
 
     private func refreshPreview() {

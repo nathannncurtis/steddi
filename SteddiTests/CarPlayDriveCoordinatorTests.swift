@@ -170,7 +170,8 @@ struct CarPlayDriveCoordinatorTests {
     private func leaveRoute(_ h: DriveHarness, _ car: CarPlayDriveCoordinator) async {
         h.drive(from: 0, to: 260)
         car.start()
-        h.fetcher.onCall = { car.refresh() }
+        // The car holds the drive, and the drive holds the fetcher.
+        h.fetcher.onCall = { [weak car] in car?.refresh() }
         h.drive(from: 273, to: 520, north: 150)
         car.refresh()
         for _ in 0..<100 where h.session.recoveryTask == nil { await Task.yield() }
@@ -436,6 +437,29 @@ struct CarPlayDriveCoordinatorTests {
         await h.mirror.suggestionExpiryTask?.value
         #expect(h.mirror.rerouteSuggestion == nil)
         #expect(!h.mirror.isRerouteSuppressed(routeID: faster, savingsSeconds: 360))
+        car.refresh()
+        #expect(surface.alert == nil)
+    }
+
+    @Test("A no-go zone coming up shows a card in the car for a few seconds")
+    func zoneAhead() async throws {
+        let h = DriveHarness()
+        h.useSavedCommute()
+        let zone = ZoneSnapshot(
+            id: UUID(), name: "School zone",
+            geometry: .circle(center: DriveTestRoad.point(east: 4_000), radiusMeters: 200), timeWindow: nil
+        )
+        h.store.zoneList = [zone]
+        h.fetcher.fails = true
+        _ = await h.session.start(.commute(id: nil, direction: .originToDestination))
+        let car = coordinator(h)
+        car.start()
+        #expect(surface.alert == nil)
+        h.drive(from: 0, to: 2_700)
+        car.refresh()
+        #expect(surface.alert == .zone(id: zone.id, name: "School zone"))
+        h.clock.advance(ZoneLines.shownSeconds)
+        h.session.housekeep()
         car.refresh()
         #expect(surface.alert == nil)
     }

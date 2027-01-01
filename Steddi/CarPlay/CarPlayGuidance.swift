@@ -84,6 +84,7 @@ enum CarPlayPause: Equatable {
 enum CarPlayAlert: Equatable {
     case nextLeg(noticeID: UUID, arrivedAt: String, next: String?, failed: Bool)
     case camera(id: String, title: String, detail: String, icon: String)
+    case zone(id: UUID, name: String)
     case fasterRoute(routeID: UUID, name: String?, minutes: Int)
     case arrived(driveID: UUID, name: String)
 
@@ -92,6 +93,7 @@ enum CarPlayAlert: Equatable {
         switch self {
         case .nextLeg(let id, _, _, let failed): return "leg-\(id)-\(failed)"
         case .camera(let id, _, _, _): return "camera-\(id)"
+        case .zone(let id, _): return "zone-\(id)"
         case .fasterRoute(let id, _, _): return "route-\(id)"
         case .arrived(let id, _): return "arrived-\(id)"
         }

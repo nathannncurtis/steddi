@@ -36,6 +36,7 @@ struct SpotifySettingsRows: View {
 
     @Environment(\.webAuthenticationSession) private var webAuthenticationSession
     @State private var couldNotDisconnect = false
+    @AppStorage("steddi.showNowPlayingBar") private var showsSongs = true
 
     var body: some View {
         HStack {
@@ -72,7 +73,7 @@ struct SpotifySettingsRows: View {
     private var statusText: String {
         switch account.status {
         case .notConnected: return "Not connected"
-        case .connected: return "Connected"
+        case .connected: return showsSongs ? "Connected" : "Connected, songs hidden"
         case .accessLost: return "Connection ended"
         }
     }

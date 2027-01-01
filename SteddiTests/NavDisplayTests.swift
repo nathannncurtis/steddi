@@ -72,6 +72,7 @@ struct NavBannerTests {
         let named = NavDisplay.banner(driving("Turn right"), zoneWarning: "Passes through School")
         #expect(named.notice == "Passes through School")
         #expect(named.noticeSymbol == "exclamationmark.triangle.fill")
+        #expect(named.spoken.hasSuffix("Passes through School"))
         let lost = NavDisplay.banner(driving("Turn right"), gps: .lost, zoneWarning: "Passes through School")
         #expect(lost.notice == "GPS signal lost")
         #expect(lost.noticeSymbol == "location.slash.fill")
@@ -86,7 +87,7 @@ struct NavBannerTests {
 
     @Test("Without access to the position the banner gives the reason CarPlay gives")
     func noAccess() {
-        #expect(NavGPS.off.notice == LocationProblem.off.shortMessage)
+        #expect(NavGPS.off.notice == "Location is off")
         #expect(NavGPS.imprecise.notice == LocationProblem.approximate.shortMessage)
     }
 

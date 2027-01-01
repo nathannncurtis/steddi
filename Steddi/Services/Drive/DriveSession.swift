@@ -43,8 +43,10 @@ final class DriveSession {
     private(set) var drive: ActiveDrive?
     private(set) var isCalculatingRoute = false
     private(set) var locationHealth: LocationHealth = .ok
-    /// Names the no-go zones the current route still runs through.
+    /// Names the no-go zones the route runs through, for a few seconds at the start and before each one.
     private(set) var zoneWarning: String?
+    /// The zone coming up, while its line is showing.
+    private(set) var zoneAhead: ZoneLines.Ahead?
     private(set) var tripArrival: TripArrivalNotice?
     private(set) var awaitingNextLeg = false
     private(set) var activeTripID: UUID?
@@ -58,7 +60,9 @@ final class DriveSession {
     var isDriving: Bool { drive != nil }
     var guidance: GuidanceState { drive?.engine.guidanceState ?? .onRoute }
 
-    @ObservationIgnored private var zonesEndAt = 0.0
+    @ObservationIgnored private var zoneLines = ZoneLines()
+    @ObservationIgnored private var wayAroundSearch: WayAroundSearch?
+    @ObservationIgnored private(set) var wayAroundTask: Task<Void, Never>?
     @ObservationIgnored private let location: DriveLocationSource
     @ObservationIgnored private let fetcher: RouteFetching
     @ObservationIgnored private let startRoutes: DriveStartRoutes
@@ -95,6 +99,9 @@ final class DriveSession {
     @ObservationIgnored private var lastFixSeenAt: Date?
     @ObservationIgnored private var arrivedAt: Date?
     @ObservationIgnored private var arrivedCoordinate: CLLocationCoordinate2D?
+    @ObservationIgnored private var rest = DriveRest()
+    /// Where the driver left for Apple Maps, while this drive's voice is quiet.
+    @ObservationIgnored private var leftForMaps: (routeToken: UUID, along: Double)?
     @ObservationIgnored private var routingToken: UUID?
     @ObservationIgnored private var housekeepingTask: Task<Void, Never>?
     @ObservationIgnored private(set) var autoAdvanceTask: Task<Void, Never>?
@@ -188,7 +195,8 @@ final class DriveSession {
         if phase == .arrived { end(.superseded) }
         guard phase == .idle, !isCalculatingRoute else { return }
         beginFresh(plan, context)
-        warnOfZones(on: plan)
+        // A route marked on the preview was picked knowing it.
+        nameZones(on: plan, isSpoken: plan.zoneNote == nil)
     }
 
     private func resolveAndBegin(
@@ -256,19 +264,97 @@ final class DriveSession {
     ) async -> DriveStartOutcome {
         let zones = store.zones(for: context, routeID: plan.savedRouteID)
         let check = zones.validate(plan.zoneCandidate)
-        if !check.isValid, let fix = await freshFix(timeout: 10) {
-            let answer = await startRoute(
-                from: fix, context: context, preferences: preferences, zones: zones, alternates: true
+        guard !check.isValid else {
+            begin(plan, context, fresh: fresh)
+            return .started
+        }
+        let search = wayAround(plan, context: context, preferences: preferences, zones: zones)
+        let along = location.currentLocation.map {
+            RouteGeometry.alongDistance(
+                of: $0.coordinate, polyline: plan.polyline,
+                cumulative: RouteGeometry.cumulativeDistances(plan.polyline)
             )
-            guard routingToken == token else { return .busy }
-            if case .route(let choice)? = answer, choice.warning == nil {
-                begin(choice, context, fresh: fresh)
-                return .started
-            }
+        } ?? 0
+        let zoneStart = check.violations.flatMap(\.visits).map(\.start).filter { $0 > along }.min() ?? 0
+        let settled = zoneStart - along < WayAroundSearch.nearMeters
+            ? await search.value
+            : await TimeLimit.value(within: WayAroundSearch.startSeconds) { await search.value }
+        guard routingToken == token else {
+            search.cancel()
+            return .busy
+        }
+        if let choice = settled?.choice {
+            begin(choice, context, fresh: fresh)
+            return .started
         }
         begin(plan, context, fresh: fresh)
-        warnOfZones(on: plan)
+        if settled == nil {
+            keepLooking(WayAroundSearch(
+                answer: search, startedAt: location.currentLocation?.coordinate,
+                decideBy: zoneStart - WayAroundSearch.nearMeters
+            ))
+        } else {
+            nameZones(on: plan)
+        }
         return .started
+    }
+
+    private func wayAround(
+        _ plan: RoutePlan,
+        context: DriveContext,
+        preferences: RoutePreferences,
+        zones: ZoneAvoidanceService
+    ) -> Task<WayAroundSearch.Answer, Never> {
+        Task { @MainActor [weak self] in
+            guard let self, let fix = await self.freshFix(timeout: 10),
+                  case .route(let choice)? = await self.startRoute(
+                      from: fix, context: context, preferences: preferences, zones: zones,
+                      alternates: true, insteadOf: plan.polyline
+                  ), choice.warning == nil else { return WayAroundSearch.Answer(choice: nil) }
+            return WayAroundSearch.Answer(choice: choice)
+        }
+    }
+
+    private func keepLooking(_ search: WayAroundSearch) {
+        guard let engine = drive?.engine else { return }
+        let token = routeToken
+        wayAroundSearch = search
+        wayAroundTask = Task { @MainActor [weak self] in
+            let found = await search.answer.value
+            guard let self, self.isLive(engine, token: token), self.wayAroundSearch != nil else { return }
+            self.settleWayAround(found.choice)
+        }
+    }
+
+    /// Takes the clear road if the driver still has room for it. Otherwise the saved route stands and its zone is named.
+    private func settleWayAround(_ choice: DriveRouteChoice.Start?) {
+        guard let drive, let search = wayAroundSearch else { return }
+        stopLooking()
+        let engine = drive.engine
+        let fix = lastFix.flatMap { $0.timestamp >= feedFloor ? $0 : nil } ?? location.currentLocation
+        guard let choice, let route = choice.routes.first, let fix, !engine.isOffRoute, !recovery.isInFlight,
+              search.canTake(
+                  route.polyline, insteadOf: drive.plan.polyline, at: fix.coordinate,
+                  along: engine.navPose?.distanceAlongRoute ?? 0, speed: max(0, fix.speed)
+              )
+        else {
+            nameZones(on: drive.plan)
+            return
+        }
+        if let note = route.zoneNote, let id = drive.context.commuteID, let direction = drive.context.direction {
+            _ = store.zoneLines.saysAround(note, commuteID: id, direction: direction)
+        }
+        restart(
+            engine, on: route.adhocPlan,
+            saying: route.zoneNote.map { "Going around \($0.names)" } ?? "Rerouting"
+        )
+        if choice.phoneNotice != nil { beginLiveCheck() }
+    }
+
+    private func stopLooking() {
+        wayAroundSearch?.answer.cancel()
+        wayAroundSearch = nil
+        wayAroundTask = nil
     }
 
     private func routeAndBegin(
@@ -297,8 +383,8 @@ final class DriveSession {
         var context = context
         context.preferences = preferences
 
-        // The preview screen draws Apple's routes. A detour and a route found on the phone are not among them.
-        if preview, !choice.isDetour, choice.phoneNotice == nil {
+        // A route found on the phone is the only one there is, so there is nothing to choose.
+        if preview, choice.phoneNotice == nil {
             return .needsPreview(DrivePreview(
                 routes: Array(choice.routes.prefix(3)), context: context, preferences: preferences
             ))
@@ -310,7 +396,7 @@ final class DriveSession {
     private func begin(_ choice: DriveRouteChoice.Start, _ context: DriveContext, fresh: Bool) {
         let plan = choice.routes[0].adhocPlan
         begin(plan, context, fresh: fresh)
-        warnOfZones(on: plan, after: choice.phoneNotice)
+        nameZones(on: plan, isStart: true, after: choice.phoneNotice)
         if choice.phoneNotice != nil { beginLiveCheck() }
     }
 
@@ -319,26 +405,58 @@ final class DriveSession {
         context: DriveContext,
         preferences: RoutePreferences,
         zones: ZoneAvoidanceService,
-        alternates: Bool
+        alternates: Bool,
+        insteadOf usual: [CLLocationCoordinate2D]? = nil
     ) async -> DriveStartRoutes.Answer? {
         guard let destination = context.destination else { return nil }
         return await startRoutes.find(
             from: fix, to: destination, preferences: preferences, zones: zones,
-            alternates: alternates, now: effects.now()
+            alternates: alternates, insteadOf: usual, now: effects.now()
         )
     }
 
-    /// Shown until the last zone is behind the car, and said once for each new route.
-    private func warnOfZones(on plan: RoutePlan, isNewRoute: Bool = true, after notice: String? = nil) {
-        guard let drive, let first = plan.polyline.first, let last = plan.polyline.last else { return }
-        let check = drive.zones.validate(
-            plan.zoneCandidate,
-            ends: ZoneTripEnds(origin: first, destination: drive.context.destination ?? last)
-        )
-        zoneWarning = check.warning
-        zonesEndAt = check.violations.flatMap(\.visits).map(\.end).max() ?? 0
-        let lines = [notice, check.warning].compactMap { $0 }
-        if isNewRoute, !lines.isEmpty { effects.speak(lines.joined(separator: ". ") + ".") }
+    /// Shows the zones a new route crosses, leaving out the ones this drive has named. Aloud, a commute
+    /// hears of the same zone once, and of the same way around once.
+    private func nameZones(
+        on plan: RoutePlan, isSpoken: Bool = true, isStart: Bool = false, after notice: String? = nil
+    ) {
+        guard let drive else { return }
+        let crossed = drive.zones.validate(plan.zoneCandidate, timing: .departing([effects.now()])).violatedZones
+        let named = zoneLines.name(crossed, now: effects.now())
+        showZoneLine()
+        guard isSpoken else { return }
+        var lines = [notice].compactMap { $0 }
+        let commute = drive.context.commuteID.flatMap { id in drive.context.direction.map { (id: id, direction: $0) } }
+        if isStart, let commute, let note = plan.zoneNote, note.isAvoided,
+           store.zoneLines.saysAround(note, commuteID: commute.id, direction: commute.direction) {
+            lines.append(note.spoken)
+        }
+        let isNews = commute.map {
+            store.zoneLines.saysThrough(named.map(\.id), commuteID: $0.id, direction: $0.direction)
+        } ?? true
+        if !named.isEmpty, isNews {
+            lines.append("Passes through \(RouteValidationResult.names(named))")
+            zoneLines.startWasSpoken(at: drive.engine.navPose?.distanceAlongRoute ?? 0)
+        }
+        if !lines.isEmpty { effects.speak(lines.joined(separator: ". ") + ".") }
+    }
+
+    private func showZoneLine() {
+        if zoneWarning != zoneLines.text { zoneWarning = zoneLines.text }
+        if zoneAhead != zoneLines.ahead { zoneAhead = zoneLines.ahead }
+    }
+
+    private func tendZones(_ engine: NavigationEngine, _ fix: CLLocation) {
+        let along = engine.isOffRoute ? nil : engine.navPose?.distanceAlongRoute
+        if let along {
+            if let search = wayAroundSearch, along >= search.decideBy { settleWayAround(nil) }
+            if wayAroundSearch == nil,
+               let zone = zoneLines.approach(along: along, speed: max(0, fix.speed), now: effects.now()) {
+                engine.announceAhead("your route goes through \(zone.name)", at: zone.start, key: zone.key)
+            }
+        }
+        zoneLines.expire(along: along, now: effects.now())
+        showZoneLine()
     }
 
     /// A fix young and tight enough to start from. The last one from before the app was
@@ -373,7 +491,7 @@ final class DriveSession {
             self.offRouteFired(event, engine: engine)
         }
         savedDrive = nil
-        zoneWarning = nil
+        zoneLines = ZoneLines()
         drive = ActiveDrive(
             id: id, engine: engine, plan: plan, context: context,
             zones: store.zones(for: context, routeID: plan.savedRouteID), startedAt: startedAt
@@ -399,6 +517,7 @@ final class DriveSession {
             }
         )
         effects.keepScreenAwake(true)
+        rest = DriveRest()
 
         phase = .active
         tripArrival = nil
@@ -424,6 +543,9 @@ final class DriveSession {
         roads.follow(plan.polyline)
         routeNeedingTurns = nil
         newTurns = nil
+        stopLooking()
+        if let drive { zoneLines.follow(plan.zoneCandidate, zones: drive.zones) }
+        showZoneLine()
         endLiveCheck()
         lacksLiveTraffic = false
     }
@@ -473,6 +595,8 @@ final class DriveSession {
         lastFixSeenAt = effects.now()
         lastFix = fix
         updateLocationHealth()
+        rest.note(fix)
+        tendRest()
         let engine = drive.engine
 
         switch phase {
@@ -485,8 +609,8 @@ final class DriveSession {
                 if !engine.isOffRoute, recovery.pendingEvent != nil, !recovery.isInFlight {
                     recovery.returnedToRoute()
                 }
-                if zoneWarning != nil, !engine.isOffRoute,
-                   let along = engine.navPose?.distanceAlongRoute, along > zonesEndAt { zoneWarning = nil }
+                endHushOnceFollowingRoute(engine)
+                tendZones(engine, fix)
                 tendRoute(engine)
                 activity.update(engine, usualDeltaMinutes(of: drive))
                 touchArchive()
@@ -511,6 +635,45 @@ final class DriveSession {
     private func updateLocationHealth() {
         let health = location.health(now: effects.now())
         if health != locationHealth { locationHealth = health }
+    }
+
+    // MARK: - Standing still
+
+    /// A car broken down for an hour must not use up the battery the phone is needed for.
+    private func tendRest() {
+        guard phase == .active else { return }
+        let wasResting = rest.isResting
+        rest.update(
+            now: effects.now(), lastFixSeenAt: lastFixSeenAt,
+            isCharging: effects.isCharging(), emergencyIsOpen: effects.emergencyIsOpen()
+        )
+        guard rest.isResting != wasResting else { return }
+        if rest.isResting { location.easeNavigationMode() } else { location.enableNavigationMode() }
+        effects.keepScreenAwake(!rest.isResting)
+    }
+
+    // MARK: - Apple Maps open over the drive
+
+    static let hushedMeters = 1_609.0
+
+    func hushForMaps() {
+        guard let drive, phase == .active else { return }
+        leftForMaps = (routeToken, drive.engine.navPose?.distanceAlongRoute ?? 0)
+        effects.hush(true)
+    }
+
+    func endHush() {
+        guard leftForMaps != nil else { return }
+        leftForMaps = nil
+        effects.hush(false)
+    }
+
+    /// Still on the planned route a mile later: the driver only looked.
+    private func endHushOnceFollowingRoute(_ engine: NavigationEngine) {
+        guard let leftForMaps, leftForMaps.routeToken == routeToken, !engine.isOffRoute,
+              let along = engine.navPose?.distanceAlongRoute,
+              along - leftForMaps.along >= Self.hushedMeters else { return }
+        endHush()
     }
 
     // MARK: - Roads
@@ -605,8 +768,7 @@ final class DriveSession {
             )) ?? []
             self.liveCheckTask = nil
             guard self.isLive(engine, token: token) else { return }
-            let ends = ZoneTripEnds(origin: position, destination: destination)
-            let routes = zones.leastCrossing(fetched.map(\.zoneCandidate), ends: ends).map { fetched[$0.index] }
+            let routes = zones.leastCrossing(fetched.map(\.zoneCandidate)).map { fetched[$0.index] }
             self.weigh(routes, from: engine.currentCoordinate ?? position, engine: engine)
         }
     }
@@ -731,6 +893,9 @@ final class DriveSession {
     }
 
     private func restart(_ engine: NavigationEngine, on plan: RoutePlan, saying line: String) {
+        var plan = plan
+        if plan.zoneNote == nil, let drive, let note = drive.plan.zoneNote, note.isAvoided,
+           drive.zones.validate(plan.zoneCandidate).isValid { plan.zoneNote = note }
         drive?.plan = plan
         recordRoute()
         guide(engine, on: plan, isNewDrive: false)
@@ -738,7 +903,7 @@ final class DriveSession {
         wiring.rewarm(engine)
         effects.haptic(.rerouteSuggestion)
         engine.announceRerouting(line)
-        warnOfZones(on: plan)
+        nameZones(on: plan)
         persistSnapshot()
     }
 
@@ -778,6 +943,7 @@ final class DriveSession {
             handleTripArrival(tripID: tripID)
             return
         }
+        endHush()
         phase = .arrived
         arrivedAt = effects.now()
         arrivedCoordinate = fix.coordinate
@@ -902,7 +1068,7 @@ final class DriveSession {
         guide(drive.engine, on: plan, isNewDrive: false)
         lookForTurns(of: plan)
         wiring.wire(drive.engine, savedRouteID: routeID)
-        warnOfZones(on: plan)
+        nameZones(on: plan)
         recordRoute()
         observe()
         persistSnapshot()
@@ -947,6 +1113,7 @@ final class DriveSession {
 
     private func stopDrive() {
         guard let drive else { return }
+        endHush()
         wiring.cancel()
         drive.engine.onOffRoute = nil
         drive.engine.stopNavigation()
@@ -962,7 +1129,9 @@ final class DriveSession {
         lacksLiveTraffic = false
         self.drive = nil
         savedDrive = nil
-        zoneWarning = nil
+        stopLooking()
+        zoneLines = ZoneLines()
+        showZoneLine()
         arrivedAt = nil
     }
 
@@ -1029,6 +1198,9 @@ final class DriveSession {
         }
         switch phase {
         case .active:
+            tendRest()
+            zoneLines.expire(along: nil, now: now)
+            showZoneLine()
             if now.timeIntervalSince(lastTimeRefreshAt) >= Self.timeRefreshSeconds,
                guidance == .onRoute, locationHealth == .ok {
                 lastTimeRefreshAt = now
@@ -1100,7 +1272,8 @@ final class DriveSession {
             destinationName: drive.context.destinationName,
             destinationLatitude: drive.context.destination?.latitude,
             destinationLongitude: drive.context.destination?.longitude,
-            lacksLiveTraffic: lacksLiveTraffic
+            lacksLiveTraffic: lacksLiveTraffic,
+            zoneNote: drive.plan.zoneNote
         ))
     }
 
@@ -1150,7 +1323,8 @@ final class DriveSession {
             polyline: polyline,
             steps: snapshot.steps.map(\.toNavStep),
             expectedTravelTime: snapshot.expectedTravelTime,
-            mkRoute: nil
+            mkRoute: nil,
+            zoneNote: snapshot.zoneNote
         )
         var destination: CLLocationCoordinate2D?
         if let latitude = snapshot.destinationLatitude, let longitude = snapshot.destinationLongitude {
@@ -1169,7 +1343,7 @@ final class DriveSession {
         resumedDriveID = snapshot.driveID
         install(plan: plan, context: context, id: snapshot.driveID, startedAt: snapshot.startedAt)
         if snapshot.lacksLiveTraffic == true { beginLiveCheck() }
-        warnOfZones(on: plan, isNewRoute: false)
+        nameZones(on: plan, isSpoken: false)
         effects.speak("Resuming navigation to \(snapshot.destinationName).")
     }
 }

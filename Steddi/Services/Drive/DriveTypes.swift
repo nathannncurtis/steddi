@@ -13,6 +13,7 @@ struct RoutePlan {
     var steps: [NavStep]
     var expectedTravelTime: TimeInterval?
     var mkRoute: MKRoute?
+    var zoneNote: ZoneNote?
 
     var isSaved: Bool {
         if case .saved = kind { return true }
@@ -38,6 +39,7 @@ struct FetchedRoute {
     var distance: Double
     var name: String
     var mkRoute: MKRoute?
+    var zoneNote: ZoneNote?
 
     var beginsWithUTurn: Bool {
         steps.prefix(2).contains { $0.instruction.lowercased().contains("u-turn") }
@@ -56,7 +58,8 @@ struct FetchedRoute {
     var adhocPlan: RoutePlan {
         RoutePlan(
             kind: .adhoc, polyline: polyline, steps: steps,
-            expectedTravelTime: expectedTravelTime > 0 ? expectedTravelTime : nil, mkRoute: mkRoute
+            expectedTravelTime: expectedTravelTime > 0 ? expectedTravelTime : nil, mkRoute: mkRoute,
+            zoneNote: zoneNote
         )
     }
 
@@ -163,6 +166,13 @@ enum DriveStartFailure: Equatable {
         case .noRoute(let gap, let name): return gap.message(to: name)
         case .notFound: return "That destination is no longer available."
         }
+    }
+}
+
+extension DriveStartFailure {
+    @MainActor
+    var phoneMessage: String {
+        self == .noLocation ? LocationProblem.current().phoneMessage : message
     }
 }
 
@@ -273,6 +283,8 @@ struct DriveSnapshot: Codable {
     var destinationLongitude: Double?
     /// The time in it has no live traffic. Missing from snapshots saved by older versions.
     var lacksLiveTraffic: Bool?
+    /// The zones the route goes around. Missing from snapshots saved by older versions.
+    var zoneNote: ZoneNote?
 }
 
 @MainActor
@@ -305,7 +317,13 @@ protocol DriveLocationSource: AnyObject {
     func requestPermission()
     func startUpdating()
     func enableNavigationMode()
+    /// Precise enough to notice the car driving off, and still on with the phone locked.
+    func easeNavigationMode()
     func disableNavigationMode()
+}
+
+extension DriveLocationSource {
+    func easeNavigationMode() {}
 }
 
 @MainActor
@@ -364,6 +382,7 @@ protocol DriveDataStore: AnyObject {
     func arriveAtTripStop(tripID: UUID, now: Date) -> TripArrivalResult
     func pauseTrip(id: UUID, now: Date)
     func models(for context: DriveContext) -> (commute: Commute?, trip: Trip?)
+    var zoneLines: ZoneLineMemory { get }
 }
 
 @MainActor
@@ -387,6 +406,10 @@ struct DriveEffects {
     var reportCamera: (CameraReportKind, CLLocationCoordinate2D, Double?) -> String?
     var now: () -> Date
     var sleep: (Duration) async -> Void
+    /// Keeps the voice quiet while another app gives directions.
+    var hush: (Bool) -> Void = { _ in }
+    var isCharging: () -> Bool = { true }
+    var emergencyIsOpen: () -> Bool = { false }
 }
 
 /// The one place a route is picked from fetched candidates, for a fresh start
@@ -395,16 +418,17 @@ enum DriveRouteChoice {
     struct Start {
         /// The route to drive, then the others that came back.
         var routes: [FetchedRoute]
-        var isDetour = false
         /// Set when even the best route runs through a no-go zone.
         var warning: String?
         /// Set for a route found on the phone: what the driver should know about it.
         var phoneNotice: String?
     }
 
+    /// `usual` is the saved route being replaced, if there is one.
     @MainActor
     static func forStart(
         _ routes: [FetchedRoute],
+        insteadOf usual: [CLLocationCoordinate2D]? = nil,
         zones: ZoneAvoidanceService,
         from origin: CLLocationCoordinate2D,
         to destination: CLLocationCoordinate2D,
@@ -414,18 +438,15 @@ enum DriveRouteChoice {
         guard !zones.zones.isEmpty, let plan = await zones.plan(
             routes.map(\.zoneCandidate), through: [origin, destination], detour: detour
         ) else { return Start(routes: routes) }
-        if let detour = plan.detour {
-            return Start(routes: [FetchedRoute(detour)], isDetour: true, warning: plan.validation.warning)
-        }
-        var ordered = routes
-        ordered.insert(ordered.remove(at: plan.index), at: 0)
+        var ordered = zones.marked(routes + [plan.detour].compactMap { $0.map { FetchedRoute($0) } }, insteadOf: usual)
+        ordered.insert(ordered.remove(at: plan.detour == nil ? plan.index : ordered.count - 1), at: 0)
         return Start(routes: ordered, warning: plan.validation.warning)
     }
 
     static func forReroute(
-        _ routes: [FetchedRoute], zones: ZoneAvoidanceService, ends: ZoneTripEnds, course: Double? = nil
+        _ routes: [FetchedRoute], zones: ZoneAvoidanceService, course: Double? = nil
     ) -> FetchedRoute? {
-        zones.leastCrossing(routes.map(\.zoneCandidate), ends: ends).map { routes[$0.index] }.min { a, b in
+        zones.leastCrossing(routes.map(\.zoneCandidate)).map { routes[$0.index] }.min { a, b in
             let back = (a: a.turnsBack(from: course), b: b.turnsBack(from: course))
             if back.a != back.b { return !back.a }
             return a.expectedTravelTime < b.expectedTravelTime

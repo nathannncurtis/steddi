@@ -15,7 +15,7 @@ enum ThemeModeEx: String, CaseIterable, Codable {
         switch self {
         case .dark: return "Dark"
         case .light: return "Light"
-        case .grey: return "Grey"
+        case .grey: return "Gray"
         case .dynamic: return "Dynamic"
         }
     }

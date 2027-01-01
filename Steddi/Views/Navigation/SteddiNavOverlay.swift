@@ -432,7 +432,8 @@ struct SteddiNavOverlay: View {
     private func emergencyButton(_ size: Double) -> some View {
         roundButton("sos", tint: SteddiTheme.warmRedText, id: "nav.emergency", size) {
             showReportSheet = false
-            emergency.open()
+            // Sideways a sheet covers the whole screen, so there is no turn card to keep in view.
+            emergency.open(speed: verticalSizeClass == .compact ? nil : engine.currentSpeedMph / 2.23694)
         }
         .accessibilityLabel("Emergency")
         .accessibilityHint(DriveEmergencyScreen.buttonHint)

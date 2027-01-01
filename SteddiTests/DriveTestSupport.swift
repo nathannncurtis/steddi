@@ -127,10 +127,11 @@ final class FakeFetcher: RouteFetching {
     }
 
     private(set) var detours: [[CLLocationCoordinate2D]] = []
+    var detoursFail = false
 
     func route(through points: [CLLocationCoordinate2D], preferences: RoutePreferences) async throws -> DirectionsRoute {
         detours.append(points)
-        if fails { throw TestFetchError() }
+        if fails || detoursFail { throw TestFetchError() }
         let distance = RouteGeometry.cumulativeDistances(points).last ?? 0
         return DirectionsRoute(
             encodedPolyline: PolylineEncoder.encode(points, precision: 6),
@@ -162,8 +163,19 @@ final class FakeLocation: DriveLocationSource {
         wasNeverAsked = false
     }
     func startUpdating() {}
-    func enableNavigationMode() { navigationMode = true }
-    func disableNavigationMode() { navigationMode = false }
+    private(set) var isEased = false
+    func enableNavigationMode() {
+        navigationMode = true
+        isEased = false
+    }
+    func easeNavigationMode() {
+        navigationMode = true
+        isEased = true
+    }
+    func disableNavigationMode() {
+        navigationMode = false
+        isEased = false
+    }
 }
 
 @MainActor
@@ -244,6 +256,7 @@ final class FakeStore: DriveDataStore {
     }
     func pauseTrip(id: UUID, now: Date) { pausedTrips += 1 }
     func models(for context: DriveContext) -> (commute: Commute?, trip: Trip?) { (nil, nil) }
+    let zoneLines = ZoneLineMemory(defaults: UserDefaults(suiteName: "zone-lines-\(UUID().uuidString)")!)
 }
 
 /// Holds no roads until `load`, then the same ones everywhere.
@@ -301,6 +314,8 @@ final class DriveHarness {
     let wiring = FakeWiring()
     let archive: FakeArchive
     let container: ModelContainer
+    /// An empty store standing in for saved data that would not open; gone with the next launch.
+    let storeIsTemporary: Bool
     let traceDirectory: URL
     let motion = RoadFixtureMotionSource()
     let traces: DriveTraceStore
@@ -310,6 +325,9 @@ final class DriveHarness {
     let commuteStarts = PendingCommuteStartStore()
     let uiRoutes = PendingUIRouteStore()
 
+    private(set) var isHushed = false
+    var isCharging = true
+    var emergencyIsOpen = false
     private(set) var spoken: [String] = []
     private(set) var haptics: [HapticEvent] = []
     private(set) var screenAwake: [Bool] = []
@@ -323,11 +341,13 @@ final class DriveHarness {
     private(set) var session: DriveSession!
 
     /// `relaunching` is the app after a kill: the same files and store, everything else new.
-    init(relaunching killed: DriveHarness? = nil) {
+    init(relaunching killed: DriveHarness? = nil, storeIsTemporary: Bool = false) {
         archive = killed?.archive ?? FakeArchive()
         traceDirectory = killed?.traceDirectory ?? temporaryDirectory()
         savedRoads = killed?.savedRoads ?? temporaryDirectory()
-        container = killed?.container ?? (try! ModelContainer(
+        let isLost = killed?.storeIsTemporary == true || storeIsTemporary
+        self.storeIsTemporary = storeIsTemporary
+        container = (isLost ? nil : killed?.container) ?? (try! ModelContainer(
             for: ModelStoreLocator.schema,
             configurations: ModelConfiguration(isStoredInMemoryOnly: true)
         ))
@@ -341,30 +361,35 @@ final class DriveHarness {
             store: store,
             wiring: wiring,
             archive: archive,
-            recorder: DriveRecorder(trace: traces, container: container),
+            recorder: DriveRecorder(trace: traces, container: container, storeIsTemporary: storeIsTemporary),
+            // A request still waiting can keep the drive alive after the test let go of the harness.
             activity: DriveActivity(
-                start: { [unowned self] name, _, _ in self.activity.append("start:\(name)") },
-                update: { [unowned self] _, delta in
-                    self.activityUpdates += 1
-                    self.usualDelta = delta
+                start: { [weak self] name, _, _ in self?.activity.append("start:\(name)") },
+                update: { [weak self] _, delta in
+                    self?.activityUpdates += 1
+                    self?.usualDelta = delta
                 },
-                hold: { [unowned self] in self.activity.append("hold") },
-                end: { [unowned self] reason in self.activity.append("end:\(reason)") }
+                hold: { [weak self] in self?.activity.append("hold") },
+                end: { [weak self] reason in self?.activity.append("end:\(reason)") }
             ),
             effects: DriveEffects(
-                speak: { [unowned self] in self.spoken.append($0) },
-                haptic: { [unowned self] in self.haptics.append($0) },
-                keepScreenAwake: { [unowned self] in self.screenAwake.append($0) },
-                scheduleRouteSavePrompt: { [unowned self] _, _, id in self.routeSavePrompts.append(id) },
-                cancelRouteSavePrompt: { [unowned self] in self.cancelledPrompts += 1 },
-                reportCamera: { [unowned self] kind, _, heading in
+                speak: { [weak self] in self?.spoken.append($0) },
+                haptic: { [weak self] in self?.haptics.append($0) },
+                keepScreenAwake: { [weak self] in self?.screenAwake.append($0) },
+                scheduleRouteSavePrompt: { [weak self] _, _, id in self?.routeSavePrompts.append(id) },
+                cancelRouteSavePrompt: { [weak self] in self?.cancelledPrompts += 1 },
+                reportCamera: { [weak self] kind, _, heading in
+                    guard let self else { return nil }
                     self.reportedCameras.append((kind, heading))
                     return "report-\(self.reportedCameras.count)"
                 },
                 now: { clock.now },
                 sleep: { duration in
                     clock.advance(Double(duration.components.seconds) + Double(duration.components.attoseconds) / 1e18)
-                }
+                },
+                hush: { [weak self] in self?.isHushed = $0 },
+                isCharging: { [weak self] in self?.isCharging ?? true },
+                emergencyIsOpen: { [weak self] in self?.emergencyIsOpen ?? false }
             ),
             mirror: mirror,
             commuteStarts: commuteStarts,

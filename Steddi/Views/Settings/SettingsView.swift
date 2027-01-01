@@ -5,6 +5,7 @@ struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
     @Environment(OfflineCacheService.self) private var downloads: OfflineCacheService?
+    @Environment(\.savedDataIsClosed) private var savedDataIsClosed
 
     @AppStorage("steddi.voiceGuidanceEnabled") private var voiceGuidanceEnabled: Bool = true
     @AppStorage("steddi.units") private var units: String = MeasurementUnit.miles.rawValue
@@ -81,6 +82,10 @@ struct SettingsView: View {
             List {
                 // MARK: - Appearance
                 Section {
+                    Text("Accent color")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .listRowSeparator(.hidden, edges: .bottom)
                     HStack(spacing: 12) {
                         Spacer()
                         ForEach(SteddiTheme.AccentOption.allCases, id: \.self) { option in
@@ -111,6 +116,7 @@ struct SettingsView: View {
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel(option.displayName)
+                            .accessibilityAddTraits(isSelected ? .isSelected : [])
                         }
                         Spacer()
                     }
@@ -136,13 +142,13 @@ struct SettingsView: View {
                         Toggle("Weather response", isOn: $dynamicComponents.weatherResponse)
                         Toggle("Temperature tinting", isOn: $dynamicComponents.temperatureTinting)
                         Toggle("Tunnel detection", isOn: $dynamicComponents.tunnelDetection)
-                        Toggle("Grey mode", isOn: $dynamicComponents.greyMode)
+                        Toggle("Gray mode", isOn: $dynamicComponents.greyMode)
                     }
                 } header: {
                     Text("Appearance")
                 } footer: {
                     if themeModeEx == ThemeModeEx.dynamic.rawValue {
-                        Text("Dynamic theming shifts colors with sunrise and sunset, weather, temperature, and tunnels. Grey mode blends through a neutral grey between dark and light.")
+                        Text("Dynamic theming shifts colors with sunrise and sunset, weather, temperature, and tunnels. Gray mode blends through a neutral gray between dark and light.")
                     }
                 }
                 .onChange(of: dynamicComponents) {
@@ -154,10 +160,14 @@ struct SettingsView: View {
                     NavigationLink {
                         RoutingDefaultsView()
                     } label: {
-                        Label("Routing Defaults", systemImage: "arrow.triangle.branch")
+                        Label("Routing defaults", systemImage: "arrow.triangle.branch")
                     }
 
                     Toggle("Voice guidance", isOn: $voiceGuidanceEnabled)
+                        .onChange(of: voiceGuidanceEnabled) { _, isOn in
+                            // The service also stops the sentence being spoken.
+                            VoiceGuidanceService.shared.enabled = isOn
+                        }
 
                     if voiceGuidanceEnabled {
                         VoicePicker()
@@ -168,6 +178,7 @@ struct SettingsView: View {
                             Text(level.displayName).tag(level.rawValue)
                         }
                     }
+                    .onChange(of: hapticLevel) { HapticService.shared.fire(.turnApproaching) }
 
                     if hapticLevel == HapticLevel.advanced.rawValue {
                         NavigationLink {
@@ -179,7 +190,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Navigation")
                 } footer: {
-                    Text("Routing Defaults has tolls, highways, no-go zones and when to suggest a new route.")
+                    Text("Routing defaults has tolls, highways, no-go zones and when to suggest a new route.")
                 }
 
                 // MARK: - Music & Audio
@@ -197,6 +208,7 @@ struct SettingsView: View {
                 // MARK: - Display Modes
                 Section {
                     Toggle("Passenger mode", isOn: $passengerMode)
+                        .disabled(accessibilityMode)
                     Toggle("Accessibility mode", isOn: $accessibilityMode)
                 } header: {
                     Text("Display")
@@ -209,18 +221,18 @@ struct SettingsView: View {
                     NavigationLink {
                         CommuteListView(showsDone: false)
                     } label: {
-                        Label("Manage Commutes", systemImage: "arrow.triangle.swap")
+                        Label("Manage commutes", systemImage: "arrow.triangle.swap")
                     }
                     NavigationLink {
                         CommuteAnalyticsView()
                     } label: {
-                        Label("Commute Analytics", systemImage: "chart.bar.fill")
+                        Label("Commute analytics", systemImage: "chart.bar.fill")
                     }
                 } header: {
                     Text("Commutes")
                 }
 
-                // MARK: - Commute Notifications
+                // MARK: - Commute Alerts
                 CommuteNotificationsSettingsView()
 
                 // MARK: - Emergency
@@ -239,7 +251,7 @@ struct SettingsView: View {
 
                 // MARK: - Units
                 Section {
-                    Picker("Distance units", selection: useMiles) {
+                    Picker("Units", selection: useMiles) {
                         Text("Miles").tag(true)
                         Text("Kilometers").tag(false)
                     }
@@ -276,7 +288,7 @@ struct SettingsView: View {
                         .navigationTitle("Map and Weather Data")
                         .navigationBarTitleDisplayMode(.inline)
                     } label: {
-                        Label("Map and Weather Data", systemImage: "map")
+                        Label("Map and weather data", systemImage: "map")
                     }
 
                     Button {
@@ -288,7 +300,7 @@ struct SettingsView: View {
                     Text("About")
                 }
 
-                // MARK: - Danger Zone
+                // MARK: - Delete Data
                 Section {
                     Button(role: .destructive) {
                         showDeleteAllConfirmation = true
@@ -302,11 +314,13 @@ struct SettingsView: View {
                         }
                         .foregroundStyle(SteddiTheme.warmRedText)
                     }
-                    .disabled(isErasing || NavigationStateManager.shared.isNavigating)
+                    .disabled(isErasing || savedDataIsClosed || NavigationStateManager.shared.isNavigating)
                 } header: {
-                    Text("Danger Zone")
+                    Text("Delete Data")
                 } footer: {
-                    Text(NavigationStateManager.shared.isNavigating
+                    Text(savedDataIsClosed
+                        ? "Your saved data can't be opened right now, so it can't be deleted."
+                        : NavigationStateManager.shared.isNavigating
                         ? "End your drive before deleting your data."
                         : "Removes your commutes, places, routes, trips, drives, no-go zones, reports, downloads\(Self.erasedConnections). Settings such as units and theme stay.")
                 }
@@ -317,6 +331,7 @@ struct SettingsView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Done") { dismiss() }
+                        .disabled(isErasing)
                 }
             }
             .sheet(isPresented: $showDonation) {
