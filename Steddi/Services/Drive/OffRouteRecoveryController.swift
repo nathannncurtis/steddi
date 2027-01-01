@@ -73,6 +73,7 @@ final class OffRouteRecoveryController {
     private var announcedFailure = false
     private var lastTry: (at: Date, networkReturns: Int, drivenMeters: Double?)?
     private var triedStanding = false
+    private var clockSeenAt: Date?
 
     init(
         fetcher: RouteFetching,
@@ -114,7 +115,21 @@ final class OffRouteRecoveryController {
 
     var hasGivenUp: Bool { RouteRecoveryEngine.budgetSpent(rejoinTimes: rejoinTimes, now: now()) }
 
+    /// After the phone's clock is set back, the times kept so far would hold the next search until it catches up.
+    private func noteClock() {
+        let time = now()
+        let last = clockSeenAt
+        clockSeenAt = time
+        guard let last, time < last else { return }
+        let change = time.timeIntervalSince(last)
+        nextAttemptAt = nextAttemptAt?.addingTimeInterval(change)
+        if let tried = lastTry?.at { lastTry?.at = tried.addingTimeInterval(change) }
+        rejoinTimes = rejoinTimes.map { $0.addingTimeInterval(change) }
+        misses = misses.map { ($0.place, $0.at.addingTimeInterval(change)) }
+    }
+
     func carMoved(to car: CLLocationCoordinate2D) {
+        noteClock()
         for index in closed.indices.reversed() where closed[index].isOpened(by: car) { closed.remove(at: index) }
     }
 
@@ -131,6 +146,7 @@ final class OffRouteRecoveryController {
 
     /// - Parameter route: the line that was left.
     func eventFired(_ event: OffRouteEvent, on route: [CLLocationCoordinate2D] = []) {
+        noteClock()
         if pendingEvent == nil {
             noteMiss(event, on: route)
             failedAttempts = 0
@@ -158,6 +174,7 @@ final class OffRouteRecoveryController {
     /// Whether to look again before the clock says so: the connection is back, the car has come a
     /// good way, or it has just stopped somewhere with a signal.
     func isExtraTryDue(drivenMeters: Double, standingSeconds: TimeInterval) -> Bool {
+        noteClock()
         if standingSeconds == 0 { triedStanding = false }
         guard pendingEvent != nil, !isInFlight, failedAttempts > 0, let lastTry else { return false }
         let driven = lastTry.drivenMeters ?? drivenMeters
