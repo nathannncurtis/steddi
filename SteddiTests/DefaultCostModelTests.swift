@@ -212,6 +212,40 @@ struct LeftTurnCostTests {
         #expect(c4 > c1)
     }
 
+    /// A street from the south meets a main road with two lanes each way, and goes on north.
+    private func mainRoadCost(
+        hour: Int, to target: Int64, light: Bool = false, mainRoad: String = "primary", lanes: String? = "4"
+    ) -> Double {
+        var main = ["highway": mainRoad]
+        main["lanes"] = lanes
+        let g = buildGraph(
+            node(1, 34.0000, -107.0000, tags: light ? ["highway": "traffic_signals"] : ["highway": "stop"]),
+            node(2, 34.0010, -107.0000), node(3, 33.9990, -107.0000),
+            node(4, 34.0000, -106.9988), node(5, 34.0000, -107.0012),
+            way(10, [3, 1, 2], tags: ["highway": "residential", "lanes": "2"]),
+            way(11, [5, 1, 4], tags: main)
+        )
+        return DefaultCostModel(context: RoutingContext(departureHour: hour)).turnCost(
+            from: edge(in: g, from: 3, to: 1)!, to: edge(in: g, from: 1, to: target)!,
+            at: g.nodes[Int(g.osmToIndex[1]!)], in: g
+        )
+    }
+
+    @Test("Without a light, each lane of a bigger road crossed or joined costs 6 seconds, 12 in rush hour")
+    func biggerRoads() {
+        #expect(mainRoadCost(hour: 13, to: 5) == 57 && mainRoadCost(hour: 17, to: 5) == 75)
+        #expect(mainRoadCost(hour: 13, to: 2) == 29 && mainRoadCost(hour: 17, to: 2) == 53)
+        #expect(mainRoadCost(hour: 13, to: 5, lanes: nil) == 57)
+        #expect(mainRoadCost(hour: 17, to: 2, lanes: "12") == 65)
+    }
+
+    @Test("Right turns, lights and streets of the same size cost what they did")
+    func noBiggerRoad() {
+        #expect(mainRoadCost(hour: 17, to: 4) == 9)
+        #expect(mainRoadCost(hour: 17, to: 5, light: true) == 42)
+        #expect(mainRoadCost(hour: 17, to: 5, mainRoad: "residential") == 39)
+    }
+
     @Test("Origin maneuver (nil incoming) has zero turn cost")
     func originNoTurn() {
         let g = graph(signal: false, leftLane: false, oncomingLanes: 2)

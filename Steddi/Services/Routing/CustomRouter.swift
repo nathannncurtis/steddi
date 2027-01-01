@@ -126,6 +126,7 @@ final class CustomRouter: RouteProvider {
         context.avoidsTolls = preferences.avoidsTolls
         context.avoidsHighways = preferences.avoidsHighways
         context.departureHour = Calendar.current.component(.hour, from: date)
+        context.isWeekend = Calendar.current.isDateInWeekend(date)
         context.hardZones = zones.filter { zone in
             guard zone.timeWindow?.isActive(now: date) ?? true, let shape = ZoneShape(zone.geometry) else { return false }
             return !shape.contains(origin) && !shape.contains(destination)

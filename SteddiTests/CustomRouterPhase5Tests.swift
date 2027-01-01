@@ -194,6 +194,21 @@ struct RoutingContextMappingTests {
         #expect(context.isRushHour == true)   // 8am is in the default 6...9 window
     }
 
+    @Test("Rush hour is a weekday matter")
+    func weekendHasNoRushHour() throws {
+        func isRush(day: Int) throws -> Bool {
+            let date = try #require(Calendar.current.date(from: DateComponents(year: 2026, month: 6, day: day, hour: 8)))
+            return CustomRouter.routingContext(for: RouteRequest(
+                origin: CLLocationCoordinate2D(latitude: 0, longitude: 0),
+                destination: CLLocationCoordinate2D(latitude: 0, longitude: 0.01),
+                preferences: RoutePreferences(avoidsTolls: false, avoidsHighways: false),
+                departureDate: date
+            )).isRushHour
+        }
+        let friday = try isRush(day: 12), saturday = try isRush(day: 13), sunday = try isRush(day: 14)
+        #expect(friday && !saturday && !sunday)
+    }
+
     @Test("inactive zones are dropped, active zones become hard exclusions")
     func zoneActiveFiltering() {
         // A global circular zone with no time window is always active.
