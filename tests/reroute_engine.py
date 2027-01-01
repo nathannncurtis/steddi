@@ -17,6 +17,11 @@ class RerouteReason(Enum):
     PERCENTAGE_THRESHOLD_MET = auto()
     HARD_FLOOR_MET = auto()
     BELOW_THRESHOLD = auto()
+    BELOW_ABSOLUTE_FLOOR = auto()
+
+
+MIN_PERCENTAGE_SAVINGS_SECONDS = 90.0
+MIN_REMAINING_FOR_REROUTE_SECONDS = 180.0
 
 
 @dataclass(frozen=True)
@@ -73,19 +78,28 @@ def evaluate(
             reason=RerouteReason.NO_SAVINGS,
         )
 
+    if remaining_eta_seconds < MIN_REMAINING_FOR_REROUTE_SECONDS:
+        return RerouteDecision(
+            should_reroute=False,
+            savings_seconds=savings_seconds,
+            reason=RerouteReason.BELOW_ABSOLUTE_FLOOR,
+        )
+
     remaining_minutes = remaining_eta_seconds / 60.0
     savings_minutes = savings_seconds / 60.0
 
     scaled_pct = scaled_threshold(base_percentage, remaining_minutes)
 
-    # Guard against division by zero
-    if remaining_eta_seconds == 0:
-        actual_percentage = 0.0
-    else:
-        actual_percentage = savings_seconds / remaining_eta_seconds
+    actual_percentage = savings_seconds / remaining_eta_seconds
 
-    # Percentage threshold met — always suggest, regardless of hard floor
+    # Percentage threshold met — suggest regardless of hard floor, unless it is only seconds
     if actual_percentage >= scaled_pct:
+        if savings_seconds < MIN_PERCENTAGE_SAVINGS_SECONDS:
+            return RerouteDecision(
+                should_reroute=False,
+                savings_seconds=savings_seconds,
+                reason=RerouteReason.BELOW_ABSOLUTE_FLOOR,
+            )
         return RerouteDecision(
             should_reroute=True,
             savings_seconds=savings_seconds,
