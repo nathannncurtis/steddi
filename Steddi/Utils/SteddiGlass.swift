@@ -68,6 +68,7 @@ struct GlassRefresh: ViewModifier {
         .steddiThemeModeChanged
     ]
 
+    @AppStorage("steddi.accessibilityMode") private var isAccessibilityMode = false
     @State private var revision = 0
 
     func body(content: Content) -> some View {
@@ -78,6 +79,7 @@ struct GlassRefresh: ViewModifier {
             )) { _ in
                 revision &+= 1
             }
+            .onChange(of: isAccessibilityMode) { revision &+= 1 }
     }
 }
 
