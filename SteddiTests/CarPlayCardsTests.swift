@@ -7,13 +7,16 @@ import UIKit
 /// Steddi's screen on one side and, on the other, the code the car's process uses, which ships with the simulator.
 @MainActor
 private final class TestCar {
-    let interface = (CPInterfaceController.self as NSObject.Type).init() as! CPInterfaceController
+    let interface: CPInterfaceController
     let screen: CarPlayScreen
     private let instance: NSObject
     private let window: UIWindow
     private var undoEntitlements: (() -> Void)?
 
     init(takesDestinations: Bool = false, report: CarPlayReport? = nil) throws {
+        // CarPlay's own start also makes the list of templates it knows; a plain init leaves that out.
+        let space = (CPInterfaceController.self as AnyObject).perform(NSSelectorFromString("alloc"))?.takeUnretainedValue()
+        interface = try #require(space?.perform(NSSelectorFromString("_init"))?.takeUnretainedValue() as? CPInterfaceController)
         let report = report ?? CarPlayReport(folder: .temporaryDirectory.appending(path: UUID().uuidString))
         screen = CarPlayScreen(interfaceController: interface, map: CarPlayMapController(), report: report)
         try #require(dlopen("/System/Library/PrivateFrameworks/CarPlaySupport.framework/CarPlaySupport", RTLD_NOW) != nil)

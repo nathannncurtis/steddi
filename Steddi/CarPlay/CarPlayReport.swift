@@ -67,11 +67,11 @@ final class CarPlayReport {
     }
 
     nonisolated private static func line(_ entry: OSLogEntry) -> String {
-        var text = entry.composedMessage
-        // iOS cannot always put its own messages together for an app; the plain wording still says what happened.
-        if text.hasPrefix("<compose failure"), let wording = (entry as? OSLogEntryWithPayload)?.formatString { text = wording }
+        // iOS cannot put some of its own messages together for an app. Their time and kind still count.
+        let text = entry.composedMessage.hasPrefix("<compose failure") ? "(no text)" : entry.composedMessage
         let isError = (entry as? OSLogEntryLog).map { $0.level == .error || $0.level == .fault } ?? false
-        return "\(time(entry.date)) \(isError ? "ERROR " : "")\(text)"
+        let category = (entry as? OSLogEntryWithPayload)?.category ?? ""
+        return "\(time(entry.date)) \(isError ? "ERROR " : "")\(category): \(text)"
     }
 
     nonisolated private static func time(_ date: Date) -> String {
