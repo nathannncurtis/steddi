@@ -26,6 +26,13 @@ struct RoutePlan {
     /// A road the driver chose, and is led back to after a missed turn.
     var isOwn: Bool { isSaved || kind == .picked }
 
+    /// Whether the line starts by sending the car back the way it came.
+    func turnsBack(from course: Double) -> Bool {
+        RouteGeometry.bearing(
+            atDistance: 0, polyline: polyline, cumulative: RouteGeometry.cumulativeDistances(polyline), lookAheadMeters: 30
+        ).map { RouteGeometry.angularDifference(course, $0) > 120 } ?? true
+    }
+
     var savedRouteID: UUID? {
         if case .saved(let id) = kind { return id }
         return nil
@@ -450,11 +457,12 @@ enum DriveRouteChoice {
     /// - Parameter isLate: whether the car cannot make the route's first turn in time.
     static func forReroute(
         _ routes: [FetchedRoute], zones: ZoneAvoidanceService, ends: ZoneTripEnds, course: Double? = nil,
-        closed: [ClosedStretch] = [], isLate: (FetchedRoute) -> Bool = { _ in false }
+        closed: [ClosedStretch] = [], isLate: (FetchedRoute) -> Bool = { _ in false },
+        goesStraight: (FetchedRoute) -> Bool = { _ in true }
     ) -> FetchedRoute? {
         let allowed = RecoveryRules.allowed(
             routes, route: { $0 }, whole: \.zoneCandidate, zones: zones, ends: ends, course: course, closed: closed
-        ).map { (route: $0, seconds: $0.expectedTravelTime + (isLate($0) ? RecoveryRules.latePenaltySeconds : 0)) }
+        ).map { (route: $0, seconds: $0.expectedTravelTime + RecoveryRules.penalty(isLate: isLate($0), goesStraight: goesStraight($0))) }
         guard let best = allowed.map(\.seconds).min() else { return nil }
         return allowed.filter { $0.seconds <= best + RecoveryRules.tieSeconds }.min { a, b in
             let turns = (a: RecoveryRules.turnCount(a.route), b: RecoveryRules.turnCount(b.route))

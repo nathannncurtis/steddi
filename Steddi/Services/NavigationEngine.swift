@@ -144,6 +144,7 @@ final class NavigationEngine {
     nonisolated static let turnedOffDegrees = 45.0
     nonisolated static let offRouteGraceSeconds: TimeInterval = 10
     nonisolated static let restartGraceSeconds: TimeInterval = 3
+    nonisolated static let movingMPS: Double = 2
     nonisolated static let coastSeconds: TimeInterval = 30
     nonisolated static let missedLimitLookupsBeforeClear = 3
     /// The car is drawn on a matched road only when the matcher is at least this sure of it.
@@ -177,6 +178,8 @@ final class NavigationEngine {
     @ObservationIgnored private var isRestart = false
     @ObservationIgnored private var offRouteGrace: TimeInterval = NavigationEngine.offRouteGraceSeconds
     @ObservationIgnored private var firstFixTime: Date?
+    /// When the car first moved on a good fix. Sitting parked or in a garage uses up no grace.
+    @ObservationIgnored private var graceSince: Date?
     @ObservationIgnored private var lastFixTime: Date?
     @ObservationIgnored private var lastFixReceivedAt: Date?
     /// Kept across a reroute, unlike the times above, so a new route never looks like a lost signal.
@@ -209,6 +212,7 @@ final class NavigationEngine {
     @ObservationIgnored private var isPlacedOnRoad = false
     @ObservationIgnored private var headingFollowsCourse = false
     @ObservationIgnored private var maneuversShown: Set<Int> = []
+    @ObservationIgnored private var rerouteNotice: (notice: RerouteNotice, since: Date, isTurnSaid: Bool)?
     @ObservationIgnored private var lostPromptKeys: Set<String> = []
     @ObservationIgnored private var navigationToken = UUID()
     @ObservationIgnored private var tickTask: Task<Void, Never>?
@@ -279,6 +283,7 @@ final class NavigationEngine {
 
         progress = GuidanceProgress(route: newRoute)
         announcer = GuidanceAnnouncer()
+        rerouteNotice = nil
         if preservingAlerts, var kept = carriedETA ?? (firstFixTime != nil ? tripETA : nil) {
             kept.rebase(plan: newRoute.plan)
             tripETA = kept
@@ -296,6 +301,7 @@ final class NavigationEngine {
         isRestart = preservingAlerts
         self.offRouteGrace = offRouteGrace ?? (preservingAlerts ? Self.restartGraceSeconds : Self.offRouteGraceSeconds)
         firstFixTime = nil
+        graceSince = nil
         lastFixTime = nil
         lastFixReceivedAt = nil
         lastAlong = nil
@@ -384,6 +390,7 @@ final class NavigationEngine {
         // A reroute stops and restarts; the pace observed so far belongs to the same drive.
         carriedETA = firstFixTime != nil ? tripETA : nil
         isNavigating = false
+        rerouteNotice = nil
         route = .empty
         steps = []
         currentStepIndex = 0
@@ -496,6 +503,12 @@ final class NavigationEngine {
         }
     }
 
+    /// What goes with the first turn of the route just started.
+    func introduceRoute(with notice: RerouteNotice) {
+        guard isNavigating else { return }
+        rerouteNotice = (notice, clock(), false)
+    }
+
     /// Say that a new route is being found. It waits its turn behind a maneuver prompt, and the
     /// new route's first maneuver is announced after it, from the next fix.
     func announceRerouting(_ text: String = "Rerouting") {
@@ -590,6 +603,9 @@ final class NavigationEngine {
             currentSpeedMph = speed * 2.23694
             lastSpeedAt = now
         }
+        if graceSince == nil, isRestart || (verdict == .good && (speed.map { $0 >= Self.movingMPS } ?? true)) {
+            graceSince = fixTime
+        }
         isGPSWeak = verdict == .weak
         if verdict == .good { weakFixesOffSide = 0 }
         lastSignalAt = now
@@ -615,6 +631,7 @@ final class NavigationEngine {
         )
         if let projection {
             publishPose(projection, speed: speedMPS, time: fixTime, course: course, accuracy: location.horizontalAccuracy)
+            if course != nil { navPose?.courseAccuracyDegrees = location.courseAccuracy }
         } else {
             snappedCoordinate = location.coordinate
             navPose = nil
@@ -659,6 +676,7 @@ final class NavigationEngine {
             etaSeconds = etaAtLastFix
             showMinutesLeft(now: clock())
             publishBanner()
+            settleRerouteNotice(isOffLine: true)
             return
         }
 
@@ -782,7 +800,7 @@ final class NavigationEngine {
     private func hasLeftRoute(_ location: CLLocation, isSeen: Bool, expected: Double) -> Bool {
         let accuracy = location.horizontalAccuracy
         let along = min(max(0, expected), totalRouteDistance)
-        let inGrace = firstFixTime.map {
+        let inGrace = graceSince.map {
             location.timestamp.timeIntervalSince($0) < offRouteGrace - timeEpsilon
         } ?? true
         guard !isSeen, !inGrace, accuracy <= Self.roughAccuracyMeters, !isNearDestination(location.coordinate),
@@ -918,7 +936,7 @@ final class NavigationEngine {
         let diverging = offLine > max(20, 2 * location.horizontalAccuracy) && v > 5 && (courseDelta ?? 0) > 12
         let backward = !outside && v > 4 && (courseDelta ?? 0) > 120
             && (previousAlong.map { projection.distanceAlongRoute <= $0 + 1 } ?? true)
-        let inGrace = firstFixTime.map { time.timeIntervalSince($0) < offRouteGrace - timeEpsilon } ?? true
+        let inGrace = graceSince.map { time.timeIntervalSince($0) < offRouteGrace - timeEpsilon } ?? true
         let nearDestination = isNearDestination(location.coordinate) && v < 8
         roadVerdict = roadDetector?.update(
             RoadFix(
@@ -988,7 +1006,7 @@ final class NavigationEngine {
             }
         } else if !deviating || inGrace {
             offRouteSeconds = nil
-        } else if speed == nil || v >= 2 {
+        } else if speed == nil || v >= Self.movingMPS {
             // Standing still off the line is parking, not a deviation: the count neither grows nor resets.
             let elapsed = offRouteSeconds.map { $0 + dt } ?? 0
             offRouteSeconds = elapsed
@@ -1009,6 +1027,7 @@ final class NavigationEngine {
         isOffRouteLatched = true
         isDeviationOpen = true
         self.isWrongWay = isWrongWay
+        rerouteNotice = nil
         offRouteSeconds = nil
         updateGuidanceState()
         onOffRoute?(OffRouteEvent(
@@ -1023,8 +1042,10 @@ final class NavigationEngine {
     private func updateGuidanceState() {
         if isOffRouteLatched {
             guidanceState = .rerouting
-        } else if isOffCorridor || isDeviationOpen {
+        } else if isDeviationOpen {
             guidanceState = .offRoute
+        } else if isOffCorridor {
+            guidanceState = .rerouting
         } else {
             guidanceState = .onRoute
         }
@@ -1187,9 +1208,41 @@ final class NavigationEngine {
             isRestart: isRestart
         ))
         for announcement in announcements {
-            speech.announce(announcement.request)
+            speech.announce(introducing(announcement))
             HapticService.shared.fire(.turnApproaching, taps: announcement.hapticTaps)
         }
+        settleRerouteNotice(isOffLine: false)
+    }
+
+    private func introducing(_ announcement: Announcement) -> SpeechRequest {
+        let request = announcement.request
+        guard let pending = rerouteNotice, !pending.isTurnSaid else { return request }
+        rerouteNotice?.isTurnSaid = true
+        return SpeechRequest(
+            priority: request.priority,
+            body: pending.notice.sentence(
+                for: request.body, isNow: announcement.tier == .now,
+                secondsAway: progress.distanceToTarget / max(smoothedSpeed, 1)
+            ),
+            distanceToAlong: request.distanceToAlong, validUntilAlong: request.validUntilAlong, key: request.key
+        )
+    }
+
+    private func settleRerouteNotice(isOffLine: Bool) {
+        guard let pending = rerouteNotice else { return }
+        var after = pending.notice.after
+        if !pending.isTurnSaid {
+            guard RerouteNotice.isOverdue(
+                seconds: clock().timeIntervalSince(pending.since), metersToTurn: progress.distanceToTarget,
+                isTurnSpoken: currentManeuver.map { $0.kind != .continueOn } ?? false, isOffLine: isOffLine
+            ) else { return }
+            if let line = pending.notice.line {
+                announceRerouting(line)
+                after.removeAll { $0 == line }
+            }
+        }
+        rerouteNotice = nil
+        for line in after { speech.announce(SpeechRequest(priority: .maneuverEarly, body: line)) }
     }
 
     /// Prompts lost to a call or an interruption are spoken again if they are still true.

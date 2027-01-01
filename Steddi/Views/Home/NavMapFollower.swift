@@ -34,6 +34,7 @@ final class NavMapFollower {
     private static let settledInterval: TimeInterval = 1
     private static let lineScaleInterval: TimeInterval = 0.25
     private static let lineScaleStep = 0.08
+    private static let fadeDuration: TimeInterval = 0.25
 
     /// The engine to follow, asked on every frame because a drive can swap it.
     var engine: @MainActor () -> NavigationEngine? = { nil }
@@ -65,10 +66,12 @@ final class NavMapFollower {
     private var gate = NavCameraGate()
     private var freeLook = FreeLookTimer()
     private var lostView = NavLostView()
+    private var approachView = NavApproachView()
     private var pinch: (center: CLLocationCoordinate2D, began: TimeInterval, zooms: Bool)?
 
     private var puck: SteddiPuckAnnotation?
     private weak var renderer: NavRouteRenderer?
+    private var fading: (overlay: MKPolyline, renderer: NavRouteRenderer, since: TimeInterval)?
     private var traceStart: TimeInterval?
     private var traceProgress: CGFloat = 1
     private var traveled: Double = 0
@@ -106,6 +109,7 @@ final class NavMapFollower {
         rig.set3D(is3D)
         freeLook.end()
         lostView = NavLostView()
+        approachView = NavApproachView()
         pinch = nil
 
         map.setUserTrackingMode(.none, animated: false)
@@ -116,8 +120,11 @@ final class NavMapFollower {
                 at: location.coordinate,
                 courseDegrees: location.course,
                 speedMPS: location.speed,
+                lastCourse: LocationService.lastCourse(near: location.coordinate),
                 now: now
             )
+        } else if engine()?.currentCoordinate == nil {
+            showStart(of: route, at: now)
         }
         traceStart = tracesRoute && SteddiMotion.shouldAnimate ? now : nil
         traceProgress = traceStart == nil ? 1 : 0
@@ -131,11 +138,35 @@ final class NavMapFollower {
         }
     }
 
+    /// Nobody knows where the car is yet, so the map waits at the start of the route, without an arrow.
+    private func showStart(of route: [CLLocationCoordinate2D], at now: TimeInterval) {
+        var opening = NavCameraRig()
+        opening.set3D(rig.is3D)
+        let heading = RouteGeometry.bearing(
+            atDistance: 0, polyline: route, cumulative: RouteGeometry.cumulativeDistances(route)
+        ) ?? 0
+        show(opening.camera(
+            for: NavDisplayFrame(coordinate: route[0], headingDegrees: heading, speedMPS: 0, distanceAlongRoute: nil),
+            at: now
+        ))
+    }
+
+    private func show(_ state: NavCameraState) {
+        map.setCamera(
+            MKMapCamera(
+                lookingAtCenter: state.center, fromDistance: state.distance,
+                pitch: CGFloat(state.pitch), heading: state.heading
+            ),
+            animated: false
+        )
+    }
+
     func stop() {
         guard isActive else { return }
         isActive = false
         link?.invalidate()
         link = nil
+        endFade()
         hideLine()
         if let puck { map.removeAnnotation(puck) }
         puck = nil
@@ -208,11 +239,15 @@ final class NavMapFollower {
     /// Scale the driver's zoom; above 1 shows more road.
     func scaleZoom(by factor: Double) {
         lostView.dismiss()
+        approachView.dismiss()
         rig.setZoom(rig.zoom * factor, in: Self.zoomRange)
     }
 
     private func followingChanged() {
-        if freeLook.isActive { lostView.dismiss() }
+        if freeLook.isActive {
+            lostView.dismiss()
+            approachView.dismiss()
+        }
         if publishesState { NavDisplayState.shared.isFreeLook = freeLook.isActive }
         onFollowingChanged?()
     }
@@ -242,9 +277,10 @@ final class NavMapFollower {
             rig.routeChanged()
             traceStart = nil
             traceProgress = 1
-            hideLine()
+            fadeLine(at: now)
             showLine(engineRoute)
         }
+        advanceFade(at: now)
 
         if let fix = NavFix(engine: engine, mapLocation: map.userLocation.location),
            motion.push(fix, at: now, wallClock: wallClock) {
@@ -268,20 +304,17 @@ final class NavMapFollower {
         CATransaction.setDisableActions(true)
         movePuck(to: frame.coordinate)
         lostView.update(isLost: engine.isOffRoute, car: frame.coordinate, route: engineRoute, at: now)
+        approachView.update(
+            isOnRoute: frame.distanceAlongRoute != nil, speedMPS: frame.speedMPS,
+            car: frame.coordinate, route: engineRoute, at: now
+        )
         let state = rig.camera(
-            for: frame, turns: turnView(engine, frame), showing: lostView.target,
-            aspect: map.bounds.height > 0 ? map.bounds.width / map.bounds.height : 1, at: now
+            for: frame, turns: turnView(engine, frame), showing: lostView.target ?? approachView.target,
+            aspect: map.bounds.height > 0 ? map.bounds.width / map.bounds.height : 1,
+            widest: lostView.target == nil ? NavApproachView.widest : nil, at: now
         )
         if !freeLook.isActive, gate.shouldWrite(state) {
-            map.setCamera(
-                MKMapCamera(
-                    lookingAtCenter: state.center,
-                    fromDistance: state.distance,
-                    pitch: CGFloat(state.pitch),
-                    heading: state.heading
-                ),
-                animated: false
-            )
+            show(state)
             cameraWrites += 1
             lastCameraWrite = now
         }
@@ -399,6 +432,30 @@ final class NavMapFollower {
         map.addOverlay(polyline, level: .aboveRoads)
     }
 
+    /// The old line goes as the new one comes, so the change is seen.
+    private func fadeLine(at now: TimeInterval) {
+        endFade()
+        guard let routeOverlay, let renderer, SteddiMotion.shouldAnimate else { return hideLine() }
+        fading = (routeOverlay, renderer, now)
+        self.routeOverlay = nil
+        self.renderer = nil
+    }
+
+    private func advanceFade(at now: TimeInterval) {
+        guard let fading else { return }
+        let progress = (now - fading.since) / Self.fadeDuration
+        guard progress < 1 else { return endFade() }
+        fading.renderer.alpha = CGFloat(1 - max(0, progress))
+        renderer?.alpha = CGFloat(max(0, progress))
+    }
+
+    private func endFade() {
+        guard let fading else { return }
+        map.removeOverlay(fading.overlay)
+        self.fading = nil
+        renderer?.alpha = 1
+    }
+
     private func hideLine() {
         if let routeOverlay { map.removeOverlay(routeOverlay) }
         routeOverlay = nil
@@ -419,7 +476,18 @@ final class NavMapFollower {
 
     /// Keeps the line the same width on screen while the camera moves closer and farther.
     private func scaleLine(at now: TimeInterval) {
-        guard renderer != nil, abs(now - lineScaleTime) >= Self.lineScaleInterval else { return }
+        guard renderer != nil else { return }
+        if rig.isGliding, !freeLook.isActive, let distance = rig.easedDistance {
+            let final = NavCameraPolicy.metersPerPoint(
+                distance: distance, pitch: rig.is3D ? NavCameraPolicy.tiltedPitch : 0, viewHeight: map.bounds.height
+            )
+            if let next = Self.lineScale(shown: metersPerPoint, measured: final) {
+                metersPerPoint = next
+                applyLineScale()
+            }
+            return
+        }
+        guard abs(now - lineScaleTime) >= Self.lineScaleInterval else { return }
         lineScaleTime = now
         var middle = CGPoint(x: map.bounds.midX, y: map.bounds.midY)
         if !freeLook.isActive, let puck {
@@ -455,6 +523,7 @@ final class NavMapFollower {
         created.lineWidth = Self.lineWidth
         created.animationProgress = traceProgress
         created.traveledDistance = traveled
+        if fading != nil { created.alpha = 0 }
         renderer = created
         applyLineScale()
         return created

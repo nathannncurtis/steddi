@@ -7,6 +7,10 @@ enum RecoveryRules {
     /// Below 10 mph a car can take any turn.
     static let slowestCheckedMPS: Double = 4.47
     static let latePenaltySeconds: TimeInterval = 180
+    /// What a driver who passes up the turns is worth: a way that goes straight on for a while.
+    static let turnPenaltySeconds: TimeInterval = 120
+    static let straightMeters: Double = 402
+    static let straightSeconds: Double = 30
     /// Routes this close in time are equal, and the one with fewer turns is easier to drive.
     static let tieSeconds: TimeInterval = 60
     /// Meters inside a zone that make no difference between two routes.
@@ -17,6 +21,11 @@ enum RecoveryRules {
     static func firstTurnSeconds(speedMPS: Double) -> Double {
         if speedMPS < 15.65 { return 6 }
         return speedMPS <= 24.6 ? 8 : 10
+    }
+
+    static func penalty(isLate: Bool, goesStraight: Bool) -> TimeInterval {
+        if isLate { return latePenaltySeconds }
+        return goesStraight ? 0 : turnPenaltySeconds
     }
 
     static func turnCount(_ route: FetchedRoute) -> Int { route.steps.filter(isTurn).count }
@@ -31,14 +40,28 @@ enum RecoveryRules {
     static func isLate(
         steps: [NavStep], polyline: [CLLocationCoordinate2D], car: CLLocationCoordinate2D, speedMPS: Double
     ) -> Bool {
-        guard speedMPS >= slowestCheckedMPS, let turn = steps.first(where: isTurn),
-              let start = polyline.first else { return false }
+        guard speedMPS >= slowestCheckedMPS,
+              let meters = metersToFirstTurn(steps: steps, polyline: polyline, car: car) else { return false }
+        return meters < speedMPS * firstTurnSeconds(speedMPS: speedMPS)
+    }
+
+    /// Whether the driver can keep going for a quarter mile or half a minute.
+    static func goesStraight(
+        steps: [NavStep], polyline: [CLLocationCoordinate2D], car: CLLocationCoordinate2D, speedMPS: Double
+    ) -> Bool {
+        guard let meters = metersToFirstTurn(steps: steps, polyline: polyline, car: car) else { return true }
+        return meters >= min(straightMeters, max(speedMPS, slowestCheckedMPS) * straightSeconds)
+    }
+
+    private static func metersToFirstTurn(
+        steps: [NavStep], polyline: [CLLocationCoordinate2D], car: CLLocationCoordinate2D
+    ) -> Double? {
+        guard let turn = steps.first(where: isTurn), let start = polyline.first else { return nil }
         let cumulative = RouteGeometry.cumulativeDistances(polyline)
         let along = RouteGeometry.alongDistance(of: turn.coordinate, polyline: polyline, cumulative: cumulative)
         let here = RouteGeometry.alongDistance(of: car, polyline: polyline, cumulative: cumulative)
         let isOnLine = here > 0 && RouteGeometry.distance(from: car, toPolyline: polyline) <= onLineMeters
-        let meters = isOnLine ? along - here : along + DriveGeometry.meters(car, start)
-        return meters < speedMPS * firstTurnSeconds(speedMPS: speedMPS)
+        return isOnLine ? along - here : along + DriveGeometry.meters(car, start)
     }
 
     /// The items worth choosing from: on open road, then forward, then out of the zones. A way forward

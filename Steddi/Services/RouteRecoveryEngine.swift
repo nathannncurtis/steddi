@@ -29,6 +29,7 @@ struct RecoveryOption {
     let beginsWithUTurn: Bool
     /// True when its first turn comes too soon to make.
     var isLate = false
+    var goesStraight = true
 }
 
 enum RecoveryDecision: Equatable {
@@ -252,7 +253,7 @@ enum RouteRecoveryEngine {
             var score = seconds
                 + reversalPenalty(courseDegrees: event.courseDegrees, initialBearing: option.initialBearingDegrees, speedMPS: event.speedMPS)
             if option.beginsWithUTurn { score += uTurnTextPenalty }
-            if option.isLate { score += RecoveryRules.latePenaltySeconds }
+            score += RecoveryRules.penalty(isLate: option.isLate, goesStraight: option.goesStraight)
 
             if candidate.kind == .destination {
                 destinationSeconds = min(destinationSeconds, seconds)

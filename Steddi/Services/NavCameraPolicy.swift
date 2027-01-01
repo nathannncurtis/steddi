@@ -68,6 +68,12 @@ enum NavCameraPolicy {
         return 0.5 + 0.5 * tan(below) / tan(radians(verticalFieldOfView / 2))
     }
 
+    /// Ground meters under one point of the screen, across the road at the car.
+    static func metersPerPoint(distance: Double, pitch: Double, viewHeight: Double) -> Double {
+        let depth = distance - lookAhead(distance: distance, pitch: pitch) * sin(radians(pitch))
+        return 2 * depth * tan(radians(verticalFieldOfView / 2)) / max(1, viewHeight)
+    }
+
     /// Share of the view a point has to fall in to count as shown.
     private static let shownShare: Double = 0.85
 
@@ -204,6 +210,49 @@ struct NavLostView {
     }
 }
 
+/// Until the car first reaches the route, from a parking lot or a driveway, the view is wide enough to show it.
+struct NavApproachView {
+    static let farthestMeters: Double = 131
+    static let fastestMPS: Double = 11.176
+    static let releaseSeconds: TimeInterval = 2
+    /// Times the normal view.
+    static let widest: Double = 3.5
+
+    private static let lookSeconds: TimeInterval = 1
+
+    private var reachedAt: TimeInterval?
+    private var isOver = false
+    private var lastLook: TimeInterval?
+    private(set) var target: CLLocationCoordinate2D?
+
+    mutating func dismiss() {
+        target = nil
+        isOver = true
+    }
+
+    mutating func update(
+        isOnRoute: Bool, speedMPS: Double, car: CLLocationCoordinate2D, route: [CLLocationCoordinate2D],
+        at now: TimeInterval
+    ) {
+        guard !isOver else { return }
+        if speedMPS > Self.fastestMPS { return dismiss() }
+        guard !isOnRoute else {
+            let since = reachedAt ?? now
+            reachedAt = since
+            if target == nil || now - since >= Self.releaseSeconds { dismiss() }
+            return
+        }
+        reachedAt = nil
+        guard lastLook.map({ now - $0 >= Self.lookSeconds }) ?? true else { return }
+        lastLook = now
+        let cumulative = RouteGeometry.cumulativeDistances(route)
+        target = RouteGeometry.coordinate(
+            atDistance: RouteGeometry.alongDistance(of: car, polyline: route, cumulative: cumulative),
+            polyline: route, cumulative: cumulative
+        ).flatMap { RouteGeometry.haversineDistance(from: car, to: $0) <= Self.farthestMeters ? $0 : nil }
+    }
+}
+
 /// The speed the open view is sized for. It opens at once, and closes only after a turn or a long slow
 /// stretch, so the map does not close in at every light.
 struct NavCruiseSpeed {
@@ -244,9 +293,11 @@ struct NavCameraRig {
 
     private var hold = NavTurnHold()
     private var cruise = NavCruiseSpeed()
-    private var easedDistance: Double?
+    private(set) var easedDistance: Double?
     private var lastTime: TimeInterval?
     private var glideFrom: NavCameraState?
+    /// Flying to the car. `easedDistance` is already the distance the camera will land at.
+    var isGliding: Bool { glideFrom != nil }
     private var glideStart: TimeInterval?
 
     mutating func set3D(_ value: Bool) {
@@ -274,6 +325,7 @@ struct NavCameraRig {
         turns: NavTurnView = NavTurnView(),
         showing point: CLLocationCoordinate2D? = nil,
         aspect: Double = 1,
+        widest: Double? = nil,
         at now: TimeInterval
     ) -> NavCameraState {
         let nearness = hold.nearness(turns, speedMPS: frame.speedMPS, at: now)
@@ -289,7 +341,8 @@ struct NavCameraRig {
             let angle = (RouteGeometry.bearing(from: frame.coordinate, to: point) - frame.headingDegrees) * .pi / 180
             target = NavCameraPolicy.distance(
                 showing: (ahead: meters * cos(angle), aside: meters * sin(angle)),
-                pitch: pitch, aspect: aspect, within: target...max(target, Self.farthestDistance)
+                pitch: pitch, aspect: aspect,
+                within: target...max(target, widest.map { $0 * standardDistance } ?? Self.farthestDistance)
             )
         }
         let distance: Double

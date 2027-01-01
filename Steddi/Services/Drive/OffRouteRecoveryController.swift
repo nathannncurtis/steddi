@@ -16,6 +16,10 @@ final class OffRouteRecoveryController {
         let position: () -> CLLocationCoordinate2D?
         let isLive: () -> Bool
         let isOffRoute: () -> Bool
+        /// The driver has passed up the turns given so far, so a way that goes straight on is worth a little time.
+        var prefersStraight = false
+        /// Pulling off at the start of a drive: nothing is said or counted.
+        var isStart = false
         /// The way back from the roads on the phone; nil when they do not reach.
         let wayBack: () async -> WayBack?
     }
@@ -201,6 +205,7 @@ final class OffRouteRecoveryController {
     }
 
     private func settle(_ outcome: Outcome, input: Input) {
+        if input.isStart { return }
         switch outcome {
         case .spliced(let plan, _), .foundOnPhone(let plan, _):
             // Passing up a turn there was hardly time for is not turning the road down.
@@ -228,6 +233,13 @@ final class OffRouteRecoveryController {
 
     private func isLate(_ steps: [NavStep], _ polyline: [CLLocationCoordinate2D], _ input: Input) -> Bool {
         RecoveryRules.isLate(
+            steps: steps, polyline: polyline,
+            car: input.position() ?? input.event.coordinate, speedMPS: input.event.speedMPS
+        )
+    }
+
+    private func goesStraight(_ steps: [NavStep], _ polyline: [CLLocationCoordinate2D], _ input: Input) -> Bool {
+        !input.prefersStraight || RecoveryRules.goesStraight(
             steps: steps, polyline: polyline,
             car: input.position() ?? input.event.coordinate, speedMPS: input.event.speedMPS
         )
@@ -323,7 +335,8 @@ final class OffRouteRecoveryController {
                     lookAheadMeters: 75
                 ),
                 beginsWithUTurn: route.beginsWithUTurn,
-                isLate: isLate(route.steps, route.polyline, input)
+                isLate: isLate(route.steps, route.polyline, input),
+                goesStraight: goesStraight(route.steps, route.polyline, input)
             )
         }
         let decision = RouteRecoveryEngine.choose(
@@ -400,7 +413,8 @@ final class OffRouteRecoveryController {
         let course = input.event.courseDegrees
         guard let best = DriveRouteChoice.forReroute(
             routes, zones: input.zones, ends: ZoneTripEnds(origin: origin, destination: destination),
-            course: course, closed: closed, isLate: { self.isLate($0.steps, $0.polyline, input) }
+            course: course, closed: closed, isLate: { self.isLate($0.steps, $0.polyline, input) },
+            goesStraight: { self.goesStraight($0.steps, $0.polyline, input) }
         ) else { return Look(outcome: .failed) }
         return Look(
             outcome: outcome(best.adhocPlan),
@@ -517,8 +531,8 @@ final class OffRouteRecoveryController {
     }
 }
 
-private extension OffRouteRecoveryController.Outcome {
-    var unlessFailed: Self? {
+extension OffRouteRecoveryController.Outcome {
+    fileprivate var unlessFailed: Self? {
         if case .failed = self { return nil }
         return self
     }

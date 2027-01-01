@@ -58,6 +58,50 @@ struct NavCameraPolicyTests {
         #expect(view.target != nil)
     }
 
+    @Test("In a parking lot the view opens to the route beside it, and closes 2 seconds after the car reaches it")
+    func approach() {
+        let route = [TestGrid.at(0, 0), TestGrid.at(0, 5_000)]
+        func look(east: Double, speed: Double = 3) -> NavApproachView {
+            var view = NavApproachView()
+            view.update(isOnRoute: false, speedMPS: speed, car: TestGrid.at(east, 500), route: route, at: 0)
+            return view
+        }
+        #expect(look(east: 200).target == nil)
+        #expect(look(east: 80, speed: 12).target == nil)
+        var view = look(east: 80)
+        #expect(view.target.map { TestGrid.meters($0, TestGrid.at(0, 500)) < 2 } == true)
+        view.update(isOnRoute: true, speedMPS: 3, car: TestGrid.at(0, 500), route: route, at: 5)
+        view.update(isOnRoute: true, speedMPS: 3, car: TestGrid.at(0, 505), route: route, at: 6.9)
+        #expect(view.target != nil)
+        view.update(isOnRoute: true, speedMPS: 3, car: TestGrid.at(0, 510), route: route, at: 7)
+        #expect(view.target == nil)
+        view.update(isOnRoute: false, speedMPS: 3, car: TestGrid.at(80, 510), route: route, at: 9)
+        #expect(view.target == nil)
+    }
+
+    @Test("The view opens for the route no more than 3.5 times")
+    func approachIsBounded() {
+        var rig = NavCameraRig()
+        let state = rig.camera(
+            for: frame(north: 0, speed: 2), showing: TestGrid.at(5_000, 0), aspect: 0.5,
+            widest: NavApproachView.widest, at: 0
+        )
+        #expect(abs(state.distance / rig.standardDistance - 3.5) < 0.01)
+    }
+
+    @Test("From the first moment of the flight back, the line has the width it will land with")
+    func lineWidthDuringGlide() {
+        #expect(abs(NavCameraPolicy.metersPerPoint(distance: 1_000, pitch: 0, viewHeight: 800) - 0.67) < 0.01)
+        var rig = NavCameraRig()
+        let close = rig.camera(for: frame(north: 0, speed: 10), at: 0).distance
+        rig.glide(from: NavCameraState(center: TestGrid.at(0, 9_000), distance: 20_000, pitch: 0, heading: 0))
+        let first = rig.camera(for: frame(north: 0, speed: 10), at: 1)
+        #expect(first.distance > 10_000)
+        #expect(rig.isGliding && abs((rig.easedDistance ?? 0) - close) < 1)
+        _ = rig.camera(for: frame(north: 0, speed: 10), at: 2)
+        #expect(!rig.isGliding)
+    }
+
     @Test("Small speed changes never make the zoom hunt")
     func noOscillation() {
         for speed in stride(from: 5.0, through: 90, by: 1) {

@@ -387,8 +387,17 @@ struct LiveActivityDisplayTests {
     func untrustedStates(isStale: Bool) {
         let display = state(isStale ? .navigating : .offRoute).display(isStale: isStale)
         #expect(display.headline == (isStale ? "Not updating" : "Off route"))
+        #expect(!display.detail.contains("Finding"))
         #expect(display.symbol != "arrow.turn.up.left")
         #expect(display.duration == nil && display.distance == nil && display.arrival == nil)
+    }
+
+    @Test("While a new route is looked for the Lock Screen says Rerouting")
+    func rerouting() {
+        var looking = state(.offRoute)
+        looking.isRerouting = true
+        let display = looking.display(isStale: false)
+        #expect(display.headline == "Rerouting" && display.detail.hasPrefix("Finding a new way to"))
     }
 
     @Test("Arrival has no zero minutes or empty arrival line")

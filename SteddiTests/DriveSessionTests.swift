@@ -340,7 +340,11 @@ struct DriveSessionTests {
         h.fetcher.fails = false
         await missTurn(h)
         #expect(h.session.zoneWarning == "Passes through School")
-        #expect(h.spoken == ["Passes through School.", "Passes through School."])
+        h.drive(from: 351, to: 455, north: 150)
+        #expect(h.spoken == ["Passes through School."])
+        let turn = h.guidanceSpeech.texts.lastIndex { $0.contains("Detour Road") }
+        let zone = h.guidanceSpeech.texts.firstIndex(of: "Passes through School.")
+        #expect(turn != nil && zone != nil && (turn ?? 0) < (zone ?? 0))
     }
 
     @Test("Every road Apple offers crosses the zone: a detour is built past it and driven")
@@ -539,23 +543,73 @@ struct DriveSessionTests {
 
     // MARK: - Off-route recovery
 
-    @Test("Missed turn on a saved route: the detour is applied and the driver hears Rerouting once")
+    private func backToRoute(_ h: DriveHarness) -> [String] {
+        h.guidanceSpeech.texts.filter { $0.hasSuffix(", \(DriveSession.rejoinReason)") }
+    }
+
+    @Test("Missed turn on a saved route: the detour is applied and its turn is the first thing said")
     func rejoinIsAppliedAndSpoken() async {
         let h = await startedHarness()
         let engine = h.engine
         await missTurn(h)
+        h.drive(from: 351, to: 455, north: 150)
 
         #expect(h.engine === engine)
         #expect(h.session.drive?.plan.isSaved == true)
         #expect(h.session.drive?.plan.polyline.count != 101)
         #expect(h.engine.steps.contains { $0.instruction == "Turn right onto Detour Road" })
-        #expect(h.guidanceSpeech.texts.filter { $0.contains("Rerouting") } == ["Rerouting to rejoin your route"])
+        #expect(!h.guidanceSpeech.texts.contains { $0.contains("Rerouting") })
+        #expect(backToRoute(h).count == 1)
         #expect(h.spoken.isEmpty)
         #expect(h.mirror.activeRouteCoords.count == h.session.drive?.plan.polyline.count)
         #expect(h.wiring.rewarmed == 1)
         #expect(h.haptics == [.rerouteSuggestion])
         #expect(h.session.guidance == .onRoute)
         #expect(h.activity == ["start:Work"])
+    }
+
+    @Test("The phone buzzes in the second the screen changes to rerouting, before any route is in")
+    func buzzComesWithTheScreen() async {
+        let h = await startedHarness()
+        var atFetch: [HapticEvent]?
+        h.fetcher.onCall = { atFetch = atFetch ?? h.haptics }
+        h.drive(from: 0, to: 260)
+        for east in stride(from: 273.0, through: 338, by: 13) {
+            h.drive(from: east, to: east, north: 150)
+            #expect(h.haptics.isEmpty == (h.session.guidance == .onRoute))
+            #expect(h.session.guidance != .offRoute)
+        }
+        await h.session.recoveryTask?.value
+        #expect(atFetch == [.rerouteSuggestion])
+        #expect(h.haptics == [.rerouteSuggestion])
+    }
+
+    @Test("An answer slower than three seconds: Rerouting is said once, then the turn alone")
+    func slowAnswer() async {
+        let h = await startedHarness()
+        h.fetcher.delay = .seconds(4)
+        await missTurn(h)
+        h.drive(from: 351, to: 455, north: 150)
+        let said = h.guidanceSpeech.texts.filter { $0 == DriveSession.searchingLine }.count
+        #expect(said == 1)
+        #expect(backToRoute(h).isEmpty)
+        #expect(h.guidanceSpeech.texts.contains { $0.contains("Detour Road") })
+    }
+
+    @Test("Passing up the turns of a new line too is the same detour: no second buzz and no repeated words")
+    func sameDetourStaysQuiet() async {
+        let h = await startedHarness()
+        await missTurn(h)
+        h.drive(from: 351, to: 403, north: 150)
+        let first = h.session.drive?.plan.polyline.first
+        h.drive(from: 416, to: 520, north: 330)
+        await h.session.recoveryTask?.value
+        let second = h.session.drive?.plan.polyline.first
+        #expect(first?.longitude != second?.longitude)
+        h.drive(from: 533, to: 600, north: 330)
+        #expect(h.haptics == [.rerouteSuggestion])
+        #expect(backToRoute(h).count <= 1)
+        #expect(!h.guidanceSpeech.texts.contains(DriveSession.searchingLine))
     }
 
     @Test("The screen says rerouting while the new route is on its way")
@@ -576,6 +630,7 @@ struct DriveSessionTests {
             return [DriveTestRoad.fetched(from: origin, to: target, seconds: direct ? 400 : 4_000)]
         }
         await missTurn(h)
+        h.drive(from: 351, to: 377, north: 150)
 
         #expect(h.session.drive?.plan.kind == .adhoc)
         #expect(h.guidanceSpeech.texts.last == DriveSession.giveUpLine)
@@ -644,6 +699,55 @@ struct DriveSessionTests {
         h.drive(from: 400, to: 517, north: 900)
         await h.session.recoveryTask?.value
         #expect(h.fetcher.calls.count > rounds)
+    }
+
+    // MARK: - Pulling off
+
+    @Test("The first route waits up to three seconds for a good position, then takes what there is")
+    func waitsForGoodPosition() async {
+        let h = DriveHarness()
+        h.location.currentLocation = DriveTestRoad.fix(east: 0, accuracy: 60, at: h.clock.now)
+        let outcome = await h.session.start(
+            .place(name: "Depot", coordinate: DriveTestRoad.point(east: 5_000), address: nil)
+        )
+        #expect(outcome.didStart)
+        #expect(h.location.waits.map(\.accuracy) == [25, 100])
+        #expect(h.location.waits.map(\.seconds) == [3, 7])
+    }
+
+    @Test("Parked facing away from the route: a route that begins the car's way, without a buzz or Rerouting")
+    func pullsOffTheOtherWay() async {
+        let h = await startedHarness()
+        h.fetcher.respond = { origin, target in
+            var route = DriveTestRoad.fetched(from: origin, to: target)
+            route.polyline = [
+                origin, RouteGeometry.offsetCoordinate(origin, distanceMeters: 300, bearingDegrees: 270),
+                RouteGeometry.offsetCoordinate(origin, distanceMeters: 500, bearingDegrees: 300), target,
+            ]
+            return [route]
+        }
+        for meters in stride(from: 400.0, through: 320, by: -10) {
+            h.clock.advance(1)
+            h.session.ingest(DriveTestRoad.fix(east: meters, speed: 10, course: 270, at: h.clock.now))
+        }
+        await h.session.recoveryTask?.value
+        #expect(h.session.drive?.plan.isSaved == true)
+        #expect(h.session.drive?.plan.polyline.count != 101)
+        #expect(h.haptics.isEmpty)
+        #expect(h.session.recovery.rejoinTimes.isEmpty)
+        #expect(!h.guidanceSpeech.texts.contains { $0.contains("Rerouting") })
+    }
+
+    @Test("Once under way, turning around is a wrong turn like any other")
+    func turnsAroundLater() async {
+        let h = await startedHarness()
+        h.drive(from: 0, to: 390)
+        for meters in stride(from: 380.0, through: 300, by: -10) {
+            h.clock.advance(1)
+            h.session.ingest(DriveTestRoad.fix(east: meters, speed: 10, course: 270, at: h.clock.now))
+        }
+        await h.session.recoveryTask?.value
+        #expect(h.haptics == [.rerouteSuggestion])
     }
 
     // MARK: - Roads the driver chose
@@ -730,10 +834,10 @@ struct DriveSessionTests {
         }
         await missTurn(h)
         #expect(h.session.drive?.plan.kind == .adhoc)
-        let said = h.guidanceSpeech.texts.filter { $0 == DriveSession.giveUpLine }.count
-        #expect(said == 1)
         h.fetcher.fails = true
         h.drive(from: 400, to: 660)
+        let said = h.guidanceSpeech.texts.filter { $0 == DriveSession.giveUpLine }.count
+        #expect(said == 1)
         #expect(h.session.drive?.plan.isSaved == false)
         h.drive(from: 673, to: 800)
         #expect(h.session.drive?.plan.savedRouteID == saved)
@@ -768,7 +872,8 @@ struct DriveSessionTests {
         #expect(h.archive.snapshot?.isPickedRoute == true)
         await missTurn(h)
         #expect(h.session.drive?.plan.kind == .picked)
-        #expect(h.guidanceSpeech.texts.contains(DriveSession.rejoinLine))
+        h.drive(from: 351, to: 455, north: 150)
+        #expect(backToRoute(h).count == 1)
 
         let relaunched = DriveHarness(relaunching: h)
         relaunched.clock.now = h.clock.now.addingTimeInterval(20)

@@ -44,6 +44,8 @@ struct NavigationAttributes: ActivityAttributes {
         var quiet: Bool? = nil
         /// Set while the app is running without a position.
         var gps: GPSNotice? = nil
+        /// Off the route, with a new one being looked for right now.
+        var isRerouting: Bool? = nil
     }
 }
 
@@ -101,9 +103,11 @@ extension NavigationAttributes.ContentState {
                 detail: destinationName, compact: "Stop", leg: legText
             )
         case .offRoute:
+            let isRerouting = isRerouting ?? false
             return Display(
-                symbol: "arrow.triangle.2.circlepath", headline: "Off route",
-                detail: "Finding a new way to \(destinationName)", compact: "Off route", leg: legText
+                symbol: "arrow.triangle.2.circlepath", headline: isRerouting ? "Rerouting" : "Off route",
+                detail: isRerouting ? "Finding a new way to \(destinationName)" : destinationName,
+                compact: isRerouting ? "Rerouting" : "Off route", leg: legText
             )
         case .navigating, .arrived:
             return Display(

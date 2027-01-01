@@ -29,6 +29,8 @@ final class DriveSession {
 
     static let maxFixAge: TimeInterval = 10
     static let startAccuracy: CLLocationAccuracy = 100
+    static let goodStartAccuracy: CLLocationAccuracy = 25
+    static let goodStartSeconds: TimeInterval = 3
     static let weakFixAccuracy: Double = 65
     static let snapshotSeconds: TimeInterval = 10
     static let timeRefreshSeconds: TimeInterval = 5 * 60
@@ -40,6 +42,9 @@ final class DriveSession {
     static let turnSwapMeters: Double = 400
     static let tollLine = "This route has a toll"
     static let rejoinLine = "Rerouting to rejoin your route"
+    static let rejoinReason = "to get back to your route"
+    static let searchingLine = "Rerouting"
+    static let betterWayLine = "Found a better way"
     static let giveUpLine = "Taking the direct way instead of your route"
     /// Closer to the end than this, the direct way is no different from the route.
     static let giveUpLineMeters: Double = 1_000
@@ -98,6 +103,18 @@ final class DriveSession {
     @ObservationIgnored private var tookUp: (routeID: UUID, at: Double)?
     @ObservationIgnored private var notMeant: Set<UUID> = []
     @ObservationIgnored private var drivenMeters = 0.0
+    /// One time off the route, until the car is back on one.
+    private struct Departure {
+        let isSameDetour: Bool
+        var hasBuzzed = false
+        var saidSearching = false
+    }
+    @ObservationIgnored private var departure: Departure?
+    @ObservationIgnored private var detour: Detour?
+    @ObservationIgnored private var pullOff: StartDirection?
+    /// A miss reported while a route in the car's own starting direction is being looked for.
+    @ObservationIgnored private var startMiss: OffRouteEvent?
+    @ObservationIgnored private(set) var searchingLineTask: Task<Void, Never>?
     @ObservationIgnored private var standingSince: Date?
     @ObservationIgnored private var savedDrive: EndedDrive?
     @ObservationIgnored private var lastTouchAt: Date?
@@ -211,7 +228,7 @@ final class DriveSession {
     func begin(plan: RoutePlan, context: DriveContext) {
         if phase == .arrived { end(.superseded) }
         guard phase == .idle, !isCalculatingRoute else { return }
-        beginFresh(plan, context)
+        begin(plan, context, fresh: true)
         warnOfZones(on: plan)
     }
 
@@ -280,7 +297,7 @@ final class DriveSession {
     ) async -> DriveStartOutcome {
         let zones = store.zones(for: context, routeID: plan.savedRouteID)
         let check = zones.validate(plan.zoneCandidate)
-        if !check.isValid, let fix = await freshFix(timeout: 10) {
+        if !check.isValid, let fix = await startFix() {
             let answer = await startRoute(
                 from: fix, context: context, preferences: preferences, zones: zones, alternates: true
             )
@@ -303,7 +320,7 @@ final class DriveSession {
         token: UUID
     ) async -> DriveStartOutcome {
         guard context.destination != nil else { return .failed(.notFound) }
-        guard let fix = await freshFix(timeout: 10) else { return .failed(.noLocation) }
+        guard let fix = await startFix() else { return .failed(.noLocation) }
         guard routingToken == token else { return .busy }
 
         let zones = store.zones(for: context, routeID: nil)
@@ -354,7 +371,14 @@ final class DriveSession {
 
     /// Shown until the last zone is behind the car, and said once for each new route.
     private func warnOfZones(on plan: RoutePlan, isNewRoute: Bool = true, after notice: String? = nil) {
-        guard let drive, let first = plan.polyline.first, let last = plan.polyline.last else { return }
+        let line = noteZones(on: plan, after: notice)
+        if isNewRoute, let line { effects.speak(line) }
+    }
+
+    /// Returns what to say about the zones and tolls on a route.
+    private func noteZones(on plan: RoutePlan, after notice: String? = nil, repeats: Bool = true) -> String? {
+        guard let drive, let first = plan.polyline.first, let last = plan.polyline.last else { return nil }
+        let known = zoneWarning
         let check = drive.zones.validate(
             plan.zoneCandidate,
             ends: ZoneTripEnds(origin: first, destination: drive.context.destination ?? last)
@@ -364,8 +388,16 @@ final class DriveSession {
         let hasToll = plan.lastTollMeters != nil
         let toll = hasToll && !saidToll && routePreferences(of: drive).avoidsTolls ? Self.tollLine : nil
         saidToll = hasToll
-        let lines = [notice, toll, check.warning].compactMap { $0 }
-        if isNewRoute, !lines.isEmpty { effects.speak(lines.joined(separator: ". ") + ".") }
+        let lines = [notice, toll, repeats || check.warning != known ? check.warning : nil].compactMap { $0 }
+        return lines.isEmpty ? nil : lines.joined(separator: ". ") + "."
+    }
+
+    /// A route from the wrong side of the street begins wrong, so a good fix is worth a short wait.
+    private func startFix() async -> CLLocation? {
+        if let good = await location.freshLocation(
+            maxAge: Self.maxFixAge, maxAccuracy: Self.goodStartAccuracy, timeout: Self.goodStartSeconds
+        ) { return good }
+        return await freshFix(timeout: 10 - Self.goodStartSeconds)
     }
 
     /// A fix young and tight enough to start from. The last one from before the app was
@@ -383,6 +415,7 @@ final class DriveSession {
         } else {
             install(plan: plan, context: context, id: UUID(), startedAt: effects.now())
         }
+        pullOff = StartDirection(DriveLine(plan.polyline))
     }
 
     private func beginFresh(_ plan: RoutePlan, _ context: DriveContext) {
@@ -516,6 +549,8 @@ final class DriveSession {
                     recovery.returnedToRoute()
                 }
                 noteMovement(from: previous, to: fix)
+                noteDeparture(engine)
+                watchStart(fix, engine: engine)
                 followRoads(fix, engine: engine)
                 lookAgain(engine)
                 if zoneWarning != nil, !engine.isOffRoute,
@@ -678,7 +713,9 @@ final class DriveSession {
             endLiveCheck()
             refreshRemainingTime()
         case .switchTo(let index):
-            restart(engine, on: routes[index].adhocPlan, saying: "Rerouting")
+            effects.haptic(.rerouteSuggestion)
+            restart(engine, on: routes[index].adhocPlan, saying: RerouteNotice())
+            engine.announceRerouting(Self.betterWayLine)
         }
     }
 
@@ -686,12 +723,104 @@ final class DriveSession {
 
     func offRouteFired(_ event: OffRouteEvent, engine: NavigationEngine) {
         guard let drive, drive.engine === engine, phase == .active else { return }
+        if pullOff?.isSearching == true {
+            startMiss = event
+            return
+        }
         recovery.eventFired(event, on: drive.plan.polyline)
         if isTakingOtherRoad(event) { return }
         if recovery.isAttemptDue {
             launchRecovery(event, engine: engine)
         } else if !recovery.isInFlight {
             engine.clearOffRouteRecovery()
+        }
+    }
+
+    /// The screen changes to "Rerouting" and the phone buzzes in the same second.
+    private func noteDeparture(_ engine: NavigationEngine) {
+        guard engine.isOffRoute else {
+            if !recovery.isInFlight { departure = nil }
+            detour?.update(target: engine.currentStepIndex, isOnRoute: true, now: effects.now())
+            return
+        }
+        detour?.update(target: engine.currentStepIndex, isOnRoute: false, now: effects.now())
+        guard trial == nil, pullOff?.isSearching != true, departure?.hasBuzzed != true, !mayTakeOtherRoad else { return }
+        noteSearch()
+    }
+
+    private func noteSearch() {
+        var now = departure ?? Departure(isSameDetour: detour?.isSame(at: effects.now()) ?? false)
+        if !now.hasBuzzed, !now.isSameDetour { effects.haptic(.rerouteSuggestion) }
+        now.hasBuzzed = true
+        departure = now
+    }
+
+    private var mayTakeOtherRoad: Bool {
+        guard let drive, let lastFix else { return false }
+        return others.contains {
+            !notMeant.contains($0.id) && OtherRoad($0, fix: lastFix, leaving: drive.plan.polyline) != nil
+        }
+    }
+
+    /// Nothing is said while an answer comes quickly; the first turn says it all.
+    private func saySearching(_ engine: NavigationEngine, token: UUID) {
+        searchingLineTask?.cancel()
+        searchingLineTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(OffRouteRecoveryController.liveAnswerSeconds))
+            guard !Task.isCancelled, let self, self.isLive(engine, token: token), self.recovery.isInFlight,
+                  engine.isOffRoute, let departure = self.departure,
+                  !departure.isSameDetour, !departure.saidSearching else { return }
+            self.departure?.saidSearching = true
+            engine.announceRerouting(Self.searchingLine)
+        }
+    }
+
+    // MARK: - Pulling off
+
+    private func watchStart(_ fix: CLLocation, engine: NavigationEngine) {
+        guard var pullOff else { return }
+        let wantsRoute = pullOff.update(fix, now: effects.now())
+        self.pullOff = pullOff.isOver ? nil : pullOff
+        if wantsRoute { findStart(fix, engine: engine) }
+        if pullOff.isOver, let missed = startMiss {
+            startMiss = nil
+            if engine.isOffRoute { offRouteFired(here(missed), engine: engine) }
+        }
+    }
+
+    private func findStart(_ fix: CLLocation, engine: NavigationEngine) {
+        let event = OffRouteEvent(
+            coordinate: fix.coordinate, courseDegrees: fix.course, speedMPS: fix.speed,
+            distanceAlongRoute: engine.navPose?.distanceAlongRoute ?? 0, currentStepIndex: engine.currentStepIndex
+        )
+        guard let input = recoveryInput(event, engine: engine, isStart: true), recovery.reserve() else {
+            pullOff = nil
+            return
+        }
+        let token = routeToken
+        recoveryTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let outcome = await self.recovery.attempt(input)
+            guard self.isLive(engine, token: token) else { return }
+            guard self.pullOff?.isSearching == true else {
+                if engine.isOffRoute, let missed = self.recovery.pendingEvent {
+                    self.launchRecovery(self.here(missed), engine: engine)
+                }
+                return
+            }
+            if let plan = outcome.plan, plan.isOwn || self.drive?.plan.isOwn == false,
+               !plan.turnsBack(from: self.lastFix.flatMap { $0.course >= 0 ? $0.course : nil } ?? fix.course) {
+                self.pullOff = nil
+                self.startMiss = nil
+                self.restart(engine, on: plan, saying: RerouteNotice(), repeatsZones: false)
+                if case .foundOnPhone = outcome { self.beginLiveCheck() }
+            } else {
+                self.pullOff = nil
+                if let missed = self.startMiss {
+                    self.startMiss = nil
+                    if engine.isOffRoute { self.offRouteFired(self.here(missed), engine: engine) }
+                }
+            }
         }
     }
 
@@ -807,9 +936,23 @@ final class DriveSession {
     }
 
     private func launchRecovery(_ event: OffRouteEvent, engine: NavigationEngine) {
-        guard let drive, drive.engine === engine, recovery.reserve() else { return }
+        guard let input = recoveryInput(event, engine: engine), recovery.reserve() else { return }
         let token = routeToken
-        let input = OffRouteRecoveryController.Input(
+        noteSearch()
+        saySearching(engine, token: token)
+        recoveryTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let outcome = await self.recovery.attempt(input)
+            self.apply(outcome, to: engine, token: token)
+        }
+    }
+
+    private func recoveryInput(
+        _ event: OffRouteEvent, engine: NavigationEngine, isStart: Bool = false
+    ) -> OffRouteRecoveryController.Input? {
+        guard let drive, drive.engine === engine else { return nil }
+        let token = routeToken
+        return OffRouteRecoveryController.Input(
             event: event,
             plan: drive.plan,
             steps: engine.steps,
@@ -821,17 +964,14 @@ final class DriveSession {
                 guard let self, let engine else { return false }
                 return self.isLive(engine, token: token)
             },
-            isOffRoute: { [weak engine] in engine?.isOffRoute ?? false },
+            isOffRoute: { [weak engine] in isStart || engine?.isOffRoute ?? false },
+            prefersStraight: detour?.isSame(at: effects.now()) ?? false,
+            isStart: isStart,
             wayBack: { [weak self, weak engine] in
                 guard let self, let engine else { return nil }
                 return await self.wayBack(from: event, engine: engine)
             }
         )
-        recoveryTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            let outcome = await self.recovery.attempt(input)
-            self.apply(outcome, to: engine, token: token)
-        }
     }
 
     private func wayBack(from event: OffRouteEvent, engine: NavigationEngine) async -> WayBack? {
@@ -872,20 +1012,33 @@ final class DriveSession {
 
     private func apply(_ outcome: OffRouteRecoveryController.Outcome, to engine: NavigationEngine, token: UUID) {
         guard isLive(engine, token: token) else { return }
-        let given = givesUpOwnRoad ? Self.giveUpLine : "Rerouting"
+        let isSameDetour = departure?.isSameDetour ?? false
+        if let plan = outcome.plan {
+            restart(engine, on: plan, saying: notice(for: plan), repeatsZones: !isSameDetour)
+            detour = Detour(
+                firstTurn: engine.upcomingManeuvers.first { ![.depart, .continueOn, .arrive].contains($0.kind) }?.id,
+                at: effects.now()
+            )
+        }
         switch outcome {
-        case .spliced(let plan, let abandonedRouteID):
-            restart(engine, on: plan, saying: Self.rejoinLine)
+        case .spliced(_, let abandonedRouteID):
             mirror.suppressRerouteAfterRecovery(abandonedRouteID: abandonedRouteID, at: effects.now())
-        case .rerouted(let plan), .directToDestination(let plan):
-            restart(engine, on: plan, saying: given)
-        case .foundOnPhone(let plan, let abandonedRouteID):
-            restart(engine, on: plan, saying: plan.isOwn ? Self.rejoinLine : given)
+        case .rerouted, .directToDestination:
+            break
+        case .foundOnPhone(_, let abandonedRouteID):
             mirror.suppressRerouteAfterRecovery(abandonedRouteID: abandonedRouteID, at: effects.now())
             beginLiveCheck()
         case .failed, .dropped:
             engine.clearOffRouteRecovery()
         }
+    }
+
+    /// What to say with the first turn of a new route, asked before that route replaces the old one.
+    private func notice(for plan: RoutePlan) -> RerouteNotice {
+        if !plan.isOwn, givesUpOwnRoad { return RerouteNotice(line: Self.giveUpLine, after: [Self.giveUpLine]) }
+        guard let departure, !departure.isSameDetour, !departure.saidSearching else { return RerouteNotice() }
+        return plan.isOwn
+            ? RerouteNotice(line: Self.rejoinLine, reason: Self.rejoinReason) : RerouteNotice(line: Self.searchingLine)
     }
 
     private var givesUpOwnRoad: Bool {
@@ -894,15 +1047,17 @@ final class DriveSession {
         return length - (recovery.leftAt ?? 0) > Self.giveUpLineMeters
     }
 
-    private func restart(_ engine: NavigationEngine, on plan: RoutePlan, saying line: String) {
+    private func restart(
+        _ engine: NavigationEngine, on plan: RoutePlan, saying notice: RerouteNotice, repeatsZones: Bool = true
+    ) {
+        var notice = notice
         drive?.plan = plan
         recordRoute()
         guide(engine, on: plan, isNewDrive: false)
         mirror.activeRouteCoords = plan.polyline
         wiring.rewarm(engine)
-        effects.haptic(.rerouteSuggestion)
-        engine.announceRerouting(line)
-        warnOfZones(on: plan)
+        if let zones = noteZones(on: plan, repeats: repeatsZones) { notice.after.append(zones) }
+        engine.introduceRoute(with: notice)
         persistSnapshot()
     }
 
@@ -1074,6 +1229,9 @@ final class DriveSession {
         guard let drive else { return }
         recovery.reset(keepingBudget: keepingBudget)
         trial = nil
+        detour = nil
+        pullOff = nil
+        startMiss = nil
         others = store.otherRoutes(for: drive.context, than: plan.savedRouteID)
         self.drive?.plan = plan
         self.drive?.zones = store.zones(for: drive.context, routeID: plan.savedRouteID)
@@ -1144,6 +1302,12 @@ final class DriveSession {
         tookUp = nil
         notMeant = []
         standingSince = nil
+        departure = nil
+        detour = nil
+        pullOff = nil
+        startMiss = nil
+        searchingLineTask?.cancel()
+        searchingLineTask = nil
         self.drive = nil
         savedDrive = nil
         zoneWarning = nil

@@ -16,6 +16,22 @@ private func fix(
 @Suite("Location fixes")
 @MainActor
 struct LocationServiceTests {
+
+    @Test("The way the car last drove counts only where it stopped, and only from a moving fix")
+    func lastCourse() {
+        func driven(_ speed: Double) -> CLLocation {
+            CLLocation(
+                coordinate: CLLocationCoordinate2D(latitude: 40, longitude: -100), altitude: 0, horizontalAccuracy: 5,
+                verticalAccuracy: 5, course: 200, courseAccuracy: 5, speed: speed, speedAccuracy: 1, timestamp: Date()
+            )
+        }
+        let near = CLLocationCoordinate2D(latitude: 40.0005, longitude: -100)
+        #expect(LocationService.lastCourse(of: driven(8), near: near) == 200)
+        #expect(LocationService.lastCourse(of: driven(1), near: near) == nil)
+        #expect(LocationService.lastCourse(
+            of: driven(8), near: CLLocationCoordinate2D(latitude: 40.002, longitude: -100)
+        ) == nil)
+    }
     private let service = LocationService(refreshWeather: { _ in })
     private let now = Date()
 

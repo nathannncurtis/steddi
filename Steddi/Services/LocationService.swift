@@ -89,6 +89,8 @@ final class LocationService {
 
     /// Readable off the main actor, for the background commute check.
     nonisolated private static let latestFix = OSAllocatedUnfairLock<CLLocation?>(initialState: nil)
+    nonisolated private static let latestDrivenFix = OSAllocatedUnfairLock<CLLocation?>(initialState: nil)
+    nonisolated private static let parkedMeters: Double = 100
 
     init(
         refreshWeather: @escaping @MainActor (CLLocation) -> Void = LocationService.fetchWeather,
@@ -262,11 +264,27 @@ final class LocationService {
 
         LastKnownLocation.update(newest.coordinate)
         Self.latestFix.withLock { $0 = newest }
+        if let driven = fixes.last(where: Self.showsDirection) { Self.latestDrivenFix.withLock { $0 = driven } }
         refreshWeather(newest)
     }
 
     static func fetchWeather(at location: CLLocation) {
         Task { await WeatherKitService.shared.refresh(at: location) }
+    }
+
+    nonisolated private static func showsDirection(_ fix: CLLocation) -> Bool {
+        fix.speed > NavigationEngine.courseMinimumSpeedMPS && fix.course >= 0 && fix.courseAccuracy >= 0
+    }
+
+    /// The way the car last drove, when it still stands where it stopped.
+    nonisolated static func lastCourse(near coordinate: CLLocationCoordinate2D) -> Double? {
+        lastCourse(of: latestDrivenFix.withLock { $0 }, near: coordinate)
+    }
+
+    nonisolated static func lastCourse(of fix: CLLocation?, near coordinate: CLLocationCoordinate2D) -> Double? {
+        guard let fix, showsDirection(fix),
+              RouteGeometry.haversineDistance(from: fix.coordinate, to: coordinate) <= parkedMeters else { return nil }
+        return fix.course
     }
 
     /// Where a commute check may assume the driver is; nil once the last fix is too old to say.

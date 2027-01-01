@@ -9,10 +9,15 @@ struct NavFix {
     let horizontalAccuracy: Double
     let timestamp: Date
     let pose: NavPose?
+    /// The phone is sure enough of the course to believe it at walking pace.
+    var isCourseSure = false
+    /// The roads say the car is on another road than the route's.
+    var isPlacedElsewhere = false
 }
 
 extension NavFix {
     private static let maximumArrivedAccuracy: Double = 50
+    private static let sureCourseDegrees: Double = 25
 
     /// After arrival the engine stops being fed and the map's location carries the display.
     @MainActor
@@ -37,7 +42,9 @@ extension NavFix {
             speedMPS: pose.speedMPS,
             horizontalAccuracy: max(0, pose.horizontalAccuracy ?? 0),
             timestamp: pose.fixTimestamp,
-            pose: engine.hasArrived ? nil : pose
+            pose: engine.hasArrived ? nil : pose,
+            isCourseSure: pose.courseAccuracyDegrees.map { $0 <= Self.sureCourseDegrees } ?? false,
+            isPlacedElsewhere: engine.placedBearing != nil
         )
     }
 }
@@ -67,6 +74,7 @@ struct NavMotionModel {
 
     private static let courseMinimumSpeed: Double = 2.5
     private static let headingHoldSpeed: Double = 1
+    private static let creepSpeed: Double = 1
     private static let leaveMeters: Double = 25
     private static let missedCornerMeters: Double = 8
     private static let nearRouteMeters: Double = 15
@@ -104,6 +112,8 @@ struct NavMotionModel {
     private var lastRaw: CLLocationCoordinate2D?
     private var lastFixTimestamp: Date?
     private var heading: Double?
+    /// The car still faces the way it last drove, until it shows another.
+    private var isHeadingKept = false
     private var headingTime: TimeInterval?
 
     private var total: Double { cumulative.last ?? 0 }
@@ -136,11 +146,17 @@ struct NavMotionModel {
         needsDecision = true
     }
 
-    /// Where the drive opens. A parked car has no course, so it faces along the route.
-    mutating func open(at coordinate: CLLocationCoordinate2D, courseDegrees: Double?, speedMPS: Double, now: TimeInterval) {
+    /// Where the drive opens. A parked car has no course, so it faces the way it last drove, else along the route.
+    mutating func open(
+        at coordinate: CLLocationCoordinate2D, courseDegrees: Double?, speedMPS: Double,
+        lastCourse: Double? = nil, now: TimeInterval
+    ) {
         anchor = Anchor(coordinate: coordinate, course: nil, speedMPS: 0, time: now)
         if let courseDegrees, courseDegrees >= 0, speedMPS > Self.courseMinimumSpeed {
             heading = courseDegrees
+        } else if let lastCourse {
+            heading = lastCourse
+            isHeadingKept = true
         } else {
             let distance = RouteGeometry.alongDistance(of: coordinate, polyline: route, cumulative: cumulative)
             heading = tangent(from: distance - Self.tangentReach, to: distance + Self.tangentReach)
@@ -155,6 +171,7 @@ struct NavMotionModel {
         if let lastFixTimestamp, fix.timestamp <= lastFixTimestamp { return false }
         let shown = position(at: now)
         let course = reportedCourse(of: fix)
+        if course != nil { isHeadingKept = false }
         lastFixTimestamp = fix.timestamp
         lastRaw = fix.coordinate
         let age = min(max(0, wallClock.timeIntervalSince(fix.timestamp)), Self.maximumFixAge)
@@ -185,7 +202,7 @@ struct NavMotionModel {
     }
 
     private func reportedCourse(of fix: NavFix) -> Double? {
-        guard fix.speedMPS > Self.courseMinimumSpeed else { return nil }
+        guard fix.speedMPS > (fix.isCourseSure ? Self.creepSpeed : Self.courseMinimumSpeed) else { return nil }
         if let course = fix.courseDegrees { return course }
         guard let lastRaw, RouteGeometry.haversineDistance(from: lastRaw, to: fix.coordinate) >= 4 else { return nil }
         return RouteGeometry.bearing(from: lastRaw, to: fix.coordinate)
@@ -208,7 +225,12 @@ struct NavMotionModel {
 
         if needsDecision {
             needsDecision = false
-            enter(away > far ? .free : .route)
+            enter(away > far || fix.isPlacedElsewhere ? .free : .route)
+            return true
+        }
+
+        if fix.isPlacedElsewhere {
+            enter(.free)
             return true
         }
 
@@ -340,7 +362,7 @@ struct NavMotionModel {
         let dt = max(0, now - (headingTime ?? now))
         headingTime = now
         let isMoving = (anchor?.speedMPS ?? 0) >= Self.headingHoldSpeed
-        if heading != nil, !isMoving { return }
+        if heading != nil, !isMoving || isHeadingKept { return }
 
         let target: Double?
         if space == .route, let distance = along.displayedDistance {

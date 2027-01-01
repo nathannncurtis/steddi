@@ -108,7 +108,8 @@ struct DriveRoadsTests {
         }
         #expect(!h.fetcher.calls.isEmpty)
         #expect(seconds > 40 && seconds <= 70)
-        #expect(h.guidanceSpeech.texts.contains { $0.hasPrefix("Rerouting") })
+        #expect(h.haptics.contains(.rerouteSuggestion))
+        #expect(h.wiring.rewarmed == 1)
         #expect(!h.mirror.holdsSuggestions)
     }
 
@@ -117,10 +118,9 @@ struct DriveRoadsTests {
         let h = DriveHarness()
         h.fetcher.fails = true
         try await h.startSaved(freewayPath, on: RoadFixture.graph)
-        await h.replay(wrongExitPath, speed: 25) { _ in !h.guidanceSpeech.texts.contains { $0.hasPrefix("Rerouting") } }
+        await h.replay(wrongExitPath, speed: 25) { _ in h.wiring.rewarmed == 0 }
 
         let plan = try #require(h.session.drive?.plan)
-        #expect(h.guidanceSpeech.texts.last { $0.hasPrefix("Rerouting") } == "Rerouting to rejoin your route")
         #expect(plan.isSaved)
         #expect(passes(plan.polyline, 2700, -15), "it takes the entrance ramp")
         #expect(passes(plan.polyline, 3900, 0))
@@ -145,7 +145,7 @@ struct DriveRoadsTests {
         let h = DriveHarness()
         h.fetcher.fails = true
         try await h.startSaved(freewayPath, on: RoadFixture.graph)
-        await h.replay(wrongExitPath, speed: 25) { _ in !h.guidanceSpeech.texts.contains { $0.hasPrefix("Rerouting") } }
+        await h.replay(wrongExitPath, speed: 25) { _ in h.wiring.rewarmed == 0 }
         let line = h.session.drive?.plan.polyline.count
         h.fetcher.fails = false
         h.fetcher.respond = { origin, _ in

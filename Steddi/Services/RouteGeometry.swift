@@ -23,6 +23,8 @@ struct NavPose {
     var courseDegrees: Double? = nil
     /// Horizontal accuracy of the fix in meters.
     var horizontalAccuracy: Double? = nil
+    /// How far the course may be off, in degrees.
+    var courseAccuracyDegrees: Double? = nil
 }
 
 /// Pure coordinate geometry shared by the navigation engine, the map chase-cam,

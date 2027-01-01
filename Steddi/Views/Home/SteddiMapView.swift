@@ -185,7 +185,6 @@ class SteddiMapContainer: UIViewController, UIGestureRecognizerDelegate {
                 isCarPlayActive: NavigationStateManager.shared.isCarPlayActive
             )
         }
-        follower.onFollowingChanged = { [weak self] in self?.followingChanged() }
         follower.onNewFix = { [weak self] in self?.applyThemeStyle() }
         self.follower = follower
     }
@@ -238,10 +237,6 @@ class SteddiMapContainer: UIViewController, UIGestureRecognizerDelegate {
         }
     }
 
-    private func followingChanged() {
-        syncRoadConditionAnnotations()
-    }
-
     // MARK: - Road Condition Badges
 
     /// Update the route-scoped condition badges shown on the map. Diffs against
@@ -253,18 +248,8 @@ class SteddiMapContainer: UIViewController, UIGestureRecognizerDelegate {
     }
 
     /// Reconcile on-map condition annotations with `pendingRoadConditions`.
-    /// Suppressed entirely while the user is free-looking so badges don't pop in
-    /// and out as they pan; restored on recenter.
     private func syncRoadConditionAnnotations() {
         guard mapView != nil else { return }
-
-        if follower?.isFreeLook == true {
-            if !roadConditionAnnotations.isEmpty {
-                mapView.removeAnnotations(Array(roadConditionAnnotations.values))
-                roadConditionAnnotations.removeAll()
-            }
-            return
-        }
 
         let desired = Dictionary(uniqueKeysWithValues: pendingRoadConditions.map { ($0.id, $0) })
 

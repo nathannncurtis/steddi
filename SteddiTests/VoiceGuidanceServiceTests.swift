@@ -261,6 +261,16 @@ struct VoiceGuidanceOrderingTests {
         #expect(rig.output.texts == ["Turn left onto Main Street", "Rerouting"])
     }
 
+    @Test("A turn that is near waits for 'Rerouting' to end; one that is here does not")
+    func reroutingIsHeard() {
+        for (priority, count) in [(SpeechPriority.maneuverNear, 1), (.maneuverNow, 2)] {
+            let rig = VoiceRig()
+            rig.service.speak("Rerouting")
+            rig.service.announce(rig.turn(priority, key: "1-2"))
+            #expect(rig.output.texts.count == count)
+        }
+    }
+
     @Test("After 'Rerouting', the first instruction of the new route is spoken in full")
     func rerouteThenFirstInstruction() {
         let rig = VoiceRig()

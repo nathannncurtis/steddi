@@ -259,6 +259,7 @@ final class LiveActivityService {
         let old = lastPush.state
         if state.phase != old.phase
             || state.gps != old.gps
+            || state.isRerouting != old.isRerouting
             || state.instruction != old.instruction
             || state.maneuverSymbol != old.maneuverSymbol
             || state.destinationName != old.destinationName
@@ -324,6 +325,7 @@ final class LiveActivityService {
             state.phase = .arrived
         } else if isOffRoute {
             state.phase = .offRoute
+            state.isRerouting = engine.guidanceState == .rerouting
         }
         if !engine.instruction.isEmpty { state.instruction = engine.instruction }
         if !engine.stepDistance.isEmpty {
