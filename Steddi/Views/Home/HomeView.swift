@@ -26,6 +26,20 @@ private struct StatusBarFade: View {
     }
 }
 
+/// Building the page reads the whole recorded drive, so it is built once and not each time Home is drawn.
+private struct SaveRoutePage: View, Equatable {
+    let id: UUID
+    let drive: DriveRecord
+    let builtLine: MatchedRoute?
+    let onEditRoute: (MatchedRoute?) -> Void
+
+    nonisolated static func == (a: SaveRoutePage, b: SaveRoutePage) -> Bool { a.id == b.id }
+
+    var body: some View {
+        PostArrivalSheet(drive: drive, builtLine: builtLine, answers: .shared, onEditRoute: onEditRoute)
+    }
+}
+
 struct HomeView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(LocationService.self) private var locationService
@@ -449,14 +463,14 @@ struct HomeView: View {
             if saveReturn.isPlanning { showRoutePlanner = true } else { finishRouteSave() }
             if postArrivalDrive == nil { pageClosed() }
         }) { drive in
-            let commute = drive.associatedCommute
-            PostArrivalSheet(drive: drive, builtLine: saveReturn.line(for: drive.id), answers: .shared, onEditRoute: { line in
-                guard let commute else { return }
+            SaveRoutePage(id: drive.id, drive: drive, builtLine: saveReturn.line(for: drive.id)) { line in
+                guard let commute = drive.associatedCommute else { return }
                 routePlannerCommute = commute
                 routePlannerDirection = drive.direction
                 plannerSaved = false
                 saveReturn.plan(insteadOf: drive.id, line: line)
-            })
+            }
+            .equatable()
             .onAppear { pageIsUp = true }
             .presentationDetents([.large])
         }
