@@ -5,6 +5,7 @@ import SwiftUI
 private enum WidgetKeys {
     static let commuteName = "widget.commuteName"
     static let destinationName = "widget.destinationName"
+    static let destinationZone = "widget.destinationZone"
     static let isNavigating = "widget.isNavigating"
     static let etaMinutes = "widget.etaMinutes"
     static let etaUpdatedAt = "widget.etaUpdatedAt"
@@ -22,6 +23,12 @@ struct CommuteETAEntry: TimelineEntry {
     let destinationName: String
     let isNavigating: Bool
     let etaUpdatedAt: Date?
+    var destinationZone: TimeZone? = nil
+
+    /// The arrival on the driver's clock, and on the destination's when that differs.
+    var arrivalText: String? {
+        arrivalDate.map { ArrivalClock.text($0, there: destinationZone) }
+    }
 
     var isLiveNavigating: Bool {
         guard isNavigating, let updated = etaUpdatedAt else { return false }
@@ -85,7 +92,8 @@ struct CommuteETAEntry: TimelineEntry {
     func at(_ newDate: Date) -> CommuteETAEntry {
         CommuteETAEntry(
             date: newDate, commuteName: commuteName, etaMinutes: etaMinutes,
-            destinationName: destinationName, isNavigating: isNavigating, etaUpdatedAt: etaUpdatedAt
+            destinationName: destinationName, isNavigating: isNavigating, etaUpdatedAt: etaUpdatedAt,
+            destinationZone: destinationZone
         )
     }
 
@@ -133,7 +141,8 @@ struct CommuteETAProvider: TimelineProvider {
             etaMinutes: eta > 0 ? eta : nil,
             destinationName: defaults?.string(forKey: WidgetKeys.destinationName) ?? "",
             isNavigating: defaults?.bool(forKey: WidgetKeys.isNavigating) ?? false,
-            etaUpdatedAt: updatedRaw > 0 ? Date(timeIntervalSince1970: updatedRaw) : nil
+            etaUpdatedAt: updatedRaw > 0 ? Date(timeIntervalSince1970: updatedRaw) : nil,
+            destinationZone: defaults?.string(forKey: WidgetKeys.destinationZone).flatMap(TimeZone.init(identifier:))
         )
     }
 }
@@ -211,11 +220,11 @@ struct CommuteETAView: View {
 
     @ViewBuilder
     private var timing: some View {
-        if let arrival = entry.arrivalDate {
+        if let arrival = entry.arrivalText {
             if entry.isNavigating || family == .systemSmall {
-                Text("Arrive \(arrival, style: .time)")
+                Text("Arrive \(arrival)")
             } else {
-                Text("Leave now, arrive \(arrival, style: .time)")
+                Text("Leave now, arrive \(arrival)")
             }
         } else if entry.durationText != nil, let updated = entry.etaUpdatedAt {
             Text("as of \(updated, style: .time)")

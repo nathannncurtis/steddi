@@ -167,7 +167,7 @@ struct PhoneCompanionView: View {
                 divider
                 stat(trip.distance, label: "remaining", isStrong: false, screen)
                 divider
-                stat(trip.arrival, label: "arrival", isStrong: true, screen)
+                stat(trip.arrival.replacingOccurrences(of: " (", with: "\n("), label: "arrival", isStrong: true, screen)
             }
             .opacity(readout.hasArrived ? 0.4 : 1)
             .accessibilityElement(children: .ignore)
@@ -189,6 +189,8 @@ struct PhoneCompanionView: View {
             Text(value.isEmpty ? "--" : value)
                 .font(SteddiTheme.mono(screen.base(.card)).weight(isStrong ? .bold : .medium))
                 .foregroundStyle(SteddiTheme.textPrimary)
+                .multilineTextAlignment(.center)
+                .lineLimit(2)
             Text(label)
                 .font(SteddiTheme.body(12, highContrast: highContrast))
                 .foregroundStyle(SteddiTheme.textSecondary(highContrast: highContrast))

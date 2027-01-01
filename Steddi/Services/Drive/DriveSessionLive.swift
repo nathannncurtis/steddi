@@ -99,6 +99,12 @@ final class LiveEngineWiring: DriveEngineWiring {
                 VoiceGuidanceService.shared.speak("\(snapshot.kind.spokenName) ahead", priority: .roadAlert)
             }
         }
+        if let destination = engine.destinationPin ?? engine.routePolylineCoordinates.last {
+            Task { [weak engine] in
+                let zone = await PlaceTimeZones.shared.zone(at: destination)
+                engine?.destinationZone = zone
+            }
+        }
         // Value copies: the route can be deleted under the drive.
         conditions = savedRouteID
             .flatMap { NavigationStateManager.fetchLiveRoute(id: $0, in: container.mainContext) }

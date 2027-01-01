@@ -341,7 +341,9 @@ final class LiveActivityService {
             let seconds = engine.originalExpectedTravelTime
             if seconds > 0 {
                 state.etaMinutes = NavigationAttributes.ContentState.minutes(seconds: seconds)
-                state.arrivalTime = NavigationEngine.formatArrivalTime(seconds, now: now())
+                state.arrivalTime = NavigationEngine.formatArrivalTime(
+                    seconds, now: now(), there: engine.destinationZone
+                )
             }
             if engine.totalRouteDistance > 0 {
                 state.distanceRemaining = NavigationEngine.formatDistance(engine.totalRouteDistance)

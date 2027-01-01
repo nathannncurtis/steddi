@@ -11,6 +11,7 @@ targets:
     platform: iOS
     sources:
       - Steddi
+      - Shared/ArrivalClock.swift
       - Shared/NavigationAttributes.swift
       - path: Shared/PrivacyInfo.xcprivacy
         buildPhase: resources
@@ -77,6 +78,7 @@ targets:
     platform: iOS
     sources:
       - SteddiWidget
+      - Shared/ArrivalClock.swift
       - Shared/SharedAccent.swift
       - path: Shared/PrivacyInfo.xcprivacy
         buildPhase: resources
@@ -131,6 +133,7 @@ targets:
       - SteddiTests
       # Extension code cannot be imported, so the tests compile their own copy.
       - SteddiWidget/CommuteETAWidget.swift
+      - Shared/ArrivalClock.swift
       - Shared/SharedAccent.swift
     settings:
       GENERATE_INFOPLIST_FILE: YES

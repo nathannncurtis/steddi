@@ -211,6 +211,7 @@ final class NavigationStateManager {
     // SteddiWidget/CommuteETAWidget.swift (WidgetKeys).
     static let kCommuteName = "widget.commuteName"
     static let kDestinationName = "widget.destinationName"
+    static let kDestinationZone = "widget.destinationZone"
     static let kIsNavigating = "widget.isNavigating"
     static let kETAMinutes = "widget.etaMinutes"
     /// Epoch seconds when `widget.etaMinutes` was last computed — lets the widget
@@ -872,6 +873,7 @@ final class NavigationStateManager {
             // tick (cheap defaults write) so a stalled-but-live drive stays live.
             if engine.isNavigating {
                 widgetDefaults?.set(engine.etaMinutes, forKey: Self.kETAMinutes)
+                widgetDefaults?.set(engine.destinationZone?.identifier, forKey: Self.kDestinationZone)
                 widgetDefaults?.set(now.timeIntervalSince1970, forKey: Self.kETAUpdatedAt)
             }
         }
@@ -1154,6 +1156,7 @@ final class NavigationStateManager {
             widgetDefaults?.set(destinationName, forKey: Self.kDestinationName)
         }
         widgetDefaults?.set(etaMinutes, forKey: Self.kETAMinutes)
+        widgetDefaults?.removeObject(forKey: Self.kDestinationZone)
         widgetDefaults?.set(Date().timeIntervalSince1970, forKey: Self.kETAUpdatedAt)
         widgetDefaults?.set(false, forKey: Self.kIsNavigating)
         WidgetCenter.shared.reloadTimelines(ofKind: Self.widgetKind)

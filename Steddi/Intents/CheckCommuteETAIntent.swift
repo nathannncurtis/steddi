@@ -6,6 +6,7 @@ import SwiftData
 struct CheckCommuteETAIntent: AppIntent {
     static var title: LocalizedStringResource = "Check Commute ETA"
     static var description: IntentDescription = "Check how long your commute will take right now."
+    private static let zoneLookupSeconds = 2.0
 
     func perform() async throws -> some IntentResult & ProvidesDialog & ReturnsValue<String> {
         if let reply = await MainActor.run(body: { Self.runningDriveReply(session: DriveSession.shared, drive: NavigationStateManager.shared) }) {
@@ -61,6 +62,9 @@ struct CheckCommuteETAIntent: AppIntent {
                 savedLine: endpoints.savedLine
             )
             let eta = answer.duration
+            let zone = await TimeLimit.value(within: Self.zoneLookupSeconds) {
+                await PlaceTimeZones.shared.zone(at: endpoints.destinationCoordinate)
+            }
             // The usual time covers the whole saved route, so it only compares with a time for all of it.
             let isWholeCommute = answer.isPathAware
                 && (currentLocation.map { snapshot.proximityDirection(currentLocation: $0) != nil } ?? true)
@@ -69,7 +73,7 @@ struct CheckCommuteETAIntent: AppIntent {
                 start: currentLocation == nil ? endpoints.startName : nil,
                 seconds: eta,
                 typicalSeconds: isWholeCommute ? endpoints.typicalDurationSeconds : nil,
-                arrivalTime: NavigationEngine.formatArrivalTime(eta),
+                arrivalTime: NavigationEngine.formatArrivalTime(eta, there: zone),
                 problem: problem
             ))
         } catch {

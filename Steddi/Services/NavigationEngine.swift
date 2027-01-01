@@ -118,6 +118,13 @@ final class NavigationEngine {
 
     /// The real destination, when it differs from the route's last point (a pin inside a lot).
     var destinationPin: CLLocationCoordinate2D?
+    /// The time zone of the destination, nil until it is known.
+    var destinationZone: TimeZone? {
+        didSet {
+            guard destinationZone != oldValue, let arrivalDate, !arrivalTime.isEmpty else { return }
+            arrivalTime = ArrivalClock.text(arrivalDate, there: destinationZone)
+        }
+    }
 
     /// Fires once per deviation episode.
     var onOffRoute: ((OffRouteEvent) -> Void)?
@@ -1285,7 +1292,7 @@ final class NavigationEngine {
         etaAtLastFix = eta
         let now = clock()
         arrivalDate = now.addingTimeInterval(eta)
-        arrivalTime = Self.formatArrivalTime(eta, now: now)
+        arrivalTime = Self.formatArrivalTime(eta, now: now, there: destinationZone)
         showMinutesLeft(now: now)
     }
 
@@ -1329,14 +1336,10 @@ final class NavigationEngine {
     nonisolated static func formatArrivalTime(
         _ secondsRemaining: TimeInterval,
         now: Date = Date(),
-        locale: Locale = .current
+        locale: Locale = .current,
+        there: TimeZone? = nil
     ) -> String {
-        let arrival = now.addingTimeInterval(secondsRemaining)
-        let formatter = DateFormatter()
-        formatter.locale = locale
-        // "jmm" follows the locale's own 12h or 24h preference.
-        formatter.setLocalizedDateFormatFromTemplate("jmm")
-        return formatter.string(from: arrival)
+        ArrivalClock.text(now.addingTimeInterval(secondsRemaining), there: there, locale: locale)
     }
 
     // MARK: - Instruction Parsing

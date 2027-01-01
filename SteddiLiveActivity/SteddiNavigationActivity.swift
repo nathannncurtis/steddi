@@ -47,6 +47,8 @@ struct SteddiNavigationActivity: Widget {
                             Text(arrival)
                                 .font(.system(size: 13, weight: .semibold))
                                 .foregroundStyle(.white)
+                                .lineLimit(1)
+                                .layoutPriority(1)
                         }
                     }
                 }
@@ -152,6 +154,8 @@ private struct LockScreenView: View {
                         Text(arrival)
                             .font(.system(size: 14, weight: .semibold))
                             .foregroundStyle(.white)
+                            .lineLimit(1)
+                            .layoutPriority(1)
                     }
                 }
             }
