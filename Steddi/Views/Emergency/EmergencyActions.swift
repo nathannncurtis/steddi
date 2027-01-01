@@ -22,7 +22,7 @@ struct EmergencyPosition: Equatable {
         // A rough fix that only might be elsewhere says nothing new.
         if moved > max(Self.movedMeters, fix.horizontalAccuracy) || fix.horizontalAccuracy * Self.tighterFactor <= accuracy {
             self = EmergencyPosition(fix)
-        } else {
+        } else if moved <= Self.movedMeters {
             measuredAt = fix.timestamp
         }
     }
@@ -49,6 +49,13 @@ enum EmergencyActions {
 
     static func isStale(_ measuredAt: Date?, now: Date) -> Bool {
         measuredAt.map { now.timeIntervalSince($0) > staleAfter } ?? false
+    }
+
+    /// "3:05 PM", with the day once it was not today.
+    static func measuredTime(_ measuredAt: Date, now: Date) -> String {
+        let time = measuredAt.formatted(date: .omitted, time: .shortened)
+        guard !Calendar.current.isDate(measuredAt, inSameDayAs: now) else { return time }
+        return "\(time) on \(measuredAt.formatted(.dateTime.month().day()))"
     }
 
     static func positionTitle(measuredAt: Date?, accuracy: CLLocationAccuracy?, now: Date) -> String {
@@ -111,7 +118,7 @@ enum EmergencyActions {
         let position = coordinateText(coordinate)
         var age = ""
         if let measuredAt, isStale(measuredAt, now: now) {
-            age = " at \(measuredAt.formatted(date: .omitted, time: .shortened))"
+            age = " at \(measuredTime(measuredAt, now: now))"
         }
         let link = position.replacingOccurrences(of: " ", with: "")
         var place = "My location\(age)"
