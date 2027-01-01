@@ -16,9 +16,23 @@ protocol GuidanceSpeaking: AnyObject {
     var onPromptLost: ((String) -> Void)? { get set }
     /// Speech is possible again after a call, an interruption or an audio route change.
     var onSpeechResumed: (() -> Void)? { get set }
+    /// A maneuver prompt was read to its end.
+    var onPromptFinished: ((String) -> Void)? { get set }
+    /// The driver should hear where the next turn is, unless a prompt is due anyway within this many seconds.
+    var onNextTurnWanted: ((TimeInterval) -> Void)? { get set }
+    /// Seconds until the next prompt for the same turn. Nil when none is coming or the car is stopped.
+    var nextPromptDue: (() -> TimeInterval?)? { get set }
+    /// A drive is starting: whatever silenced the last one no longer counts.
+    func guidanceBegan()
+    /// The drive is over. A sentence in progress is read to its end when the driver arrived.
+    func guidanceEnded(finishingSentence: Bool)
     func announce(_ request: SpeechRequest)
-    func noteProgress(along: Double)
+    func noteProgress(along: Double, speed: Double)
     func stop()
+}
+
+extension GuidanceSpeaking {
+    func noteProgress(along: Double) { noteProgress(along: along, speed: 0) }
 }
 
 @MainActor

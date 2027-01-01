@@ -54,17 +54,34 @@ enum VoiceOption: String, CaseIterable, Identifiable {
 /// Whether a phone call is in progress.
 @MainActor
 protocol CallStateProviding: AnyObject {
+    /// The driver is talking: the call was answered, or placed from this phone.
     var isOnCall: Bool { get }
+    /// An incoming call nobody has answered.
+    var isRinging: Bool { get }
+    var onChange: (() -> Void)? { get set }
 }
 
 @MainActor
-final class SystemCallState: CallStateProviding {
+final class SystemCallState: NSObject, CallStateProviding, CXCallObserverDelegate {
     private let observer = CXCallObserver()
-    var isOnCall: Bool { observer.calls.contains { !$0.hasEnded } }
+    var onChange: (() -> Void)?
+
+    override init() {
+        super.init()
+        observer.setDelegate(self, queue: .main)
+    }
+
+    var isOnCall: Bool { observer.calls.contains { !$0.hasEnded && ($0.hasConnected || $0.isOutgoing) } }
+    var isRinging: Bool { observer.calls.contains { !$0.hasEnded && !$0.hasConnected && !$0.isOutgoing } }
+
+    nonisolated func callObserver(_ callObserver: CXCallObserver, callChanged call: CXCall) {
+        Task { @MainActor in self.onChange?() }
+    }
 }
 
 /// Speaks navigation prompts. One prompt speaks at a time; `SpeechArbiter` decides which, and
-/// `AudioDuckingService` holds the audio session while it does. Stays silent during a phone call.
+/// `AudioDuckingService` holds the audio session while it does. An answered phone
+/// call is not talked over unless the system allows it.
 @MainActor
 final class VoiceGuidanceService: GuidanceSpeaking {
     static let shared = VoiceGuidanceService()
@@ -73,11 +90,25 @@ final class VoiceGuidanceService: GuidanceSpeaking {
     static let voiceKey = "steddi.voiceIdentifier"
     /// The session stays open this long after a prompt so a follow-up does not reopen a Bluetooth link.
     static let lingerSeconds = 2.0
+    /// With music or a podcast waiting there is no link to keep open, so it comes back right away.
+    static let mediaReturnSeconds = 0.4
+    /// A podcast stays paused when the next prompt for the same turn is this close.
+    static let bridgeSeconds = 6.0
+    static let longestBridgeSeconds = 8.0
+    static let afterCallSeconds = 2.0
+    static let afterCallPromptDueSeconds = 20.0
+    static let turnedOnSeconds = 0.7
+    static let turnedOnPromptDueSeconds = 4.0
+    static let turnedOnRepeatSeconds = 10.0
+    static let toneGapSeconds = 5.0
 
     typealias Scheduler = (TimeInterval, @escaping @MainActor () -> Void) -> Void
 
     var onPromptLost: ((String) -> Void)?
     var onSpeechResumed: (() -> Void)?
+    var onPromptFinished: ((String) -> Void)?
+    var onNextTurnWanted: ((TimeInterval) -> Void)?
+    var nextPromptDue: (() -> TimeInterval?)?
 
     private let output: SpeechOutput
     private let ducking: AudioDuckingService
@@ -85,15 +116,29 @@ final class VoiceGuidanceService: GuidanceSpeaking {
     private let defaults: UserDefaults
     private let clock: () -> Date
     private let schedule: Scheduler
+    private let playTone: @MainActor (Int) -> Void
 
     private var arbiter = SpeechArbiter()
     private var nextID = 0
     private var currentID: Int?
     private var currentAlong: Double?
+    private var currentSpeed = 0.0
     private var releaseGeneration = 0
     private var holdsSession = false
     private var isInterrupted = false
     private var wasOnCall = false
+    private var isGuiding = false
+    /// Music or a podcast was playing before the session opened. A podcast the prompt paused no longer reports as playing.
+    private var mediaWasPlaying = false
+    private var isBridging = false
+    private var callHidTurn = false
+    private var lastSpokenAt = Date.distantPast
+    private var lastToneAt = Date.distantPast
+    private var lastTurnedOnAnswerAt = Date.distantPast
+    private var knownEnabled = true
+    private var enabledGeneration = 0
+    private var waitingForQuiet: [Int: @MainActor () -> Void] = [:]
+    private var nextQuietID = 0
     private var observers: [NSObjectProtocol] = []
 
     init(
@@ -103,6 +148,7 @@ final class VoiceGuidanceService: GuidanceSpeaking {
         defaults: UserDefaults = .standard,
         clock: @escaping () -> Date = Date.init,
         schedule: Scheduler? = nil,
+        playTone: (@MainActor (Int) -> Void)? = nil,
         observesSystemAudio: Bool = true
     ) {
         var synthesizer: SynthesizerSpeechOutput?
@@ -123,8 +169,13 @@ final class VoiceGuidanceService: GuidanceSpeaking {
                 work()
             }
         }
+        self.playTone = playTone ?? { count in
+            (count > 1 ? SpeedCameraAlertTone.atTurn : SpeedCameraAlertTone.nearTurn).play()
+        }
         synthesizer?.voice = voiceOption.resolve()
+        knownEnabled = enabled
         self.output.onEnd = { [weak self] id, finished in self?.utteranceEnded(id: id, finished: finished) }
+        self.calls.onChange = { [weak self] in self?.callsChanged() }
         if observesSystemAudio { observeSystemAudio() }
     }
 
@@ -132,7 +183,7 @@ final class VoiceGuidanceService: GuidanceSpeaking {
         get { defaults.object(forKey: Self.enabledKey) as? Bool ?? true }
         set {
             defaults.set(newValue, forKey: Self.enabledKey)
-            if !newValue { stop() }
+            enabledChanged()
         }
     }
 
@@ -149,9 +200,9 @@ final class VoiceGuidanceService: GuidanceSpeaking {
 
     // MARK: - Speaking
 
-    /// Speak a status line or an alert. Text that names something "ahead" is an alert and waits for maneuver prompts.
+    /// Speak a status line. Alerts name their priority so they wait for maneuver prompts.
     func speak(_ text: String) {
-        speak(text, priority: Self.priority(forStatusText: text))
+        speak(text, priority: .rerouteStatus)
     }
 
     func speak(_ text: String, priority: SpeechPriority) {
@@ -159,16 +210,16 @@ final class VoiceGuidanceService: GuidanceSpeaking {
         announce(SpeechRequest(priority: priority, body: text))
     }
 
-    static func priority(forStatusText text: String) -> SpeechPriority {
-        let lower = text.lowercased()
-        guard lower.contains(" ahead") else { return .rerouteStatus }
-        return lower.contains("camera") ? .cameraAlert : .roadAlert
-    }
-
     func announce(_ request: SpeechRequest) {
         guard enabled, !request.body.isEmpty else { return }
-        guard !isSilenced else {
+        if calls.isOnCall, !mayTalkDuringCall(request) {
+            if request.priority.isTurn || request.priority == .rerouteStatus { callHidTurn = true }
+            soundTone(for: request)
             lose(request)
+            return
+        }
+        if calls.isRinging, !request.priority.isSpokenWhileRinging {
+            if let key = arbiter.hold(request, now: clock()) { onPromptLost?(key) }
             return
         }
         let previous = arbiter.current
@@ -181,25 +232,70 @@ final class VoiceGuidanceService: GuidanceSpeaking {
             currentID = nil
             output.stopSpeaking()
             start(request)
-        case .queued:
-            break
+        case .queued(let replaced):
+            if let replaced { onPromptLost?(replaced) }
         }
     }
 
-    func noteProgress(along: Double) {
+    func noteProgress(along: Double, speed: Double) {
         currentAlong = along
+        currentSpeed = speed
+        if enabled != knownEnabled { enabledChanged() }
         arbiter.prune(now: clock(), along: along).forEach { onPromptLost?($0) }
-        let onCall = calls.isOnCall
-        if wasOnCall, !onCall, !isInterrupted { onSpeechResumed?() }
-        wasOnCall = onCall
+        callsChanged()
+        if isBridging, arbiter.current == nil, !isNextPromptClose {
+            isBridging = false
+            scheduleRelease(after: Self.mediaReturnSeconds)
+        }
     }
 
     func stop() {
         arbiter.reset()
         currentID = nil
         currentAlong = nil
+        currentSpeed = 0
         output.stopSpeaking()
         releaseSession()
+        runWhatWaitedForQuiet()
+    }
+
+    func guidanceBegan() {
+        isGuiding = true
+        arbiter.dropWaitingTurns()
+        isInterrupted = false
+        callHidTurn = callHidTurn && calls.isOnCall
+        knownEnabled = enabled
+        ducking.setRingingKeepsSound(true)
+    }
+
+    func guidanceEnded(finishingSentence: Bool) {
+        isGuiding = false
+        ducking.setRingingKeepsSound(false)
+        arbiter.keepOnlyArrivalWaiting()
+        guard finishingSentence, !arbiter.isIdle else {
+            stop()
+            return
+        }
+        currentAlong = nil
+        currentSpeed = 0
+    }
+
+    /// The app is on screen again. An interruption whose end was never reported is over.
+    func returnedToScreen() {
+        guard isInterrupted, !calls.isOnCall else { return }
+        interruptionEnded()
+    }
+
+    /// Runs `work` once nothing is being said, or after `seconds` at the latest.
+    func whenQuiet(atMost seconds: TimeInterval, _ work: @escaping @MainActor () -> Void) {
+        guard arbiter.current != nil else {
+            work()
+            return
+        }
+        nextQuietID += 1
+        let id = nextQuietID
+        waitingForQuiet[id] = work
+        schedule(seconds) { [weak self] in self?.waitingForQuiet.removeValue(forKey: id)?() }
     }
 
     /// Distance prefix for a maneuver `meters` away, in the user's unit.
@@ -217,45 +313,87 @@ final class VoiceGuidanceService: GuidanceSpeaking {
 
     // MARK: - Private
 
-    private var isSilenced: Bool { isInterrupted || calls.isOnCall }
-
     private func lose(_ request: SpeechRequest) {
         if let key = request.key { onPromptLost?(key) }
     }
 
+    private func mayTalkDuringCall(_ request: SpeechRequest) -> Bool {
+        request.priority.isTurn && ducking.promptStyle == .normal
+    }
+
+    private func soundTone(for request: SpeechRequest) {
+        guard ducking.promptStyle == .short, request.priority == .maneuverNear || request.priority == .maneuverNow,
+              clock().timeIntervalSince(lastToneAt) >= Self.toneGapSeconds else { return }
+        lastToneAt = clock()
+        playTone(request.priority == .maneuverNow ? 2 : 1)
+    }
+
     private func start(_ request: SpeechRequest) {
         releaseGeneration += 1
+        isBridging = false
+        if !holdsSession { mediaWasPlaying = ducking.isOtherAudioPlaying }
         let lead = Self.leadIn(
             outputs: ducking.outputPorts,
             otherAudioPlaying: ducking.isOtherAudioPlaying,
             sessionAlreadyOpen: holdsSession
         )
-        guard ducking.activateForVoiceGuidance() else {
+        guard ducking.activateForVoiceGuidance(isAlert: request.priority.isAlert) else {
             lose(request)
             advance()
             return
         }
         holdsSession = true
+        lastSpokenAt = clock()
         nextID += 1
         currentID = nextID
-        output.speak(request.text(at: currentAlong), id: nextID, leadIn: lead)
+        output.speak(request.text(at: currentAlong, speed: currentSpeed, leadIn: lead), id: nextID, leadIn: lead)
+        if isInterrupted {
+            isInterrupted = false
+            onSpeechResumed?()
+        }
     }
 
     private func utteranceEnded(id: Int, finished: Bool) {
         guard id == currentID else { return }
         currentID = nil
-        if !finished, let current = arbiter.current { lose(current) }
+        if let current = arbiter.current {
+            if !finished {
+                lose(current)
+            } else if let key = current.key {
+                onPromptFinished?(key)
+            }
+        }
         advance()
     }
 
     private func advance() {
-        if let next = arbiter.finishCurrent(now: clock(), along: currentAlong) {
+        let isRinging = calls.isRinging
+        let (next, dropped) = arbiter.finishCurrent(now: clock(), along: currentAlong) {
+            !isRinging || $0.isSpokenWhileRinging
+        }
+        dropped.forEach { onPromptLost?($0) }
+        if let next {
             start(next)
             return
         }
+        isBridging = mediaWasPlaying && holdsSession && isNextPromptClose
+        if isBridging {
+            scheduleRelease(after: Self.longestBridgeSeconds)
+        } else {
+            scheduleRelease(after: mediaWasPlaying ? Self.mediaReturnSeconds : Self.lingerSeconds)
+        }
+        runWhatWaitedForQuiet()
+    }
+
+    private var isNextPromptClose: Bool {
+        guard let due = nextPromptDue?() else { return false }
+        return due <= Self.bridgeSeconds
+    }
+
+    private func scheduleRelease(after seconds: TimeInterval) {
         releaseGeneration += 1
         let generation = releaseGeneration
-        schedule(Self.lingerSeconds) { [weak self] in
+        schedule(seconds) { [weak self] in
             guard let self, generation == self.releaseGeneration, self.arbiter.current == nil else { return }
             self.releaseSession()
         }
@@ -264,16 +402,23 @@ final class VoiceGuidanceService: GuidanceSpeaking {
     private func releaseSession() {
         releaseGeneration += 1
         holdsSession = false
+        isBridging = false
         ducking.deactivateVoiceGuidance()
+    }
+
+    private func runWhatWaitedForQuiet() {
+        let work = waitingForQuiet.sorted { $0.key < $1.key }.map(\.value)
+        waitingForQuiet.removeAll()
+        work.forEach { $0() }
     }
 
     private func interruptionBegan() {
         isInterrupted = true
-        if let current = arbiter.current { lose(current) }
-        arbiter.reset()
+        arbiter.drain().forEach { onPromptLost?($0) }
         currentID = nil
         output.stopSpeaking()
         releaseSession()
+        runWhatWaitedForQuiet()
     }
 
     private func interruptionEnded() {
@@ -281,14 +426,53 @@ final class VoiceGuidanceService: GuidanceSpeaking {
         onSpeechResumed?()
     }
 
+    private func callsChanged() {
+        let onCall = calls.isOnCall
+        defer { wasOnCall = onCall }
+        if wasOnCall, !onCall {
+            interruptionEnded()
+            if callHidTurn, isGuiding { sayNextTurnAfterCall() }
+        }
+        guard arbiter.current == nil, !arbiter.isIdle, !onCall, !calls.isRinging else { return }
+        advance()
+    }
+
+    private func sayNextTurnAfterCall() {
+        let endedAt = clock()
+        schedule(Self.afterCallSeconds) { [weak self] in
+            guard let self, self.isGuiding, self.enabled, self.callHidTurn, !self.calls.isOnCall else { return }
+            self.callHidTurn = false
+            guard self.lastSpokenAt < endedAt else { return }
+            self.onNextTurnWanted?(Self.afterCallPromptDueSeconds)
+        }
+    }
+
+    private func enabledChanged() {
+        let isOn = enabled
+        guard isOn != knownEnabled else { return }
+        knownEnabled = isOn
+        enabledGeneration += 1
+        guard isOn else {
+            stop()
+            return
+        }
+        guard isGuiding, clock().timeIntervalSince(lastTurnedOnAnswerAt) >= Self.turnedOnRepeatSeconds else { return }
+        let generation = enabledGeneration
+        schedule(Self.turnedOnSeconds) { [weak self] in
+            guard let self, generation == self.enabledGeneration, self.isGuiding, self.arbiter.current == nil else { return }
+            self.lastTurnedOnAnswerAt = self.clock()
+            self.onNextTurnWanted?(Self.turnedOnPromptDueSeconds)
+        }
+    }
+
     /// The output device changed under a prompt, so the rest of it may not have been heard.
     private func routeChanged() {
         guard let current = arbiter.current, current.key != nil else { return }
-        lose(current)
-        arbiter.reset()
+        arbiter.drain().forEach { onPromptLost?($0) }
         currentID = nil
         output.stopSpeaking()
         onSpeechResumed?()
+        scheduleRelease(after: Self.lingerSeconds)
     }
 
     private func observeSystemAudio() {

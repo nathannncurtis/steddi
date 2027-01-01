@@ -179,6 +179,27 @@ struct GuidancePromptReplayTests {
         #expect(speech.texts == ["In 3 miles, take exit 12 toward Harbor Boulevard"])
         engine.stopNavigation()
     }
+
+    @Test("Asked for the next turn, the voice says it with the distance, unless a prompt is due")
+    func nextTurnOnRequest() {
+        let (polyline, steps) = Routes.highwayExit
+        let (engine, speech, clock) = DriveReplay.makeEngine()
+        engine.startNavigation(polyline: polyline, steps: steps)
+        let replay = DriveReplay(polyline: polyline)
+        replay.drive(engine, clock: clock, speed: 29, to: 3800)
+        speech.clear()
+        speech.onNextTurnWanted?(4)
+        #expect(speech.texts == ["In three quarters of a mile, take exit 12 toward Harbor Boulevard"])
+
+        DriveReplay.feed(replay.fixes(speed: 29, from: 3829, to: 4350, startingAt: clock.now.addingTimeInterval(1)), to: engine, clock: clock)
+        speech.clear()
+        speech.onNextTurnWanted?(20)
+        #expect(speech.texts.isEmpty)
+        #expect(speech.nextPromptDue?() != nil)
+        engine.stopNavigation()
+        #expect(speech.endings == [false])
+        #expect(speech.onNextTurnWanted == nil)
+    }
 }
 
 @Suite("GuidanceAnnouncer")
@@ -285,6 +306,55 @@ struct GuidanceAnnouncerTests {
         var announcer = GuidanceAnnouncer()
         let said = run(&announcer, route: route, target: 1, from: 200, to: 400, speed: 10)
         #expect(said.isEmpty)
+    }
+
+    @Test("A route that begins by staying on the road still says which way to start")
+    func departIsSpokenBeforeStayingOn() {
+        let polyline = TestGeometry.path(legs: [(0, 900)])
+        let steps = [
+            NavStep(instruction: "Continue on Main St", distance: 400, coordinate: polyline[20], maneuverSymbol: "arrow.up"),
+        ]
+        let route = GuidanceRoute(polyline: polyline, steps: steps, expectedTravelTime: nil)
+        var announcer = GuidanceAnnouncer()
+        let said = run(&announcer, route: route, target: 1, from: 0, to: 300, speed: 10)
+        #expect(said.map(\.body) == [route.maneuvers[0].spoken])
+    }
+
+    @Test("After a reroute with the next exit far off, the first line says how long to stay on")
+    func farExitAfterReroute() {
+        func first(_ depart: String) -> String? {
+            let polyline = TestGeometry.path(legs: [(0, 40_000), (40, 600)], spacing: 200)
+            let steps = [
+                NavStep(instruction: depart, distance: 0, coordinate: polyline[0], maneuverSymbol: "location.fill"),
+                NavStep(instruction: "Take exit 12", distance: 40_000, coordinate: polyline[200], maneuverSymbol: "arrow.up.right"),
+            ]
+            let route = GuidanceRoute(polyline: polyline, steps: steps, expectedTravelTime: nil)
+            var announcer = GuidanceAnnouncer()
+            let said = run(&announcer, route: route, target: 1, from: 200, to: 500, speed: 29, isRestart: true)
+            #expect(said.count == 1)
+            return said.first?.body
+        }
+        #expect(first("Head north on Highway 9") == "Continue on Highway 9 for 25 miles")
+        #expect(first("Head north") == "Continue for 25 miles")
+    }
+
+    @Test("Seconds to the next prompt of the same turn, and none while stopped or once the last is given")
+    func secondsToNextPrompt() throws {
+        let route = route()
+        var announcer = GuidanceAnnouncer()
+        func input(_ along: Double, speed: Double) -> GuidanceAnnouncer.Input {
+            GuidanceAnnouncer.Input(
+                route: route, targetIndex: 1, distanceToTarget: route.maneuvers[1].along - along,
+                along: along, speed: speed, isRestart: false
+            )
+        }
+        _ = announcer.update(input(0, speed: 10))
+        _ = announcer.update(input(385, speed: 10))
+        let due = try #require(announcer.secondsUntilNextPrompt(input(400, speed: 10)))
+        #expect(abs(due - 6) < 0.2)
+        #expect(announcer.secondsUntilNextPrompt(input(400, speed: 0)) == nil)
+        _ = announcer.update(input(470, speed: 10))
+        #expect(announcer.secondsUntilNextPrompt(input(480, speed: 10)) == nil)
     }
 
     @Test("Stopped in traffic, nothing new is announced")

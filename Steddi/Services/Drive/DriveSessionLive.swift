@@ -62,6 +62,8 @@ final class MKRouteFetcher: RouteFetching {
 @MainActor
 final class LiveEngineWiring: DriveEngineWiring {
 
+    private static let chimeWaitSeconds = 4.0
+
     private let container: ModelContainer
     private var conditions: [RoadConditionSnapshot] = []
     private var speedLimitPrefetch: Task<Void, Never>?
@@ -82,17 +84,19 @@ final class LiveEngineWiring: DriveEngineWiring {
         }
         engine.onSpeedCameraApproaching = { alert in
             guard alert.alertClass != .iconOnly else { return }
-            SpeedCameraAlertTone.shared.play()
             HapticService.shared.fire(.speedCameraAlert)
-            if alert.alertClass == .speak {
-                VoiceGuidanceService.shared.speak("\(alert.kind.spokenName) ahead")
+            VoiceGuidanceService.shared.whenQuiet(atMost: Self.chimeWaitSeconds) {
+                SpeedCameraAlertTone.shared.play()
+                if alert.alertClass == .speak {
+                    VoiceGuidanceService.shared.speak("\(alert.kind.spokenName) ahead", priority: .cameraAlert)
+                }
             }
         }
         engine.onRoadConditionApproaching = { snapshot in
             guard snapshot.alertClass != .iconOnly else { return }
             HapticService.shared.fire(.roadConditionAlert)
             if snapshot.alertClass == .speak {
-                VoiceGuidanceService.shared.speak("\(snapshot.kind.spokenName) ahead")
+                VoiceGuidanceService.shared.speak("\(snapshot.kind.spokenName) ahead", priority: .roadAlert)
             }
         }
         // Value copies: the route can be deleted under the drive.

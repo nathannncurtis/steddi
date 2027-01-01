@@ -136,6 +136,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     /// Called by the phone scene: UIKit does not call `applicationDidBecomeActive` in a scene-based app.
     func phoneSceneDidBecomeActive() {
         LiveActivityService.shared.restoreIfNeeded()
+        VoiceGuidanceService.shared.returnedToScreen()
         tripRoads.wake()
         Task {
             await commuteNotificationService.refreshIdleCommuteETA()

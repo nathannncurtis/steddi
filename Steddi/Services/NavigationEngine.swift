@@ -160,6 +160,8 @@ final class NavigationEngine {
     @ObservationIgnored private var projector: RouteProjector?
     @ObservationIgnored private var progress = GuidanceProgress(route: .empty)
     @ObservationIgnored private var announcer = GuidanceAnnouncer()
+    /// Where the car was when the announcer was last asked.
+    @ObservationIgnored private var promptInput: GuidanceAnnouncer.Input?
     @ObservationIgnored private var tripETA = TripETA(plan: GuidanceRoute.empty.plan)
     @ObservationIgnored private var carriedETA: TripETA?
     @ObservationIgnored private var arrival = ArrivalDetector()
@@ -296,11 +298,15 @@ final class NavigationEngine {
         guidanceState = .onRoute
         maneuversShown.removeAll()
         lostPromptKeys.removeAll()
+        promptInput = nil
         navPose = nil
         snappedCoordinate = nil
 
         speech.onPromptLost = { [weak self] key in _ = self?.lostPromptKeys.insert(key) }
         speech.onSpeechResumed = { [weak self] in self?.rearmLostPrompts() }
+        speech.onNextTurnWanted = { [weak self] seconds in self?.announceNextTurn(unlessDueWithin: seconds) }
+        speech.nextPromptDue = { [weak self] in self?.secondsUntilNextPrompt }
+        speech.guidanceBegan()
 
         if checksSavedTime, expectedTravelTime != nil, totalRouteDistance > 0 {
             scheduleSavedETASanityCheck()
@@ -349,12 +355,16 @@ final class NavigationEngine {
     /// The driver just reported these; alerting them to their own report is noise.
     func markCameraAlerted(_ id: String) { alertedCameraIDs.insert(id) }
 
-    func stopNavigation() {
-        speech.stop()
+    /// - Parameter finishingSentence: the driver arrived, so the sentence in progress is read to its end.
+    func stopNavigation(finishingSentence: Bool = false) {
         if isNavigating {
             speech.onPromptLost = nil
             speech.onSpeechResumed = nil
+            speech.onNextTurnWanted = nil
+            speech.nextPromptDue = nil
         }
+        speech.guidanceEnded(finishingSentence: finishingSentence)
+        promptInput = nil
         tickTask?.cancel()
         tickTask = nil
         TunnelDetectionService.shared.clearRoute()
@@ -443,6 +453,7 @@ final class NavigationEngine {
         self.steps = newRoute.navSteps
         progress = GuidanceProgress(route: newRoute)
         announcer = GuidanceAnnouncer()
+        promptInput = nil
         isRestart = true
         maneuversShown.removeAll()
         lostPromptKeys.removeAll()
@@ -1071,20 +1082,34 @@ final class NavigationEngine {
     // MARK: - Prompts
 
     private func announce(along: Double) {
-        speech.noteProgress(along: along)
         announcer.policy = guidancePolicy
-        let announcements = announcer.update(GuidanceAnnouncer.Input(
+        let input = GuidanceAnnouncer.Input(
             route: route,
             targetIndex: progress.targetIndex,
             distanceToTarget: progress.distanceToTarget,
             along: along,
             speed: smoothedSpeed,
             isRestart: isRestart
-        ))
+        )
+        promptInput = input
+        speech.noteProgress(along: along, speed: smoothedSpeed)
+        let announcements = announcer.update(input)
         for announcement in announcements {
             speech.announce(announcement.request)
             HapticService.shared.fire(.turnApproaching, taps: announcement.hapticTaps)
         }
+    }
+
+    private var secondsUntilNextPrompt: TimeInterval? {
+        guard !hasArrived, let promptInput else { return nil }
+        return announcer.secondsUntilNextPrompt(promptInput)
+    }
+
+    private func announceNextTurn(unlessDueWithin seconds: TimeInterval) {
+        guard !hasArrived, guidanceState == .onRoute, let promptInput else { return }
+        if let due = secondsUntilNextPrompt, due <= seconds { return }
+        guard let announcement = announcer.nextTurn(promptInput) else { return }
+        speech.announce(announcement.request)
     }
 
     /// Prompts lost to a call or an interruption are spoken again if they are still true.

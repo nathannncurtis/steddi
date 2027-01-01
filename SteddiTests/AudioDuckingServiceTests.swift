@@ -37,6 +37,13 @@ struct DuckingPolicyTests {
         #expect(opts.contains(.interruptSpokenAudioAndMixWithOthers))
     }
 
+    @Test("A spoken camera line follows the alerts switch, and pauses a podcast like any sentence")
+    func spokenAlertFollowsAlerts() {
+        #expect(!DuckingPolicy.shouldDuck(for: .spokenAlert, voiceEnabled: true, alertEnabled: false))
+        #expect(DuckingPolicy.shouldDuck(for: .spokenAlert, voiceEnabled: false, alertEnabled: true))
+        #expect(DuckingPolicy.sessionOptions(for: .spokenAlert, shouldDuck: true).contains(.interruptSpokenAudioAndMixWithOthers))
+    }
+
     @Test("ducking alert ducks others")
     func alertDuckOptions() {
         let opts = DuckingPolicy.sessionOptions(for: .alert, shouldDuck: true)

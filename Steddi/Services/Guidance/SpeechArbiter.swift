@@ -13,6 +13,8 @@ enum SpeechPriority: Int, Comparable {
     static func < (lhs: SpeechPriority, rhs: SpeechPriority) -> Bool { lhs.rawValue < rhs.rawValue }
 
     var isAlert: Bool { self == .roadAlert || self == .cameraAlert }
+    var isSpokenWhileRinging: Bool { isTurn || self == .rerouteStatus }
+    var isTurn: Bool { self == .maneuverEarly || self == .maneuverNear || self == .maneuverNow }
 }
 
 struct SpeechRequest {
@@ -26,16 +28,28 @@ struct SpeechRequest {
     /// Identifies a maneuver prompt so a lost one can be reported.
     var key: String? = nil
 
-    /// The words to speak with the car at `along`.
-    func text(at along: Double?) -> String {
+    static let secondsPerCharacter = 0.07
+    static let maxLookaheadSeconds = 4.0
+    /// 10 mph. Slower than this the car may be stopping, so the distance stays as measured.
+    static let lookaheadMinimumSpeed = 4.47
+    private static let smallestSpokenMeters = 31.0
+
+    /// The words to speak with the car at `along`, with the distance that is left when the sentence ends.
+    func text(at along: Double?, speed: Double = 0, leadIn: TimeInterval = 0) -> String {
         guard let distanceToAlong, let along else { return body }
-        guard let amount = SpokenText.distanceAmount(meters: distanceToAlong - along) else { return body }
+        var distance = distanceToAlong - along
+        guard SpokenText.distanceAmount(meters: distance) != nil else { return body }
+        if speed >= Self.lookaheadMinimumSpeed {
+            let sentence = leadIn + Double(body.count + 15) * Self.secondsPerCharacter
+            distance = max(Self.smallestSpokenMeters, distance - speed * min(Self.maxLookaheadSeconds, sentence))
+        }
+        guard let amount = SpokenText.distanceAmount(meters: distance) else { return body }
         return "In \(amount), \(SpokenText.midSentence(body))"
     }
 }
 
 /// Orders prompts: one speaks at a time, a higher class interrupts a lower one, and the rest wait
-/// one deep per class until they can speak or stop being true.
+/// until they can speak or stop being true. One maneuver prompt waits per class.
 struct SpeechArbiter {
 
     static let alertWaitSeconds = 3.0
@@ -45,7 +59,8 @@ struct SpeechArbiter {
         case speak
         /// Speak now, cutting off the prompt in progress.
         case interrupt
-        case queued
+        /// `replacing` is the key of a waiting prompt this one pushed out.
+        case queued(replacing: String?)
     }
 
     private struct Waiting {
@@ -54,7 +69,7 @@ struct SpeechArbiter {
     }
 
     private(set) var current: SpeechRequest?
-    private var waiting: [SpeechPriority: Waiting] = [:]
+    private var waiting: [Waiting] = []
 
     var isIdle: Bool { current == nil && waiting.isEmpty }
 
@@ -63,41 +78,73 @@ struct SpeechArbiter {
         waiting.removeAll()
     }
 
+    /// Empties everything and returns the keys of the prompts that were not finished.
+    mutating func drain() -> [String] {
+        let keys = ([current].compactMap { $0 } + waiting.map(\.request)).compactMap(\.key)
+        reset()
+        return keys
+    }
+
+    /// Nothing but an arrival line is still worth waiting for once the drive is over.
+    mutating func keepOnlyArrivalWaiting() {
+        waiting.removeAll { $0.request.priority != .arrival }
+    }
+
+    mutating func dropWaitingTurns() {
+        waiting.removeAll { $0.request.priority.isTurn }
+    }
+
     mutating func submit(_ request: SpeechRequest, now: Date) -> Decision {
         guard let current else {
             self.current = request
             return .speak
         }
-        if request.priority > current.priority, !request.priority.isAlert {
+        if request.priority > current.priority, !request.priority.isAlert,
+           current.priority != .arrival || request.priority == .maneuverNow {
             self.current = request
             return .interrupt
         }
-        waiting[request.priority] = Waiting(request: request, since: now)
-        return .queued
+        return .queued(replacing: hold(request, now: now))
+    }
+
+    /// Makes a prompt wait. Returns the key of one it replaced.
+    mutating func hold(_ request: SpeechRequest, now: Date) -> String? {
+        var replaced: String?
+        waiting.removeAll { entry in
+            guard entry.request.priority == request.priority else { return false }
+            if request.key == nil { return entry.request.key == nil && entry.request.body == request.body }
+            guard let old = entry.request.key else { return false }
+            if old != request.key { replaced = old }
+            return true
+        }
+        waiting.append(Waiting(request: request, since: now))
+        return replaced
     }
 
     /// The prompt in progress ended. Returns the next one to speak, if any is still worth saying.
-    mutating func finishCurrent(now: Date, along: Double?) -> SpeechRequest? {
+    mutating func finishCurrent(
+        now: Date, along: Double?, where isAllowed: (SpeechPriority) -> Bool = { _ in true }
+    ) -> (next: SpeechRequest?, dropped: [String]) {
         current = nil
-        prune(now: now, along: along)
-        guard let next = waiting.keys.max() else { return nil }
-        current = waiting.removeValue(forKey: next)?.request
-        return current
+        let dropped = prune(now: now, along: along)
+        let ready = waiting.indices.filter { isAllowed(waiting[$0].request.priority) }
+        guard let best = ready.map({ waiting[$0].request.priority }).max(),
+              let index = ready.first(where: { waiting[$0].request.priority == best }) else { return (nil, dropped) }
+        current = waiting.remove(at: index).request
+        return (current, dropped)
     }
 
     /// Drops waiting prompts the car has passed or that waited too long. Returns the keys dropped.
     @discardableResult
     mutating func prune(now: Date, along: Double?) -> [String] {
         var dropped: [String] = []
-        for (priority, entry) in waiting {
-            let age = now.timeIntervalSince(entry.since)
-            let expired = age > (priority.isAlert ? Self.alertWaitSeconds : Self.queueLifeSeconds)
+        waiting.removeAll { entry in
+            let limit = entry.request.priority.isAlert ? Self.alertWaitSeconds : Self.queueLifeSeconds
             var passed = false
-            if let limit = entry.request.validUntilAlong, let along { passed = along > limit }
-            if expired || passed {
-                waiting.removeValue(forKey: priority)
-                if let key = entry.request.key { dropped.append(key) }
-            }
+            if let end = entry.request.validUntilAlong, let along { passed = along > end }
+            guard passed || now.timeIntervalSince(entry.since) > limit else { return false }
+            if let key = entry.request.key { dropped.append(key) }
+            return true
         }
         return dropped
     }

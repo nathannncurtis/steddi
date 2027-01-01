@@ -15,6 +15,11 @@ private let cameraToneLog = Logger(subsystem: "to.nathancurtis.steddi", category
 @MainActor
 final class SpeedCameraAlertTone: NSObject {
     static let shared = SpeedCameraAlertTone()
+    /// Stand-ins for a spoken turn when a phone call leaves room for short sounds only.
+    static let nearTurn = SpeedCameraAlertTone(notes: [(587.3, 0.22)])
+    static let atTurn = SpeedCameraAlertTone(notes: [(587.3, 0.18), (0, 0.10), (587.3, 0.22)])
+    /// (frequency Hz, duration seconds)
+    nonisolated static let cameraNotes: [(Double, Double)] = [(784.0, 0.14), (1046.5, 0.20)]
 
     private var player: AVAudioPlayer?
     /// Built lazily on first play and cached — the WAV bytes are tiny but
@@ -27,15 +32,21 @@ final class SpeedCameraAlertTone: NSObject {
     /// without a live audio session. Defaults to the real AVAudioPlayer path.
     /// The returned player's delegate is wired by `play()`.
     private let startPlayback: (Data) -> AVAudioPlayer?
+    private let notes: [(Double, Double)]
 
     private override convenience init() {
         self.init(startPlayback: SpeedCameraAlertTone.defaultStartPlayback)
     }
 
+    private convenience init(notes: [(Double, Double)]) {
+        self.init(startPlayback: SpeedCameraAlertTone.defaultStartPlayback, notes: notes)
+    }
+
     /// Designated init. Injected test closures can return a player without
     /// starting real audio.
-    init(startPlayback: @escaping (Data) -> AVAudioPlayer?) {
+    init(startPlayback: @escaping (Data) -> AVAudioPlayer?, notes: [(Double, Double)] = SpeedCameraAlertTone.cameraNotes) {
         self.startPlayback = startPlayback
+        self.notes = notes
         super.init()
     }
 
@@ -69,7 +80,7 @@ final class SpeedCameraAlertTone: NSObject {
         if let toneData {
             data = toneData
         } else {
-            guard let built = Self.makeChimeWAV() else {
+            guard let built = Self.makeChimeWAV(notes: notes) else {
                 cameraToneLog.error("Failed to synthesize camera alert tone")
                 return
             }
@@ -96,10 +107,8 @@ final class SpeedCameraAlertTone: NSObject {
     /// Two short sine notes (a rising perfect fourth, ~G5 -> C6) with quick
     /// attack/decay envelopes so it reads as a clean "ding-dong" cue rather than
     /// a beep. Returns a complete 16-bit mono PCM WAV.
-    nonisolated static func makeChimeWAV() -> Data? {
+    nonisolated static func makeChimeWAV(notes: [(Double, Double)] = SpeedCameraAlertTone.cameraNotes) -> Data? {
         let sampleRate = 44_100.0
-        // (frequency Hz, duration seconds)
-        let notes: [(Double, Double)] = [(784.0, 0.14), (1046.5, 0.20)]
 
         var samples: [Int16] = []
         for (frequency, duration) in notes {

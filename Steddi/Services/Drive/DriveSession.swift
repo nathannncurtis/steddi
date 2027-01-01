@@ -838,7 +838,7 @@ final class DriveSession {
         guard phase == .betweenLegs, activeTripID != nil else { return }
         autoAdvanceTask?.cancel()
         autoAdvanceTask = nil
-        stopDrive()
+        stopDrive(finishingSentence: true)
         awaitingNextLeg = true
     }
 
@@ -861,7 +861,7 @@ final class DriveSession {
         let notice = tripArrival
         awaitingNextLeg = false
         tripArrival = nil
-        stopDrive()
+        stopDrive(finishingSentence: true)
 
         guard let leg = store.currentTripLeg(id: tripID) else {
             end(.tripDeleted)
@@ -931,7 +931,7 @@ final class DriveSession {
         let arrived = phase == .arrived
         let ended = saveDriveIfNeeded(completed: arrived)
         if drive != nil || phase == .betweenLegs {
-            stopDrive()
+            stopDrive(finishingSentence: reason == .tripCompleted)
             activity.end(arrived || reason == .tripCompleted ? .arrived : .cancelled)
         }
         if let tripID, reason != .tripCompleted, reason != .tripDeleted {
@@ -945,11 +945,11 @@ final class DriveSession {
         return ended
     }
 
-    private func stopDrive() {
+    private func stopDrive(finishingSentence: Bool) {
         guard let drive else { return }
         wiring.cancel()
         drive.engine.onOffRoute = nil
-        drive.engine.stopNavigation()
+        drive.engine.stopNavigation(finishingSentence: finishingSentence)
         mirror.stopObserving()
         location.disableNavigationMode()
         effects.keepScreenAwake(false)

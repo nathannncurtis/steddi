@@ -140,7 +140,6 @@ struct SteddiNavOverlay: View {
             .presentationDragIndicator(.visible)
         }
         .onAppear {
-            VoiceGuidanceService.shared.enabled = isVoiceOn
             nowPlaying.startObserving()
             SongCardService.shared.start(for: .phone) { UIApplication.shared.applicationState == .active }
             withAnimation(TransitionKit.floatingButtonEntrance) { floatingButtonsAppeared = true }

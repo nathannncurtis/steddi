@@ -20,6 +20,7 @@ enum SpokenText {
                 let step: Double = feet < 300 ? 50 : 100
                 return "\(Int(max(100, (feet / step).rounded() * step))) feet"
             }
+            if feet <= 1150 { return "1,000 feet" }
             let miles = distance / unit.metersPerUnit
             if miles < 0.375 { return "a quarter mile" }
             if miles < 0.625 { return "half a mile" }

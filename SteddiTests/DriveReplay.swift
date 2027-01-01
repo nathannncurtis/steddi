@@ -193,18 +193,34 @@ final class RecordingSpeech: GuidanceSpeaking {
 
     var onPromptLost: ((String) -> Void)?
     var onSpeechResumed: (() -> Void)?
+    var onPromptFinished: ((String) -> Void)?
+    var onNextTurnWanted: ((TimeInterval) -> Void)?
+    var nextPromptDue: (() -> TimeInterval?)?
     private(set) var prompts: [Prompt] = []
     private(set) var along: Double?
+    private(set) var speed = 0.0
     private(set) var stopCount = 0
+    private(set) var beginCount = 0
+    /// One entry per ended drive: whether the sentence in progress was left to finish.
+    private(set) var endings: [Bool] = []
 
     var texts: [String] { prompts.map(\.text) }
 
     func announce(_ request: SpeechRequest) {
-        prompts.append(Prompt(along: along, priority: request.priority, text: request.text(at: along), key: request.key))
+        prompts.append(Prompt(along: along, priority: request.priority, text: request.text(at: along, speed: speed, leadIn: 0.2), key: request.key))
     }
 
-    func noteProgress(along: Double) {
+    func noteProgress(along: Double, speed: Double) {
         self.along = along
+        self.speed = speed
+    }
+
+    func guidanceBegan() {
+        beginCount += 1
+    }
+
+    func guidanceEnded(finishingSentence: Bool) {
+        endings.append(finishingSentence)
     }
 
     func stop() {

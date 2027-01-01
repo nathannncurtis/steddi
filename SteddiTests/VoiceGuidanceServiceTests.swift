@@ -62,6 +62,10 @@ struct SpokenDistanceTests {
     func now() {
         #expect(SpokenText.distancePhrase(meters: 0, unit: .miles) == "Now")
         #expect(SpokenText.distanceAmount(meters: 20, unit: .miles) == nil)
+        #expect(SpokenText.distanceAmount(meters: 940 / 3.28084, unit: .miles) == "900 feet")
+        #expect(SpokenText.distanceAmount(meters: 1000 / 3.28084, unit: .miles) == "1,000 feet")
+        #expect(SpokenText.distanceAmount(meters: 1140 / 3.28084, unit: .miles) == "1,000 feet")
+        #expect(SpokenText.distanceAmount(meters: 1160 / 3.28084, unit: .miles) == "a quarter mile")
         #expect(SpokenText.distanceAmount(meters: 10, unit: .kilometers) == nil)
     }
 
@@ -131,12 +135,21 @@ private final class FakeOutput: SpeechOutput {
 private final class FakeSession: AudioSessionControlling {
     var isOtherAudioPlaying = false
     var outputPortTypes: [AVAudioSession.Port] = [.builtInSpeaker]
+    var promptStyle = AVAudioSession.PromptStyle.none
     var failActivation = false
     var releaseFailures = 0
+    private(set) var options: AVAudioSession.CategoryOptions = []
+    private(set) var ringingKeepsSound = false
     private(set) var releaseAttempts = 0
     private(set) var isActive = false
 
-    func setCategory(_ category: AVAudioSession.Category, mode: AVAudioSession.Mode, options: AVAudioSession.CategoryOptions) throws {}
+    func setCategory(_ category: AVAudioSession.Category, mode: AVAudioSession.Mode, options: AVAudioSession.CategoryOptions) throws {
+        self.options = options
+    }
+
+    func setPrefersNoInterruptionsFromSystemAlerts(_ inValue: Bool) throws {
+        ringingKeepsSound = inValue
+    }
 
     func setActive(_ active: Bool, options: AVAudioSession.SetActiveOptions) throws {
         if active {
@@ -156,6 +169,8 @@ private final class FakeSession: AudioSessionControlling {
 @MainActor
 private final class FakeCalls: CallStateProviding {
     var isOnCall = false
+    var isRinging = false
+    var onChange: (() -> Void)?
 }
 
 @MainActor
@@ -164,6 +179,13 @@ private final class Timers {
 
     func schedule(_ delay: TimeInterval, _ work: @escaping @MainActor () -> Void) {
         pending.append((delay, work))
+    }
+
+    /// Runs what was asked for with exactly this delay.
+    func run(_ delay: TimeInterval) {
+        let due = pending.filter { $0.delay == delay }
+        pending.removeAll { $0.delay == delay }
+        due.forEach { $0.work() }
     }
 
     func runAll() {
@@ -178,6 +200,10 @@ private struct VoiceRig {
     final class Lost {
         var keys: [String] = []
         var resumed = 0
+        var finished: [String] = []
+        var nextTurnWanted: [TimeInterval] = []
+        var tones: [Int] = []
+        var due: TimeInterval?
     }
 
     let output: FakeOutput
@@ -202,10 +228,13 @@ private struct VoiceRig {
         let service = VoiceGuidanceService(
             output: output, ducking: ducking, calls: calls, defaults: defaults,
             clock: { clock.now }, schedule: { delay, work in timers.schedule(delay, work) },
-            observesSystemAudio: false
+            playTone: { lost.tones.append($0) }, observesSystemAudio: false
         )
         service.onPromptLost = { lost.keys.append($0) }
         service.onSpeechResumed = { lost.resumed += 1 }
+        service.onPromptFinished = { lost.finished.append($0) }
+        service.onNextTurnWanted = { lost.nextTurnWanted.append($0) }
+        service.nextPromptDue = { lost.due }
         self.output = output
         self.session = session
         self.calls = calls
@@ -232,7 +261,7 @@ struct VoiceGuidanceOrderingTests {
     func alertWaitsForTurn() {
         let rig = VoiceRig()
         rig.service.announce(rig.turn())
-        rig.service.speak("Speed camera ahead")
+        rig.service.speak("Speed camera ahead", priority: .cameraAlert)
         #expect(rig.output.texts == ["Turn left onto Main Street"])
         rig.clock.now = rig.clock.now.addingTimeInterval(2)
         rig.output.finish()
@@ -244,7 +273,7 @@ struct VoiceGuidanceOrderingTests {
     func staleAlertDropped() {
         let rig = VoiceRig()
         rig.service.announce(rig.turn())
-        rig.service.speak("Pothole ahead on Main St")
+        rig.service.speak("Pothole ahead", priority: .roadAlert)
         rig.clock.now = rig.clock.now.addingTimeInterval(4)
         rig.output.finish()
         #expect(rig.output.texts == ["Turn left onto Main Street"])
@@ -255,7 +284,7 @@ struct VoiceGuidanceOrderingTests {
         let rig = VoiceRig()
         rig.service.announce(rig.turn(.maneuverNow, key: "1-3"))
         rig.service.speak("Rerouting")
-        rig.service.speak("Speed camera ahead")
+        rig.service.speak("Speed camera ahead", priority: .cameraAlert)
         #expect(rig.output.texts.count == 1)
         rig.output.finish()
         #expect(rig.output.texts == ["Turn left onto Main Street", "Rerouting"])
@@ -312,11 +341,98 @@ struct VoiceGuidanceOrderingTests {
         #expect(passed.lost.keys == ["1-1"])
     }
 
-    @Test("Status lines and alerts are told apart by their text")
-    func bareSpeakClasses() {
-        #expect(VoiceGuidanceService.priority(forStatusText: "Rerouting") == .rerouteStatus)
-        #expect(VoiceGuidanceService.priority(forStatusText: "Speed camera ahead") == .cameraAlert)
-        #expect(VoiceGuidanceService.priority(forStatusText: "Pothole ahead on Main St") == .roadAlert)
+    @Test("A speed trap and a rough road together are both spoken, the speed trap first")
+    func speedTrapBeforeRoughRoad() {
+        let rig = VoiceRig()
+        rig.service.announce(rig.turn())
+        rig.service.speak("Speed trap ahead", priority: .cameraAlert)
+        rig.service.speak("Rough road ahead", priority: .roadAlert)
+        rig.output.finish()
+        rig.output.finish()
+        #expect(rig.output.texts == ["Turn left onto Main Street", "Speed trap ahead", "Rough road ahead"])
+    }
+
+    @Test("Two status lines that wait together are both spoken")
+    func statusLinesLineUp() {
+        let rig = VoiceRig()
+        rig.service.announce(rig.turn())
+        rig.service.speak("Rerouting")
+        rig.service.speak("This route crosses a zone you avoid")
+        rig.service.speak("Rerouting")
+        rig.output.finish()
+        rig.output.finish()
+        rig.output.finish()
+        #expect(rig.output.texts == ["Turn left onto Main Street", "This route crosses a zone you avoid", "Rerouting"])
+    }
+
+    @Test("A turn pushed out of the queue by another turn is reported, so it can come back")
+    func replacedTurnIsReported() {
+        let rig = VoiceRig()
+        rig.service.announce(rig.turn(.maneuverNow, key: "1-3"))
+        rig.service.announce(rig.turn(.maneuverNear, key: "2-2"))
+        rig.service.announce(rig.turn(.maneuverNear, key: "3-2"))
+        #expect(rig.lost.keys == ["2-2"])
+    }
+
+    @Test("The arrival line is finished before the next leg's first line, but not before a turn that is due now")
+    func arrivalIsNotCutOff() {
+        let rig = VoiceRig()
+        rig.service.guidanceBegan()
+        rig.service.announce(SpeechRequest(priority: .arrival, body: "You have arrived"))
+        rig.service.guidanceEnded(finishingSentence: true)
+        #expect(rig.output.active != nil)
+        #expect(rig.session.isActive)
+        rig.service.guidanceBegan()
+        rig.service.announce(rig.turn(.maneuverNear, key: "0-2"))
+        #expect(rig.output.texts == ["You have arrived"])
+        rig.output.finish()
+        #expect(rig.output.texts == ["You have arrived", "Turn left onto Main Street"])
+
+        rig.service.announce(SpeechRequest(priority: .arrival, body: "You have arrived"))
+        rig.output.finish()
+        rig.service.announce(rig.turn(.maneuverNow, key: "1-3"))
+        #expect(rig.output.texts.last == "Turn left onto Main Street")
+    }
+
+    @Test("Ending the drive yourself stops the voice at once")
+    func endStopsTheVoice() {
+        let rig = VoiceRig()
+        rig.service.guidanceBegan()
+        rig.service.announce(SpeechRequest(priority: .arrival, body: "You have arrived"))
+        rig.service.guidanceEnded(finishingSentence: false)
+        #expect(rig.output.active == nil)
+        #expect(!rig.session.isActive)
+    }
+
+    @Test("The camera chime waits for the sentence, four seconds at most")
+    func chimeWaitsForTheSentence() {
+        let rig = VoiceRig()
+        var chimes = 0
+        rig.service.whenQuiet(atMost: 4) { chimes += 1 }
+        #expect(chimes == 1)
+
+        rig.service.announce(rig.turn())
+        rig.service.whenQuiet(atMost: 4) { chimes += 1 }
+        #expect(chimes == 1)
+        rig.output.finish()
+        #expect(chimes == 2)
+        rig.timers.run(4)
+        #expect(chimes == 2)
+
+        rig.service.announce(rig.turn(key: "2-2"))
+        rig.service.whenQuiet(atMost: 4) { chimes += 1 }
+        rig.timers.run(4)
+        #expect(chimes == 3)
+    }
+
+    @Test("The spoken distance is the one left when the sentence ends")
+    func distanceAtEndOfSentence() {
+        let request = SpeechRequest(priority: .maneuverNear, body: "Turn right onto Main Street", distanceToAlong: 1000)
+        // 1,030 feet before the corner at 47 mph, the sentence takes about three seconds.
+        #expect(request.text(at: 686, speed: 21, leadIn: 0.2) == "In 800 feet, turn right onto Main Street")
+        #expect(request.text(at: 686, speed: 4, leadIn: 0.2) == "In 1,000 feet, turn right onto Main Street")
+        #expect(request.text(at: 965, speed: 21, leadIn: 0.2) == "In 100 feet, turn right onto Main Street")
+        #expect(request.text(at: 990, speed: 21, leadIn: 0.2) == "Turn right onto Main Street")
     }
 }
 
@@ -349,13 +465,186 @@ struct VoiceGuidanceSessionTests {
         rig.service.announce(rig.turn())
         rig.service.simulateInterruption(began: true)
         #expect(rig.lost.keys == ["1-2"])
-        rig.service.announce(rig.turn())
-        #expect(rig.output.texts.count == 1)
 
         rig.service.simulateInterruption(began: false)
         #expect(rig.lost.resumed == 1)
         rig.service.announce(rig.turn())
         #expect(rig.output.texts.count == 2)
+    }
+
+    @Test("When the end of an interruption is never reported, the next line is spoken anyway")
+    func interruptionWithoutAnEnd() {
+        let rig = VoiceRig()
+        rig.service.simulateInterruption(began: true)
+        rig.session.failActivation = true
+        rig.service.announce(rig.turn())
+        #expect(rig.output.texts.isEmpty)
+        #expect(rig.lost.keys == ["1-2"])
+        rig.session.failActivation = false
+        rig.service.announce(rig.turn(.maneuverNow, key: "1-3"))
+        #expect(rig.output.texts == ["Turn left onto Main Street"])
+        #expect(rig.lost.resumed == 1)
+
+        rig.service.simulateInterruption(began: true)
+        rig.service.returnedToScreen()
+        #expect(rig.lost.resumed == 2)
+    }
+
+    @Test("While the phone only rings, turns and 'Rerouting' are spoken and the rest waits")
+    func ringingKeepsTurns() {
+        let rig = VoiceRig()
+        rig.service.guidanceBegan()
+        #expect(rig.session.ringingKeepsSound)
+        rig.calls.isRinging = true
+        rig.service.speak("Rough road ahead", priority: .roadAlert)
+        #expect(rig.output.texts.isEmpty)
+        rig.service.announce(rig.turn())
+        rig.output.finish()
+        rig.service.speak("Rerouting")
+        rig.output.finish()
+        #expect(rig.output.texts == ["Turn left onto Main Street", "Rerouting"])
+        #expect(rig.lost.keys.isEmpty)
+
+        rig.calls.isRinging = false
+        rig.calls.onChange?()
+        #expect(rig.output.texts.last == "Rough road ahead")
+        rig.service.guidanceEnded(finishingSentence: false)
+        #expect(!rig.session.ringingKeepsSound)
+    }
+
+    @Test("A turn hidden by a call is followed by one sentence two seconds after it ends")
+    func nextTurnAfterCall() {
+        let rig = VoiceRig()
+        rig.service.guidanceBegan()
+        rig.calls.isOnCall = true
+        rig.calls.onChange?()
+        rig.service.announce(rig.turn())
+        rig.calls.isOnCall = false
+        rig.calls.onChange?()
+        #expect(rig.lost.nextTurnWanted.isEmpty)
+        rig.timers.run(VoiceGuidanceService.afterCallSeconds)
+        #expect(rig.lost.nextTurnWanted == [VoiceGuidanceService.afterCallPromptDueSeconds])
+
+        rig.calls.isOnCall = true
+        rig.calls.onChange?()
+        rig.calls.isOnCall = false
+        rig.calls.onChange?()
+        rig.timers.run(VoiceGuidanceService.afterCallSeconds)
+        #expect(rig.lost.nextTurnWanted.count == 1)
+    }
+
+    @Test("On a call with room for short sounds, a turn is one tone as it nears and two when it is there")
+    func tonesDuringCall() {
+        let rig = VoiceRig()
+        rig.calls.isOnCall = true
+        rig.session.promptStyle = .short
+        rig.service.announce(rig.turn(.maneuverEarly, key: "1-1"))
+        rig.service.speak("Rerouting")
+        #expect(rig.lost.tones.isEmpty)
+        rig.service.announce(rig.turn(.maneuverNear))
+        rig.service.announce(rig.turn(.maneuverNear, key: "2-2"))
+        #expect(rig.lost.tones == [1])
+        rig.clock.now = rig.clock.now.addingTimeInterval(6)
+        rig.service.announce(rig.turn(.maneuverNow, key: "1-3"))
+        #expect(rig.lost.tones == [1, 2])
+        #expect(rig.output.texts.isEmpty)
+
+        rig.session.promptStyle = .normal
+        rig.service.speak("Speed camera ahead", priority: .cameraAlert)
+        #expect(rig.output.texts.isEmpty)
+        rig.service.announce(rig.turn(.maneuverNow, key: "3-3"))
+        #expect(rig.output.texts == ["Turn left onto Main Street"])
+    }
+
+    @Test("Turning the voice on during a drive asks for the next turn, once")
+    func turningOnAnswers() {
+        let rig = VoiceRig()
+        rig.service.guidanceBegan()
+        rig.service.enabled = false
+        rig.service.enabled = true
+        rig.timers.run(VoiceGuidanceService.turnedOnSeconds)
+        #expect(rig.lost.nextTurnWanted == [VoiceGuidanceService.turnedOnPromptDueSeconds])
+
+        rig.service.enabled = false
+        rig.service.enabled = true
+        rig.timers.run(VoiceGuidanceService.turnedOnSeconds)
+        #expect(rig.lost.nextTurnWanted.count == 1)
+
+        rig.clock.now = rig.clock.now.addingTimeInterval(20)
+        rig.service.enabled = false
+        rig.service.enabled = true
+        rig.service.enabled = false
+        rig.timers.run(VoiceGuidanceService.turnedOnSeconds)
+        #expect(rig.lost.nextTurnWanted.count == 1)
+    }
+
+    @Test("Turning the voice on in Settings answers too, and without a drive nothing is said")
+    func turningOnInSettings() {
+        let rig = VoiceRig()
+        rig.service.enabled = false
+        rig.service.enabled = true
+        rig.timers.run(VoiceGuidanceService.turnedOnSeconds)
+        #expect(rig.lost.nextTurnWanted.isEmpty)
+
+        rig.service.guidanceBegan()
+        rig.defaults.set(false, forKey: VoiceGuidanceService.enabledKey)
+        rig.service.noteProgress(along: 0)
+        rig.defaults.set(true, forKey: VoiceGuidanceService.enabledKey)
+        rig.service.noteProgress(along: 10)
+        rig.timers.run(VoiceGuidanceService.turnedOnSeconds)
+        #expect(rig.lost.nextTurnWanted.count == 1)
+    }
+
+    @Test("Music comes back right after the last word")
+    func mediaReturnsQuickly() {
+        let rig = VoiceRig()
+        rig.session.isOtherAudioPlaying = true
+        rig.service.announce(rig.turn())
+        rig.session.isOtherAudioPlaying = false
+        rig.output.finish()
+        rig.timers.run(VoiceGuidanceService.mediaReturnSeconds)
+        #expect(!rig.session.isActive)
+        #expect(rig.lost.finished == ["1-2"])
+    }
+
+    @Test("A podcast stays paused when the same turn's next line is seconds away, and not while stopped")
+    func onePauseForOneTurn() {
+        let rig = VoiceRig()
+        rig.session.isOtherAudioPlaying = true
+        rig.lost.due = 5
+        rig.service.announce(rig.turn())
+        rig.output.finish()
+        rig.timers.run(VoiceGuidanceService.mediaReturnSeconds)
+        #expect(rig.session.isActive)
+        rig.service.noteProgress(along: 10)
+        rig.timers.run(VoiceGuidanceService.mediaReturnSeconds)
+        #expect(rig.session.isActive)
+
+        rig.lost.due = nil
+        rig.service.noteProgress(along: 20)
+        rig.timers.run(VoiceGuidanceService.mediaReturnSeconds)
+        #expect(!rig.session.isActive)
+
+        rig.lost.due = 5
+        rig.service.announce(rig.turn(key: "2-2"))
+        rig.output.finish()
+        rig.timers.run(VoiceGuidanceService.longestBridgeSeconds)
+        #expect(!rig.session.isActive)
+    }
+
+    @Test("Going from a turn to a camera line never gives the sound back in between")
+    func alertAfterTurnKeepsTheSession() {
+        let rig = VoiceRig()
+        rig.service.announce(rig.turn())
+        #expect(rig.ducking.activeClasses == [.voice])
+        rig.service.speak("Speed camera ahead", priority: .cameraAlert)
+        rig.output.finish()
+        #expect(rig.ducking.activeClasses == [.spokenAlert])
+        #expect(rig.session.releaseAttempts == 0)
+        rig.output.finish()
+        rig.timers.run(VoiceGuidanceService.lingerSeconds)
+        #expect(rig.ducking.activeClasses.isEmpty)
+        #expect(!rig.session.isActive)
     }
 
     @Test("A change of audio device mid-prompt means the prompt is repeated")
