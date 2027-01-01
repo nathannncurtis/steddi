@@ -19,6 +19,22 @@ final class HomeMapState {
     }
 }
 
+/// The way the car last moved. Outside a drive the arrow points there, as it does in the car.
+struct PuckCourse: Equatable {
+    static let movingMPS = 1.0
+
+    private(set) var degrees: Double?
+
+    mutating func note(_ fix: CLLocation) {
+        if fix.course >= 0, fix.speed > Self.movingMPS { degrees = fix.course }
+    }
+
+    /// Straight up until the car has moved.
+    func turn(mapHeading: Double) -> CGFloat {
+        degrees.map { CGFloat(($0 - mapHeading) * .pi / 180) } ?? 0
+    }
+}
+
 /// Manages the map in a single UIKit view controller.
 /// Navigation uses the same map — Steddi's custom SwiftUI overlay replaces Apple's stock UI.
 struct SteddiMapView: UIViewControllerRepresentable {
@@ -83,6 +99,7 @@ class SteddiMapContainer: UIViewController, UIGestureRecognizerDelegate {
     private var currentIs3D = true
     private var cover = MapCover()
     private var coversDrive = false
+    private var puckCourse = PuckCourse()
 
     weak var navigationEngine: NavigationEngine?
 
@@ -343,6 +360,12 @@ class SteddiMapContainer: UIViewController, UIGestureRecognizerDelegate {
 
     func stopNavigation() {
         follower?.stop()
+        turnPuck()
+    }
+
+    private func turnPuck() {
+        guard let mapView, !isInNavigation, let view = mapView.view(for: mapView.userLocation) else { return }
+        view.transform = CGAffineTransform(rotationAngle: puckCourse.turn(mapHeading: mapView.camera.heading))
     }
 
     @objc private func appDidEnterBackground() {
@@ -386,7 +409,20 @@ extension SteddiMapContainer: MKMapViewDelegate {
         annotationView.canShowCallout = false
         annotationView.centerOffset = .zero
         annotationView.isHidden = isInNavigation
+        annotationView.transform = CGAffineTransform(
+            rotationAngle: puckCourse.turn(mapHeading: mapView.camera.heading)
+        )
         return annotationView
+    }
+
+    func mapView(_ mapView: MKMapView, didUpdate userLocation: MKUserLocation) {
+        guard let fix = userLocation.location else { return }
+        puckCourse.note(fix)
+        turnPuck()
+    }
+
+    func mapViewDidChangeVisibleRegion(_ mapView: MKMapView) {
+        turnPuck()
     }
 
     func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
