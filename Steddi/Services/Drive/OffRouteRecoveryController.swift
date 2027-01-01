@@ -548,12 +548,11 @@ final class OffRouteRecoveryController {
         let recoverySteps = recovery.steps.filter {
             !$0.instruction.isEmpty && $0.maneuverSymbol != "flag.fill"
         }
-        let savedTailSteps = zip(steps, alongs)
-            .filter { $0.1 >= candidate.alongDistance }
-            .map(\.0)
-
         let combined = recovery.polyline + savedTail
-        let combinedSteps = recoverySteps + savedTailSteps
+        let combinedSteps = recoverySteps + turns(
+            after: candidate, on: saved, cumulative: cumulative, steps: steps, alongs: alongs,
+            following: recoverySteps, line: recovery.polyline, combined: combined
+        )
         guard combined.count >= 2, !combinedSteps.isEmpty else { return nil }
 
         let remaining = RouteRecoveryEngine.proratedRemainingETA(
@@ -573,6 +572,66 @@ final class OffRouteRecoveryController {
             mkRoute: nil,
             lastTollMeters: tollAhead ?? recovery.lastTollMeters
         )
+    }
+}
+
+extension OffRouteRecoveryController {
+    private static let joinMeters: Double = 30
+    private static let joinLookMeters: Double = 60
+    private static let joinDegrees: Double = 45
+
+    /// The route's turns from where a way back joins it. Its turn at that very place is right only for
+    /// a car that comes along the route; one from another street gets the turn its own line makes there.
+    private static func turns(
+        after candidate: RejoinCandidate, on saved: [CLLocationCoordinate2D], cumulative: [Double],
+        steps: [NavStep], alongs: [Double],
+        following before: [NavStep], line: [CLLocationCoordinate2D], combined: [CLLocationCoordinate2D]
+    ) -> [NavStep] {
+        let join = candidate.alongDistance
+        let tail = zip(steps, alongs).filter { $0.1 >= join }
+        let asSaved = tail.map { $0.0 }
+        let length = RouteGeometry.cumulativeDistances(line).last ?? 0
+        let back = min(25, join)
+        guard let end = line.last, DriveGeometry.meters(end, candidate.coordinate) <= joinMeters,
+              back > 1, length > 1,
+              let arriving = RouteGeometry.bearing(
+                  atDistance: length, polyline: line, cumulative: RouteGeometry.cumulativeDistances(line),
+                  lookAheadMeters: min(25, length)
+              ),
+              let along = RouteGeometry.bearing(
+                  atDistance: join - back, polyline: saved, cumulative: cumulative, lookAheadMeters: back
+              ),
+              RouteGeometry.angularDifference(arriving, along) > joinDegrees else { return asSaved }
+
+        let isArrival: (NavStep) -> Bool = { $0.maneuverSymbol == "flag.fill" }
+        let replaced = tail.first { $0.1 <= join + joinMeters && !isArrival($0.0) }?.0
+        let rest = tail.filter { $0.1 > join + joinMeters || isArrival($0.0) }.map { $0.0 }
+
+        let whole = RouteGeometry.cumulativeDistances(combined)
+        let from = max(0, length - joinLookMeters), to = min(whole.last ?? 0, length + joinLookMeters)
+        func point(_ distance: Double) -> [CLLocationCoordinate2D] {
+            RouteGeometry.coordinate(atDistance: distance, polyline: combined, cumulative: whole).map { [$0] } ?? []
+        }
+        let inside = zip(combined, whole).filter { $0.1 > from && $0.1 < to }.map { $0.0 }
+        let corner = CustomRouteBuilder.buildSteps(from: point(from) + inside + point(to)).dropFirst().dropLast().first { turn in
+            DriveGeometry.meters(turn.coordinate, end) <= joinMeters
+                && !before.contains { DriveGeometry.meters($0.coordinate, turn.coordinate) <= joinMeters }
+        }
+        guard let corner else {
+            // Going straight onto a ramp still has to be said.
+            let saysMore = replaced.map {
+                let kind = $0.kind ?? ManeuverText.kind(of: $0.instruction, symbol: $0.maneuverSymbol)
+                return [.rampOn, .merge, .exit, .fork, .roundabout].contains(kind)
+            } ?? false
+            return saysMore ? asSaved : rest
+        }
+        let road = replaced.flatMap { $0.roadAfter ?? ManeuverText.roadAfter($0.instruction) }
+        let isUTurn = ManeuverText.kind(of: corner.instruction) == .uturn
+        return [NavStep(
+            instruction: isUTurn ? corner.instruction : road.map { "\(corner.instruction) onto \($0)" } ?? corner.instruction,
+            distance: max(1, length - before.reduce(0) { $0 + $1.distance }),
+            coordinate: corner.coordinate, maneuverSymbol: corner.maneuverSymbol
+        )] + rest
     }
 }
 
