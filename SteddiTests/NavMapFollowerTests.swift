@@ -420,7 +420,8 @@ struct CarPlayMapControllerTests {
 
     @Test("The car's map runs on the car's screen, also when the drive began before the map had one")
     func carScreen() throws {
-        let screen = try #require(UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.screen }.first)
+        let screens = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.screen }
+        let screen = try #require(screens.first)
         var current: UIScreen?
         let controller = CarPlayMapController()
         controller.engine = { nil }
