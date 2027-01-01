@@ -112,14 +112,10 @@ struct GPSSignalTests {
         #expect(NavMapFollower.puckOpacity(.weak) == 1 && NavMapFollower.puckOpacity(.good) == 1)
     }
 
-    @Test("The car says No GPS without a limit or a warning, and dashes for an unknown speed")
+    @Test("The car says No GPS when the signal is lost, and dashes for an unknown speed")
     func carSpeed() {
-        let lost = CarPlaySpeed(
-            mph: nil, limitMph: 65, isEstimated: false, level: .wellOver, unit: .miles, signal: .lost
-        )
-        #expect(lost.display == "No GPS" && lost.level == .none)
-        let unknown = CarPlaySpeed(mph: nil, limitMph: 65, isEstimated: false, level: .none, unit: .miles)
-        #expect(unknown.display == "-- · limit 65")
+        #expect(CarPlaySpeed(mph: 40, unit: .miles, signal: .lost).text == "No GPS")
+        #expect(CarPlaySpeed(mph: nil, unit: .miles).text == "--")
     }
 
     @Test("The Lock Screen is told every second while no position comes in")

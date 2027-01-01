@@ -385,7 +385,7 @@ struct CarPlayDriveCoordinatorTests {
         h.clock.advance(6)
         h.session.housekeep()
         car.refresh()
-        #expect(surface.speed?.display == "No GPS")
+        #expect(surface.speed?.text == "No GPS")
         #expect(surface.pauses.isEmpty)
         h.drive(from: 600, to: 613)
         car.refresh()

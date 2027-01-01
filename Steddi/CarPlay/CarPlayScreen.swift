@@ -225,7 +225,7 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
 
     func showSpeedLimit(_ text: String?) {
         speedLimit = text
-        if !Self.cardShowsLimit { applyButtons() }
+        applyButtons()
     }
 
     // MARK: - Alerts
@@ -539,17 +539,9 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
         }
     }
 
-    /// From iOS 27 the arrival card carries the speed and the limit.
-    private static var cardShowsLimit: Bool {
-        #if compiler(>=6.4)
-        if #available(iOS 27.0, *) { return true }
-        #endif
-        return false
-    }
-
     /// The map itself may carry no overlays, so the limit sits in the bar as text that cannot be tapped.
     private func limitLabel() -> [CPBarButton] {
-        guard !Self.cardShowsLimit, let speedLimit else { return [] }
+        guard let speedLimit else { return [] }
         return [Self.label("Limit \(speedLimit)")]
     }
 
@@ -613,38 +605,20 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
         return CPTrip(origin: MKMapItem.forCurrentLocation(), destination: destination, routeChoices: choices)
     }
 
-    /// iOS 27 shows `distanceRemaining` as given and ignores `distanceRemainingToDisplay`.
+    /// iOS 27 shows `distanceRemaining` as given and ignores `distanceRemainingToDisplay`. It leaves route details
+    /// out of a running drive's card, so the speed follows the distance as part of its unit.
     static func estimates(_ estimate: CarPlayEstimate, speed: CarPlaySpeed? = nil) -> CPTravelEstimates {
-        // The security scan still builds with Xcode 26, which does not know route details.
-        #if compiler(>=6.4)
+        var distance = estimate.display
         if #available(iOS 27.0, *), let speed {
-            return CPTravelEstimates(
-                distanceRemaining: estimate.display,
-                distanceRemainingToDisplay: estimate.display,
-                timeRemaining: estimate.seconds,
-                routeDetails: details(speed)
-            )
+            let unit = UnitLength(symbol: "\(distance.unit.symbol) · \(speed.text)", converter: distance.unit.converter)
+            distance = Measurement(value: distance.value, unit: unit)
         }
-        #endif
         return CPTravelEstimates(
-            distanceRemaining: estimate.display,
+            distanceRemaining: distance,
             distanceRemainingToDisplay: estimate.display,
             timeRemaining: estimate.seconds
         )
     }
-
-    #if compiler(>=6.4)
-    @available(iOS 27.0, *)
-    static func details(_ speed: CarPlaySpeed) -> [CPRouteDetail] {
-        let now = CPRouteDetail(symbolName: "speedometer", value: speed.display)
-        switch speed.level {
-        case .none: break
-        case .over: now.symbolTintColor = .systemOrange
-        case .wellOver: now.symbolTintColor = .systemRed
-        }
-        return [now]
-    }
-    #endif
 
     static func maneuver(_ spec: CarPlayManeuver) -> CPManeuver {
         let item = CPManeuver()
