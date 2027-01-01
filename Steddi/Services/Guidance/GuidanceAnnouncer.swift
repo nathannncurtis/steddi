@@ -63,6 +63,8 @@ struct GuidanceAnnouncer {
         let speed: Double
         /// The route replaced another mid-drive, so there is no depart to announce.
         let isRestart: Bool
+        /// Seconds on any steady clock.
+        var time: TimeInterval = 0
     }
 
     struct Thresholds {
@@ -72,6 +74,23 @@ struct GuidanceAnnouncer {
     }
 
     static let longStretchMeters = 8000.0
+    static let freewayEarlyMeters = 3200.0
+    static let freewayNearMeters = 800.0
+    static let freewayNowMeters = 150.0
+    /// 25 mph.
+    static let slowSpeed = 11.176
+    /// 200 feet.
+    static let slowFreewayNowMeters = 61.0
+    /// A quarter mile.
+    static let reminderMeters = 402.0
+    static let reminderSeconds = 90.0
+    /// Time to find a gap before anything is said about the road just joined.
+    static let afterJoiningSeconds = 8.0
+    static let afterJoiningMeters = 4828.0
+    /// Half a mile.
+    static let longRampMeters = 805.0
+    /// 500 feet.
+    static let longRampCallMeters = 152.0
 
     var policy: GuidancePolicy = FullGuidancePolicy()
 
@@ -83,10 +102,26 @@ struct GuidanceAnnouncer {
     private var fired: Set<Fired> = []
     private var chained: Set<Int> = []
     private var lastTarget: Int?
+    /// When something was last said about a maneuver.
+    private var spokenAt: [Int: TimeInterval] = [:]
+    private var reminded: Set<Int> = []
+    /// Prompts that were read to the end.
+    private var heard: Set<Fired> = []
+    private var joinedAt: TimeInterval?
     /// The first line was given. On a drive begun partway along, that line says where the next maneuver is.
     private var started = false
 
-    static func thresholds(speed: Double, kind: ManeuverKind, leadDistance: Double) -> Thresholds {
+    /// Lanes for an exit or a freeway split are chosen by distance, however slow the traffic.
+    static func thresholds(
+        speed: Double, kind: ManeuverKind, leadDistance: Double, isFreewayChoice: Bool = false
+    ) -> Thresholds {
+        if kind == .exit || isFreewayChoice {
+            return Thresholds(
+                early: leadDistance > 5000 ? freewayEarlyMeters : nil,
+                near: max(freewayNearMeters, speed * 25),
+                now: speed < slowSpeed ? slowFreewayNowMeters : max(freewayNowMeters, speed * 4)
+            )
+        }
         if speed > 22 || (kind.isFreewayKind && speed > 16) {
             return Thresholds(early: leadDistance > 5000 ? 3200 : nil, near: max(800, speed * 25), now: max(150, speed * 4))
         }
@@ -96,11 +131,26 @@ struct GuidanceAnnouncer {
         return Thresholds(early: nil, near: max(120, speed * 12), now: max(30, speed * 4))
     }
 
+    private static func thresholds(speed: Double, for target: Maneuver) -> Thresholds {
+        thresholds(
+            speed: speed, kind: target.kind, leadDistance: target.leadDistance, isFreewayChoice: target.isFreewayChoice
+        )
+    }
+
+    private static func parse(_ key: String) -> Fired? {
+        let parts = key.split(separator: "-")
+        guard parts.count == 2, let id = Int(parts[0]), let raw = Int(parts[1]), let tier = PromptTier(rawValue: raw) else { return nil }
+        return Fired(maneuverID: id, tier: tier)
+    }
+
+    mutating func finished(key: String) {
+        if let prompt = Self.parse(key) { heard.insert(prompt) }
+    }
+
     /// A prompt that was cut off or never spoken may be spoken again while it is still true.
     mutating func rearm(key: String) {
-        let parts = key.split(separator: "-")
-        guard parts.count == 2, let id = Int(parts[0]), let raw = Int(parts[1]), let tier = PromptTier(rawValue: raw) else { return }
-        fired.remove(Fired(maneuverID: id, tier: tier))
+        guard let prompt = Self.parse(key) else { return }
+        fired.remove(prompt)
     }
 
     mutating func update(_ input: Input) -> [Announcement] {
@@ -109,7 +159,7 @@ struct GuidanceAnnouncer {
         let target = maneuvers[input.targetIndex]
         let level = policy.level(for: target, in: input.route)
         let distance = input.distanceToTarget
-        let limits = Self.thresholds(speed: input.speed, kind: target.kind, leadDistance: target.leadDistance)
+        let limits = Self.thresholds(speed: input.speed, for: target)
         var out: [Announcement] = []
 
         let isFirst = !started
@@ -117,6 +167,10 @@ struct GuidanceAnnouncer {
         if let lastTarget, input.targetIndex < lastTarget {
             fired = fired.filter { $0.maneuverID < input.targetIndex }
             chained = chained.filter { $0 < input.targetIndex }
+            joinedAt = nil
+        }
+        if released {
+            joinedAt = maneuvers[input.targetIndex - 1].trait == .onlyWay ? input.time : nil
         }
         lastTarget = input.targetIndex
 
@@ -126,7 +180,7 @@ struct GuidanceAnnouncer {
         if isFirst, !input.isRestart, atStart, level == .full, let depart = maneuvers.first {
             started = true
             var body = depart.spoken
-            if distance <= limits.near, distance > limits.now, target.kind != .arrive, target.kind != .continueOn,
+            if distance <= limits.near, distance > limits.now, target.kind != .arrive, !Self.isSilent(target),
                let amount = SpokenText.distanceAmount(meters: distance) {
                 body += ", then in \(amount) \(SpokenText.midSentence(target.spoken))"
                 mark(target.id, .near)
@@ -139,11 +193,19 @@ struct GuidanceAnnouncer {
 
         // Staying on the road is not something to act on; the banner shows it and the voice stays quiet.
         guard target.kind != .continueOn else { return [] }
+        if target.trait == .onlyWay { return longRampCall(target, input, level: level) }
         started = true
         let orienting = isFirst && level == .full
         if orienting, distance > Self.longStretchMeters { return [stretch(to: target, meters: distance, input)] }
 
-        if released, level == .full, distance > Self.longStretchMeters, !input.route.road(at: input.along).isEmpty {
+        if orienting { joinedAt = nil }
+        var joining = false
+        if let joined = joinedAt, level == .full {
+            guard distance <= limits.near || input.time - joined >= Self.afterJoiningSeconds else { return [] }
+            joinedAt = nil
+            if distance > Self.longStretchMeters { return [stretch(to: target, meters: distance, input)] }
+            joining = distance <= Self.afterJoiningMeters
+        } else if released, level == .full, distance > Self.longStretchMeters, !input.route.road(at: input.along).isEmpty {
             out.append(stretch(to: target, meters: distance, input))
         }
 
@@ -154,10 +216,14 @@ struct GuidanceAnnouncer {
             tier = .near
         } else if let early = limits.early, distance <= early {
             tier = .early
-        } else if orienting {
+        } else if orienting || joining {
             tier = .early
         }
-        guard let tier, !hasFired(target.id, atOrAbove: tier) else { return out }
+        guard let tier else { return out }
+        if hasFired(target.id, atOrAbove: tier) {
+            if let again = reminder(target, tier, limits, input, level: level) { out.append(again) }
+            return out
+        }
         if level == .nowOnly, tier != .now { return out }
 
         if tier != .now {
@@ -175,14 +241,19 @@ struct GuidanceAnnouncer {
             }
         }
 
-        mark(target.id, tier)
+        // A first line given well before the early prompt does not stand in for it.
+        if tier != .early || distance <= (limits.early ?? .infinity) * 1.25 { mark(target.id, tier) }
         if target.kind == .arrive, tier == .now { return out }
+        spokenAt[target.id] = input.time
 
         var body = target.kind == .arrive ? Self.arrivalAhead(target) : target.spoken
         if tier >= .near, input.targetIndex + 1 < maneuvers.count {
             let next = maneuvers[input.targetIndex + 1]
-            if next.along - target.along <= max(150, input.speed * 8) {
-                body += ", then \(SpokenText.midSentence(next.spoken))"
+            if next.trait != .onlyWay, next.along - target.along <= max(150, input.speed * 8) {
+                let bothHeard = tier == .now && target.isFreewayChoice && chained.contains(next.id)
+                    && heard.contains(Fired(maneuverID: target.id, tier: .near))
+                if bothHeard { body = Self.withoutSign(target.spoken) }
+                body += ", then \(SpokenText.midSentence(bothHeard ? Self.withoutSign(next.spoken) : next.spoken))"
                 chained.insert(next.id)
             }
         }
@@ -203,8 +274,8 @@ struct GuidanceAnnouncer {
         guard input.speed >= 1, maneuvers.indices.contains(input.targetIndex) else { return nil }
         let target = maneuvers[input.targetIndex]
         let level = policy.level(for: target, in: input.route)
-        guard level != .silent, target.kind != .continueOn else { return nil }
-        let limits = Self.thresholds(speed: input.speed, kind: target.kind, leadDistance: target.leadDistance)
+        guard level != .silent, !Self.isSilent(target) else { return nil }
+        let limits = Self.thresholds(speed: input.speed, for: target)
         var points: [Double] = []
         if level == .full, !chained.contains(target.id) {
             if let early = limits.early, !hasFired(target.id, atOrAbove: .early) { points.append(early) }
@@ -218,11 +289,11 @@ struct GuidanceAnnouncer {
     mutating func nextTurn(_ input: Input) -> Announcement? {
         let maneuvers = input.route.maneuvers
         guard maneuvers.indices.contains(input.targetIndex),
-              let target = maneuvers[input.targetIndex...].first(where: { $0.kind != .continueOn }),
+              let target = maneuvers[input.targetIndex...].first(where: { !Self.isSilent($0) }),
               policy.level(for: target, in: input.route) != .silent else { return nil }
         let distance = target.id == maneuvers[input.targetIndex].id ? input.distanceToTarget : target.along - input.along
         if distance > Self.longStretchMeters { return stretch(to: target, meters: distance, input) }
-        let limits = Self.thresholds(speed: input.speed, kind: target.kind, leadDistance: target.leadDistance)
+        let limits = Self.thresholds(speed: input.speed, for: target)
         let tier: PromptTier
         if distance <= limits.now {
             tier = .now
@@ -234,12 +305,52 @@ struct GuidanceAnnouncer {
             tier = .confirmation
         }
         if tier != .confirmation { mark(target.id, tier) }
+        spokenAt[target.id] = input.time
+        joinedAt = nil
         return Announcement(
             maneuverID: target.id, tier: tier,
             body: target.kind == .arrive ? Self.arrivalAhead(target) : target.spoken,
             distanceToAlong: tier == .now ? nil : target.along,
             validUntilAlong: tier == .now ? target.along + 20 : target.along - limits.now,
             hapticTaps: 0
+        )
+    }
+
+    /// Nothing to act on: staying on the road, or a merge with no other way to go.
+    private static func isSilent(_ maneuver: Maneuver) -> Bool {
+        maneuver.kind == .continueOn || maneuver.trait == .onlyWay
+    }
+
+    /// The action alone: "Take exit 42B", without the road and the places on its sign.
+    static func withoutSign(_ text: String) -> String {
+        let end = [" to stay on ", " onto ", " toward "].compactMap { text.range(of: $0)?.lowerBound }.min()
+        return end.map { String(text[..<$0]) } ?? text
+    }
+
+    /// A ramp long enough to wonder about gets one call before it joins the freeway.
+    private mutating func longRampCall(_ target: Maneuver, _ input: Input, level: GuidanceLevel) -> [Announcement] {
+        guard level == .full, target.leadDistance > Self.longRampMeters, input.speed >= 1,
+              input.distanceToTarget <= Self.longRampCallMeters, !hasFired(target.id, atOrAbove: .near) else { return [] }
+        mark(target.id, .near)
+        return [Announcement(
+            maneuverID: target.id, tier: .near, body: target.spoken, distanceToAlong: target.along,
+            validUntilAlong: target.along, hapticTaps: 0
+        )]
+    }
+
+    /// Crawling toward an exit, the half mile call is long gone by the time the lane matters.
+    private mutating func reminder(
+        _ target: Maneuver, _ tier: PromptTier, _ limits: Thresholds, _ input: Input, level: GuidanceLevel
+    ) -> Announcement? {
+        guard level == .full, tier == .near, target.isFreewayChoice, !reminded.contains(target.id),
+              !hasFired(target.id, atOrAbove: .now), input.speed >= 1, input.speed < Self.slowSpeed,
+              input.distanceToTarget <= Self.reminderMeters,
+              let last = spokenAt[target.id], input.time - last > Self.reminderSeconds else { return nil }
+        reminded.insert(target.id)
+        spokenAt[target.id] = input.time
+        return Announcement(
+            maneuverID: target.id, tier: .near, body: target.spoken, distanceToAlong: target.along,
+            validUntilAlong: target.along - limits.now, hapticTaps: 1
         )
     }
 

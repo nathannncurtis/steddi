@@ -87,7 +87,7 @@ final class Route {
 struct SavedStep: Codable {
     static let currentVersion = 2
     /// Raise when the turns built from roads get better, so saved routes are rebuilt.
-    static let roadTurns = 1
+    static let roadTurns = 2
 
     let instruction: String
     let distance: Double
@@ -102,6 +102,7 @@ struct SavedStep: Codable {
     var kind: String?
     var side: String?
     var roadAfter: String?
+    var trait: String?
     /// `roadTurns` when the turns were built from the roads themselves.
     var roads: Int?
 
@@ -114,7 +115,7 @@ struct SavedStep: Codable {
             instruction: instruction, distance: distance, coordinate: coordinate,
             maneuverSymbol: maneuverSymbol, duration: duration,
             kind: kind.flatMap(ManeuverKind.init(rawValue:)), side: side.flatMap(ManeuverSide.init(rawValue:)),
-            roadAfter: roadAfter
+            roadAfter: roadAfter, trait: trait.flatMap(ManeuverTrait.init(rawValue:))
         )
     }
 
@@ -127,6 +128,7 @@ struct SavedStep: Codable {
         kind = step.kind?.rawValue
         side = step.side?.rawValue
         roadAfter = step.roadAfter
+        trait = step.trait?.rawValue
     }
 
     init(from directionsStep: DirectionsStep) {
@@ -139,6 +141,7 @@ struct SavedStep: Codable {
         self.kind = directionsStep.kind?.rawValue
         self.side = directionsStep.side?.rawValue
         self.roadAfter = directionsStep.roadAfter
+        self.trait = directionsStep.trait?.rawValue
         self.v = Self.currentVersion
     }
 

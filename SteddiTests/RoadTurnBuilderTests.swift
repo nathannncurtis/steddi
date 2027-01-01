@@ -231,6 +231,7 @@ struct RoadTurnFreewayTests {
             freeway(12, [2, 4], "I 5", ["destination": "Eastport"])
         ])
         #expect(try said(turns(g, [1, 2, 3])) == ["Keep left to stay on I-80"])
+        #expect(try turns(g, [1, 2, 3]).map(\.trait) == [nil, .freewaySplit, nil])
         #expect(try said(turns(g, [1, 2, 4])) == ["Keep right onto I-5 toward Eastport"])
     }
 
@@ -247,6 +248,10 @@ struct RoadTurnFreewayTests {
         #expect(said(list) == ["Take the ramp on the right onto I-80 East toward Eastport", "Merge onto I-80"])
         #expect(list.map(\.kind) == [.depart, .rampOn, .merge, .arrive])
         #expect(list[2].side == .right)
+        #expect(list[2].trait == .onlyWay)
+        let encoded = try #require(Route.encodeRoadTurns(list)?.data(using: .utf8))
+        let saved = try JSONDecoder().decode([SavedStep].self, from: encoded)
+        #expect(saved.map(\.toNavStep.trait) == [nil, nil, .onlyWay, nil])
     }
 
     @Test("Off one ramp, over the street and up the next is announced")

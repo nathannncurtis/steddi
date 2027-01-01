@@ -470,7 +470,8 @@ final class DirectionsService {
             duration: step.duration,
             kind: step.kind,
             side: step.side,
-            roadAfter: step.roadAfter
+            roadAfter: step.roadAfter,
+            trait: step.trait
         )
     }
 
@@ -620,6 +621,7 @@ struct DirectionsStep {
     let kind: ManeuverKind?
     let side: ManeuverSide?
     let roadAfter: String?
+    let trait: ManeuverTrait?
 
     init(
         instructions: String,
@@ -629,7 +631,8 @@ struct DirectionsStep {
         duration: TimeInterval? = nil,
         kind: ManeuverKind? = nil,
         side: ManeuverSide? = nil,
-        roadAfter: String? = nil
+        roadAfter: String? = nil,
+        trait: ManeuverTrait? = nil
     ) {
         self.instructions = instructions
         self.distance = distance
@@ -639,6 +642,7 @@ struct DirectionsStep {
         self.kind = kind
         self.side = side
         self.roadAfter = roadAfter
+        self.trait = trait
     }
 }
 

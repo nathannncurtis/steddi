@@ -71,7 +71,8 @@ struct GeneratedRoute: Sendable, Equatable {
                 duration: step.duration,
                 kind: step.kind,
                 side: step.side,
-                roadAfter: step.roadAfter
+                roadAfter: step.roadAfter,
+                trait: step.trait
             )
         }
         if steps.count < 2 {

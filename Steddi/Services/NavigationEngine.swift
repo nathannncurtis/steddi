@@ -304,6 +304,7 @@ final class NavigationEngine {
 
         speech.onPromptLost = { [weak self] key in _ = self?.lostPromptKeys.insert(key) }
         speech.onSpeechResumed = { [weak self] in self?.rearmLostPrompts() }
+        speech.onPromptFinished = { [weak self] key in self?.announcer.finished(key: key) }
         speech.onNextTurnWanted = { [weak self] seconds in self?.announceNextTurn(unlessDueWithin: seconds) }
         speech.nextPromptDue = { [weak self] in self?.secondsUntilNextPrompt }
         speech.guidanceBegan()
@@ -360,6 +361,7 @@ final class NavigationEngine {
         if isNavigating {
             speech.onPromptLost = nil
             speech.onSpeechResumed = nil
+            speech.onPromptFinished = nil
             speech.onNextTurnWanted = nil
             speech.nextPromptDue = nil
         }
@@ -1089,7 +1091,8 @@ final class NavigationEngine {
             distanceToTarget: progress.distanceToTarget,
             along: along,
             speed: smoothedSpeed,
-            isRestart: isRestart
+            isRestart: isRestart,
+            time: clock().timeIntervalSinceReferenceDate
         )
         promptInput = input
         speech.noteProgress(along: along, speed: smoothedSpeed)
