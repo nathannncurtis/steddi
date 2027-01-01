@@ -168,8 +168,7 @@ enum NavAhead {
         case .condition(let condition, _):
             switch condition.kind {
             case .pothole: return SteddiTheme.warmRedRGB
-            case .construction, .debris: return SteddiTheme.warningAmberRGB
-            case .roughSurface, .other: return SteddiTheme.currentAccentOption.rgb
+            case .construction, .debris, .roughSurface, .other: return SteddiTheme.warningAmberRGB
             }
         }
     }

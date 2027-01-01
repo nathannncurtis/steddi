@@ -42,7 +42,6 @@ struct NowPlayingMiniBar: View {
             in: RoundedRectangle(cornerRadius: SteddiTheme.radiusMedium),
             fallbackStrokeOpacity: 0.12
         )
-        .shadow(color: .black.opacity(0.25), radius: 8, y: 3)
     }
 
     // MARK: - Artwork

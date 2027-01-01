@@ -624,6 +624,8 @@ enum SteddiTheme {
 struct SteadyLine: View {
     var color: Color = SteddiTheme.accent
     var height: CGFloat = 2
+    /// On a card that asks for a choice while driving, the line comes to rest after about 7 seconds.
+    var comesToRest = false
 
     /// 0 = rest (full presence), 1 = the dimmest point of the breathe.
     @State private var phase: CGFloat = 0
@@ -644,7 +646,12 @@ struct SteadyLine: View {
             .opacity(1 - phase * (1 - pulseFloor))
             .onAppear {
                 guard SteddiMotion.shouldAnimate else { return }
-                withAnimation(.easeInOut(duration: 2.2).repeatForever(autoreverses: true)) {
+                let breath = Animation.easeInOut(duration: 2.2)
+                withAnimation(
+                    comesToRest
+                        ? breath.repeatCount(3, autoreverses: true)
+                        : breath.repeatForever(autoreverses: true)
+                ) {
                     phase = 1
                 }
             }

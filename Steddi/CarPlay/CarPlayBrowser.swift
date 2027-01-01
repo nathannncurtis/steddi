@@ -299,7 +299,6 @@ final class CarPlayBrowser {
     }
 
     private static func icon(_ name: String) -> UIImage? {
-        UIImage(systemName: name, withConfiguration: UIImage.SymbolConfiguration(pointSize: 24, weight: .medium))?
-            .withTintColor(SteddiTheme.accentUIColor, renderingMode: .alwaysOriginal)
+        CarPlayScreen.glyph(name, size: 24)
     }
 }

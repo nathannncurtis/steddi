@@ -39,11 +39,11 @@ struct OnboardingHeroView: View {
                         .font(SteddiTheme.heading(30))
                         .foregroundStyle(.white)
                         .multilineTextAlignment(.center)
-                        .legibleOverMap()
+                        .legibleOverMap(isAlwaysLight: true)
                     Text("Let's get started")
                         .font(.title3)
                         .foregroundStyle(SteddiTheme.onboardingTextSecondary)
-                        .legibleOverMap()
+                        .legibleOverMap(isAlwaysLight: true)
                 }
                 .padding(.horizontal, 28)
                 .padding(.vertical, 18)

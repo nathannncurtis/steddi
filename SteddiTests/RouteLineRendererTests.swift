@@ -94,6 +94,18 @@ struct RouteLineRendererTests {
         #expect(Self.pixel(pixels, x: 32, offset: -6).alpha == 0)
     }
 
+    @Test("A warning is never in the driver's own color, and neither is the speed on a past drive")
+    @MainActor
+    func meaningBeforeAccent() {
+        for accent in SteddiTheme.AccentOption.allCases {
+            for kind in CameraReportKind.allCases { #expect(kind.kindRGB != accent.rgb) }
+            #expect(SpeedColoredRouteMap.movingColor != accent.rgb)
+        }
+        let moving = SpeedColoredRouteMap.movingColor
+        #expect(ContrastRatio.ratio(moving, RGBColor(1, 1, 1)) >= 3)
+        #expect(ContrastRatio.ratio(moving, ThemePalette.dark.surfacePrimary) >= 3)
+    }
+
     @Test("The line is as strong while it draws itself as when it is done")
     func noJump() {
         let renderer = NavRouteRenderer(polyline: Self.line())

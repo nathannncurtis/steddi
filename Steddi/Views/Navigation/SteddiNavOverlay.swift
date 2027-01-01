@@ -668,14 +668,25 @@ extension SpeedCameraService {
 // MARK: - Legible over the map
 
 extension View {
-    /// Soft shadow that separates a readout on glass from the map behind it.
-    func legibleOverMap() -> some View {
-        self.shadow(color: .black.opacity(0.25), radius: 1.5, y: 0.5)
+    /// Soft shadow that separates a light readout on glass from the map behind it. Dark words need none.
+    func legibleOverMap(isAlwaysLight: Bool = false) -> some View {
+        modifier(LegibleOverMap(isAlwaysLight: isAlwaysLight))
     }
 
     /// A scrim under the glass so readouts hold against any map. Apply just before `steddiGlass`, same shape.
     func mapGlassScrim(in shape: some Shape) -> some View {
         modifier(MapGlassScrimModifier(shape: shape))
+    }
+}
+
+private struct LegibleOverMap: ViewModifier {
+    let isAlwaysLight: Bool
+    @Environment(\.glassRevision) private var glassRevision
+
+    func body(content: Content) -> some View {
+        let _ = glassRevision
+        let isLight = isAlwaysLight || SteddiTheme.prefersDarkChrome
+        content.shadow(color: .black.opacity(isLight ? 0.25 : 0), radius: 1.5, y: 0.5)
     }
 }
 

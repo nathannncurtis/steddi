@@ -278,6 +278,8 @@ struct SteddiPrimaryButtonStyle: ButtonStyle {
     /// for a deliberately non-accent prominent CTA. The foreground is always the
     /// AA-correct on-fill pairing for whatever `tint` resolves to.
     var tint: Color = SteddiTheme.accentBrand
+    /// Only for a fill that `onAccent` is not meant for.
+    var label: Color?
 
     /// AA-legible foreground for the current fill. When the fill is the brand
     /// accent this is exactly ``SteddiTheme/onAccent`` (re-resolves with the
@@ -285,7 +287,7 @@ struct SteddiPrimaryButtonStyle: ButtonStyle {
     /// concrete RGB of an arbitrary `Color`, so it falls back to `onAccent`'s
     /// pairing for the brand accent — callers passing a custom tint should pick
     /// one whose on-fill foreground matches, or pass a fully-styled label.
-    private var foreground: Color { SteddiTheme.onAccent }
+    private var foreground: Color { label ?? SteddiTheme.onAccent }
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
@@ -323,8 +325,8 @@ extension ButtonStyle where Self == SteddiPrimaryButtonStyle {
     /// A prominent primary CTA with a non-accent fill, for the rare case one is
     /// needed. Defaults to `accentBrand`, so `.steddiPrimary` and
     /// `.steddiPrimary(tint:)` agree.
-    static func steddiPrimary(tint: Color = SteddiTheme.accentBrand) -> SteddiPrimaryButtonStyle {
-        .init(tint: tint)
+    static func steddiPrimary(tint: Color = SteddiTheme.accentBrand, label: Color? = nil) -> SteddiPrimaryButtonStyle {
+        .init(tint: tint, label: label)
     }
 }
 

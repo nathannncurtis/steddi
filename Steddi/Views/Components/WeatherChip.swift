@@ -16,8 +16,13 @@ struct WeatherChip: View {
         }
     }
 
+    /// One line on the phone, as tall as the street name. The car's card has the height and not the width.
+    private var layout: AnyLayout {
+        card == nil ? AnyLayout(HStackLayout(spacing: 7)) : AnyLayout(VStackLayout(spacing: 1))
+    }
+
     private func chip(_ weather: WeatherConditionSnapshot, symbol: String) -> some View {
-        VStack(spacing: 1) {
+        layout {
             HStack(spacing: 5) {
                 Image(systemName: symbol)
                     .symbolVariant(.fill)
@@ -34,7 +39,7 @@ struct WeatherChip: View {
         .lineLimit(1)
         .fixedSize()
         .padding(.horizontal, 12)
-        .padding(.vertical, 6)
+        .padding(.vertical, card == nil ? 7 : 6)
         .modifier(WeatherPanel(card: card))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel([weather.summary, weather.temperatureText()].compactMap { $0 }.joined(separator: ", "))
@@ -50,8 +55,8 @@ private struct WeatherPanel: ViewModifier {
             content.background(card.surface.color, in: SteddiGlass.mediumShape)
         } else {
             content
-                .mapGlassScrim(in: SteddiGlass.mediumShape)
-                .steddiGlass(tint: nil, interactive: false, in: SteddiGlass.mediumShape)
+                .mapGlassScrim(in: Capsule())
+                .steddiGlass(tint: nil, interactive: false, in: Capsule())
         }
     }
 }
