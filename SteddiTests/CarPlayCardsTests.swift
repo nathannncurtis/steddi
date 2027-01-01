@@ -10,7 +10,7 @@ import UIKit
 final class CarPlayCardHost: NSObject {
     let controller: UIViewController
     let window: UIWindow
-    private let relay: CardRelay
+    private let relay: CardRelay?
     private var line: CarLine?
 
     init?(template: CPMapTemplate, size: CGSize = CGSize(width: 775, height: 291), overWire: Bool = false) {
@@ -45,6 +45,14 @@ final class CarPlayCardHost: NSObject {
         }
         _ = template.perform(NSSelectorFromString("connectTemplateProvider:"), with: relay)
         _ = template.perform(NSSelectorFromString("setNavigationSessionProvider:"), with: relay)
+    }
+
+    /// Cards that the car's own process made after the app pushed its map.
+    init(controller: UIViewController, window: UIWindow) {
+        self.controller = controller
+        self.window = window
+        relay = nil
+        super.init()
     }
 
     func value(_ key: String) -> Any? { Self.value(key, of: controller) }
@@ -207,6 +215,95 @@ final class CarLine: NSObject, NSXPCListenerDelegate {
     }
 }
 
+/// The whole of the car's side as the car's process sets it up. The app reaches it only through its own interface controller.
+@MainActor
+final class CarProcess {
+    let instance: NSObject
+    let window: UIWindow
+    private let template: CPMapTemplate
+    private static var isEntitled = false
+
+    init?(for template: CPMapTemplate, size: CGSize = CGSize(width: 775, height: 291)) {
+        dlopen("/System/Library/PrivateFrameworks/CarPlaySupport.framework/CarPlaySupport", RTLD_NOW)
+        Self.entitle()
+        self.template = template
+        guard let type = NSClassFromString("CPSTemplateInstance") as? NSObject.Type,
+              let blank = (type as AnyObject).perform(NSSelectorFromString("alloc"))?.takeUnretainedValue() else { return nil }
+        var built: NSObject?
+        print("CARDS car making")
+        let fault = Catching {
+            built = blank.perform(NSSelectorFromString("initWithBundleIdentifier:"), with: Bundle.main.bundleIdentifier ?? "")?
+                .takeUnretainedValue() as? NSObject
+        }
+        print("CARDS car made \(built != nil) \(String(describing: fault))")
+        guard let made = built, let root = made.value(forKey: "overlayViewController") as? UIViewController,
+              let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else { return nil }
+        instance = made
+        window = UIWindow(windowScene: scene)
+        window.frame = CGRect(origin: .zero, size: size)
+        window.traitOverrides.userInterfaceIdiom = .carPlay
+        window.rootViewController = root
+        window.isHidden = false
+        window.layoutIfNeeded()
+    }
+
+    func connect(_ interface: CPInterfaceController) {
+        guard let endpoint = instance.value(forKey: "endpoint") else { return print("CARDS no endpoint") }
+        print("CARDS connecting")
+        let fault = Catching { _ = interface.perform(NSSelectorFromString("_connectToListenerEndpoint:"), with: endpoint) }
+        print("CARDS connected \(String(describing: fault)) selectors=\((CarPlayCardHost.value("templateProviderSupportedSelectors", of: interface) as? NSSet)?.count ?? -1)")
+    }
+
+    func close(_ interface: CPInterfaceController) {
+        let fault = Catching {
+            (interface.value(forKey: "connection") as? NSXPCConnection)?.invalidate()
+            _ = self.instance.perform(NSSelectorFromString("invalidate"))
+        }
+        print("CARDS car closed \(String(describing: fault))")
+        window.isHidden = true
+    }
+
+    var cards: CarPlayCardHost? {
+        let all = instance.value(forKey: "identifierToViewControllerDictionary") as? [AnyHashable: Any]
+        guard let id = template.value(forKey: "identifier") as? AnyHashable, let controller = all?[id] as? UIViewController else { return nil }
+        return CarPlayCardHost(controller: controller, window: window)
+    }
+
+    /// Whether each of the car's answers has arrived.
+    var answers: String {
+        let session = CarPlayCardHost.value("currentNavigationSession", of: template) as? NSObject
+        func has(_ key: String, _ object: NSObject?) -> String {
+            guard let object, object.responds(to: NSSelectorFromString(key)) else { return "no \(key)" }
+            return object.perform(NSSelectorFromString(key)) == nil ? "none" : "here"
+        }
+        let environment = CarPlayCardHost.value("templateEnvironment", of: instance) as? NSObject
+        return "CARDS answers navigationProvider=\(has("navigationSessionProvider", template)) manager=\(has("manager", session))"
+            + " cards=\(cards != nil) navigator=\(has("navigator", cards?.controller)) connection=\(has("interfaceControllerConnection", instance))"
+            + " maps=\(String(describing: CarPlayCardHost.value("hasNavigationEntitlement", of: environment)))"
+            + " bundle=\(String(describing: CarPlayCardHost.value("bundleIdentifier", of: environment)))"
+    }
+
+    /// The simulator's signature carries no entitlements that a connection can read, so the two the car asks for are answered here.
+    private static func entitle() {
+        guard !isEntitled else { return }
+        isEntitled = true
+        let selector = NSSelectorFromString("valueForEntitlement:")
+        guard let method = class_getInstanceMethod(NSXPCConnection.self, selector) else { return print("CARDS no entitlement lookup") }
+        typealias Call = @convention(c) (AnyObject, Selector, NSString) -> Unmanaged<AnyObject>?
+        let original = unsafeBitCast(method_getImplementation(method), to: Call.self)
+        let bundle = Bundle.main.bundleIdentifier ?? ""
+        let answer: @convention(block) (AnyObject, NSString) -> AnyObject? = { connection, name in
+            if let found = original(connection, selector, name)?.takeUnretainedValue() { return found }
+            switch name as String {
+            case "com.apple.developer.carplay-maps": print("CARDS entitlement filled in: maps"); return NSNumber(value: true)
+            case "application-identifier": print("CARDS entitlement filled in: identifier"); return ("TEAM000000." + bundle) as NSString
+            default: return nil
+            }
+        }
+        method_setImplementation(method, imp_implementationWithBlock(answer))
+    }
+}
+
 /// Stands where the connection to the car's process stands: what crosses it is archived, as it is for real.
 final class CardRelay: NSObject, @unchecked Sendable {
     private let target: NSObject
@@ -299,41 +396,6 @@ struct CarPlayCardsTests {
             print("\(name) resumed \(host.summary)")
         }
         return last
-    }
-
-    @available(iOS 27.0, *)
-    private func panel(_ name: String, _ sections: [CPMapPanelSection]) async throws {
-        let (screen, host) = try await begin(overWire: true)
-        guide(screen)
-        await host.settle(2)
-        let panel = CPMapPanel(title: nil, sections: sections, buttonConfiguration: nil)
-        panel.showsCloseButton = false
-        screen.mapTemplate.showPanel(panel) { done, error in print("CARDS panel \(name) \(done) \(String(describing: error))") }
-        await host.settle(3)
-        host.picture(name)
-        print("\(name) \(host.summary)")
-    }
-
-    @Test func panelArrival() async throws {
-        guard #available(iOS 27.0, *) else { return }
-        let sent = CarPlayScreen.estimates(estimate(20_000, 1500, trip: true), speed: speed(45))
-        try await panel("panel-arrival", [CPMapPanelSection(title: nil, items: [CPMapPanelItem(travelEstimates: sent, handler: nil)])])
-    }
-
-    @Test func panelArrivalAndSpeed() async throws {
-        guard #available(iOS 27.0, *) else { return }
-        let sent = CarPlayScreen.estimates(estimate(20_000, 1500, trip: true), speed: nil)
-        try await panel("panel-both", [CPMapPanelSection(title: nil, items: [
-            CPMapPanelItem(travelEstimates: sent, handler: nil),
-            CPMapPanelItem(routeDetails: [CPRouteDetail(symbolName: "speedometer", value: "45 mph")], handler: nil),
-        ])])
-    }
-
-    @Test func panelSpeed() async throws {
-        guard #available(iOS 27.0, *) else { return }
-        try await panel("panel-speed", [CPMapPanelSection(title: nil, items: [
-            CPMapPanelItem(routeDetails: [CPRouteDetail(symbolName: "speedometer", value: "45 mph")], handler: nil),
-        ])])
     }
 
     @Test func plain() async throws { _ = try await drive("plain", speed: nil) }
@@ -468,4 +530,120 @@ struct CarPlayCardsTests {
     @Test func carConnectedFirst() async throws { try await realDrive("real-first") }
     @Test func carConnectedLate() async throws { try await realDrive("real-late", connectsLate: true) }
     @Test func startedWithoutPosition() async throws { try await realDrive("real-lost", lostAtFirst: true) }
+
+    private func carDrive(
+        _ name: String, h: DriveHarness, startsFirst: Bool, from first: Double, continues: Bool = false
+    ) async throws {
+        #if DEBUG
+        print("\(name) CARDS built for debug")
+        #else
+        print("\(name) CARDS built for release")
+        #endif
+        let interface = (CPInterfaceController.self as NSObject.Type).init() as! CPInterfaceController
+        let screen = CarPlayScreen(interfaceController: interface, map: CarPlayMapController())
+        let process = try #require(CarProcess(for: screen.mapTemplate))
+        let clock = h.clock
+        let car = CarPlayDriveCoordinator(
+            session: h.session, mirror: h.mirror, surface: screen, locationProblem: { nil },
+            unit: { .miles }, now: { clock.now }, sleep: { _ in }
+        )
+        screen.coordinator = car
+        func begin() async {
+            if !continues {
+                h.placeFreshFix()
+                _ = await h.session.start(.commute(id: nil, direction: .originToDestination))
+            }
+            h.drive(from: first, to: first + 60)
+        }
+        if startsFirst { await begin() }
+        process.connect(interface)
+        var isSet = false
+        interface.setRootTemplate(screen.mapTemplate, animated: false) { done, error in
+            print("\(name) CARDS root set \(done) \(String(describing: error))")
+            isSet = done
+            car.start()
+        }
+        for _ in 0..<50 where !isSet { try? await Task.sleep(for: .milliseconds(100)) }
+        print("\(name) pushed \(process.answers)")
+        try #require(isSet)
+        if !startsFirst { await begin() }
+        car.refresh()
+        try? await Task.sleep(for: .seconds(2))
+        print("\(name) begun \(process.answers)")
+        let cards = try #require(process.cards)
+        cards.picture(name + "-start")
+        print("\(name) start \(cards.summary)")
+        #expect(cards.missing == nil)
+        var east = first + 65
+        for step in 1...30 {
+            h.drive(from: east, to: east + 5, speed: 10 + Double(step % 12))
+            east += 20
+            car.refresh()
+            await cards.settle(0.1)
+        }
+        await cards.settle(2)
+        cards.picture(name + "-driving")
+        print("\(name) driving \(cards.summary)")
+        #expect(cards.missing == nil)
+        car.stop()
+        screen.close()
+        process.close(interface)
+        try? await Task.sleep(for: .seconds(1))
+        withExtendedLifetime((process, interface, screen, car)) {}
+    }
+
+    private func commute() -> DriveHarness {
+        let h = DriveHarness()
+        h.useSavedCommute(lengthMeters: 10_000)
+        return h
+    }
+
+    @Test func pushedThenDriven() async throws { try await carDrive("push-first", h: commute(), startsFirst: false, from: 0) }
+    @Test func drivenThenPushed() async throws { try await carDrive("push-late", h: commute(), startsFirst: true, from: 0) }
+
+    /// The cable comes out and goes back in during one drive.
+    @Test func pluggedInAgain() async throws {
+        let h = commute()
+        try await carDrive("plug-1", h: h, startsFirst: false, from: 0)
+        try await carDrive("plug-2", h: h, startsFirst: false, from: 800, continues: true)
+    }
+
+    private func withUnit(_ estimate: CarPlayEstimate, _ join: String, _ speed: String) -> CPTravelEstimates {
+        let base = estimate.display.unit
+        let unit = UnitLength(symbol: base.symbol + join + speed, converter: base.converter)
+        return CPTravelEstimates(
+            distanceRemaining: Measurement(value: estimate.display.value, unit: unit),
+            distanceRemainingToDisplay: estimate.display,
+            timeRemaining: estimate.seconds
+        )
+    }
+
+    /// The speed travels in the name of the distance's unit.
+    @Test func speedInTheUnit() async throws {
+        let (screen, host) = try await begin(overWire: true)
+        guide(screen)
+        await host.settle(2)
+        let session = try #require(CarPlayCardHost.value("currentNavigationSession", of: screen.mapTemplate) as? CPNavigationSession)
+        let looks: [(String, String, String, Double)] = [
+            ("plain", "", "", 20_000), ("dot", " \u{00B7} ", "45 mph", 20_000), ("line", "\n", "45 mph", 20_000),
+            ("dot-long", " \u{00B7} ", "118 mph", 1_900_000), ("dot-short", " \u{00B7} ", "0 mph", 900),
+        ]
+        for (name, join, speed, meters) in looks {
+            let now = estimate(meters, 1500, trip: true)
+            screen.mapTemplate.update(withUnit(now, join, speed), for: session.trip, with: .green)
+            await host.settle(2)
+            host.picture("unit-" + name)
+            let eta = host.value("navigationETAView") as? NSObject
+            let route = CarPlayCardHost.value("routeEstimatesView", of: eta) as? NSObject
+            let shown = CarPlayCardHost.value("currentTravelEstimates", of: route) as? CPTravelEstimates
+            let arrived = try #require(shown)
+            let got = arrived.distanceRemaining.converted(to: .meters).value
+            let wanted = now.display.converted(to: .meters).value
+            let safe = (arrived.distanceRemaining as NSMeasurement).canBeConverted(to: UnitLength.meters)
+            print("unit-\(name) CARDS meters=\(got) wanted=\(wanted) convertible=\(safe) unit=\(arrived.distanceRemaining.unit.symbol.debugDescription) display=\(arrived.distanceRemainingToDisplay.unit == UnitLength.miles) seconds=\(arrived.timeRemaining) \(host.summary)")
+            #expect(abs(got - wanted) < 1)
+            #expect(arrived.distanceRemaining.unit.symbol == now.display.unit.symbol + join + speed)
+            #expect(host.missing == nil)
+        }
+    }
 }
