@@ -1161,6 +1161,7 @@ final class DriveSession {
         wiring.wire(engine, savedRouteID: plan.savedRouteID)
         engine.roadNameProvider = { [weak self] in self?.roads.name(of: $0) }
         feedFloor = effects.now().addingTimeInterval(-5)
+        lastFix = nil
         lastTouchAt = nil
         forgetArrival()
         hasDeparted = false
