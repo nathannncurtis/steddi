@@ -17,6 +17,8 @@ struct DriveDetailView: View {
     /// Reading a drive after its delete is saved crashes, so the page stops drawing it first.
     @State private var isDeleted = false
     @State private var detail: DriveDetail?
+    @State private var isSavingRoute = false
+    @State private var isPlanning = false
     @AppStorage("steddi.units") private var unitsRaw: String = MeasurementUnit.miles.rawValue
 
     private var units: MeasurementUnit {
@@ -38,6 +40,7 @@ struct DriveDetailView: View {
                 statsGrid
                 speedChartSection
                 mapSection
+                saveAsRoute
             }
             .padding()
         }
@@ -58,7 +61,33 @@ struct DriveDetailView: View {
         }
         .task {
             guard detail == nil else { return }
-            detail = await AnalyticsService.driveDetail(id: record.id, container: modelContext.container)
+            await readDetail()
+        }
+        .sheet(isPresented: $isSavingRoute, onDismiss: { Task { await readDetail() } }) {
+            PostArrivalSheet(drive: record) { isPlanning = true }
+                .presentationDetents([.large])
+        }
+        .fullScreenCover(isPresented: $isPlanning) {
+            if let commute = record.associatedCommute { RoutePlannerView(commute: commute) }
+        }
+    }
+
+    private func readDetail() async {
+        detail = await AnalyticsService.driveDetail(id: record.id, container: modelContext.container)
+    }
+
+    @ViewBuilder
+    private var saveAsRoute: some View {
+        if detail?.canBecomeRoute == true {
+            Button {
+                isSavingRoute = true
+            } label: {
+                Text("Save as route")
+                    .font(SteddiTheme.heading(16))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 14)
+            }
+            .buttonStyle(.steddiPrimary)
         }
     }
 

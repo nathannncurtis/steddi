@@ -315,6 +315,33 @@ struct DriveSessionTests {
         #expect(h.session.zoneWarning == nil)
     }
 
+    @Test("The road given around a zone is still known for what it is when the drive is saved, also after an app kill")
+    func zoneDetourIsKept() async throws {
+        let h = DriveHarness()
+        h.placeFreshFix()
+        h.useSavedCommute()
+        h.store.zoneList = [zone(east: 5_000)]
+        h.fetcher.respond = { origin, target in
+            var around = DriveTestRoad.fetched(from: origin, to: target, seconds: 900)
+            around.polyline = [origin, DriveTestRoad.point(east: 5_000, north: 1_500), target]
+            return [DriveTestRoad.fetched(from: origin, to: target, seconds: 700), around]
+        }
+        _ = await h.session.start(outbound)
+        let detour = try #require(h.session.drive?.zoneDetour)
+        #expect(detour.lastingZones.map(\.name) == ["School"])
+        #expect(h.archive.snapshot?.zoneDetour == detour)
+        h.drive(from: 0, to: 150)
+        _ = h.session.end(.userEnded)
+        #expect(h.store.offeredDetours == [detour])
+    }
+
+    @Test("A saved route that no zone blocks carries no such note")
+    func noZoneNoDetour() async {
+        let h = await startedHarness()
+        #expect(h.session.drive?.zoneDetour == nil)
+        #expect(h.archive.snapshot?.zoneDetour == nil)
+    }
+
     @Test("No signal and a no-go zone on the saved route: it is driven as saved and the zone is named")
     func savedRouteThroughZoneOffline() async {
         let h = DriveHarness()

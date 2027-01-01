@@ -113,6 +113,7 @@ struct ActiveDrive {
     let startedAt: Date
     /// What this commute direction usually takes; nil until enough days are known.
     var usualSeconds: TimeInterval?
+    var zoneDetour: ZoneDetour?
 }
 
 typealias GuidanceStatus = GuidanceState
@@ -276,6 +277,7 @@ struct DriveSnapshot: Codable {
     var destinationLongitude: Double?
     /// The time in it has no live traffic. Missing from snapshots saved by older versions.
     var lacksLiveTraffic: Bool?
+    var zoneDetour: ZoneDetour?
 }
 
 @MainActor
@@ -357,7 +359,10 @@ protocol DriveRecording: AnyObject {
 protocol DriveDataStore: AnyObject {
     func commuteStart(id: UUID?, direction: CommuteDirection?, location: CLLocation?, now: Date) -> CommuteStart?
     func logCommuteStart(commuteID: UUID, direction: CommuteDirection)
-    func offersRouteSave(points: [GPSPoint], commuteID: UUID, direction: CommuteDirection) -> Bool
+    /// The detour is the road the app gave because of a no-go zone, if there was one.
+    func offersRouteSave(
+        points: [GPSPoint], recordID: UUID, commuteID: UUID, direction: CommuteDirection, detour: ZoneDetour?, now: Date
+    ) -> Bool
     /// The no-go zones for a drive: the route's own rules when it is a saved one.
     func zones(for context: DriveContext, routeID: UUID?) -> ZoneAvoidanceService
     func commuteName(id: UUID) -> String?
@@ -430,6 +435,8 @@ enum DriveRouteChoice {
         var warning: String?
         /// Set for a route found on the phone: what the driver should know about it.
         var phoneNotice: String?
+        /// The zones Apple's first route ran through, when another one was taken because of them.
+        var avoided: [ZoneSnapshot] = []
     }
 
     @MainActor
@@ -444,12 +451,17 @@ enum DriveRouteChoice {
         guard !zones.zones.isEmpty, let plan = await zones.plan(
             routes.map(\.zoneCandidate), through: [origin, destination], detour: detour
         ) else { return Start(routes: routes) }
+        let avoided = plan.detour == nil && plan.index == 0 ? [] : zones.validate(
+            routes[0].zoneCandidate, ends: ZoneTripEnds(origin: origin, destination: destination)
+        ).violatedZones
         if let detour = plan.detour {
-            return Start(routes: [FetchedRoute(detour)], isDetour: true, warning: plan.validation.warning)
+            return Start(
+                routes: [FetchedRoute(detour)], isDetour: true, warning: plan.validation.warning, avoided: avoided
+            )
         }
         var ordered = routes
         ordered.insert(ordered.remove(at: plan.index), at: 0)
-        return Start(routes: ordered, warning: plan.validation.warning)
+        return Start(routes: ordered, warning: plan.validation.warning, avoided: avoided)
     }
 
     static func forReroute(

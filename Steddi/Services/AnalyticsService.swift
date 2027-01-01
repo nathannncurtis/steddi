@@ -156,6 +156,8 @@ struct DriveDetail: Sendable {
     let slowRanges: [ClosedRange<Double>]
     let routeSamples: [RouteSample]
     let stoppedSeconds: Double
+    /// A finished commute drive on roads none of its saved routes cover.
+    var canBecomeRoute = false
 }
 
 // MARK: - Analytics Service
@@ -331,7 +333,9 @@ final class AnalyticsService {
         await Task.detached(priority: .userInitiated) {
             let context = ModelContext(container)
             let record = try? context.fetch(FetchDescriptor<DriveRecord>(predicate: #Predicate { $0.id == id })).first
-            return buildDriveDetail(points: record?.rawGPSPoints ?? [])
+            var detail = buildDriveDetail(points: record?.rawGPSPoints ?? [])
+            detail.canBecomeRoute = record.map(CommuteRouteCheck.canBecomeRoute) ?? false
+            return detail
         }.value
     }
 

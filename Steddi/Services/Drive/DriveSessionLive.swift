@@ -220,7 +220,8 @@ extension DriveEffects {
             keepScreenAwake: { UIApplication.shared.isIdleTimerDisabled = $0 },
             scheduleRouteSavePrompt: { commuteName, destinationName, recordID in
                 ArrivalNotificationService.shared.scheduleRoutePrompt(
-                    commuteName: commuteName, destinationName: destinationName, driveRecordID: recordID
+                    commuteName: commuteName, destinationName: destinationName, driveRecordID: recordID,
+                    zoneNames: RouteSaveAnswers.shared.zoneNames(driveID: recordID)
                 )
             },
             cancelRouteSavePrompt: { ArrivalNotificationService.shared.cancelPending() },

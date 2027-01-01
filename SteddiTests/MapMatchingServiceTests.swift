@@ -81,6 +81,10 @@ struct MapMatchingServiceTests {
         let matched = try await FakeRoadServer(road).matcher().matchTrace(road.drive(skipping: 3500...6500))
         expectOnRoad(matched.coordinates)
         #expect(matched.gapMeters > 2000)
+        let stretch = try #require(matched.doubtful.first)
+        #expect(matched.doubtful.count == 1)
+        #expect(abs(stretch.lowerBound - 3500) < 150)
+        #expect(abs(stretch.upperBound - 6500) < 150)
         #expect(matched.coverageNote?.contains("GPS dropped out") == true)
     }
 

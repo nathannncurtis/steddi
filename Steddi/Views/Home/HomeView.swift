@@ -295,11 +295,11 @@ struct HomeView: View {
                 Button("Cancel", role: .cancel) {}
             }
         }
-        .sheet(item: itemAfterEmergency($postArrivalDrive), onDismiss: {
+        .sheet(item: itemAfterEmergency(savePageDrive), onDismiss: {
             presentRoadConditionReconfirmIfNeeded()
         }) { drive in
             let commute = drive.associatedCommute
-            PostArrivalSheet(drive: drive, onEditRoute: {
+            PostArrivalSheet(drive: drive, answers: .shared, onEditRoute: {
                 guard let commute else { return }
                 routePlannerCommute = commute
                 showRoutePlanner = true
@@ -480,6 +480,17 @@ struct HomeView: View {
         var context = preview.context
         context.preferences = preview.preferences
         session.begin(plan: chosen.adhocPlan, context: context)
+    }
+
+    /// Only the driver closes the page through this. A page already answered has no question left to count.
+    private var savePageDrive: Binding<DriveRecord?> {
+        Binding(
+            get: { postArrivalDrive },
+            set: { drive in
+                if drive == nil, let closed = postArrivalDrive { RouteSaveAnswers.shared.swipedAway(driveID: closed.id) }
+                postArrivalDrive = drive
+            }
+        )
     }
 
     /// Mirrors the session's drive into what only this screen shows: map

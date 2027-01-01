@@ -78,15 +78,27 @@ enum CommuteEditing {
     }
 
     static func deletionRequest(for route: Route, isDriving: Bool) -> DeletionRequest {
-        let loss = route.source == .recorded
-            ? "Steddi recorded it while you drove. To get it back you'd have to drive it again."
-            : "You can plan it again on the map."
+        let loss: String
+        if route.source != .recorded {
+            loss = "You can plan it again on the map."
+        } else if let drive = storedDrive(behind: route) {
+            loss = "You can save it again from your drive on \(drive.dateText()), in Drive history."
+        } else {
+            loss = "Steddi recorded it while you drove. To get it back you'd have to drive it again."
+        }
         let name = route.name.map { "\u{201C}\($0)\u{201D}" } ?? "this route"
         return DeletionRequest(
             id: route.id,
             title: "Delete \(name)?",
             message: isDriving ? "\(loss) \(drivingNote)" : loss
         )
+    }
+
+    private static func storedDrive(behind route: Route) -> DriveRecord? {
+        let id: UUID? = route.id
+        var drives = FetchDescriptor<DriveRecord>(predicate: #Predicate { $0.wasConverted && $0.routeID == id })
+        drives.fetchLimit = 1
+        return try? route.modelContext?.fetch(drives).first
     }
 
     static func deleteRoute(
@@ -134,7 +146,8 @@ enum CommuteEditing {
         context: ModelContext,
         downloads: OfflineCacheService,
         session: DriveSession?,
-        notifications: CommuteNotificationCenter = .shared
+        notifications: CommuteNotificationCenter = .shared,
+        answers: RouteSaveAnswers? = nil
     ) throws {
         let id = commute.id
         let routeIDs = Set(commute.orderedRoutes.map(\.id))
@@ -147,6 +160,7 @@ enum CommuteEditing {
         }
         removeDownloads(routeIDs, from: downloads)
         notifications.forget(commuteId: id)
+        (answers ?? RouteSaveAnswers.shared).forget(commuteID: id)
         session?.commuteWasDeleted(id: id)
     }
 

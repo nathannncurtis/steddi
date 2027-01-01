@@ -96,6 +96,8 @@ final class DriveSession {
 
     @ObservationIgnored private var savedDrive: EndedDrive?
     @ObservationIgnored private var remindedCommuteID: UUID?
+    /// The first route on the preview screen, when a zone put it first.
+    @ObservationIgnored private var previewedDetour: ZoneDetour?
     @ObservationIgnored private var lastTouchAt: Date?
     @ObservationIgnored private var lastTimeRefreshAt = Date.distantPast
     /// Changes with every new route, so a fetch started for the old one is dropped.
@@ -203,6 +205,7 @@ final class DriveSession {
         phase = .routing
         isCalculatingRoute = true
         failedStart = nil
+        previewedDetour = nil
         directionQuestion = nil
         if location.wasNeverAsked { location.requestPermission() }
 
@@ -253,6 +256,8 @@ final class DriveSession {
             return
         }
         beginFresh(plan, context)
+        if let previewedDetour, previewedDetour.begins(with: plan.polyline) { note(previewedDetour) }
+        previewedDetour = nil
         warnOfZones(on: plan)
     }
 
@@ -397,7 +402,8 @@ final class DriveSession {
                 from: fix, context: context, preferences: preferences, zones: zones, alternates: true
             )
             guard routingToken == token else { return .busy }
-            if case .route(let choice)? = answer, choice.warning == nil {
+            if case .route(var choice)? = answer, choice.warning == nil {
+                choice.avoided = check.violatedZones
                 begin(choice, context, fresh: fresh)
                 return .started
             }
@@ -456,6 +462,7 @@ final class DriveSession {
 
         // The preview screen draws Apple's routes. A detour and a route found on the phone are not among them.
         if preview, !choice.isDetour, choice.phoneNotice == nil {
+            previewedDetour = ZoneDetour(around: choice.avoided, line: choice.routes[0].polyline)
             return .needsPreview(DrivePreview(
                 routes: Array(choice.routes.prefix(3)), context: context, preferences: preferences
             ))
@@ -467,8 +474,16 @@ final class DriveSession {
     private func begin(_ choice: DriveRouteChoice.Start, _ context: DriveContext, fresh: Bool) {
         let plan = choice.routes[0].adhocPlan
         begin(plan, context, fresh: fresh)
+        note(ZoneDetour(around: choice.avoided, line: plan.polyline))
         warnOfZones(on: plan, after: choice.phoneNotice)
         if choice.phoneNotice != nil { beginLiveCheck() }
+    }
+
+    /// Saving the way driven is not offered for a road the app chose because of a zone.
+    private func note(_ detour: ZoneDetour?) {
+        guard let detour, drive?.context.commuteID != nil else { return }
+        drive?.zoneDetour = detour
+        persistSnapshot()
     }
 
     private func startRoute(
@@ -840,6 +855,7 @@ final class DriveSession {
             refreshRemainingTime()
         case .switchTo(let index):
             let savedRouteID = drive.plan.savedRouteID
+            self.drive?.zoneDetour?.add(routes[index].polyline)
             restart(engine, on: routes[index].adhocPlan, saying: "Rerouting")
             mirror.suppressRerouteAfterRecovery(abandonedRouteID: savedRouteID, at: effects.now())
         }
@@ -1596,7 +1612,10 @@ final class DriveSession {
             offersRouteSave: false
         )
         if let recordID, let commuteID = drive.context.commuteID, let direction = drive.context.direction,
-           store.offersRouteSave(points: points, commuteID: commuteID, direction: direction) {
+           store.offersRouteSave(
+               points: points, recordID: recordID, commuteID: commuteID, direction: direction,
+               detour: drive.zoneDetour, now: effects.now()
+           ) {
             ended.offersRouteSave = true
             routeSaveOffer = ended
             remindedCommuteID = commuteID
@@ -1712,7 +1731,8 @@ final class DriveSession {
             destinationName: drive.context.destinationName,
             destinationLatitude: drive.context.destination?.latitude,
             destinationLongitude: drive.context.destination?.longitude,
-            lacksLiveTraffic: lacksLiveTraffic
+            lacksLiveTraffic: lacksLiveTraffic,
+            zoneDetour: drive.zoneDetour
         ))
     }
 
@@ -1784,6 +1804,7 @@ final class DriveSession {
         activeTripID = tripID
         resumedDriveID = snapshot.driveID
         install(plan: plan, context: context, id: snapshot.driveID, startedAt: snapshot.startedAt)
+        note(snapshot.zoneDetour)
         if snapshot.lacksLiveTraffic == true { beginLiveCheck() }
         warnOfZones(on: plan, isNewRoute: false)
         effects.speak("Resuming navigation to \(snapshot.destinationName).")

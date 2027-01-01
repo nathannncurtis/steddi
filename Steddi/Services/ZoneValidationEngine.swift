@@ -188,7 +188,7 @@ struct RouteValidationResult: Sendable {
         }
     }
 
-    private static func names(_ zones: [ZoneSnapshot]) -> String {
+    static func names(_ zones: [ZoneSnapshot]) -> String {
         var names = zones.compactMap(\.name).filter { !$0.isEmpty }
         let unnamed = zones.count - names.count
         if unnamed > 0 { names.append(unnamed == 1 ? "a no-go zone" : "\(unnamed) no-go zones") }

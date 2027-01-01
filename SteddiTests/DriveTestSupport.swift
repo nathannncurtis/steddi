@@ -218,7 +218,13 @@ final class FakeStore: DriveDataStore {
         return commute
     }
     func logCommuteStart(commuteID: UUID, direction: CommuteDirection) { loggedStarts += 1 }
-    func offersRouteSave(points: [GPSPoint], commuteID: UUID, direction: CommuteDirection) -> Bool { wantsRoute }
+    private(set) var offeredDetours: [ZoneDetour?] = []
+    func offersRouteSave(
+        points: [GPSPoint], recordID: UUID, commuteID: UUID, direction: CommuteDirection, detour: ZoneDetour?, now: Date
+    ) -> Bool {
+        offeredDetours.append(detour)
+        return wantsRoute
+    }
     func zones(for context: DriveContext, routeID: UUID?) -> ZoneAvoidanceService {
         ZoneAvoidanceService(zones: zoneList)
     }

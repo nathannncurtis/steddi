@@ -10,15 +10,18 @@ final class SwiftDataDriveStore: DriveDataStore {
     private let context: ModelContext
     private let offline: OfflineCacheService
     private let baseline: CommuteETABaseline
+    private let answers: RouteSaveAnswers
 
     init(
         container: ModelContainer,
         offline: OfflineCacheService,
-        baseline: CommuteETABaseline = CommuteETABaseline()
+        baseline: CommuteETABaseline = CommuteETABaseline(),
+        answers: RouteSaveAnswers? = nil
     ) {
         context = container.mainContext
         self.offline = offline
         self.baseline = baseline
+        self.answers = answers ?? RouteSaveAnswers.shared
     }
 
     // MARK: - Commutes
@@ -94,9 +97,16 @@ final class SwiftDataDriveStore: DriveDataStore {
         try? context.save()
     }
 
-    func offersRouteSave(points: [GPSPoint], commuteID: UUID, direction: CommuteDirection) -> Bool {
-        guard let commute = commute(id: commuteID) else { return false }
-        return CommuteRouteCheck.shouldOfferSave(points: points, commute: commute, direction: direction)
+    func offersRouteSave(
+        points: [GPSPoint], recordID: UUID, commuteID: UUID, direction: CommuteDirection, detour: ZoneDetour?, now: Date
+    ) -> Bool {
+        guard let commute = commute(id: commuteID),
+              CommuteRouteCheck.shouldOfferSave(points: points, commute: commute, direction: direction) else { return false }
+        return answers.shouldAsk(
+            about: CommuteRouteCheck.trimmed(points, target: commute.targetPlace(for: direction)?.coordinate),
+            driveID: recordID, commuteID: commuteID, direction: direction,
+            hasSavedRoute: !commute.drivableRoutes(for: direction).isEmpty, detour: detour, now: now
+        )
     }
 
     func commuteName(id: UUID) -> String? {
