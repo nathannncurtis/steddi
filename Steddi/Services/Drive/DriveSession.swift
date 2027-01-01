@@ -99,6 +99,9 @@ final class DriveSession {
     @ObservationIgnored private var lastFixSeenAt: Date?
     @ObservationIgnored private var arrivedAt: Date?
     @ObservationIgnored private var arrivedCoordinate: CLLocationCoordinate2D?
+    @ObservationIgnored private var rest = DriveRest()
+    /// Where the driver left for Apple Maps, while this drive's voice is quiet.
+    @ObservationIgnored private var leftForMaps: (routeToken: UUID, along: Double)?
     @ObservationIgnored private var routingToken: UUID?
     @ObservationIgnored private var housekeepingTask: Task<Void, Never>?
     @ObservationIgnored private(set) var autoAdvanceTask: Task<Void, Never>?
@@ -514,6 +517,7 @@ final class DriveSession {
             }
         )
         effects.keepScreenAwake(true)
+        rest = DriveRest()
 
         phase = .active
         tripArrival = nil
@@ -591,6 +595,8 @@ final class DriveSession {
         lastFixSeenAt = effects.now()
         lastFix = fix
         updateLocationHealth()
+        rest.note(fix)
+        tendRest()
         let engine = drive.engine
 
         switch phase {
@@ -603,6 +609,7 @@ final class DriveSession {
                 if !engine.isOffRoute, recovery.pendingEvent != nil, !recovery.isInFlight {
                     recovery.returnedToRoute()
                 }
+                endHushOnceFollowingRoute(engine)
                 tendZones(engine, fix)
                 tendRoute(engine)
                 activity.update(engine, usualDeltaMinutes(of: drive))
@@ -628,6 +635,45 @@ final class DriveSession {
     private func updateLocationHealth() {
         let health = location.health(now: effects.now())
         if health != locationHealth { locationHealth = health }
+    }
+
+    // MARK: - Standing still
+
+    /// A car broken down for an hour must not use up the battery the phone is needed for.
+    private func tendRest() {
+        guard phase == .active else { return }
+        let wasResting = rest.isResting
+        rest.update(
+            now: effects.now(), lastFixSeenAt: lastFixSeenAt,
+            isCharging: effects.isCharging(), emergencyIsOpen: effects.emergencyIsOpen()
+        )
+        guard rest.isResting != wasResting else { return }
+        if rest.isResting { location.easeNavigationMode() } else { location.enableNavigationMode() }
+        effects.keepScreenAwake(!rest.isResting)
+    }
+
+    // MARK: - Apple Maps open over the drive
+
+    static let hushedMeters = 1_609.0
+
+    func hushForMaps() {
+        guard let drive, phase == .active else { return }
+        leftForMaps = (routeToken, drive.engine.navPose?.distanceAlongRoute ?? 0)
+        effects.hush(true)
+    }
+
+    func endHush() {
+        guard leftForMaps != nil else { return }
+        leftForMaps = nil
+        effects.hush(false)
+    }
+
+    /// Still on the planned route a mile later: the driver only looked.
+    private func endHushOnceFollowingRoute(_ engine: NavigationEngine) {
+        guard let leftForMaps, leftForMaps.routeToken == routeToken, !engine.isOffRoute,
+              let along = engine.navPose?.distanceAlongRoute,
+              along - leftForMaps.along >= Self.hushedMeters else { return }
+        endHush()
     }
 
     // MARK: - Roads
@@ -897,6 +943,7 @@ final class DriveSession {
             handleTripArrival(tripID: tripID)
             return
         }
+        endHush()
         phase = .arrived
         arrivedAt = effects.now()
         arrivedCoordinate = fix.coordinate
@@ -1066,6 +1113,7 @@ final class DriveSession {
 
     private func stopDrive() {
         guard let drive else { return }
+        endHush()
         wiring.cancel()
         drive.engine.onOffRoute = nil
         drive.engine.stopNavigation()
@@ -1150,6 +1198,7 @@ final class DriveSession {
         }
         switch phase {
         case .active:
+            tendRest()
             zoneLines.expire(along: nil, now: now)
             showZoneLine()
             if now.timeIntervalSince(lastTimeRefreshAt) >= Self.timeRefreshSeconds,

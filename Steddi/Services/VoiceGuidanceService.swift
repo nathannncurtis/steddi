@@ -93,6 +93,13 @@ final class VoiceGuidanceService: GuidanceSpeaking {
     private var releaseGeneration = 0
     private var holdsSession = false
     private var isInterrupted = false
+    /// Another app was opened for directions, and two voices at once help nobody.
+    var isHushed = false {
+        didSet {
+            guard isHushed != oldValue else { return }
+            if isHushed { cutOff() } else if !isSilenced { onSpeechResumed?() }
+        }
+    }
     private var wasOnCall = false
     private var observers: [NSObjectProtocol] = []
 
@@ -217,7 +224,7 @@ final class VoiceGuidanceService: GuidanceSpeaking {
 
     // MARK: - Private
 
-    private var isSilenced: Bool { isInterrupted || calls.isOnCall }
+    private var isSilenced: Bool { isInterrupted || isHushed || calls.isOnCall }
 
     private func lose(_ request: SpeechRequest) {
         if let key = request.key { onPromptLost?(key) }
@@ -269,6 +276,10 @@ final class VoiceGuidanceService: GuidanceSpeaking {
 
     private func interruptionBegan() {
         isInterrupted = true
+        cutOff()
+    }
+
+    private func cutOff() {
         if let current = arbiter.current { lose(current) }
         arbiter.reset()
         currentID = nil

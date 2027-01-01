@@ -248,7 +248,14 @@ extension DriveEffects {
                     .map { "report-\($0.id.uuidString)" }
             },
             now: { Date() },
-            sleep: { try? await Task.sleep(for: $0) }
+            sleep: { try? await Task.sleep(for: $0) },
+            hush: { VoiceGuidanceService.shared.isHushed = $0 },
+            isCharging: {
+                UIDevice.current.isBatteryMonitoringEnabled = true
+                // Right after turning monitoring on the state is unknown, which counts as plugged in.
+                return UIDevice.current.batteryState != .unplugged
+            },
+            emergencyIsOpen: { DriveEmergencyScreen.shared.visit != nil }
         )
     }
 }

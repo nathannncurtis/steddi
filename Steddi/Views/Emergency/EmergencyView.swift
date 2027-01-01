@@ -136,6 +136,10 @@ struct EmergencyView: View {
         }
         .onDisappear {
             locationService?.wantsBestPosition = false
+            session?.endHush()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            session?.endHush()
         }
         .task {
             try? await Task.sleep(for: Self.settleTime)
@@ -337,6 +341,7 @@ struct EmergencyView: View {
 
     private func nearbyRow(icon: String, label: String, query: String) -> some View {
         Button {
+            session?.hushForMaps()
             open(
                 EmergencyActions.nearbyURL(query, coordinate: coordinate),
                 orSay: "Steddi couldn't open Apple Maps."
@@ -423,7 +428,9 @@ struct EmergencyView: View {
         }
         HapticService.shared.notify(.warning)
         openURL(url) { accepted in
-            if !accepted { failedAction = FailedAction(message: message) }
+            guard !accepted else { return }
+            session?.endHush()
+            failedAction = FailedAction(message: message)
         }
     }
 }

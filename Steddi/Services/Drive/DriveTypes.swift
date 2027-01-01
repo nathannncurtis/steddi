@@ -317,7 +317,13 @@ protocol DriveLocationSource: AnyObject {
     func requestPermission()
     func startUpdating()
     func enableNavigationMode()
+    /// Precise enough to notice the car driving off, and still on with the phone locked.
+    func easeNavigationMode()
     func disableNavigationMode()
+}
+
+extension DriveLocationSource {
+    func easeNavigationMode() {}
 }
 
 @MainActor
@@ -400,6 +406,10 @@ struct DriveEffects {
     var reportCamera: (CameraReportKind, CLLocationCoordinate2D, Double?) -> String?
     var now: () -> Date
     var sleep: (Duration) async -> Void
+    /// Keeps the voice quiet while another app gives directions.
+    var hush: (Bool) -> Void = { _ in }
+    var isCharging: () -> Bool = { true }
+    var emergencyIsOpen: () -> Bool = { false }
 }
 
 /// The one place a route is picked from fetched candidates, for a fresh start

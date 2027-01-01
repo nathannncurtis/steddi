@@ -163,8 +163,19 @@ final class FakeLocation: DriveLocationSource {
         wasNeverAsked = false
     }
     func startUpdating() {}
-    func enableNavigationMode() { navigationMode = true }
-    func disableNavigationMode() { navigationMode = false }
+    private(set) var isEased = false
+    func enableNavigationMode() {
+        navigationMode = true
+        isEased = false
+    }
+    func easeNavigationMode() {
+        navigationMode = true
+        isEased = true
+    }
+    func disableNavigationMode() {
+        navigationMode = false
+        isEased = false
+    }
 }
 
 @MainActor
@@ -314,6 +325,9 @@ final class DriveHarness {
     let commuteStarts = PendingCommuteStartStore()
     let uiRoutes = PendingUIRouteStore()
 
+    private(set) var isHushed = false
+    var isCharging = true
+    var emergencyIsOpen = false
     private(set) var spoken: [String] = []
     private(set) var haptics: [HapticEvent] = []
     private(set) var screenAwake: [Bool] = []
@@ -370,7 +384,10 @@ final class DriveHarness {
                 now: { clock.now },
                 sleep: { duration in
                     clock.advance(Double(duration.components.seconds) + Double(duration.components.attoseconds) / 1e18)
-                }
+                },
+                hush: { [unowned self] in self.isHushed = $0 },
+                isCharging: { [unowned self] in self.isCharging },
+                emergencyIsOpen: { [unowned self] in self.emergencyIsOpen }
             ),
             mirror: mirror,
             commuteStarts: commuteStarts,
