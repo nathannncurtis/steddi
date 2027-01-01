@@ -15,17 +15,23 @@ jobs:
           bash look/build.sh out
           u=$(xcrun simctl list devices available -j | jq -r '.devices["com.apple.CoreSimulator.SimRuntime.iOS-27-0"][]|select(.name=="iPhone 17")|.udid')
           xcrun simctl boot $u; xcrun simctl bootstatus $u -b > /dev/null
-          xcrun simctl io $u enumerate | tee out/before.txt
-          find /Applications/Xcode_27.1.app -maxdepth 4 -name "*.app" | head; 
-          for d in external CarPlay carplay; do echo "== $d"; xcrun simctl io $u screenConfig --display=$d power on || true; done
-          sleep 5; xcrun simctl io $u enumerate > out/after.txt; diff out/before.txt out/after.txt || true
-          xcrun simctl install $u out/Look.app; xcrun simctl launch $u test.look
-          sleep 15
-          for d in internal external; do xcrun simctl io $u screenshot --display=$d out/$d.png || true; done
-          xcrun simctl spawn $u log show --last 3m --style compact --predicate 'eventMessage contains "LOOK" or process contains "CarPlay"' > out/log.txt || true
+          set +e
+          xcrun simctl io $u screenConfig --display=CarPlay power on
+          sleep 6
+          xcrun simctl io $u enumerate | grep -iE "carplay|width|height|screen id|name" | head -40
+          xcrun simctl io $u screenConfig --help 2>&1 | head -20
+          xcrun simctl install $u out/Look.app
+          xcrun simctl privacy $u grant location test.look
+          for m in plain details; do
+            SIMCTL_CHILD_MODE=$m xcrun simctl launch --terminate-running-process $u test.look
+            sleep 14
+            xcrun simctl io $u screenshot --display=CarPlay out/$m.png
+          done
+          xcrun simctl io $u screenshot --display=internal out/phone.png
+          xcrun simctl spawn $u log show --last 4m --style compact --predicate 'eventMessage contains "LOOK" or process contains "CarPlay" or eventMessage contains "test.look"' > out/log.txt
           grep LOOK out/log.txt | head -40
-          xcrun simctl listapps $u | grep -iE "carplay|look" | head
-          ls -la out
+          cp ~/Library/Logs/DiagnosticReports/*.ips out/ 2>/dev/null
+          ls -la out; true
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
