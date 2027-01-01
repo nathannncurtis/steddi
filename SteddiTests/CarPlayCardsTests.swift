@@ -293,6 +293,15 @@ final class CarProcess {
             return canShare
         }
         print("CARDS filled sharing \(class_addMethod(type, NSSelectorFromString("vehicleSupportsDestinationSharing"), imp_implementationWithBlock(share), "B@:"))")
+        // The app waits on the main thread for these, and here that is also the car's main thread. Nothing else is ever up.
+        for name in ["getPresentedTemplateWithReply:", "getTopTemplateWithReply:", "getTemplatesWithReply:"] {
+            guard let method = class_getInstanceMethod(type, NSSelectorFromString(name)) else { print("CARDS no \(name)"); continue }
+            let answer: @convention(block) (AnyObject, @convention(block) (AnyObject?) -> Void) -> Void = { _, reply in
+                print("CARDS answered at once: \(name)")
+                reply(nil)
+            }
+            method_setImplementation(method, imp_implementationWithBlock(answer))
+        }
         for name in ["CPSTemplateInstance", "CPSTemplateEnvironment", "CPSApplicationStateMonitor", "CPSOverlayViewController",
                      "CPSBannerSource", "CPSMapTemplateViewController", "CPSNavigator", "CPNavigationManager"] {
             guard let type = NSClassFromString(name) else { print("CARDS no class \(name)"); continue }
