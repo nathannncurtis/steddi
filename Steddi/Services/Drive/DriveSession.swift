@@ -170,6 +170,12 @@ final class DriveSession {
         return outcome
     }
 
+    /// Calls off a start that is still looking for its route. A running drive is left alone.
+    func cancelStart() {
+        guard phase == .routing else { return }
+        end(.superseded)
+    }
+
     func dismissDirectionQuestion() {
         directionQuestion = nil
     }
@@ -295,6 +301,7 @@ final class DriveSession {
                 return .started
             }
         }
+        guard routingToken == token else { return .busy }
         begin(plan, context, fresh: fresh)
         warnOfZones(on: plan)
         return .started

@@ -8,6 +8,7 @@ class CarPlayDashboardDelegate: UIResponder, CPTemplateApplicationDashboardScene
     struct Buttons: Equatable {
         enum Kind: Equatable {
             case shortcuts
+            case finding
             case driving(instruction: String, eta: String, distance: String)
         }
         let kind: Kind
@@ -21,6 +22,8 @@ class CarPlayDashboardDelegate: UIResponder, CPTemplateApplicationDashboardScene
     private var needsFreshMap = false
     private var shown: Buttons?
     private var connection = 0
+
+    private var start: CarPlayStart?
 
     private var session: DriveSession? { DriveSession.shared }
 
@@ -118,6 +121,7 @@ class CarPlayDashboardDelegate: UIResponder, CPTemplateApplicationDashboardScene
     }
 
     static func buttons(for session: DriveSession, accent: String, locationProblem: LocationProblem?) -> Buttons {
+        if session.phase == .routing { return Buttons(kind: .finding, accent: accent) }
         guard session.phase == .active, let engine = session.drive?.engine else {
             return Buttons(kind: .shortcuts, accent: accent)
         }
@@ -140,13 +144,19 @@ class CarPlayDashboardDelegate: UIResponder, CPTemplateApplicationDashboardScene
             return [button("location.fill", [instruction, "Navigating"], [eta, distance]) {
                 $0.openMainScreen(.showNavigation)
             }]
+        case .finding:
+            return [button("car.fill", ["Finding the route", "Finding"], ["One moment"]) { _ in }, places()]
         case .shortcuts:
             return [
                 button("car.fill", ["Start Commute", "Commute"], ["Tap to navigate", "Go"]) { $0.startCommute() },
-                button("clock.fill", ["Recent Places", "Recents"], ["Navigate somewhere", "Places"]) {
-                    $0.openMainScreen(.showPlaces)
-                },
+                places(),
             ]
+        }
+    }
+
+    private func places() -> CPDashboardButton {
+        button("clock.fill", ["Recent Places", "Recents"], ["Navigate somewhere", "Places"]) {
+            $0.openMainScreen(.showPlaces)
         }
     }
 
@@ -175,15 +185,14 @@ class CarPlayDashboardDelegate: UIResponder, CPTemplateApplicationDashboardScene
             openMainScreen(.startCommute)
             return
         }
-        Task { @MainActor [weak self] in
-            let outcome = await app.driveSession.start(
-                .commute(id: row.id, direction: direction), preview: .whenCommuteAsks
-            )
+        let start = self.start ?? CarPlayStart(session: app.driveSession)
+        self.start = start
+        start.begin(.commute(id: row.id, direction: direction), preview: .whenCommuteAsks, finished: { [weak self] outcome in
             switch outcome {
             case .started, .busy: break
             case .needsPreview, .needsDirection, .failed: self?.openMainScreen(.startCommute)
             }
-        }
+        })
     }
 
     private func openMainScreen(_ link: DashboardLink) {

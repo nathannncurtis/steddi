@@ -1,5 +1,6 @@
 import Testing
 import Foundation
+import CarPlay
 import CoreLocation
 @testable import Steddi
 
@@ -59,6 +60,7 @@ private final class RecordingSurface: CarPlaySurface {
         log.append("dismiss")
     }
     func showSpeedLimit(_ text: String?) { limit = text }
+    func showFinding(_ isFinding: Bool) { log.append(isFinding ? "finding" : "found") }
     func showPhonePreview(_ open: OpenPreview) { log.append("preview:\(open.selectedIndex)") }
     func closePhonePreview(_ id: UUID) { log.append("closePreview") }
 }
@@ -165,6 +167,94 @@ struct CarPlayDriveCoordinatorTests {
         surface.clearLog()
         car.refresh()
         #expect(surface.log.isEmpty)
+    }
+
+    // MARK: - Starting from the car
+
+    /// No saved route, and a route service that takes a while.
+    private func slowRoutes() -> DriveHarness {
+        let h = DriveHarness()
+        h.placeFreshFix()
+        h.fetcher.delay = .milliseconds(200)
+        return h
+    }
+
+    private func place(_ name: String) -> DriveStartRequest {
+        .place(name: name, coordinate: DriveTestRoad.point(east: 8_000), address: nil)
+    }
+
+    @Test("A second press replaces the first: only the last place starts, and each row stops spinning once")
+    func lastPressWins() async {
+        let h = slowRoutes()
+        let start = CarPlayStart(session: h.session)
+        var stopped: [String] = [], outcomes: [String] = []
+        let first = start.begin(
+            place("Library"), preview: .never, stopped: { stopped.append("Library") },
+            finished: { _ in outcomes.append("Library") }
+        )
+        while h.session.phase != .routing { await Task.yield() }
+        let second = start.begin(
+            place("Museum"), preview: .never, stopped: { stopped.append("Museum") },
+            finished: { _ in outcomes.append("Museum") }
+        )
+        #expect(stopped == ["Library"])
+        await first.value
+        await second.value
+        #expect(h.session.drive?.context.destinationName == "Museum")
+        #expect(stopped == ["Library", "Museum"])
+        #expect(outcomes == ["Museum"])
+    }
+
+    @Test("Called off while the route is being found: no drive starts and nothing is reported")
+    func cancelledStart() async {
+        let h = slowRoutes()
+        let start = CarPlayStart(session: h.session)
+        var stops = 0, outcomes = 0
+        let task = start.begin(
+            place("Library"), preview: .never, stopped: { stops += 1 }, finished: { _ in outcomes += 1 }
+        )
+        while h.session.phase != .routing { await Task.yield() }
+        start.cancel()
+        await task.value
+        #expect(h.session.phase == .idle)
+        #expect(h.session.drive == nil)
+        #expect(h.session.failedStart == nil)
+        #expect(stops == 1)
+        #expect(outcomes == 0)
+    }
+
+    @Test("Calling off a start leaves a running drive alone")
+    func cancelWhileDriving() async {
+        let h = await started()
+        h.session.cancelStart()
+        #expect(h.session.phase == .active)
+    }
+
+    @Test("While a route is being found the car says so, and the split screen does too")
+    func finding() async {
+        let h = slowRoutes()
+        let car = coordinator(h)
+        car.start()
+        let start = CarPlayStart(session: h.session)
+        let task = start.begin(place("Library"), preview: .never, finished: { _ in })
+        while h.session.phase != .routing { await Task.yield() }
+        car.refresh()
+        await car.findingTask?.value
+        #expect(surface.log.last == "finding")
+        #expect(CarPlayDashboardDelegate.buttons(for: h.session, accent: "sage", locationProblem: nil).kind == .finding)
+        car.startCancelled()
+        #expect(surface.log.last == "found")
+        await task.value
+        #expect(h.session.drive == nil)
+    }
+
+    @Test("A list that is already open is found again, so no copy of it opens")
+    func openLists() {
+        let places = CPListTemplate(title: "Places", sections: [])
+        places.userInfo = "places"
+        let templates: [CPTemplate] = [CPListTemplate(title: "Commutes", sections: []), places]
+        #expect(CarPlayBrowser.open("places", in: templates) === places)
+        #expect(CarPlayBrowser.open("commutes", in: templates) == nil)
     }
 
     // MARK: - The phone's route choice

@@ -34,6 +34,7 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
     /// Set while the preview is the one open on the phone.
     private var phonePreview: UUID?
 
+    private var isFinding = false
     private var isPanning = false
     private var holdTask: Task<Void, Never>?
     private var pinchScale: CGFloat = 1
@@ -174,6 +175,11 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
         map.stopNavigation()
         guard mode != .preview else { return }
         mode = .idle
+        applyButtons()
+    }
+
+    func showFinding(_ isFinding: Bool) {
+        self.isFinding = isFinding
         applyButtons()
     }
 
@@ -366,6 +372,12 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
             return
         }
         switch mode {
+        case .idle where isFinding:
+            mapTemplate.mapButtons = mapButtons()
+            mapTemplate.leadingNavigationBarButtons = [
+                CPBarButton(title: "Cancel") { [weak self] _ in self?.coordinator?.startCancelled() },
+            ]
+            mapTemplate.trailingNavigationBarButtons = [Self.label("Finding the route")]
         case .idle:
             mapTemplate.mapButtons = mapButtons()
             mapTemplate.leadingNavigationBarButtons = [
@@ -419,10 +431,13 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
 
     /// The map itself may carry no overlays, so the limit sits in the bar as text that cannot be tapped.
     private func limitLabel() -> [CPBarButton] {
-        guard let speedLimit else { return [] }
-        let label = CPBarButton(title: "Limit \(speedLimit)") { _ in }
+        speedLimit.map { [Self.label("Limit \($0)")] } ?? []
+    }
+
+    private static func label(_ text: String) -> CPBarButton {
+        let label = CPBarButton(title: text) { _ in }
         label.isEnabled = false
-        return [label]
+        return label
     }
 
     @objc nonisolated private func settingsChanged() {

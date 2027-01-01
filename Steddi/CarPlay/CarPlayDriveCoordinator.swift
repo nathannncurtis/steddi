@@ -16,6 +16,8 @@ protocol CarPlaySurface: AnyObject {
     func finishTrip()
     func cancelTrip()
     func showIdle()
+    /// A route is being looked for, and the driver can still call it off.
+    func showFinding(_ isFinding: Bool)
     func present(_ alert: CarPlayAlert)
     func updateAlert(_ alert: CarPlayAlert)
     func dismissAlert()
@@ -64,6 +66,8 @@ final class CarPlayDriveCoordinator {
     private var phonePreview: UUID?
 
     private(set) var arrivalTask: Task<Void, Never>?
+    private(set) var findingTask: Task<Void, Never>?
+    private var showsFinding = false
 
     init(
         session: DriveSession,
@@ -100,6 +104,7 @@ final class CarPlayDriveCoordinator {
     func stop() {
         isRunning = false
         arrivalTask?.cancel()
+        findingTask?.cancel()
         if stage != .idle { surface?.cancelTrip() }
         stage = .idle
         surface = nil
@@ -116,6 +121,7 @@ final class CarPlayDriveCoordinator {
 
     func refresh() {
         guard isRunning else { return }
+        refreshFinding()
         refreshTrip()
         refreshAlert()
         if let phonePreview, session.openPreview?.id != phonePreview {
@@ -128,6 +134,11 @@ final class CarPlayDriveCoordinator {
 
     func endTapped() {
         end(.userEnded)
+    }
+
+    func startCancelled() {
+        session.cancelStart()
+        refresh()
     }
 
     func phonePreviewCancelled(_ id: UUID) {
@@ -146,6 +157,25 @@ final class CarPlayDriveCoordinator {
     }
 
     // MARK: - Trip
+
+    /// Most routes are found at once, and the bar should not flash for those.
+    private func refreshFinding() {
+        let isFinding = session.phase == .routing
+        guard isFinding != (findingTask != nil) else { return }
+        findingTask?.cancel()
+        findingTask = nil
+        guard isFinding else {
+            if showsFinding { surface?.showFinding(false) }
+            showsFinding = false
+            return
+        }
+        findingTask = Task { @MainActor [weak self] in
+            await self?.sleep(.seconds(1))
+            guard let self, !Task.isCancelled, self.isRunning, self.session.phase == .routing else { return }
+            self.showsFinding = true
+            self.surface?.showFinding(true)
+        }
+    }
 
     private func refreshTrip() {
         switch session.phase {
