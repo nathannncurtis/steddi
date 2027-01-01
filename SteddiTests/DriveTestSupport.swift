@@ -127,10 +127,11 @@ final class FakeFetcher: RouteFetching {
     }
 
     private(set) var detours: [[CLLocationCoordinate2D]] = []
+    var detoursFail = false
 
     func route(through points: [CLLocationCoordinate2D], preferences: RoutePreferences) async throws -> DirectionsRoute {
         detours.append(points)
-        if fails { throw TestFetchError() }
+        if fails || detoursFail { throw TestFetchError() }
         let distance = RouteGeometry.cumulativeDistances(points).last ?? 0
         return DirectionsRoute(
             encodedPolyline: PolylineEncoder.encode(points, precision: 6),
@@ -244,6 +245,7 @@ final class FakeStore: DriveDataStore {
     }
     func pauseTrip(id: UUID, now: Date) { pausedTrips += 1 }
     func models(for context: DriveContext) -> (commute: Commute?, trip: Trip?) { (nil, nil) }
+    let zoneLines = ZoneLineMemory(defaults: UserDefaults(suiteName: "zone-lines-\(UUID().uuidString)")!)
 }
 
 /// Holds no roads until `load`, then the same ones everywhere.

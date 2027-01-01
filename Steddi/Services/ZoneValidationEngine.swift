@@ -79,6 +79,7 @@ final class ZoneValidationEngine: Sendable {
         let total = RouteGeometry.cumulativeDistances(route).last ?? 0
         var violations: [ZoneViolation] = []
         var exempt: [ZoneSnapshot] = []
+        var exemptMeters = 0.0
 
         for zone in zones {
             guard let shape = ZoneShape(zone.geometry) else { continue }
@@ -86,6 +87,7 @@ final class ZoneValidationEngine: Sendable {
             let holdsDestination = ends.map { shape.contains($0.destination) } ?? false
             var counted: [ZoneVisit] = []
             var isExempt = false
+            var metersExempt = 0.0
 
             for visit in shape.visits(by: route) {
                 let isActive = Self.isActive(
@@ -96,15 +98,17 @@ final class ZoneValidationEngine: Sendable {
                 if (holdsOrigin && visit.start <= Self.endSnapMeters)
                     || (holdsDestination && visit.end >= total - Self.endSnapMeters) {
                     isExempt = true
+                    metersExempt += visit.metersInside
                 } else {
                     counted.append(visit)
                 }
             }
 
             if isExempt { exempt.append(zone) }
+            exemptMeters += metersExempt
             if !counted.isEmpty { violations.append(ZoneViolation(zone: zone, visits: counted)) }
         }
-        return RouteValidationResult(violations: violations, exemptZones: exempt)
+        return RouteValidationResult(violations: violations, exemptZones: exempt, exemptMeters: exemptMeters)
     }
 
     private static func isActive(
@@ -173,6 +177,8 @@ struct RouteValidationResult: Sendable {
     let violations: [ZoneViolation]
     /// Zones left out because the trip starts or ends inside them.
     let exemptZones: [ZoneSnapshot]
+    /// How far the route runs inside those.
+    var exemptMeters = 0.0
 
     var isValid: Bool { violations.isEmpty }
     var violationCount: Int { violations.count }
@@ -197,7 +203,7 @@ struct RouteValidationResult: Sendable {
         }
     }
 
-    private static func names(_ zones: [ZoneSnapshot]) -> String {
+    static func names(_ zones: [ZoneSnapshot]) -> String {
         var names = zones.compactMap(\.name).filter { !$0.isEmpty }
         let unnamed = zones.count - names.count
         if unnamed > 0 { names.append(unnamed == 1 ? "a no-go zone" : "\(unnamed) no-go zones") }

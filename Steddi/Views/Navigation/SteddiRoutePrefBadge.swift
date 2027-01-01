@@ -21,6 +21,7 @@ extension RoutePreferences {
     /// Only Apple's own routes say whether they have tolls or highways.
     func labels(for plan: RoutePlan?, lacksLiveTraffic: Bool) -> [String] {
         (lacksLiveTraffic ? [SteddiRoutePrefBadge.noTraffic] : [])
+            + [plan?.zoneNote].compactMap { $0 }.filter(\.isAvoided).map(\.label)
             + labels(hasTolls: plan?.mkRoute?.hasTolls, hasHighways: plan?.mkRoute?.hasHighways)
     }
 }
@@ -78,6 +79,7 @@ struct SteddiRoutePrefBadge: View {
         case noTraffic: return "wifi.slash"
         case "Tolls": return "dollarsign.circle.fill"
         case "Highways": return "road.lanes"
+        case _ where label.hasPrefix("Passes through"): return "exclamationmark.triangle.fill"
         default: return "checkmark.shield.fill"
         }
     }

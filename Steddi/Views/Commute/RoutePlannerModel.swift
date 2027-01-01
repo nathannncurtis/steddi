@@ -21,6 +21,8 @@ final class RoutePlannerModel {
     private(set) var route: DirectionsRoute?
     private(set) var isCalculating = false
     private(set) var message: String?
+    /// Names the no-go zones the planned route runs through.
+    private(set) var zoneWarning: String?
     private(set) var savedRoute: Route?
 
     /// What can clear `message`; nil when nothing on this card can.
@@ -75,6 +77,7 @@ final class RoutePlannerModel {
         route = nil
         message = nil
         remedy = nil
+        zoneWarning = nil
         guard let start, let target else {
             isCalculating = false
             let missing: CommuteEnd = commute.origin == nil ? .origin : .destination
@@ -156,11 +159,19 @@ final class RoutePlannerModel {
         case .complete, .tooShort:
             route = result
             orderingLine = line
+            zoneWarning = warning(on: ZoneCandidate(coordinates: line, duration: result.duration))
         case .startsElsewhere(let place):
             reportUnreachable(place, at: .start(of: direction))
         case .endsShort(let place, _):
             reportUnreachable(place, at: CommuteEnd.start(of: direction).other)
         }
+    }
+
+    /// At the hours the commute leaves. A route being planned has no zones of its own yet.
+    private func warning(on line: ZoneCandidate) -> String? {
+        guard let context = commute.modelContext else { return nil }
+        return ZoneAvoidanceService(in: context)
+            .validate(line, timing: .planning(commute: commute, direction: direction)).warning
     }
 
     private func reportUnreachable(_ place: String, at end: CommuteEnd) {

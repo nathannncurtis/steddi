@@ -51,6 +51,10 @@ struct ZoneAvoidanceService: Sendable {
     /// Fetches one route through the given points, in order.
     typealias DetourFetch = @Sendable ([CLLocationCoordinate2D]) async throws -> DirectionsRoute
 
+    /// What it may cost to drive less of a zone around the start or the end, and what it has to save.
+    static let homeZoneExtraSeconds: TimeInterval = 180
+    static let homeZoneMetersSaved = 150.0
+
     private static let detourMargins = [300.0, 1200.0]
     // MapKit throttles at about 50 requests a minute; two rounds stay near 20.
     private static let maximumDetourRounds = 2
@@ -130,15 +134,25 @@ struct ZoneAvoidanceService: Sendable {
     }
 
     /// The first candidate if it is clear, so zones never change a route that avoids them.
-    /// Otherwise the fastest clear one, or the one with the fewest meters inside zones.
+    /// Otherwise the fastest clear one, or the one with the fewest meters inside zones. Where a zone
+    /// holds the start or the end, a slightly slower way with clearly less of it goes first.
     func best(
         of candidates: [ZoneCandidate],
         timing: ZoneTiming = .now,
         calendar: Calendar = .current
     ) -> ZoneChoice? {
         let choices = leastCrossing(candidates, timing: timing, calendar: calendar)
-        if let first = choices.first, first.index == 0 { return first }
-        return choices.min { candidates[$0.index].duration < candidates[$1.index].duration }
+        let fastest = choices.min { candidates[$0.index].duration < candidates[$1.index].duration }
+        guard let first = choices.first, let pick = first.index == 0 ? first : fastest else { return nil }
+        let lighter = choices.filter {
+            pick.validation.exemptMeters - $0.validation.exemptMeters >= Self.homeZoneMetersSaved
+                && candidates[$0.index].duration - candidates[pick.index].duration <= Self.homeZoneExtraSeconds
+        }
+        return lighter.min { a, b in
+            let insideA = a.validation.exemptMeters, insideB = b.validation.exemptMeters
+            if insideA != insideB { return insideA < insideB }
+            return candidates[a.index].duration < candidates[b.index].duration
+        } ?? pick
     }
 
     /// `best(of:)`, and when every candidate crosses a zone, tries to drive around it.

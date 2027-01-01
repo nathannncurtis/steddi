@@ -10,6 +10,7 @@ final class SwiftDataDriveStore: DriveDataStore {
     private let context: ModelContext
     private let offline: OfflineCacheService
     private let baseline: CommuteETABaseline
+    let zoneLines = ZoneLineMemory()
 
     init(
         container: ModelContainer,

@@ -65,14 +65,15 @@ final class CarPlayRoutePreview {
         onChange?()
     }
 
-    /// Nil while the live time is still loading. The live time is for the first route; the others
-    /// keep their planned difference from it. Without a live time the planned one is shown.
+    /// Nil while the live time is still loading. The live time is for the quickest route, which is not
+    /// the first one when that goes around a zone; the others keep their planned difference from it.
+    /// Without a live time the planned one is shown.
     func seconds(for index: Int) -> TimeInterval? {
-        guard let first = routes.first, routes.indices.contains(index) else { return nil }
+        guard let quickest = routes.map(\.expectedTravelTime).min(), routes.indices.contains(index) else { return nil }
         let planned = routes[index].expectedTravelTime
         switch minutes {
         case .loading: return nil
-        case .live(let live): return max(60, live + planned - first.expectedTravelTime)
+        case .live(let live): return max(60, live + planned - quickest)
         case .unavailable: return planned
         }
     }

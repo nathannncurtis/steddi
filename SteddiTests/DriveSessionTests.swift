@@ -299,6 +299,69 @@ struct DriveSessionTests {
         #expect(h.session.drive?.plan.kind == .adhoc)
         #expect(h.session.drive?.plan.polyline.count == 3)
         #expect(h.session.zoneWarning == nil)
+        #expect(h.session.drive?.plan.zoneNote?.label == "Avoiding School")
+        #expect(h.spoken == ["Going around School, about 3 minutes longer."])
+
+        h.session.end(.userEnded)
+        h.placeFreshFix()
+        _ = await h.session.start(outbound)
+        #expect(h.session.drive?.plan.zoneNote?.label == "Avoiding School")
+        #expect(h.spoken.count == 1)
+    }
+
+    private func answerLate(_ h: DriveHarness) {
+        h.placeFreshFix()
+        h.useSavedCommute()
+        h.store.zoneList = [zone(east: 5_000)]
+        h.fetcher.delay = .seconds(4)
+        h.fetcher.respond = { origin, target in
+            var around = DriveTestRoad.fetched(from: origin, to: target, seconds: 900)
+            around.polyline = [origin, DriveTestRoad.point(east: 5_000, north: 1_500), target]
+            return [DriveTestRoad.fetched(from: origin, to: target, seconds: 700), around]
+        }
+    }
+
+    @Test("A slow answer does not hold the start: the saved route begins, and a clear road found while still parked replaces it")
+    func wayAroundFoundWhileParked() async {
+        let h = DriveHarness()
+        answerLate(h)
+        _ = await h.session.start(outbound)
+        #expect(h.session.drive?.plan.isSaved == true)
+        #expect(h.session.zoneWarning == nil)
+        #expect(h.spoken.isEmpty)
+
+        await h.session.wayAroundTask?.value
+        #expect(h.session.drive?.plan.kind == .adhoc)
+        #expect(h.guidanceSpeech.texts.contains("Going around School"))
+        #expect(h.session.zoneWarning == nil)
+    }
+
+    @Test("A clear road that leaves where the car already is comes too late: the saved route stays and its zone is named")
+    func wayAroundFoundTooLate() async {
+        let h = DriveHarness()
+        answerLate(h)
+        _ = await h.session.start(outbound)
+        let search = h.session.wayAroundTask
+        h.drive(from: 0, to: 200)
+        await search?.value
+        #expect(h.session.drive?.plan.isSaved == true)
+        #expect(h.session.zoneWarning == "Passes through School")
+        #expect(h.spoken == ["Passes through School."])
+    }
+
+    @Test("Still looking half a mile before the zone: the looking ends and the zone is named")
+    func wayAroundGivesUp() async {
+        let h = DriveHarness()
+        answerLate(h)
+        _ = await h.session.start(outbound)
+        let search = h.session.wayAroundTask
+        h.drive(from: 0, to: 3_900)
+        #expect(h.spoken.isEmpty)
+        h.drive(from: 3_913, to: 4_100)
+        #expect(h.spoken == ["Passes through School."])
+        await search?.value
+        #expect(h.session.drive?.plan.isSaved == true)
+        #expect(h.spoken.count == 1)
     }
 
     @Test("No signal and a no-go zone on the saved route: it is driven as saved and the zone is named")
@@ -315,21 +378,51 @@ struct DriveSessionTests {
         #expect(h.spoken == ["Passes through School."])
     }
 
-    @Test("A no-go zone stays named until it is behind the car")
-    func zoneWarningClears() async {
+    @Test("A no-go zone is named for a few seconds at the start, and once more just before it")
+    func zoneIsNamedWhereItMatters() async throws {
         let h = DriveHarness()
         h.useSavedCommute()
-        h.store.zoneList = [zone(east: 1_000)]
+        h.store.zoneList = [zone(east: 4_000)]
         h.fetcher.fails = true
+        func lines() -> [String] { h.guidanceSpeech.texts.filter { $0.hasSuffix("your route goes through School") } }
         _ = await h.session.start(outbound)
-        h.drive(from: 0, to: 700)
         #expect(h.session.zoneWarning == "Passes through School")
-        h.drive(from: 713, to: 1_300)
+        h.drive(from: 0, to: 300)
         #expect(h.session.zoneWarning == nil)
+        #expect(lines().isEmpty)
+
+        h.drive(from: 313, to: 2_700)
+        #expect(h.session.zoneWarning == "Passes through School")
+        #expect(h.session.zoneAhead?.name == "School")
+        #expect(lines().count == 1)
+        #expect(lines().first?.hasPrefix("In ") == true)
+
+        let key = try #require(h.session.zoneAhead?.key)
+        h.guidanceSpeech.onPromptLost?(key)
+        h.drive(from: 2_713, to: 3_000)
+        #expect(lines().count == 2)
+        #expect(h.session.zoneWarning == nil)
+        #expect(h.session.zoneAhead == nil)
+
+        h.drive(from: 3_013, to: 4_400)
+        #expect(lines().count == 2)
         #expect(h.spoken == ["Passes through School."])
     }
 
-    @Test("A new route after a missed turn that still enters the zone says so once and shows it")
+    @Test("The second morning the start line is shown without being spoken")
+    func zoneIsSpokenOncePerCommute() async {
+        let h = DriveHarness()
+        h.useSavedCommute()
+        h.store.zoneList = [zone(east: 5_000)]
+        h.fetcher.fails = true
+        _ = await h.session.start(outbound)
+        h.session.end(.userEnded)
+        _ = await h.session.start(outbound)
+        #expect(h.session.zoneWarning == "Passes through School")
+        #expect(h.spoken == ["Passes through School."])
+    }
+
+    @Test("A new route after a missed turn that still enters a zone already named does not name it again")
     func rerouteThroughZone() async {
         let h = DriveHarness()
         h.useSavedCommute()
@@ -338,11 +431,12 @@ struct DriveSessionTests {
         _ = await h.session.start(outbound)
         h.fetcher.fails = false
         await missTurn(h)
-        #expect(h.session.zoneWarning == "Passes through School")
-        #expect(h.spoken == ["Passes through School.", "Passes through School."])
+        #expect(h.wiring.rewarmed == 1)
+        #expect(h.session.zoneWarning == nil)
+        #expect(h.spoken == ["Passes through School."])
     }
 
-    @Test("Every road Apple offers crosses the zone: a detour is built past it and driven")
+    @Test("Every road Apple offers crosses the zone: the way around leads the choices, and the marked road is not warned of again")
     func detourAroundZone() async {
         let h = DriveHarness()
         h.placeFreshFix()
@@ -350,10 +444,34 @@ struct DriveSessionTests {
         let outcome = await h.session.start(
             .place(name: "Depot", coordinate: DriveTestRoad.point(east: 5_000), address: nil), preview: .always
         )
-        #expect(outcome.didStart)
+        guard case .needsPreview(let preview) = outcome else {
+            Issue.record("expected the route choices, got \(outcome)")
+            return
+        }
+        #expect(h.session.phase == .idle)
         #expect(!h.fetcher.detours.isEmpty)
-        #expect((h.session.drive?.plan.polyline.count ?? 0) >= 3)
-        #expect(h.session.zoneWarning == nil)
+        #expect(preview.routes.map(\.zoneNote?.label) == ["Avoiding School", "Passes through School"])
+        #expect(preview.routes[0].polyline.count >= 3)
+
+        h.session.begin(plan: preview.routes[1].adhocPlan, context: preview.context)
+        #expect(h.session.zoneWarning == "Passes through School")
+        #expect(h.spoken.isEmpty)
+    }
+
+    @Test("No way around in time: the choices still come, marked")
+    func noDetourStillPreviews() async {
+        let h = DriveHarness()
+        h.placeFreshFix()
+        h.store.zoneList = [zone(east: 2_500)]
+        h.fetcher.detoursFail = true
+        let outcome = await h.session.start(
+            .place(name: "Depot", coordinate: DriveTestRoad.point(east: 5_000), address: nil), preview: .always
+        )
+        guard case .needsPreview(let preview) = outcome else {
+            Issue.record("expected the route choices, got \(outcome)")
+            return
+        }
+        #expect(preview.routes.map(\.zoneNote?.label) == ["Passes through School"])
     }
 
     // MARK: - End and saving

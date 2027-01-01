@@ -193,6 +193,9 @@ final class NavigationEngine {
     @ObservationIgnored private var headingFollowsCourse = false
     @ObservationIgnored private var maneuversShown: Set<Int> = []
     @ObservationIgnored private var lostPromptKeys: Set<String> = []
+    /// Lines about a place further on, kept until the car is there so a lost one can be said again.
+    @ObservationIgnored private var linesAhead: [String: SpeechRequest] = [:]
+    @ObservationIgnored private var lostLineKeys: Set<String> = []
     @ObservationIgnored private var navigationToken = UUID()
     @ObservationIgnored private var tickTask: Task<Void, Never>?
 
@@ -299,7 +302,16 @@ final class NavigationEngine {
         navPose = nil
         snappedCoordinate = nil
 
-        speech.onPromptLost = { [weak self] key in _ = self?.lostPromptKeys.insert(key) }
+        linesAhead = [:]
+        lostLineKeys.removeAll()
+        speech.onPromptLost = { [weak self] key in
+            guard let self else { return }
+            if self.linesAhead[key] != nil {
+                self.lostLineKeys.insert(key)
+            } else {
+                self.lostPromptKeys.insert(key)
+            }
+        }
         speech.onSpeechResumed = { [weak self] in self?.rearmLostPrompts() }
 
         if checksSavedTime, expectedTravelTime != nil, totalRouteDistance > 0 {
@@ -468,6 +480,24 @@ final class NavigationEngine {
     /// new route's first maneuver is announced after it, from the next fix.
     func announceRerouting(_ text: String = "Rerouting") {
         speech.announce(SpeechRequest(priority: .rerouteStatus, body: text))
+    }
+
+    /// Says once, led by the distance to it, that something on the route is coming up. It waits behind
+    /// every turn, and is said again only if it was lost.
+    func announceAhead(_ body: String, at along: Double, key: String) {
+        let request = SpeechRequest(
+            priority: .roadAlert, body: body, distanceToAlong: along, validUntilAlong: along, key: key
+        )
+        linesAhead[key] = request
+        speech.announce(request)
+    }
+
+    private func repeatLostLines(along: Double) {
+        linesAhead = linesAhead.filter { $0.value.validUntilAlong ?? 0 > along }
+        for key in lostLineKeys {
+            lostLineKeys.remove(key)
+            if let request = linesAhead[key] { speech.announce(request) }
+        }
     }
 
     /// A fresher estimate of the time left from the current position replaces the plan's.
@@ -1085,6 +1115,7 @@ final class NavigationEngine {
             speech.announce(announcement.request)
             HapticService.shared.fire(.turnApproaching, taps: announcement.hapticTaps)
         }
+        repeatLostLines(along: along)
     }
 
     /// Prompts lost to a call or an interruption are spoken again if they are still true.

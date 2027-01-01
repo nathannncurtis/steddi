@@ -72,6 +72,7 @@ struct NavBannerTests {
         let named = NavDisplay.banner(driving("Turn right"), zoneWarning: "Passes through School")
         #expect(named.notice == "Passes through School")
         #expect(named.noticeSymbol == "exclamationmark.triangle.fill")
+        #expect(named.spoken.hasSuffix("Passes through School"))
         let lost = NavDisplay.banner(driving("Turn right"), gps: .lost, zoneWarning: "Passes through School")
         #expect(lost.notice == "GPS signal lost")
         #expect(lost.noticeSymbol == "location.slash.fill")

@@ -253,7 +253,8 @@ enum NavDisplay {
         }
         banner.next = nextTurn(readout, simplified: simplified, unit: unit)
         banner.spoken = spoken([
-            banner.notice, gps == .waiting ? "Waiting for GPS" : readout.stepDistance, readout.instruction
+            gps.notice, gps == .waiting ? "Waiting for GPS" : readout.stepDistance, readout.instruction,
+            gps.notice == nil ? zoneWarning : nil
         ])
         return banner
     }

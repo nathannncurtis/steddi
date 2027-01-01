@@ -440,6 +440,29 @@ struct CarPlayDriveCoordinatorTests {
         #expect(surface.alert == nil)
     }
 
+    @Test("A no-go zone coming up shows a card in the car for a few seconds")
+    func zoneAhead() async throws {
+        let h = DriveHarness()
+        h.useSavedCommute()
+        let zone = ZoneSnapshot(
+            id: UUID(), name: "School zone",
+            geometry: .circle(center: DriveTestRoad.point(east: 4_000), radiusMeters: 200), timeWindow: nil
+        )
+        h.store.zoneList = [zone]
+        h.fetcher.fails = true
+        _ = await h.session.start(.commute(id: nil, direction: .originToDestination))
+        let car = coordinator(h)
+        car.start()
+        #expect(surface.alert == nil)
+        h.drive(from: 0, to: 2_700)
+        car.refresh()
+        #expect(surface.alert == .zone(id: zone.id, name: "School zone"))
+        h.clock.advance(ZoneLines.shownSeconds)
+        h.session.housekeep()
+        car.refresh()
+        #expect(surface.alert == nil)
+    }
+
     @Test("A camera ahead shows once with its distance and an estimated limit marked as such")
     func cameraAlert() async throws {
         let h = await started()

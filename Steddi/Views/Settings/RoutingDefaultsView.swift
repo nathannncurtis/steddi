@@ -74,7 +74,7 @@ struct RoutingDefaultsView: View {
             } header: {
                 Text("No-Go Zones")
             } footer: {
-                Text("Steddi goes around these areas when it finds a way. If it can't, voice guidance says so when the drive starts. A zone around your start or destination doesn't count. Tap a zone to change it, or swipe to delete it.")
+                Text("Steddi goes around these areas when it finds a way, and tells you when it can't. If a zone covers your start or destination, Steddi picks the way with the least of it, as long as that costs no more than 3 minutes. Tap a zone to change it, or swipe to delete it.")
             }
         }
         .navigationTitle("Routing Defaults")

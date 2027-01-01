@@ -57,6 +57,7 @@ final class CarPlayDriveCoordinator {
 
     private var alert: CarPlayAlert?
     private var acknowledgedCameras: Set<String> = []
+    private var acknowledgedZone: UUID?
     private var continuedNotice: UUID?
 
     private(set) var arrivalTask: Task<Void, Never>?
@@ -293,6 +294,7 @@ final class CarPlayDriveCoordinator {
         stops = nil
         arrivedName = nil
         acknowledgedCameras = []
+        acknowledgedZone = nil
         if limit != nil {
             limit = nil
             surface?.showSpeedLimit(nil)
@@ -302,7 +304,7 @@ final class CarPlayDriveCoordinator {
     // MARK: - Alerts
 
     /// CarPlay shows one navigation alert at a time. A stop that needs an answer comes first, then
-    /// a camera, which is brief, then a faster route.
+    /// a camera and a no-go zone, which are brief, then a faster route.
     private func wantedAlert() -> CarPlayAlert? {
         if session.awaitingNextLeg, let notice = session.tripArrival {
             return .nextLeg(
@@ -317,6 +319,9 @@ final class CarPlayDriveCoordinator {
         if let camera = engine.approachingCamera, camera.alertClass != .iconOnly,
            !acknowledgedCameras.contains(camera.alertID) {
             return CarPlayGuidance.cameraAlert(camera, limit: limit, unit: unit())
+        }
+        if let zone = session.zoneAhead, zone.id != acknowledgedZone {
+            return .zone(id: zone.id, name: zone.name)
         }
         if let suggestion = mirror.rerouteSuggestion {
             return .fasterRoute(
@@ -349,6 +354,8 @@ final class CarPlayDriveCoordinator {
             session.continueTrip()
         case .camera(let id, _, _, _):
             acknowledgedCameras.insert(id)
+        case .zone(let id, _):
+            acknowledgedZone = id
         case .fasterRoute(let routeID, _, _):
             session.switchRoute(to: routeID)
             mirror.rerouteSuggestion = nil
@@ -366,6 +373,8 @@ final class CarPlayDriveCoordinator {
             end(.userEnded)
         case .camera(let id, _, _, _):
             acknowledgedCameras.insert(id)
+        case .zone(let id, _):
+            acknowledgedZone = id
         case .fasterRoute:
             mirror.dismissRerouteSuggestion()
         case .arrived:
