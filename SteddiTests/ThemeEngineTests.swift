@@ -278,11 +278,16 @@ struct SunAndCloudsTests {
     func calmMoment() {
         var moment = CalmMoment()
         let start = Date(timeIntervalSince1970: 1_750_000_000)
-        #expect(!moment.isCalm(turn: 3, metersToTurn: 2_000, speedMPS: 20, at: start), "Just turned")
-        #expect(moment.isCalm(turn: 3, metersToTurn: 2_000, speedMPS: 20, at: start.addingTimeInterval(5)))
-        #expect(!moment.isCalm(turn: 3, metersToTurn: 290, speedMPS: 20, at: start.addingTimeInterval(90)))
-        #expect(moment.isCalm(turn: 3, metersToTurn: 290, speedMPS: 0, at: start.addingTimeInterval(95)))
-        #expect(!moment.isCalm(turn: 4, metersToTurn: 2_000, speedMPS: 20, at: start.addingTimeInterval(100)))
+        func isCalm(turn: Int, metersToTurn: Double, speedMPS: Double, after seconds: TimeInterval) -> Bool {
+            moment.isCalm(
+                turn: turn, metersToTurn: metersToTurn, speedMPS: speedMPS, at: start.addingTimeInterval(seconds)
+            )
+        }
+        #expect(!isCalm(turn: 3, metersToTurn: 2_000, speedMPS: 20, after: 0), "Just turned")
+        #expect(isCalm(turn: 3, metersToTurn: 2_000, speedMPS: 20, after: 5))
+        #expect(!isCalm(turn: 3, metersToTurn: 290, speedMPS: 20, after: 90))
+        #expect(isCalm(turn: 3, metersToTurn: 290, speedMPS: 0, after: 95))
+        #expect(!isCalm(turn: 4, metersToTurn: 2_000, speedMPS: 20, after: 100))
     }
 }
 
