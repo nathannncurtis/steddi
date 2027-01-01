@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import CoreLocation
 import MapKit
@@ -116,6 +117,10 @@ final class LiveEngineWiring: DriveEngineWiring {
                 VoiceGuidanceService.shared.speak("\(snapshot.kind.spokenName) ahead")
             }
         }
+        engine.isHeardInCar = {
+            NavigationStateManager.shared.isCarPlayActive
+                || AVAudioSession.sharedInstance().currentRoute.outputs.contains { $0.portType == .carAudio }
+        }
         // Value copies: the route can be deleted under the drive.
         conditions = savedRouteID
             .flatMap { NavigationStateManager.fetchLiveRoute(id: $0, in: container.mainContext) }
@@ -172,7 +177,7 @@ final class DriveRecorder: DriveRecording {
         context = container.mainContext
     }
 
-    var points: [GPSPoint] { trace.current?.points ?? [] }
+    var points: [GPSPoint] { trace.current?.kept.points ?? [] }
 
     func begin(id: UUID, commuteID: UUID?, direction: CommuteDirection?, routeID: UUID?, at date: Date) {
         trace.begin(id: id, commuteID: commuteID, direction: direction, routeID: routeID, at: date)
@@ -180,7 +185,10 @@ final class DriveRecorder: DriveRecording {
 
     func resume(id: UUID) { trace.resume(id: id) }
     func append(_ fix: CLLocation) { trace.append(fix) }
+    func setPlace(_ place: DrivePlace) { trace.setPlace(place) }
     func markArrived(at date: Date) { trace.markArrived(at: date) }
+    func trim(to date: Date) { trace.trim(to: date) }
+    func reopen() { trace.reopen() }
 
     func finish() -> UUID? {
         if storeIsTemporary {
@@ -219,7 +227,7 @@ extension DriveActivity {
                     engine: engine, isOffRoute: engine.isOffRoute, usualDeltaMinutes: usualDeltaMinutes
                 )
             },
-            hold: { LiveActivityService.shared.holdForNextLeg() },
+            hold: { LiveActivityService.shared.holdForNextLeg(nextStop: $0) },
             end: { reason in
                 switch reason {
                 case .arrived:
@@ -227,7 +235,8 @@ extension DriveActivity {
                 case .cancelled:
                     LiveActivityService.shared.endActivity(reason: .cancelled)
                 }
-            }
+            },
+            holdArrived: { LiveActivityService.shared.holdArrived(engine: $0) }
         )
     }
 }
@@ -240,7 +249,8 @@ extension DriveEffects {
             keepScreenAwake: { UIApplication.shared.isIdleTimerDisabled = $0 },
             scheduleRouteSavePrompt: { destinationName, recordID in
                 ArrivalNotificationService.shared.scheduleRoutePrompt(
-                    destinationName: destinationName, driveRecordID: recordID
+                    destinationName: destinationName, driveRecordID: recordID,
+                    zoneNames: RouteSaveAnswers.shared.zoneNames(driveID: recordID)
                 )
             },
             cancelRouteSavePrompt: { ArrivalNotificationService.shared.cancelPending() },
@@ -256,6 +266,13 @@ extension DriveEffects {
             },
             now: { Date() },
             sleep: { try? await Task.sleep(for: $0) },
+            isOnScreen: {
+                UIApplication.shared.connectedScenes.contains {
+                    $0.activationState == .foregroundActive || $0.activationState == .foregroundInactive
+                }
+            },
+            isPhoneLocked: { !UIApplication.shared.isProtectedDataAvailable },
+            isInTunnel: { TunnelDetectionService.shared.status == .inTunnel },
             hush: { VoiceGuidanceService.shared.isHushed = $0 },
             isCharging: {
                 UIDevice.current.isBatteryMonitoringEnabled = true

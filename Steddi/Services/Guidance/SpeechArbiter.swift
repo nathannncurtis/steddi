@@ -25,12 +25,20 @@ struct SpeechRequest {
     var validUntilAlong: Double? = nil
     /// Identifies a maneuver prompt so a lost one can be reported.
     var key: String? = nil
+    /// Why the driver is told this, said before it.
+    var lead: String? = nil
 
     /// The words to speak with the car at `along`.
     func text(at along: Double?) -> String {
-        guard let distanceToAlong, let along else { return body }
-        guard let amount = SpokenText.distanceAmount(meters: distanceToAlong - along) else { return body }
-        return "In \(amount), \(SpokenText.midSentence(body))"
+        let amount = distanceToAlong.flatMap { target in
+            along.flatMap { SpokenText.distanceAmount(meters: target - $0) }
+        }
+        switch (lead, amount) {
+        case (nil, nil): return body
+        case (nil, let amount?): return "In \(amount), \(SpokenText.midSentence(body))"
+        case (let lead?, nil): return "\(lead), \(SpokenText.midSentence(body))"
+        case (let lead?, let amount?): return "\(lead), in \(amount) \(SpokenText.midSentence(body))"
+        }
     }
 }
 

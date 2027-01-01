@@ -37,6 +37,8 @@ struct NavigationAttributes: ActivityAttributes {
         var tripName: String? = nil
         var legIndex: Int? = nil
         var totalLegs: Int? = nil
+        /// Where the trip goes on to, while it stands at a stop.
+        var nextStopName: String? = nil
 
         /// Minutes over (positive) or under the usual time.
         var usualDeltaMinutes: Int? = nil
@@ -81,6 +83,13 @@ extension NavigationAttributes.ContentState {
                 detail: destinationName, compact: "Arrived"
             )
         }
+        if phase == .stopReached {
+            return Display(
+                symbol: "mappin.circle.fill", headline: "Stop reached",
+                detail: nextStopName.map { "Next: \($0)" } ?? destinationName, compact: "Stop",
+                leg: nextStopName == nil ? legText : nil
+            )
+        }
         if isStale {
             return Display(
                 symbol: "location.slash.fill", headline: "Not updating",
@@ -97,11 +106,6 @@ extension NavigationAttributes.ContentState {
             )
         }
         switch phase {
-        case .stopReached:
-            return Display(
-                symbol: "mappin.circle.fill", headline: "Stop reached",
-                detail: destinationName, compact: "Stop", leg: legText
-            )
         case .offRoute:
             let isRerouting = isRerouting ?? false
             return Display(
@@ -109,7 +113,7 @@ extension NavigationAttributes.ContentState {
                 detail: isRerouting ? "Finding a new way to \(destinationName)" : destinationName,
                 compact: isRerouting ? "Rerouting" : "Off route", leg: legText
             )
-        case .navigating, .arrived:
+        case .navigating, .stopReached, .arrived:
             return Display(
                 symbol: NavigationAttributes.shownSymbol(maneuverSymbol),
                 headline: stepDistance.isEmpty ? instruction : stepDistance,

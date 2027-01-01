@@ -184,7 +184,9 @@ extension TripRoadKeeper {
             },
             findLine: { link in
                 await TimeLimit.value(within: lineSeconds) {
-                    guard let route = try? await DirectionsService().fetchRoute(from: link.from, to: link.to) else { return nil }
+                    guard let route = try? await DirectionsService().fetchRoute(
+                        from: link.from, to: link.to, preferences: link.preferences
+                    ) else { return nil }
                     return PolylineEncoder.decode(route.encodedPolyline, precision: 6)
                 }
             },

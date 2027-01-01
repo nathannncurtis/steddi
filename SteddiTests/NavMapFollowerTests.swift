@@ -84,6 +84,26 @@ struct NavMapFollowerTests {
         expectLine(follower, matches: engine)
     }
 
+    @Test("The pin stands on the map near the place and leaves with the drive")
+    func destinationPin() {
+        let engine = NavigationEngine()
+        start(engine, on: north(0, 300))
+        engine.marksDestination = true
+        let (follower, map) = makeFollower(for: engine)
+        follower.start(route: engine.routePolylineCoordinates, at: 0)
+        defer { engine.stopNavigation() }
+        step(follower, 0)
+        step(follower, 0.1)
+        #expect(map.annotations.filter { $0 is DestinationAnnotation }.count == 1)
+        engine.marksDestination = false
+        step(follower, 0.2)
+        #expect(follower.destinationMark == nil)
+        engine.marksDestination = true
+        step(follower, 0.3)
+        follower.stop()
+        #expect(!map.annotations.contains { $0 is DestinationAnnotation })
+    }
+
     @Test("Two kilometers of driving never takes the line down")
     func lineSurvivesProgress() throws {
         let engine = NavigationEngine()

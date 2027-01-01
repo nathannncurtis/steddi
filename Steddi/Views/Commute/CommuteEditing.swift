@@ -162,14 +162,26 @@ enum CommuteEditing {
     }
 
     static func deletionRequest(for route: Route, isDriving: Bool) -> DeletionRequest {
-        let loss = route.source == .recorded
-            ? "Steddi recorded it while you drove. To get it back you'd have to drive it again."
-            : "You can plan it again on the map."
+        let loss: String
+        if route.source != .recorded {
+            loss = "You can plan it again on the map."
+        } else if let drive = storedDrive(behind: route) {
+            loss = "You can save it again from your drive on \(drive.dateText()), in Drive history."
+        } else {
+            loss = "Steddi recorded it while you drove. To get it back you'd have to drive it again."
+        }
         return DeletionRequest(
             id: route.id,
             title: "Delete \u{201C}\(route.label)\u{201D}?",
             message: isDriving ? "\(loss) \(drivingNote)" : loss
         )
+    }
+
+    private static func storedDrive(behind route: Route) -> DriveRecord? {
+        let id: UUID? = route.id
+        var drives = FetchDescriptor<DriveRecord>(predicate: #Predicate { $0.wasConverted && $0.routeID == id })
+        drives.fetchLimit = 1
+        return try? route.modelContext?.fetch(drives).first
     }
 
     static func deleteRoute(
@@ -219,7 +231,7 @@ enum CommuteEditing {
     private static let drivingNote = "You're driving it now. Directions keep going until you end the drive."
 
     static func deletionRequest(for commute: Commute, isDriving: Bool) -> DeletionRequest {
-        let loss = "Its saved routes are deleted too. Past drives stay in Analytics."
+        let loss = "Its saved routes are deleted too. Past drives stay in Drive history."
         return DeletionRequest(
             id: commute.id,
             title: "Delete \u{201C}\(commute.name)\u{201D}?",
@@ -235,7 +247,8 @@ enum CommuteEditing {
         context: ModelContext,
         downloads: OfflineCacheService,
         session: DriveSession?,
-        notifications: CommuteNotificationCenter = .shared
+        notifications: CommuteNotificationCenter = .shared,
+        answers: RouteSaveAnswers? = nil
     ) throws {
         let id = commute.id
         let routeIDs = Set(commute.orderedRoutes.map(\.id))
@@ -248,7 +261,8 @@ enum CommuteEditing {
         }
         removeDownloads(routeIDs, from: downloads)
         notifications.forget(commuteId: id)
-        if let session, session.routeSaveOffer?.commuteID == id { session.clearRouteSaveOffer() }
+        (answers ?? RouteSaveAnswers.shared).forget(commuteID: id)
+        session?.commuteWasDeleted(id: id)
     }
 
     /// iOS shows its question once, so it is asked only when alerts could arrive.

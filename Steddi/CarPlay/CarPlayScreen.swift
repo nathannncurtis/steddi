@@ -24,6 +24,7 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
     private var mode: Mode = .idle
     private var trip: CPTrip?
     private var navigation: CPNavigationSession?
+    private var isHeldForReroute = false
     private var maneuvers: [(spec: CarPlayManeuver, item: CPManeuver)] = []
     private var speedLimit: String?
     private var voiceShown = VoiceGuidanceService.shared.enabled
@@ -141,6 +142,7 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
     func pause(_ reason: CarPlayPause) {
         let text = reason.explanation
         let color = Self.cardColor.uiColor
+        isHeldForReroute = reason == .rerouting
         switch reason {
         case .rerouting: navigation?.pauseTrip(for: .rerouting, description: text, turnCardColor: color)
         case .offRoute: navigation?.pauseTrip(for: .proceedToRoute, description: text, turnCardColor: color)
@@ -159,6 +161,9 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
         let lanes = CPLaneGuidance()
         lanes.lanes = []
         lanes.instructionVariants = first.instructions
+        // CarPlay closes the app when a trip resumes from any pause but this one.
+        if !isHeldForReroute { pause(.rerouting) }
+        isHeldForReroute = false
         navigation.resumeTrip(updatedRouteInformation: CPRouteInformation(
             maneuvers: items,
             laneGuidances: [],
@@ -253,15 +258,15 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
                 ["Save \(NavigationAttributes.ContentState.duration(minutes: minutes))"],
                 [name.map { $0.isEmpty ? "Faster route" : "Faster route: \($0)" } ?? "Faster route"]
             )
-        case .arrived(_, let name):
-            return (["You have arrived", "Arrived"], [name])
+        case .arrived(_, let name, let side):
+            return (side.words.map { [$0] } ?? ["You have arrived", "Arrived"], [name])
         }
     }
 
     private func navigationAlert(_ alert: CarPlayAlert) -> CPNavigationAlert {
         let parts: (accept: String, decline: String?, icon: String)
         switch alert {
-        case .nextLeg: parts = ("Continue", "Pause Trip", NavigationAttributes.arrivalSymbol)
+        case .nextLeg: parts = ("Start Next Leg", "Pause Trip", NavigationAttributes.arrivalSymbol)
         case .camera(_, _, _, let symbol): parts = ("OK", nil, symbol)
         case .zone: parts = ("OK", nil, "exclamationmark.triangle.fill")
         case .fasterRoute: parts = ("Switch", "Stay", "arrow.triangle.branch")
@@ -329,9 +334,12 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
             let summary = route.name.isEmpty ? "Route \(index + 1)" : "Via \(route.name)"
             let choice = CPRouteChoice(
                 summaryVariants: [summary],
-                additionalInformationVariants: Self.details(of: route, distance: CarPlayRoutePreview.detail(
-                    index, seconds: times, distance: unit.formatNavDistance(meters: route.distance)
-                )),
+                additionalInformationVariants: Self.details(
+                    of: route, labels: drivePreview.labels(for: index),
+                    distance: CarPlayRoutePreview.detail(
+                        index, seconds: times, distance: unit.formatNavDistance(meters: route.distance)
+                    )
+                ),
                 selectionSummaryVariants: [summary]
             )
             choice.userInfo = index
@@ -357,9 +365,11 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
     }
 
     /// Longest first; a route's no-go zone stays in the short one.
-    static func details(of route: FetchedRoute, distance: String) -> [String] {
-        guard let note = route.zoneNote else { return [distance] }
-        return ["\(distance), \(note.label)", note.label]
+    static func details(of route: FetchedRoute, labels: [String], distance: String) -> [String] {
+        guard let first = labels.first else { return [distance] }
+        let all = ([distance] + labels).joined(separator: ", ")
+        let short = route.zoneNote?.label ?? distance
+        return labels.count > 1 ? [all, "\(distance), \(first)", short] : [all, short]
     }
 
     static func choiceOrder(count: Int, selected: Int) -> [Int] {

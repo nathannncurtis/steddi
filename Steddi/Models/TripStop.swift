@@ -13,6 +13,8 @@ final class TripStop {
     var address: String?
     var notes: String?             // User memo, e.g. "lunch spot", "photo op"
     var arrivalTime: Date?         // Captured when the user arrives
+    /// True while the name is only its place in the list, because Apple had none to give yet.
+    var needsName: Bool?
 
     /// Optional saved route for the leg ENDING at this stop.
     @Relationship(deleteRule: .cascade)
@@ -45,6 +47,21 @@ final class TripStop {
         self.notes = notes
     }
 
+    static func placeholder(at index: Int) -> String { "Stop \(index + 1)" }
+
+    func rename(to name: String) {
+        guard name != self.name else { return }
+        self.name = name
+        needsName = nil
+    }
+
+    func take(_ found: PlaceLookup.Found) {
+        guard needsName == true else { return }
+        name = found.name
+        address = address ?? found.address
+        needsName = nil
+    }
+
     /// Points the stop at a new place. Saved legs into and out of the old spot no longer fit, so they go.
     func move(to name: String, address: String?, coordinate: CLLocationCoordinate2D) {
         let ordered = trip?.orderedStops ?? []
@@ -56,6 +73,8 @@ final class TripStop {
         }
         self.name = name
         self.address = address
+        needsName = nil
+        trip?.changedAt = Date()
         latitude = coordinate.latitude
         longitude = coordinate.longitude
     }

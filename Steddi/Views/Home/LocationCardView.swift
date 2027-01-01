@@ -7,6 +7,8 @@ struct LocationCardView<Menu: View>: View {
     let delayMinutes: Int?
     /// Optional category for the color/label chip. nil hides the chip.
     var category: PlaceCategory? = nil
+    /// A drive there is being looked for.
+    var isWorking = false
     let onTap: () -> Void
     /// Optional trailing overflow menu (review links, delete, etc.).
     @ViewBuilder var trailingMenu: () -> Menu
@@ -40,9 +42,15 @@ struct LocationCardView<Menu: View>: View {
         Button(action: onTap) {
             HStack(spacing: 12) {
                 // Icon with amber accent background
-                Image(systemName: icon)
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(SteddiTheme.accent)
+                Group {
+                    if isWorking {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image(systemName: icon)
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(SteddiTheme.accent)
+                    }
+                }
                     .frame(width: 36, height: 36)
                     .background(SteddiTheme.accentSubtle, in: RoundedRectangle(cornerRadius: SteddiTheme.radiusSmall))
 
@@ -112,7 +120,7 @@ struct LocationCardView<Menu: View>: View {
                     )
             }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.steddiPress)
     }
 }
 

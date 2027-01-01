@@ -18,6 +18,7 @@ final class CarPlayStart {
     func begin(
         _ request: DriveStartRequest,
         preview: DrivePreviewPolicy,
+        waits: Bool = false,
         stopped: @escaping () -> Void = {},
         finished: @escaping (DriveStartOutcome) -> Void
     ) -> Task<Void, Never> {
@@ -28,7 +29,7 @@ final class CarPlayStart {
         current = (id, stopped)
         return Task { @MainActor [weak self] in
             guard let self, self.current?.id == id else { return }
-            let outcome = await self.session.start(request, preview: preview, saysStart: true)
+            let outcome = await self.session.start(request, preview: preview, waits: waits, saysStart: true)
             guard self.current?.id == id else { return }
             self.current = nil
             stopped()

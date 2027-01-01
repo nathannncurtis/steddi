@@ -7,6 +7,8 @@ struct TripCardView: View {
     let trip: Trip
     /// Formatted distance from the current location to the next stop.
     let distanceToNextStop: String?
+    /// A drive to the next stop is being looked for.
+    var isWorking = false
     let onTap: () -> Void
     var onEdit: () -> Void = {}
     var onArchive: () -> Void = {}
@@ -14,11 +16,8 @@ struct TripCardView: View {
 
     private var totalStops: Int { trip.orderedStops.count }
 
-    /// "2/5 stops" while in progress, "5 stops" before starting.
     private var progressBadge: String {
-        if trip.isInProgress {
-            return "\(trip.currentStopIndex + 1)/\(totalStops) stops"
-        }
+        if trip.isInProgress { return "Next: stop \(trip.legNumber) of \(totalStops)" }
         return "\(totalStops) stop\(totalStops == 1 ? "" : "s")"
     }
 
@@ -49,17 +48,20 @@ struct TripCardView: View {
                             in: Capsule()
                         )
 
-                    Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold))
-                        // Tappable affordance — promote under high contrast.
-                        .foregroundStyle(SteddiTheme.textMuted(highContrast: DisplayModeService.shared.useHighContrast))
+                    if isWorking {
+                        ProgressView().controlSize(.mini)
+                    } else {
+                        Image(systemName: "location.fill")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(SteddiTheme.accent)
+                    }
                 }
                 .padding(.horizontal, 14)
                 .padding(.top, 12)
                 .padding(.bottom, 6)
 
                 // Next stop row
-                if let nextStop = trip.currentStop {
+                if let nextStop = trip.nextStop {
                     HStack(spacing: 6) {
                         Image(systemName: trip.isInProgress ? "location.fill" : "arrow.right")
                             .font(.caption2.weight(.semibold))
@@ -99,7 +101,7 @@ struct TripCardView: View {
                     )
             }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.steddiPress)
         .contextMenu {
             Button { onEdit() } label: {
                 Label("Edit", systemImage: "pencil")

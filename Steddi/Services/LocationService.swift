@@ -131,6 +131,11 @@ final class LocationService {
         isReducedAccuracy = access.isReducedAccuracy()
     }
 
+    /// What keeps the precise position from Steddi, or nil when it may be used.
+    var accessProblem: LocationProblem? {
+        LocationProblem.access(authorizationStatus, isReducedAccuracy: isReducedAccuracy)
+    }
+
     var wasNeverAsked: Bool { authorizationStatus == .notDetermined }
 
     private var isAllowed: Bool {

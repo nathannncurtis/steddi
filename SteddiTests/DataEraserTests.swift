@@ -140,7 +140,7 @@ struct DataEraserTests {
             StoredPosition.key,
             CommuteETABaseline.key(commuteId: commute.id, direction: .originToDestination),
             PendingRouteSaveStore.key,
-            SunPlace.key
+            RouteSaveAnswers.key
         ]
         personal.forEach { fixture.defaults.set("value", forKey: $0) }
         fixture.vault.value = "555-010-0199"
@@ -159,13 +159,14 @@ struct DataEraserTests {
         #expect(fixture.defaults.string(forKey: "steddi.units") == "kilometers")
     }
 
-    @Test("The route of a drive the app was killed in is on the list to delete")
+    @Test("The route of a drive the app was killed in and the rough place are on the list to delete")
     func coversTheUnfinishedDrive() throws {
         let fixture = try Fixture()
         defer { try? FileManager.default.removeItem(at: fixture.directory) }
         let support = URL.applicationSupportDirectory
         let paths = Set(DataEraser.live(context: fixture.container.mainContext).folders.map(\.path))
         #expect(paths.contains(support.appending(path: "ActiveDrive").path))
+        #expect(paths.contains(SunPlace.folder.path))
     }
 }
 
@@ -409,6 +410,7 @@ struct CommuteEditingTests {
         _ = await h.session.start(.commute(id: nil, direction: .originToDestination))
         h.drive(from: 0, to: 950)
         h.arrive(lengthMeters: 1_000)
+        _ = h.session.end(.userEnded)
         let context = h.container.mainContext
         let work = roadCommute(in: context)
         work.id = try #require(h.session.routeSaveOffer?.commuteID)

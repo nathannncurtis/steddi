@@ -41,19 +41,11 @@ enum ReviewURLs {
         saved: String?,
         name: String,
         coordinate: CLLocationCoordinate2D,
-        lookUp: @MainActor (CLLocationCoordinate2D) async -> String? = ReviewURLs.appleAddress
+        lookUp: @MainActor (CLLocationCoordinate2D) async -> String? = PlaceLookup.address(at:)
     ) async -> String? {
         // Search results without an address are saved with their name in its place.
         if let saved, !saved.isEmpty, saved != name { return saved }
         guard let found = await lookUp(coordinate), !found.isEmpty else { return nil }
         return found
-    }
-
-    @MainActor
-    private static func appleAddress(at coordinate: CLLocationCoordinate2D) async -> String? {
-        let location = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
-        guard let request = MKReverseGeocodingRequest(location: location),
-              let item = try? await request.mapItems.first else { return nil }
-        return item.addressRepresentations?.fullAddress(includingRegion: true, singleLine: true)
     }
 }

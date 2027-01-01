@@ -77,8 +77,10 @@ final class ArrivalNotificationService {
     }
 
     /// Offer to save the route two minutes after arrival.
-    func scheduleRoutePrompt(destinationName: String, driveRecordID: UUID) {
-        let content = Self.promptContent(destinationName: destinationName, driveRecordID: driveRecordID)
+    func scheduleRoutePrompt(destinationName: String, driveRecordID: UUID, zoneNames: String? = nil) {
+        let content = Self.promptContent(
+            destinationName: destinationName, driveRecordID: driveRecordID, zoneNames: zoneNames
+        )
         let center = UNUserNotificationCenter.current()
         center.getNotificationSettings { settings in
             guard Self.mayPost(settings.authorizationStatus) else { return }
@@ -90,9 +92,11 @@ final class ArrivalNotificationService {
         }
     }
 
-    static func promptContent(destinationName: String, driveRecordID: UUID?) -> UNMutableNotificationContent {
+    static func promptContent(
+        destinationName: String, driveRecordID: UUID?, zoneNames: String? = nil
+    ) -> UNMutableNotificationContent {
         let content = UNMutableNotificationContent()
-        content.title = "Save the route you just drove?"
+        content.title = zoneNames.map { zoneQuestion(around: $0, to: destinationName) } ?? "Save the route you just drove?"
         content.body = "Steddi can guide you the same way to \(destinationName) next time."
         content.sound = .default
         content.categoryIdentifier = categoryIdentifier
@@ -100,6 +104,10 @@ final class ArrivalNotificationService {
             content.userInfo = [driveRecordIDKey: driveRecordID.uuidString]
         }
         return content
+    }
+
+    static func zoneQuestion(around zones: String, to destination: String) -> String {
+        "Make the way around \(zones) your usual route to \(destination)?"
     }
 
     static func driveRecordID(from userInfo: [AnyHashable: Any]) -> UUID? {
@@ -151,7 +159,10 @@ class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
 
         // SAVE_ROUTE — post-arrival "save this route?" prompt.
         if request.identifier == ArrivalNotificationService.notificationIdentifier {
-            if response.actionIdentifier == "SAVE" || response.actionIdentifier == UNNotificationDefaultActionIdentifier {
+            if response.actionIdentifier == "DISMISS" {
+                guard let recordID = ArrivalNotificationService.driveRecordID(from: request.content.userInfo) else { return }
+                await MainActor.run { RouteSaveAnswers.shared.declined(driveID: recordID) }
+            } else if response.actionIdentifier == "SAVE" || response.actionIdentifier == UNNotificationDefaultActionIdentifier {
                 guard let recordID = ArrivalNotificationService.driveRecordID(from: request.content.userInfo) else { return }
                 await MainActor.run { PendingRouteSaveStore.shared.request(driveRecordID: recordID) }
             }

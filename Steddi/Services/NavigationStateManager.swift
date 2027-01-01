@@ -1131,6 +1131,11 @@ final class NavigationStateManager {
             return
         }
         guard eta.etaMinutes > 0 else { return }
+        if eta.isLive {
+            CheckedCommute.shared.note(
+                commute: eta.commuteName, destination: eta.destinationName, minutes: eta.etaMinutes, at: Date()
+            )
+        }
 
         widgetDefaults?.set(eta.commuteName, forKey: Self.kCommuteName)
         widgetDefaults?.set(eta.destinationName, forKey: Self.kDestinationName)

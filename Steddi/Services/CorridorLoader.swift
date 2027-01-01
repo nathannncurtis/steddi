@@ -243,7 +243,31 @@ final class CorridorLoader<Element: Codable & Sendable> {
         (loaded[piece.key] == nil || usingOld.contains(piece.key)) && !rejected.contains(piece.key)
     }
 
+    /// The phone's own copies and Steddi's road files never wait behind the public map servers.
+    private func readOwnFiles(from along: Double, generation: Int) async {
+        for piece in pieces where piece.end >= along {
+            guard now().timeIntervalSince(lastAsked) < CorridorTuning.abandonAfter else { return }
+            guard isMissing(piece), let elements = await ownFiles(piece) else { continue }
+            if source.cachesEmpty || !elements.isEmpty { await save(elements, for: piece) }
+            guard generation == self.generation else { return }
+            failures = 0
+            loaded[piece.key] = elements
+            usingOld.remove(piece.key)
+            await change?()
+            guard generation == self.generation else { return }
+        }
+    }
+
+    private func ownFiles(_ piece: CorridorPiece) async -> [Element]? {
+        if let kept = await onPhone(piece, allowExpired: false) { return kept }
+        guard let data = await hosted(piece) else { return nil }
+        let source = self.source
+        return try? await Task.detached(priority: .userInitiated) { try source.parse(data) }.value
+    }
+
     private func fetchMissing(from along: Double, generation: Int) async {
+        await readOwnFiles(from: along, generation: generation)
+        guard generation == self.generation else { return }
         var failedInARow = 0
         for piece in pieces where piece.end >= along {
             // No fix has asked for a while: the drive is over.
@@ -282,10 +306,6 @@ final class CorridorLoader<Element: Codable & Sendable> {
     }
 
     private func fetch(_ piece: CorridorPiece) async -> Outcome {
-        if let kept = await onPhone(piece, allowExpired: false) {
-            await save(kept, for: piece)
-            return .loaded(kept)
-        }
         await queue?.enter()
         let outcome = await request(piece)
         await queue?.leave()
@@ -302,12 +322,6 @@ final class CorridorLoader<Element: Codable & Sendable> {
             return OSMSpeedLimitService.formURLEncoded(query).map { Data("data=\($0)".utf8) }
         }.value
         guard let body else { return .rejected }
-
-        if let data = await hosted(piece),
-           let elements = try? await Task.detached(priority: .userInitiated, operation: { try source.parse(data) }).value {
-            if source.cachesEmpty || !elements.isEmpty { await save(elements, for: piece) }
-            return .loaded(elements)
-        }
 
         for endpoint in OverpassEndpoints.all {
             guard let url = URL(string: endpoint),

@@ -378,15 +378,9 @@ struct StartDirectionTests {
         let (container, commute) = try makeScheduledCommute()
         _ = container
         let monday4pm = try date(day: 8, hour: 16)
-        guard case .confident(.destinationToOrigin, _) = HomeView.cardResult(commute, at: nil, now: monday4pm) else {
-            Issue.record("Expected the scheduled way")
-            return
-        }
+        #expect(CommuteCardState.of(commute, at: nil, now: monday4pm) == .going(.destinationToOrigin))
         let mondayNoon = try date(day: 8, hour: 12)
-        guard case .ambiguous = HomeView.cardResult(commute, at: nil, now: mondayNoon) else {
-            Issue.record("Expected to be asked")
-            return
-        }
+        #expect(CommuteCardState.of(commute, at: nil, now: mondayNoon) == .ask)
     }
 
     @Test("A card showing both ways has one button for each, the same place on the same side")
@@ -396,13 +390,5 @@ struct StartDirectionTests {
         let ways = CommuteWayButtons.ways(of: commute) { _ in "3 mi" }
         #expect(ways.map(\.name) == [commute.origin, commute.destination].compactMap { $0?.name })
         #expect(ways.map(\.direction) == [.destinationToOrigin, .originToDestination])
-    }
-
-    @Test("Just after two buttons became one, a tap meant for a half starts nothing")
-    func cardSettles() {
-        let now = Date()
-        #expect(CommuteWayButtons.takesTap(becameOneAt: nil, now: now))
-        #expect(!CommuteWayButtons.takesTap(becameOneAt: now.addingTimeInterval(-0.4), now: now))
-        #expect(CommuteWayButtons.takesTap(becameOneAt: now.addingTimeInterval(-0.6), now: now))
     }
 }

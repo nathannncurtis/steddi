@@ -53,6 +53,44 @@ struct CommuteRouteCheckTests {
         #expect(CommuteRouteCheck.shouldOfferSave(points: road.drive(), commute: commute, direction: .originToDestination))
     }
 
+    @Test("A drive on the second saved route is not offered again")
+    func secondSavedRoute() throws {
+        let context = try inMemoryContext()
+        let commute = roadCommute(in: context)
+        addRoute([road.line[0], road.line[2]], to: commute, rank: 0, in: context)
+        addRoute(road.line, to: commute, rank: 1, in: context)
+        #expect(!CommuteRouteCheck.shouldOfferSave(points: road.drive(), commute: commute, direction: .originToDestination))
+    }
+
+    @Test("A past drive can become a route only when it was finished and no saved route covers it")
+    func pastDrive() throws {
+        let context = try inMemoryContext()
+        let commute = roadCommute(in: context)
+        func drive(_ points: [GPSPoint]) -> DriveRecord {
+            let drive = DriveRecord(startedAt: points[0].timestamp)
+            drive.rawGPSPoints = points
+            context.insert(drive)
+            drive.associatedCommute = commute
+            drive.recordOutcome(commute: commute, direction: .originToDestination, routeID: nil, arrived: true)
+            return drive
+        }
+        let whole = drive(road.drive()), short = drive(road.drive(to: 4000))
+        #expect(CommuteRouteCheck.canBecomeRoute(whole))
+        #expect(!CommuteRouteCheck.canBecomeRoute(short))
+
+        let route = try RecordedRouteSaver.save(
+            MatchedRoute(
+                encodedPolyline: PolylineEncoder.encode(road.line, precision: 6), coordinates: road.line, distanceMeters: 10_000
+            ),
+            points: whole.rawGPSPoints, commute: commute, direction: .originToDestination, name: nil, drive: whole, in: context
+        )
+        #expect(!CommuteRouteCheck.canBecomeRoute(whole))
+        #expect(CommuteEditing.deletionRequest(for: route, isDriving: false).message.contains("save it again from your drive"))
+        context.delete(whole)
+        try context.save()
+        #expect(CommuteEditing.deletionRequest(for: route, isDriving: false).message.contains("drive it again"))
+    }
+
     @Test("Aborted, backward and foreign lines already saved are skipped for the next good one")
     func preferredSkipsUnusable() throws {
         let context = try inMemoryContext()

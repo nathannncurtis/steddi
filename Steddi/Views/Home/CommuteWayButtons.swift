@@ -9,8 +9,6 @@ struct CommuteWayButtons: View {
         var id: CommuteDirection { direction }
     }
 
-    /// The card waits this long after turning from two buttons into one, for a tap meant for a half.
-    static let settleSeconds: TimeInterval = 0.5
     private static let gap: CGFloat = 8
 
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -25,10 +23,6 @@ struct CommuteWayButtons: View {
                 Way(direction: direction, name: $0.name, distance: distance($0))
             }
         }
-    }
-
-    static func takesTap(becameOneAt: Date?, now: Date) -> Bool {
-        becameOneAt.map { now.timeIntervalSince($0) >= settleSeconds } ?? true
     }
 
     var body: some View {

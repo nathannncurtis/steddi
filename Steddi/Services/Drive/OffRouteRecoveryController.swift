@@ -416,6 +416,13 @@ final class OffRouteRecoveryController {
 
     // MARK: - The destination
 
+    /// Back to a door the car has driven past. A turn around is taken only when nothing else is found.
+    func wayToDoor(_ input: Input) async -> RoutePlan? {
+        await search(input) { origin, _ in
+            await self.lookForDestination(input, from: origin, alternates: true, as: Outcome.rerouted)
+        }.plan
+    }
+
     private func lookForDestination(
         _ input: Input, from origin: CLLocationCoordinate2D, alternates: Bool, as outcome: (RoutePlan) -> Outcome
     ) async -> Look {

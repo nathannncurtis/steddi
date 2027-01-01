@@ -17,7 +17,7 @@ final class DriveRecord {
     // MARK: - Computed-on-Write Summary Fields
     // Optional: records from older versions have none and are backfilled.
 
-    /// Seconds spent stopped or crawling (< 2 m/s) during the drive.
+    /// Seconds spent slow or stopped while driving.
     var trafficDurationSeconds: Double?
     /// Total drive duration in seconds (endedAt - startedAt).
     var totalDurationSeconds: Double?
@@ -37,6 +37,12 @@ final class DriveRecord {
     var movingDurationSeconds: Double?
     var endLatitude: Double?
     var endLongitude: Double?
+    /// Where it went, kept by name so the history can still say it once the commute is gone.
+    var placeName: String?
+    /// True when it ended well short of that place.
+    var endedEarly: Bool?
+    /// The rules the numbers were worked out with.
+    var summaryVersion: Int?
 
     var direction: CommuteDirection? { directionRaw.flatMap(CommuteDirection.init(rawValue:)) }
 
@@ -50,12 +56,8 @@ final class DriveRecord {
     /// Whether the cached summary fields have been computed.
     var hasSummary: Bool { totalDurationSeconds != nil }
 
-    /// Speed below which a sample counts as "in traffic" (stopped/crawling).
-    static let trafficSpeedThresholdMps: Double = 2.0
     /// Speeds above 150 mph are GPS glitches, not driving.
     static let maxPlausibleSpeedMps: Double = 67.0
-    /// Gaps between samples longer than this are signal loss, not traffic.
-    static let maxSampleGapSeconds: Double = 30.0
 
     /// Computes the cached summary fields from the raw trace. Set `endedAt` first; safe to run again.
     func finalizeSummary() {
@@ -68,73 +70,87 @@ final class DriveRecord {
         }()
         totalDurationSeconds = max(traceSpan, max(0, endedAt.timeIntervalSince(startedAt)))
 
-        var trafficSeconds = 0.0
         var speedSum = 0.0
         var speedCount = 0
         var maxSpeed = 0.0
 
-        for (index, point) in rawGPSPoints.enumerated() {
-            let speed = point.speed
-            guard speed >= 0, speed <= Self.maxPlausibleSpeedMps else { continue }
+        for speed in rawGPSPoints.map(\.speed) where DriveMeasure.isPlausible(speed) {
             speedSum += speed
             speedCount += 1
             maxSpeed = max(maxSpeed, speed)
-
-            // Capped so GPS dropouts do not count as traffic.
-            if speed < Self.trafficSpeedThresholdMps, index + 1 < rawGPSPoints.count {
-                let dt = rawGPSPoints[index + 1].timestamp.timeIntervalSince(point.timestamp)
-                if dt > 0, dt <= Self.maxSampleGapSeconds {
-                    trafficSeconds += dt
-                }
-            }
         }
 
-        trafficDurationSeconds = trafficSeconds
+        trafficDurationSeconds = DriveMeasure.slowStretches(in: rawGPSPoints)
+            .reduce(0) { $0 + $1.upperBound.timeIntervalSince($1.lowerBound) }
         maxSpeedMps = speedCount > 0 ? maxSpeed : nil
         averageSpeedMps = speedCount > 0 ? speedSum / Double(speedCount) : nil
     }
 }
 
 extension DriveRecord {
-    /// Standing this long in one spot is an errand; lights and jams are shorter.
-    static let stopSeconds: Double = 300
-    static let stopRadius: Double = 60
+    static let currentSummaryVersion = 1
 
     /// Fills the outcome fields. Call once the trace is set, before saving.
-    func recordOutcome(commute: Commute?, direction: CommuteDirection?, routeID: UUID?, arrived: Bool) {
-        let target = direction.flatMap { commute?.targetPlace(for: $0) }?.coordinate
-        let drive = CommuteRouteCheck.trimmed(rawGPSPoints, target: target)
+    func recordOutcome(
+        commute: Commute?, direction: CommuteDirection?, routeID: UUID?, arrived: Bool, place: DrivePlace? = nil
+    ) {
+        let end = direction.flatMap { commute?.targetPlace(for: $0) }
+        let drive = CommuteRouteCheck.trimmed(rawGPSPoints, target: end?.coordinate)
         self.routeID = routeID
         directionRaw = direction?.rawValue
         endLatitude = rawGPSPoints.last?.latitude
         endLongitude = rawGPSPoints.last?.longitude
-        movingDurationSeconds = Self.movingDuration(of: drive)
+        let isComplete: Bool
         if let commute, let direction, !commute.needsPlace {
-            completed = CommuteRouteCheck.verdict(points: drive, commute: commute, direction: direction) == .complete
+            isComplete = CommuteRouteCheck.verdict(points: drive, commute: commute, direction: direction) == .complete
         } else {
-            completed = arrived
+            isComplete = arrived
         }
+        completed = isComplete
+
+        let reachedEnd = arrived || isComplete
+        let measure = DriveMeasure(points: drive, arrived: reachedEnd)
+        movingDurationSeconds = measure.drivingSeconds
+        trafficDurationSeconds = measure.slowSeconds
+        if let end = measure.end { endedAt = end }
+
+        let name = end?.name ?? place?.name ?? ""
+        placeName = name.isEmpty ? nil : name
+        if reachedEnd {
+            endedEarly = false
+        } else if let target = end?.coordinate ?? place?.coordinate, let last = drive.last {
+            endedEarly = RouteGeometry.haversineDistance(from: last.coordinate, to: target) > CommuteRouteCheck.endRadius
+        } else {
+            endedEarly = nil
+        }
+        summaryVersion = Self.currentSummaryVersion
     }
 
     static func movingDuration(of points: [GPSPoint]) -> Double {
-        guard let first = points.first, let last = points.last else { return 0 }
-        var stopped = 0.0
-        var i = 0
-        while i < points.count - 1 {
-            var end = i
-            while end + 1 < points.count,
-                  RouteGeometry.haversineDistance(from: points[i].coordinate, to: points[end + 1].coordinate) <= stopRadius {
-                end += 1
-            }
-            let seconds = points[end].timestamp.timeIntervalSince(points[i].timestamp)
-            if seconds >= stopSeconds {
-                stopped += seconds
-                i = end
-            } else {
-                i += 1
-            }
-        }
-        return max(0, last.timestamp.timeIntervalSince(first.timestamp) - stopped)
+        DriveMeasure(points: points, arrived: true).drivingSeconds
+    }
+
+    /// Time at the wheel, without stops. Drives saved with no recording only know their whole length.
+    var drivingSeconds: Double { movingDurationSeconds ?? totalDurationSeconds ?? 0 }
+
+    var title: String {
+        guard let placeName else { return "Drive" }
+        return endedEarly == true ? "Toward \(placeName)" : "To \(placeName)"
+    }
+
+    /// "Tue, Mar 3, 5:06 PM", with the year once it is not this one.
+    func dateText(now: Date = Date(), calendar: Calendar = .current) -> String {
+        let style = Date.FormatStyle.dateTime.weekday().month(.abbreviated).day().hour().minute()
+        let isThisYear = calendar.component(.year, from: startedAt) == calendar.component(.year, from: now)
+        return startedAt.formatted(isThisYear ? style : style.year())
+    }
+
+    var deletionRequest: DeletionRequest {
+        let loss = "It no longer counts in your drive history."
+        return DeletionRequest(
+            id: id, title: "Delete the drive from \(dateText())?",
+            message: wasConverted ? "\(loss) The route you saved from it stays." : loss
+        )
     }
 }
 

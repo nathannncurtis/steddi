@@ -81,6 +81,10 @@ struct MapMatchingServiceTests {
         let matched = try await FakeRoadServer(road).matcher().matchTrace(road.drive(skipping: 3500...6500))
         expectOnRoad(matched.coordinates)
         #expect(matched.gapMeters > 2000)
+        let stretch = try #require(matched.doubtful.first)
+        #expect(matched.doubtful.count == 1)
+        #expect(abs(stretch.lowerBound - 3500) < 150)
+        #expect(abs(stretch.upperBound - 6500) < 150)
         #expect(matched.coverageNote?.contains("GPS dropped out") == true)
     }
 
@@ -108,6 +112,29 @@ struct MapMatchingServiceTests {
         let matcher = server.matcher()
         await #expect(throws: MapMatchingError.serverUnavailable) { try await matcher.matchTrace(road.drive()) }
         expectOnRoad(try await matcher.matchTrace(road.drive()).coordinates)
+    }
+
+    @Test("The line is there before the street names, and does not change when they come")
+    @MainActor
+    func lineBeforeNames() async throws {
+        let server = FakeRoadServer(road)
+        var events: [String] = []
+        var shown: MatchedRoute?
+        let matcher = MapMatchingService(
+            transport: { try server.answer($0) },
+            turnFinder: { _ in
+                events.append("names")
+                throw DirectionsError.noRoute
+            },
+            pause: { _ in }
+        )
+        let matched = try await matcher.matchTrace(road.drive(), onLine: {
+            events.append("line")
+            shown = $0
+        })
+        #expect(events.first == "line")
+        #expect(events.contains("names"))
+        #expect(shown?.encodedPolyline == matched.encodedPolyline)
     }
 
     @Test("A hand-drawn stroke with widely spaced points still snaps")

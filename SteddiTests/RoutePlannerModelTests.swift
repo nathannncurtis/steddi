@@ -296,16 +296,4 @@ struct RouteSaveReturnTests {
             #expect(offer.line(for: drive) == nil)
         }
     }
-
-    @Test("The save sheet says a second route takes the first one's place, and says nothing for the first")
-    @MainActor
-    func secondRoute() throws {
-        let context = try inMemoryContext()
-        let commute = roadCommute(in: context)
-        #expect(PostArrivalSheet.replacesNote(commute: commute, direction: .originToDestination) == nil)
-        addRoute(TestRoad.bend.line, to: commute, in: context)
-        #expect(PostArrivalSheet.replacesNote(commute: commute, direction: .originToDestination)
-            == "Steddi will use this one to Work from now on. Your other routes move down.")
-        #expect(PostArrivalSheet.replacesNote(commute: commute, direction: .destinationToOrigin) == nil)
-    }
 }

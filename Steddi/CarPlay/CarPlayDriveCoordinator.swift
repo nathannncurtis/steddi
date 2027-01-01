@@ -190,15 +190,11 @@ final class CarPlayDriveCoordinator {
             if case .guiding(let id) = stage {
                 showArrival(id, at: session.drive?.context.destinationName ?? "your destination")
             }
+            if session.isParked { close(cancelled: false) }
         case .betweenLegs:
             holdBetweenLegs()
         case .idle, .routing:
-            guard case .guiding(let id) = stage else { return }
-            if let notice = session.tripArrival, notice.tripCompleted {
-                showArrival(id, at: notice.arrivedStopName)
-            } else {
-                close(cancelled: true)
-            }
+            if case .arrival = stage { close(cancelled: false) } else { close(cancelled: true) }
         }
     }
 
@@ -308,6 +304,7 @@ final class CarPlayDriveCoordinator {
         surface?.pause(reason)
     }
 
+    /// The sign leaves by itself. The card, the line and "End" stay until the car has parked.
     private func showArrival(_ id: UUID, at name: String) {
         stage = .arrival(id)
         arrivedName = name
@@ -318,7 +315,6 @@ final class CarPlayDriveCoordinator {
             guard let self, !Task.isCancelled, self.stage == .arrival(id) else { return }
             self.arrivedName = nil
             self.refreshAlert()
-            self.close(cancelled: false)
         }
     }
 
@@ -364,7 +360,9 @@ final class CarPlayDriveCoordinator {
             )
         }
         if case .arrival(let id) = stage {
-            return arrivedName.map { .arrived(driveID: id, name: $0) }
+            return arrivedName.map {
+                .arrived(driveID: id, name: $0, side: session.drive?.engine.arrivalSide ?? .none)
+            }
         }
         guard case .guiding(let id) = stage, session.phase == .active, let engine = session.drive?.engine else { return nil }
         let isOver = !engine.speedLimitIsEstimated && engine.speedLimitMph.map { (engine.knownSpeedMph ?? 0) > $0 } == true

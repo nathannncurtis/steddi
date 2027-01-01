@@ -106,6 +106,7 @@ final class FakeFetcher: RouteFetching {
 
     private(set) var calls: [Call] = []
     var fails = false
+    var error: Error = TestFetchError()
     /// How long Apple takes to say anything, in real time.
     var delay: Duration?
     var onCall: (() -> Void)?
@@ -122,7 +123,7 @@ final class FakeFetcher: RouteFetching {
         calls.append(Call(origin: origin, destination: destination, alternates: alternates, preferences: preferences))
         onCall?()
         if let delay { try await Task.sleep(for: delay) }
-        if fails { throw TestFetchError() }
+        if fails { throw error }
         return respond(origin, destination)
     }
 
@@ -149,16 +150,20 @@ final class FakeLocation: DriveLocationSource {
     private(set) var navigationMode = false
     private(set) var waits: [(accuracy: CLLocationAccuracy, seconds: TimeInterval)] = []
     private(set) var permissionRequests = 0
+    /// Runs while a start waits for a position.
+    var onWait: (() -> Void)?
 
     func freshLocation(
         maxAge: TimeInterval, maxAccuracy: CLLocationAccuracy, timeout: TimeInterval
     ) async -> CLLocation? {
+        onWait?()
         waits.append((maxAccuracy, timeout))
         guard let fix = currentLocation, fix.horizontalAccuracy <= maxAccuracy,
               now().timeIntervalSince(fix.timestamp) <= maxAge else { return nil }
         return fix
     }
     func health(now: Date) -> LocationHealth { state }
+    var accessProblem: LocationProblem?
     var wasNeverAsked = true
     func requestPermission() {
         permissionRequests += 1
@@ -166,6 +171,7 @@ final class FakeLocation: DriveLocationSource {
     }
     func startUpdating() {}
     private(set) var isEased = false
+    private(set) var timesSwitchedOff = 0
     func enableNavigationMode() {
         navigationMode = true
         isEased = false
@@ -175,6 +181,7 @@ final class FakeLocation: DriveLocationSource {
         isEased = true
     }
     func disableNavigationMode() {
+        timesSwitchedOff += 1
         navigationMode = false
         isEased = false
     }
@@ -243,10 +250,18 @@ final class FakeStore: DriveDataStore {
     func logDeparture(commuteID: UUID, direction: CommuteDirection, startedAt start: Date) {
         departures.append((direction, start))
     }
-    func offersRouteSave(points: [GPSPoint], commuteID: UUID, direction: CommuteDirection) -> Bool { wantsRoute }
+    private(set) var offeredDetours: [ZoneDetour?] = []
+    func offersRouteSave(
+        points: [GPSPoint], recordID: UUID, commuteID: UUID, direction: CommuteDirection, detour: ZoneDetour?, now: Date
+    ) -> Bool {
+        offeredDetours.append(detour)
+        return wantsRoute
+    }
     func zones(for context: DriveContext, routeID: UUID?) -> ZoneAvoidanceService {
         ZoneAvoidanceService(zones: zoneList)
     }
+    var places: [CLLocationCoordinate2D] = []
+    func parkingPlaces() -> [CLLocationCoordinate2D] { places }
     func usualSeconds(
         commuteID: UUID, direction: CommuteDirection, routeID: UUID?,
         startingAt start: CLLocationCoordinate2D, now: Date
@@ -277,6 +292,9 @@ final class FakeStore: DriveDataStore {
     func currentTripLeg(id: UUID) -> TripLeg? {
         legIndex < legs.count ? legs[legIndex] : nil
     }
+    func followingTripLeg(id: UUID) -> TripLeg? {
+        legIndex + 1 < legs.count ? legs[legIndex + 1] : nil
+    }
     func arriveAtTripStop(tripID: UUID, now: Date) -> TripArrivalResult {
         guard legIndex < legs.count else { return .tripMissing }
         let name = legs[legIndex].context.destinationName
@@ -285,6 +303,8 @@ final class FakeStore: DriveDataStore {
         return .nextLeg(arrivedStopName: name, next: legs[legIndex])
     }
     func pauseTrip(id: UUID, now: Date) { pausedTrips += 1 }
+    private(set) var undoneTrips = 0
+    func undoTripStart(id: UUID) { undoneTrips += 1 }
     func models(for context: DriveContext) -> (commute: Commute?, trip: Trip?) { (nil, nil) }
     let zoneLines = ZoneLineMemory(defaults: UserDefaults(suiteName: "zone-lines-\(UUID().uuidString)")!)
 }
@@ -354,6 +374,8 @@ final class DriveHarness {
     let mirror = NavigationStateManager()
     let commuteStarts = PendingCommuteStartStore()
     let uiRoutes = PendingUIRouteStore()
+    var isPhoneLocked = false
+    var isInTunnel = false
     var networkReturns = 0
     var isConnected = true
 
@@ -375,6 +397,10 @@ final class DriveHarness {
     private(set) var clearedAlerts: [UUID] = []
     private(set) var waysBack: [CommuteDirection] = []
     private(set) var reportedCameras: [(kind: CameraReportKind, heading: Double?)] = []
+
+    var isOnScreen = true
+    /// Runs after each wait, with the clock moved on.
+    var onSleep: (() -> Void)?
 
     private(set) var session: DriveSession!
 
@@ -407,8 +433,9 @@ final class DriveHarness {
                     self?.activityUpdates += 1
                     self?.usualDelta = delta
                 },
-                hold: { [weak self] in self?.activity.append("hold") },
-                end: { [weak self] reason in self?.activity.append("end:\(reason)") }
+                hold: { [weak self] _ in self?.activity.append("hold") },
+                end: { [weak self] reason in self?.activity.append("end:\(reason)") },
+                holdArrived: { [weak self] _ in self?.activity.append("arrived") }
             ),
             effects: DriveEffects(
                 speak: { [weak self] in self?.spoken.append($0) },
@@ -424,9 +451,13 @@ final class DriveHarness {
                     return "report-\(self.reportedCameras.count)"
                 },
                 now: { clock.now },
-                sleep: { duration in
+                sleep: { [weak self] duration in
                     clock.advance(Double(duration.components.seconds) + Double(duration.components.attoseconds) / 1e18)
+                    self?.onSleep?()
                 },
+                isOnScreen: { [weak self] in self?.isOnScreen ?? true },
+                isPhoneLocked: { [weak self] in self?.isPhoneLocked ?? false },
+                isInTunnel: { [weak self] in self?.isInTunnel ?? false },
                 hush: { [weak self] in self?.isHushed = $0 },
                 isCharging: { [weak self] in self?.isCharging ?? true },
                 emergencyIsOpen: { [weak self] in self?.emergencyIsOpen ?? false }
@@ -498,6 +529,23 @@ final class DriveHarness {
             session.ingest(DriveTestRoad.fix(east: east, north: north, speed: speed, at: clock.now))
             east += speed
         }
+    }
+
+    /// Stands at one place with the app looking after the drive, as it does once a second.
+    func stand(at east: Double, north: Double = 0, seconds: Double, every step: Double = 5) {
+        var passed = 0.0
+        while passed < seconds {
+            clock.advance(step)
+            passed += step
+            session.ingest(DriveTestRoad.fix(east: east, north: north, speed: 0, at: clock.now))
+            session.housekeep()
+        }
+    }
+
+    /// Time passes without a position, as in a garage.
+    func wait(_ seconds: Double) {
+        clock.advance(seconds)
+        session.housekeep()
     }
 
     func arrive(lengthMeters: Double = 10_000) {

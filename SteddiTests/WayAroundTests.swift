@@ -201,7 +201,7 @@ struct WayAroundTests {
         #expect(plan(south, on: day(1)) == nil)
     }
 
-    @Test("Going around again redraws the line with no buzz and no word, and the question waits for the arrival")
+    @Test("Going around again redraws the line with no buzz and no word, and the question waits until the car has parked")
     func quietOnTheRoad() async throws {
         let h = DriveHarness()
         h.useSavedCommute()
@@ -225,6 +225,8 @@ struct WayAroundTests {
         h.drive(from: 413, to: 9_900, north: 150)
         h.arrive()
         #expect(h.session.phase == .arrived)
+        #expect(h.session.wayAroundOffer == nil)
+        h.stand(at: 9_996, seconds: 70)
         #expect(h.session.wayAroundOffer?.routeID == routeID)
         h.session.answerWayAround(true)
         #expect(h.session.wayAroundOffer == nil)

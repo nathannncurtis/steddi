@@ -2,17 +2,14 @@ import SwiftUI
 import SwiftData
 import Charts
 
-/// Analytics container: time-window picker up top, then trends, aggregate
-/// stats, time-in-traffic, and the recent-drive list.
-///
-/// All data flows through AnalyticsService, which reads cached summary
-/// fields and aggregates — no GPS blobs are decoded rendering this screen.
+/// The drive history: a time range, then trends, totals, charts and the drives themselves.
+/// No recording is read to draw it.
 struct CommuteAnalyticsView: View {
     @Environment(\.modelContext) private var modelContext
 
     @State private var service = AnalyticsService()
     @State private var window: AnalyticsTimeWindow = .fourWeeks
-    @State private var driveToDelete: DriveRecord?
+    @State private var deletion: DeletionRequest?
     @State private var deleteFailed = false
 
     var body: some View {
@@ -20,10 +17,10 @@ struct CommuteAnalyticsView: View {
             VStack(spacing: 24) {
                 windowPicker
 
-                if service.aggregateStats.driveCount == 0 {
-                    AnalyticsEmptyStateView()
+                if service.aggregateStats?.driveCount == 0 {
+                    emptyState
                 } else {
-                    trendsSection
+                    if service.aggregateStats != nil { trendsSection }
                     statsSection
                     weekdaySection
                     trafficSection
@@ -34,7 +31,7 @@ struct CommuteAnalyticsView: View {
             .animation(.easeInOut(duration: 0.2), value: window)
         }
         .background(SteddiTheme.surfacePrimary)
-        .navigationTitle("Analytics")
+        .navigationTitle("Drive history")
         .navigationBarTitleDisplayMode(.inline)
         .navigationDestination(for: DriveRecord.self) { record in
             DriveDetailView(record: record) { delete(record) }
@@ -43,20 +40,10 @@ struct CommuteAnalyticsView: View {
             service.loadAnalytics(window: window, context: modelContext)
         }
         .onChange(of: window) { _, newWindow in
-            service.loadAnalytics(window: newWindow, context: modelContext)
+            service.show(newWindow, context: modelContext)
         }
-        .confirmationDialog(
-            "Delete this drive?",
-            isPresented: Binding(
-                get: { driveToDelete != nil },
-                set: { if !$0 { driveToDelete = nil } }
-            ),
-            titleVisibility: .visible,
-            presenting: driveToDelete
-        ) { record in
-            Button("Delete Drive", role: .destructive) { delete(record) }
-        } message: { _ in
-            Text("It will no longer count toward your averages and trends.")
+        .confirmsDeletion(of: $deletion) { id in
+            if let record = service.recentDrives.first(where: { $0.id == id }) { delete(record) }
         }
         .alert("The drive wasn't deleted", isPresented: $deleteFailed) {
             Button("OK", role: .cancel) {}
@@ -71,6 +58,16 @@ struct CommuteAnalyticsView: View {
         } catch {
             deleteFailed = true
         }
+    }
+
+    private var emptyState: some View {
+        guard let last = service.lastDriveAt, let period = window.spokenName else { return AnalyticsEmptyStateView() }
+        let isThisYear = Calendar.current.isDate(last, equalTo: Date(), toGranularity: .year)
+        let day = Date.FormatStyle.dateTime.month(.wide).day()
+        return AnalyticsEmptyStateView(
+            title: "No drives in \(period)",
+            message: "Your last one was \(last.formatted(isThisYear ? day : day.year()))."
+        )
     }
 
     // MARK: - Time Window Picker
@@ -105,6 +102,8 @@ struct CommuteAnalyticsView: View {
                         .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(option.spokenName.map { "Drives from \($0)" } ?? "All drives")
+                .accessibilityAddTraits(window == option ? .isSelected : [])
             }
         }
         .padding(4)
@@ -156,47 +155,65 @@ struct CommuteAnalyticsView: View {
 
     // MARK: - Weekday Chart
 
+    private static var wayColors: [Color] { [SteddiTheme.accentBrand, SteddiTheme.sage] }
+
     @ViewBuilder
     private var weekdaySection: some View {
-        let weekdays = service.aggregateStats.weekdayAverages
-        if !weekdays.isEmpty {
-            chartSection(title: "Average by Day") {
-                Chart(weekdays) { item in
-                    BarMark(
-                        x: .value("Day", item.label),
-                        y: .value("Minutes", item.averageMinutes)
-                    )
-                    .foregroundStyle(SteddiTheme.accent.gradient)
-                    .cornerRadius(6)
-                }
-                .chartXScale(domain: weekdays.map(\.label))
-                .chartYAxisLabel("min")
-                .chartXAxis {
-                    AxisMarks { _ in
-                        AxisValueLabel().foregroundStyle(SteddiTheme.textSecondary)
+        let bars = service.aggregateStats?.weekdayBars ?? []
+        if !bars.isEmpty {
+            let calendar = Calendar.current
+            let names = calendar.shortWeekdaySymbols
+            chartSection(title: "Average by day") {
+                VStack(alignment: .leading, spacing: 12) {
+                    Chart(bars) { bar in
+                        BarMark(
+                            x: .value("Day", names[bar.weekday - 1]),
+                            y: .value("Minutes", bar.averageMinutes)
+                        )
+                        .position(by: .value("Direction", "\(bar.wayIndex)"))
+                        .foregroundStyle(Self.wayColors[bar.wayIndex])
+                        .cornerRadius(4)
+                        .accessibilityLabel("\(bar.wayLabel), \(calendar.weekdaySymbols[bar.weekday - 1])")
+                        .accessibilityValue("\(Int(bar.averageMinutes.rounded())) min")
+                    }
+                    .chartXScale(domain: AnalyticsService.weekdayOrder(calendar).map { names[$0 - 1] })
+                    .chartYAxisLabel("min")
+                    .chartXAxis {
+                        AxisMarks { _ in
+                            AxisValueLabel().foregroundStyle(SteddiTheme.textSecondary)
+                        }
+                    }
+                    .chartYAxis {
+                        AxisMarks { _ in
+                            AxisGridLine().foregroundStyle(SteddiTheme.textMuted.opacity(0.15))
+                            AxisValueLabel().foregroundStyle(SteddiTheme.textSecondary)
+                        }
+                    }
+                    .frame(height: 200)
+
+                    ForEach(wayKey(bars), id: \.wayIndex) { bar in
+                        ChartKey(color: Self.wayColors[bar.wayIndex], label: bar.wayLabel)
                     }
                 }
-                .chartYAxis {
-                    AxisMarks { _ in
-                        AxisGridLine().foregroundStyle(SteddiTheme.textMuted.opacity(0.15))
-                        AxisValueLabel().foregroundStyle(SteddiTheme.textSecondary)
-                    }
-                }
-                .frame(height: 200)
             }
         }
     }
 
-    // MARK: - Time in Traffic
+    private func wayKey(_ bars: [WeekdayBar]) -> [WeekdayBar] {
+        Self.wayColors.indices.compactMap { index in bars.first { $0.wayIndex == index } }
+    }
+
+    // MARK: - Slow or Stopped
 
     @ViewBuilder
     private var trafficSection: some View {
         let data = service.trafficTimeData
-        if data.count >= 2, data.contains(where: { $0.trafficMinutes > 0 }) {
-            chartSection(title: "Time in Traffic") {
+        let unit = window.chartUnit
+        if data.count >= 2, data.contains(where: { $0.trafficMinutes >= 0.5 }) {
+            chartSection(title: unit == .day ? "Slow or stopped by day" : "Slow or stopped by week") {
                 Chart(data) { point in
                     BarMark(
-                        x: .value("Date", point.date, unit: .day),
+                        x: .value("Date", point.date, unit: unit),
                         y: .value("Minutes", point.trafficMinutes)
                     )
                     .foregroundStyle(SteddiTheme.warmRed.opacity(0.75))
@@ -224,16 +241,17 @@ struct CommuteAnalyticsView: View {
     @ViewBuilder
     private var drivesSection: some View {
         if !service.recentDrives.isEmpty {
-            VStack(alignment: .leading, spacing: 12) {
+            LazyVStack(alignment: .leading, spacing: 12) {
                 sectionHeader("Drives")
                 ForEach(service.recentDrives, id: \.id) { record in
                     NavigationLink(value: record) {
                         DriveRowCard(record: record)
                     }
                     .buttonStyle(.plain)
+                    .onAppear { service.loadMore(after: record) }
                     .contextMenu {
                         Button(role: .destructive) {
-                            driveToDelete = record
+                            deletion = record.deletionRequest
                         } label: {
                             Label("Delete Drive", systemImage: "trash")
                         }
@@ -262,5 +280,21 @@ struct CommuteAnalyticsView: View {
                         .fill(SteddiTheme.surfaceSecondary)
                 }
         }
+    }
+}
+
+/// A colored dot and what it stands for, under a chart.
+struct ChartKey: View {
+    let color: Color
+    let label: String
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Circle().fill(color).frame(width: 7, height: 7)
+            Text(label)
+                .font(SteddiTheme.text(11))
+                .foregroundStyle(SteddiTheme.textSecondary)
+        }
+        .accessibilityElement(children: .combine)
     }
 }

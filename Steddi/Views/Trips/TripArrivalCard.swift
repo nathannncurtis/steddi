@@ -8,6 +8,7 @@ struct TripArrivalCard: View {
     let stopName: String
     /// Next leg destination; nil = that was the final stop.
     let nextStopName: String?
+    var isFindingRoute = false
     let onTap: () -> Void
 
     private var isComplete: Bool { nextStopName == nil }
@@ -66,7 +67,7 @@ struct TripArrivalCard: View {
                         .legibleOverMap()
 
                     if let nextStopName {
-                        Text("Next: \(nextStopName)")
+                        Text(isFindingRoute ? "Finding the route to \(nextStopName)" : "Next: \(nextStopName)")
                             .font(SteddiTheme.body(13 * textScale, highContrast: highContrast))
                             // Contrast-adaptive on-card foreground (NOT `textSecondary`,
                             // sized against `surfacePrimary`) so the subtitle clears AA
