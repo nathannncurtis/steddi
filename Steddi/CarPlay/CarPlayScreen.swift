@@ -331,6 +331,7 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
             mapTemplate.leadingNavigationBarButtons = []
             mapTemplate.trailingNavigationBarButtons = [CPBarButton(title: "Done") { [weak self] _ in
                 self?.mapTemplate.dismissPanningInterface(animated: true)
+                self?.map.endLook()
             }]
             return
         }
@@ -435,12 +436,6 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
         return move
     }
 
-    /// One look-around that has ended: the map returns to the car on its own once it is moving.
-    private func noteLook() {
-        map.setFreeLook(true)
-        map.setFreeLook(false)
-    }
-
     // MARK: - Making CarPlay objects
 
     static let cardColor = ThemePalette.dark.surfaceSecondary
@@ -535,7 +530,7 @@ extension CarPlayScreen: CPMapTemplateDelegate {
 
     func mapTemplateDidShowPanningInterface(_ mapTemplate: CPMapTemplate) {
         isPanning = true
-        noteLook()
+        map.noteLook()
         applyButtons()
     }
 
@@ -547,7 +542,7 @@ extension CarPlayScreen: CPMapTemplateDelegate {
     }
 
     func mapTemplate(_ mapTemplate: CPMapTemplate, panWith direction: CPMapTemplate.PanDirection) {
-        noteLook()
+        map.noteLook()
         move(direction, by: 0.2, animated: true)
     }
 

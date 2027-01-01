@@ -23,7 +23,10 @@ final class NavDisplayState {
 final class NavMapFollower {
 
     static let zoomRange: ClosedRange<Double> = 0.25...32
-    static let rememberedZoomRange: ClosedRange<Double> = 0.5...3
+    /// A pinch that ends in here, without moving the map away, sets the zoom instead of starting a look.
+    static let adjustedZoomRange: ClosedRange<Double> = 0.5...3
+    private static let adjustedCenterShare: CGFloat = 0.2
+    private static let shortestPinch: TimeInterval = 0.1
     private static let lineWidth: CGFloat = 8
     private static let traveledInterval: TimeInterval = 0.15
     /// Redrawing the line takes a moment, so it is cut where the car will be by then.
@@ -61,7 +64,7 @@ final class NavMapFollower {
     private var rig = NavCameraRig()
     private var gate = NavCameraGate()
     private var freeLook = FreeLookTimer()
-    private var zoomedInFreeLook = false
+    private var pinch: (center: CLLocationCoordinate2D, began: TimeInterval, zooms: Bool)?
 
     private var puck: SteddiPuckAnnotation?
     private weak var renderer: NavRouteRenderer?
@@ -101,7 +104,7 @@ final class NavMapFollower {
         rig.turnTightening = turnTightening
         rig.set3D(is3D)
         freeLook.end()
-        zoomedInFreeLook = false
+        pinch = nil
 
         map.setUserTrackingMode(.none, animated: false)
         map.view(for: map.userLocation)?.isHidden = true
@@ -156,13 +159,33 @@ final class NavMapFollower {
     func touchBegan(_ id: ObjectIdentifier, zooms: Bool, at now: TimeInterval = CACurrentMediaTime()) {
         guard isActive else { return }
         let wasFollowing = !freeLook.isActive
-        freeLook.touchBegan(id, at: now)
-        zoomedInFreeLook = zoomedInFreeLook || zooms
+        freeLook.touchBegan(id, zooms: zooms, at: now)
+        if wasFollowing { pinch = (map.centerCoordinate, now, false) }
+        if zooms { pinch?.zooms = true }
         if wasFollowing { followingChanged() }
     }
 
     func touchEnded(_ id: ObjectIdentifier, at now: TimeInterval = CACurrentMediaTime()) {
         freeLook.touchEnded(id, at: now)
+        guard isActive, freeLook.isActive, !freeLook.isTouched, let pinch else { return }
+        self.pinch = nil
+        guard pinch.zooms, now - pinch.began >= Self.shortestPinch else { return }
+        let start = map.convert(pinch.center, toPointTo: map)
+        let shift = hypot(start.x - map.bounds.midX, start.y - map.bounds.midY)
+        let zoom = map.camera.centerCoordinateDistance / rig.standardDistance
+        guard shift <= min(map.bounds.width, map.bounds.height) * Self.adjustedCenterShare,
+              Self.adjustedZoomRange.contains(zoom) else { return }
+        rig.setZoom(zoom, in: Self.adjustedZoomRange)
+        resumeFollowing(at: now)
+    }
+
+    /// A button that moves the map starts a look, or its wait over again.
+    func pressed(at now: TimeInterval = CACurrentMediaTime()) {
+        guard isActive else { return }
+        let wasFollowing = !freeLook.isActive
+        freeLook.pressed(at: now)
+        pinch = nil
+        if wasFollowing { followingChanged() }
     }
 
     /// Back to the car with the standard framing.
@@ -172,11 +195,11 @@ final class NavMapFollower {
         resumeFollowing(at: now)
     }
 
-    func resumeFollowing(at now: TimeInterval) {
-        zoomedInFreeLook = false
+    func resumeFollowing(at now: TimeInterval, byItself: Bool = false) {
+        pinch = nil
         glide()
         guard freeLook.isActive else { return }
-        freeLook.end()
+        freeLook.end(returnedAt: byItself ? now : nil)
         followingChanged()
     }
 
@@ -233,11 +256,8 @@ final class NavMapFollower {
             renderer?.traveledDistance = distance + frame.speedMPS * Self.traveledLead
         }
 
-        if freeLook.shouldResume(at: now, speedMPS: frame.speedMPS) {
-            if zoomedInFreeLook {
-                rig.setZoom(map.camera.centerCoordinateDistance / rig.standardDistance, in: Self.rememberedZoomRange)
-            }
-            resumeFollowing(at: now)
+        if freeLook.shouldResume(at: now, speedMPS: frame.speedMPS, isNearTurn: isNearTurn(engine, frame)) {
+            resumeFollowing(at: now, byItself: true)
         }
 
         CATransaction.begin()
@@ -274,6 +294,16 @@ final class NavMapFollower {
         guard engine.guidanceState == .onRoute, let along = frame.distanceAlongRoute else { return NavTurnView() }
         let turns = engine.upcomingManeuvers.lazy.filter { $0.kind != .continueOn }.map(\.along).prefix(2)
         return NavTurnView(along: along, turns: Array(turns))
+    }
+
+    /// From where the voice makes its near call.
+    private func isNearTurn(_ engine: NavigationEngine, _ frame: NavDisplayFrame) -> Bool {
+        guard freeLook.isActive, engine.guidanceState == .onRoute, let along = frame.distanceAlongRoute,
+              let turn = engine.upcomingManeuvers.first(where: { $0.kind != .continueOn && $0.along > along })
+        else { return false }
+        return turn.along - along <= GuidanceAnnouncer.thresholds(
+            speed: frame.speedMPS, kind: turn.kind, leadDistance: turn.leadDistance
+        ).near
     }
 
     /// Half as strong while nobody knows where the car really is.

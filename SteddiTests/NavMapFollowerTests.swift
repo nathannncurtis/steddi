@@ -181,6 +181,44 @@ struct NavMapFollowerTests {
         #expect(!follower.isFreeLook)
     }
 
+    private func pinch(
+        to factor: Double, center offset: Double = 0, _ check: (NavMapFollower, MKMapView) -> Void
+    ) {
+        let engine = NavigationEngine()
+        start(engine, on: north(0, 4000))
+        let (follower, map) = makeFollower(for: engine)
+        follower.start(route: engine.routePolylineCoordinates, at: 0)
+        defer { follower.stop(); engine.stopNavigation() }
+        for second in 0..<3 {
+            feed(engine, TestGrid.at(0, 10 * Double(second)), speed: 10, t: Double(second))
+            step(follower, Double(second))
+        }
+        let finger = NSObject()
+        follower.touchBegan(ObjectIdentifier(finger), zooms: true, at: 2.1)
+        map.setCamera(MKMapCamera(
+            lookingAtCenter: RouteGeometry.offsetCoordinate(
+                map.centerCoordinate, distanceMeters: offset, bearingDegrees: 90
+            ),
+            fromDistance: map.camera.centerCoordinateDistance * factor, pitch: map.camera.pitch, heading: map.camera.heading
+        ), animated: false)
+        follower.touchEnded(ObjectIdentifier(finger), at: 2.8)
+        check(follower, map)
+    }
+
+    @Test("A small pinch sets the zoom and the map keeps following")
+    func smallPinch() {
+        pinch(to: 1.5) { follower, _ in
+            #expect(!follower.isFreeLook)
+            #expect(abs(follower.zoom - 1.5) < 0.15)
+        }
+    }
+
+    @Test("A big pinch, or one that moves the map away, is a look and leaves the zoom alone")
+    func bigPinch() {
+        pinch(to: 6) { follower, _ in #expect(follower.isFreeLook && follower.zoom == 1) }
+        pinch(to: 1.5, center: 2_000) { follower, _ in #expect(follower.isFreeLook && follower.zoom == 1) }
+    }
+
     @Test("After arrival the map's own location carries the puck")
     func followsAfterArrival() throws {
         let engine = NavigationEngine()
@@ -285,6 +323,11 @@ struct CarPlayMapControllerTests {
         controller.zoomOut()
         #expect(controller.follower?.zoom == 2)
         #expect(controller.follower?.isFreeLook == false)
+        controller.noteLook()
+        controller.zoomOut()
+        #expect(controller.follower?.zoom == 2 && controller.follower?.isFreeLook == true)
+        controller.endLook()
+        #expect(controller.follower?.zoom == 2 && controller.follower?.isFreeLook == false)
         controller.recenter()
         #expect(controller.follower?.zoom == 1)
     }

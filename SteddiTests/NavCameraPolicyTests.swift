@@ -166,16 +166,62 @@ struct NavCameraPolicyTests {
         #expect(writesMoved)
     }
 
-    @Test("Free look waits for lifted fingers, ten quiet seconds and a moving car")
-    func freeLookTimer() {
-        let finger = NSObject()
-        let id = ObjectIdentifier(finger)
+    private let finger = NSObject()
+
+    /// When the map comes back after a touch from 0 to `held`, asked ten times a second.
+    private func wait(
+        _ timer: inout FreeLookTimer, held: TimeInterval, speed: Double, isNearTurn: Bool = false, from start: TimeInterval = 0
+    ) -> TimeInterval? {
+        timer.touchBegan(ObjectIdentifier(finger), at: start)
+        timer.touchEnded(ObjectIdentifier(finger), at: start + held)
+        for tenth in 0...300 {
+            let now = start + held + Double(tenth) / 10
+            if timer.shouldResume(at: now, speedMPS: speed, isNearTurn: isNearTurn) { return now - start - held }
+        }
+        return nil
+    }
+
+    @Test("Free look waits for lifted fingers and ten quiet seconds, or three close to a turn or after a brush")
+    func freeLookTimer() throws {
+        var held = FreeLookTimer()
+        held.touchBegan(ObjectIdentifier(finger), at: 0)
+        let whileTouched = held.shouldResume(at: 60, speedMPS: 15)
+        #expect(!whileTouched)
+
+        var look = FreeLookTimer()
+        let fullWait = wait(&look, held: 1, speed: 15)
+        let full = try #require(fullWait)
+        #expect(abs(full - 10) < 0.2)
+        var turn = FreeLookTimer()
+        let nearWait = wait(&turn, held: 1, speed: 15, isNearTurn: true)
+        let near = try #require(nearWait)
+        #expect(abs(near - 3) < 0.2)
+        var brush = FreeLookTimer()
+        let briefWait = wait(&brush, held: 0.3, speed: 15)
+        let brief = try #require(briefWait)
+        #expect(abs(brief - 3) < 0.2)
+    }
+
+    @Test("Touching again right after the map came back gives the full ten seconds")
+    func secondLook() throws {
         var timer = FreeLookTimer()
-        timer.touchBegan(id, at: 0)
-        #expect(!timer.shouldResume(at: 60, speedMPS: 15))
-        timer.touchEnded(id, at: 60)
-        #expect(!timer.shouldResume(at: 69, speedMPS: 15))
-        #expect(!timer.shouldResume(at: 80, speedMPS: 0))
-        #expect(timer.shouldResume(at: 80, speedMPS: 15))
+        _ = wait(&timer, held: 1, speed: 15, isNearTurn: true)
+        timer.end(returnedAt: 4)
+        let againWait = wait(&timer, held: 1, speed: 15, isNearTurn: true, from: 7)
+        let again = try #require(againWait)
+        #expect(abs(again - 10) < 0.2)
+    }
+
+    @Test("One car length forward at a light is not driving, 100 feet is")
+    func creeping() {
+        var timer = FreeLookTimer()
+        timer.touchBegan(ObjectIdentifier(finger), at: 0)
+        timer.touchEnded(ObjectIdentifier(finger), at: 1)
+        var resumed = false
+        for tenth in 0..<300 { resumed = timer.shouldResume(at: 1 + Double(tenth) / 10, speedMPS: 0) || resumed }
+        for tenth in 0..<15 { resumed = timer.shouldResume(at: 31 + Double(tenth) / 10, speedMPS: 3.5) || resumed }
+        #expect(!resumed)
+        for tenth in 0..<200 { resumed = timer.shouldResume(at: 32.5 + Double(tenth) / 10, speedMPS: 2) || resumed }
+        #expect(resumed)
     }
 }

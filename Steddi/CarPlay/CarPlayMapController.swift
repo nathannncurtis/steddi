@@ -299,6 +299,15 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
         }
     }
 
+    /// An arrow or a button moved the map: the map returns to the car on its own once it is moving.
+    func noteLook() { follower?.pressed() }
+
+    /// The driver is done looking.
+    func endLook() {
+        guard follower?.isActive == true else { return recenter() }
+        follower?.resumeFollowing(at: CACurrentMediaTime())
+    }
+
     /// Drag the map by a distance on screen, whichever way it is turned.
     func panMap(translation: CGPoint, animated: Bool = false) {
         guard let mapView else { return }
@@ -334,6 +343,7 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
         if let follower, follower.isActive, !follower.isFreeLook {
             follower.scaleZoom(by: factor)
         } else {
+            noteLook()
             scaleCamera(by: factor, animated: true)
         }
     }

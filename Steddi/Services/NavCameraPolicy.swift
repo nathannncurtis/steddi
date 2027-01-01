@@ -273,29 +273,75 @@ struct NavCameraGate {
 /// driver can study the map at a light without it being taken away.
 struct FreeLookTimer {
     static let idleSeconds: TimeInterval = 10
-    static let movingSpeedMPS: Double = 1
+    /// Close to a turn, or after a mere brush of the screen.
+    static let shortIdleSeconds: TimeInterval = 3
+    static let brushSeconds: TimeInterval = 0.5
+    /// Looking again this soon after the map came back means the driver was not done.
+    static let lookAgainSeconds: TimeInterval = 5
+    static let movingSpeedMPS: Double = 2.235
+    static let movingSeconds: TimeInterval = 2
+    static let movedMeters: Double = 30
 
     private(set) var isActive = false
     private var touches: Set<ObjectIdentifier> = []
+    private var touchStart: TimeInterval = 0
     private var lastTouch: TimeInterval = 0
+    private var isBrush = true
+    private var isSecondLook = false
+    private var returnedAt: TimeInterval?
 
-    mutating func touchBegan(_ id: ObjectIdentifier, at now: TimeInterval) {
-        isActive = true
+    private var movingSince: TimeInterval?
+    private var movedSinceTouch: Double = 0
+    private var lastUpdate: TimeInterval?
+
+    var isTouched: Bool { !touches.isEmpty }
+
+    mutating func touchBegan(_ id: ObjectIdentifier, zooms: Bool = false, at now: TimeInterval) {
+        look(at: now)
+        if touches.isEmpty { touchStart = now }
+        if zooms { isBrush = false }
         touches.insert(id)
-        lastTouch = now
     }
 
     mutating func touchEnded(_ id: ObjectIdentifier, at now: TimeInterval) {
         touches.remove(id)
+        if now - touchStart >= Self.brushSeconds { isBrush = false }
         lastTouch = now
+        movedSinceTouch = 0
     }
 
-    func shouldResume(at now: TimeInterval, speedMPS: Double) -> Bool {
-        isActive && touches.isEmpty && speedMPS >= Self.movingSpeedMPS && now - lastTouch >= Self.idleSeconds
+    /// A button press that moves the map counts as a full look.
+    mutating func pressed(at now: TimeInterval) {
+        look(at: now)
+        isBrush = false
     }
 
-    mutating func end() {
+    private mutating func look(at now: TimeInterval) {
+        if !isActive { isSecondLook = returnedAt.map { now - $0 <= Self.lookAgainSeconds } ?? false }
+        isActive = true
+        lastTouch = now
+        movedSinceTouch = 0
+    }
+
+    /// Asked on every frame.
+    mutating func shouldResume(at now: TimeInterval, speedMPS: Double, isNearTurn: Bool = false) -> Bool {
+        movedSinceTouch += speedMPS * min(1, max(0, now - (lastUpdate ?? now)))
+        lastUpdate = now
+        movingSince = speedMPS >= Self.movingSpeedMPS ? movingSince ?? now : nil
+        guard isActive, touches.isEmpty else { return false }
+        let isMoving = movingSince.map { now - $0 >= Self.movingSeconds } ?? false
+            || movedSinceTouch >= Self.movedMeters
+        let idle = (isNearTurn || isBrush) && !isSecondLook ? Self.shortIdleSeconds : Self.idleSeconds
+        return isMoving && now - lastTouch >= idle
+    }
+
+    /// - Parameter now: when the map came back by itself, nil when the driver asked for it.
+    mutating func end(returnedAt now: TimeInterval? = nil) {
+        let (since, update) = (movingSince, lastUpdate)
         self = FreeLookTimer()
+        movingSince = since
+        lastUpdate = update
+        returnedAt = now
     }
 }
 
