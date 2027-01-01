@@ -93,6 +93,13 @@ struct ComplianceTests {
         #expect(center.delivered == [ArrivalNotificationService.notificationIdentifier])
     }
 
+    @Test("Arriving posts a notification only where the driver has already said yes")
+    func arrivingNeverAsks() {
+        #expect(!ArrivalNotificationService.mayPost(.notDetermined))
+        #expect(!ArrivalNotificationService.mayPost(.denied))
+        #expect(ArrivalNotificationService.mayPost(.authorized))
+    }
+
     @Test("The save-route notification carries the drive it is about")
     func routePromptCarriesDrive() throws {
         let id = UUID()

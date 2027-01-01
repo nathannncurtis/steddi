@@ -142,6 +142,7 @@ struct NewCommuteSheet: View {
     @AppStorage(ThemeModeEx.defaultsKey) private var themeModeEx = ThemeModeEx.dynamic.rawValue
 
     @Environment(CommuteNotificationService.self) private var notificationService: CommuteNotificationService?
+    @AppStorage(CommuteNotificationService.globalEnabledKey) private var alertsEnabledInSettings = true
     @State private var name = ""
     @State private var origin: PickedPlace?
     @State private var destination: PickedPlace?
@@ -165,6 +166,8 @@ struct NewCommuteSheet: View {
                 } footer: {
                     if endsMatch {
                         Text("Both ends are the same place. Pick a different one.")
+                    } else if asksForAlerts {
+                        Text("Next, allow notifications so Steddi can tell you when traffic means leaving early.")
                     }
                 }
             }
@@ -243,7 +246,21 @@ struct NewCommuteSheet: View {
             return
         }
         notificationService?.scheduleBackgroundRefresh()
-        dismiss()
+        guard asksForAlerts, let notificationService else {
+            dismiss()
+            return
+        }
+        Task {
+            await notificationService.requestAuthorization()
+            dismiss()
+        }
+    }
+
+    private var asksForAlerts: Bool {
+        CommuteEditing.shouldAskPermission(
+            alertsOn: true, onInSettings: alertsEnabledInSettings,
+            permission: notificationService?.authorizationStatus
+        )
     }
 }
 
