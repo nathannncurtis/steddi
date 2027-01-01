@@ -63,6 +63,8 @@ final class OffRouteRecoveryController {
     /// Where on the route the car last left it.
     private(set) var leftAt: Double?
     private(set) var isInFlight = false
+    /// Changes with every new route, so a search for the old one cannot hold up or settle the next.
+    private var flight = 0
     private(set) var failedAttempts = 0
     private(set) var rejoinTimes: [Date] = []
     private(set) var closed: [ClosedStretch] = []
@@ -89,6 +91,8 @@ final class OffRouteRecoveryController {
     /// A new engine: nothing pending, no backoff. `keepingBudget` holds the
     /// rejoin count across the legs of one trip.
     func reset(keepingBudget: Bool) {
+        isInFlight = false
+        flight += 1
         pendingEvent = nil
         failedAttempts = 0
         nextAttemptAt = nil
@@ -173,7 +177,12 @@ final class OffRouteRecoveryController {
     }
 
     func attempt(_ input: Input) async -> Outcome {
+        guard input.isLive() else {
+            isInFlight = false
+            return .dropped
+        }
         isInFlight = true
+        let mine = flight
         lastTry = (now(), network.returns(), nil)
         let live = Task { await self.liveOutcome(input) }
         let outcome: Outcome
@@ -185,6 +194,7 @@ final class OffRouteRecoveryController {
         } else {
             outcome = await live.value
         }
+        guard mine == flight else { return .dropped }
         isInFlight = false
         settle(outcome, input: input)
         return outcome
