@@ -85,6 +85,85 @@ struct HomeSearchTests {
         #expect(search.places.status == .empty)
     }
 
+    private func spot(_ name: String, east: Double) -> GeocodingResult {
+        GeocodingResult(name: name, address: "", coordinate: DriveTestRoad.point(east: east))
+    }
+
+    /// Two answers in a row, the second one putting a new place on top.
+    private func searchWithTwoAnswers(between: (HomeSearch) -> Void = { _ in }) async -> HomeSearch {
+        let first = [spot("Cedar Cafe", east: 100), spot("Cedar Books", east: 200)]
+        let second = [spot("Cedar Park", east: 300)] + first
+        let clock = self.clock
+        let search = HomeSearch(places: PlaceSearch { text, _ in text == "ced" ? first : second }, now: { clock.now })
+        search.open()
+        await typed("ced", in: search)
+        clock.advance(5)
+        between(search)
+        await typed("ceda", in: search)
+        return search
+    }
+
+    @Test("A tap as the rows change gets the place that was there; a moment later it gets the new one")
+    func tapAsRowsChange() async {
+        let search = await searchWithTwoAnswers()
+        #expect(search.rows.map(\.name) == ["Cedar Park", "Cedar Cafe", "Cedar Books"])
+        #expect(search.place(at: 1, tapped: search.rows[1]).name == "Cedar Books")
+        #expect(search.place(at: 2, tapped: search.rows[2]).name == "Cedar Books")
+        clock.advance(HomeSearch.settleSeconds)
+        #expect(search.place(at: 1, tapped: search.rows[1]).name == "Cedar Cafe")
+    }
+
+    @Test("The rows stay put under a finger and change when it lifts")
+    func rowsHeldUnderFinger() async {
+        let search = await searchWithTwoAnswers { $0.listTouched(true) }
+        #expect(search.rows.map(\.name) == ["Cedar Cafe", "Cedar Books"])
+        search.listTouched(false)
+        #expect(search.rows.first?.name == "Cedar Park")
+    }
+
+    @Test("A finger that rests on the list does not hold the rows for good")
+    func restingFinger() async {
+        let search = await searchWithTwoAnswers {
+            $0.listTouched(true)
+            clock.advance(HomeSearch.longestHold)
+        }
+        #expect(search.rows.first?.name == "Cedar Park")
+    }
+
+    @Test("A place found by both answers is the same row")
+    func sameRow() {
+        #expect(spot("Cedar Cafe", east: 100).id == spot("Cedar Cafe", east: 100).id)
+        #expect(spot("Cedar Cafe", east: 100).id != spot("Cedar Cafe", east: 900).id)
+    }
+
+    @Test("Saved places come first by the start of a word, and their address counts from three letters")
+    func savedPlacesFirst() {
+        func place(_ name: String, _ address: String?) -> PinnedLocation {
+            PinnedLocation(name: name, latitude: 1, longitude: 1, address: address)
+        }
+        let places = [
+            place("Gym", "12 Cedar Way"), place("Old Gym", nil), place("Analog Gymnasium", nil),
+            place("Gymkhana", nil), place("Work", "9 Juniper Road"), place("Cabin", nil),
+        ]
+        func names(_ text: String) -> [String] { HomeSearch.savedPlaces(for: text, in: places).map(\.name) }
+        #expect(names("gym") == ["Gym", "Old Gym", "Analog Gymnasium"])
+        #expect(names("ym").isEmpty)
+        #expect(names("old g") == ["Old Gym"])
+        #expect(names("ce").isEmpty)
+        #expect(names("ced") == ["Gym"])
+        #expect(names(" ") == ["Gym", "Old Gym", "Analog Gymnasium", "Gymkhana", "Work"])
+    }
+
+    @Test("Search opened to save a place forgets that when it closes")
+    func openedToSave() {
+        let search = makeSearch()
+        search.open(toSave: true)
+        #expect(search.isForSaving)
+        search.close()
+        search.open()
+        #expect(!search.isForSaving)
+    }
+
     @Test("The save form opens only when no drive is running, starting or being looked at")
     func placeForm() {
         #expect(HomeView.opensPlaceForm(phase: .idle, isPreviewing: false))

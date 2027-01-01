@@ -235,7 +235,7 @@ struct TripRoadTests {
         await search.task?.value
         #expect(search.status == .empty)
         #expect(search.results.isEmpty)
-        #expect(search.message == "No results")
+        #expect(search.message == "No results. Try the street address.")
     }
 
     @Test("Apple's search being busy is not blamed on the connection", arguments: [

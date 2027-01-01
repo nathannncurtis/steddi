@@ -31,6 +31,8 @@ struct PickedPlace {
         return places.first(where: { picked.isSame(as: $0) }).map { PickedPlace($0) } ?? picked
     }
 
+    var isSaved: Bool { saved != nil }
+
     func isSameSpot(as other: CLLocationCoordinate2D) -> Bool {
         RouteGeometry.haversineDistance(from: coordinate, to: other) <= Self.sameSpotMeters
     }
@@ -101,7 +103,7 @@ struct LocationPickerView: View {
                     }
                 }
             }
-            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search an address")
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Where to?")
             .autocorrectionDisabled()
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)

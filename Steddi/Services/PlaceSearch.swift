@@ -25,6 +25,8 @@ final class PlaceSearch {
     private(set) var status = Status.idle
     private(set) var results: [GeocodingResult] = []
 
+    /// Runs after each answer is in `results`.
+    @ObservationIgnored var onAnswer: (@MainActor () -> Void)?
     @ObservationIgnored private(set) var task: Task<Void, Never>?
     @ObservationIgnored private let ask: Ask
 
@@ -41,7 +43,7 @@ final class PlaceSearch {
     var message: String? {
         switch status {
         case .idle, .searching, .found: return nil
-        case .empty: return "No results"
+        case .empty: return "No results. Try the street address."
         case .busy:
             return "Apple's search is busy. Try again in a moment. " + savedPlacesNote
         case .unreachable:
@@ -79,7 +81,8 @@ final class PlaceSearch {
             guard let self, !Task.isCancelled else { return }
             switch answer ?? .failed(AppleMapsTrouble(nil, isOnline: isOnline())) {
             case .places(let found):
-                self.results = found
+                var seen = Set<GeocodingResult.ID>()
+                self.results = found.filter { seen.insert($0.id).inserted }
                 self.status = found.isEmpty ? .empty : .found
             case .failed(let trouble):
                 self.results = kept().filter {
@@ -87,6 +90,7 @@ final class PlaceSearch {
                 }
                 self.status = trouble == .offline ? .unreachable : .busy
             }
+            self.onAnswer?()
         }
     }
 
@@ -94,7 +98,7 @@ final class PlaceSearch {
     static func kept(in context: ModelContext) -> [GeocodingResult] {
         let pins = (try? context.fetch(FetchDescriptor<PinnedLocation>(sortBy: PinnedLocation.listOrder))) ?? []
         let trips = (try? context.fetch(FetchDescriptor<Trip>())) ?? []
-        let all = pins.map { GeocodingResult(name: $0.name, address: $0.address ?? "", coordinate: $0.coordinate) }
+        let all = pins.map { GeocodingResult($0) }
             + trips.flatMap(\.orderedStops).map {
                 GeocodingResult(name: $0.name, address: $0.address ?? "", coordinate: $0.coordinate)
             }

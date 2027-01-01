@@ -109,10 +109,22 @@ final class GeocodingService {
 }
 
 struct GeocodingResult: Identifiable, Hashable {
-    let id = UUID()
+    /// The same place keeps its id from one answer to the next.
+    let id: String
     let name: String
     let address: String
     let coordinate: CLLocationCoordinate2D
+
+    init(name: String, address: String, coordinate: CLLocationCoordinate2D) {
+        self.name = name
+        self.address = address
+        self.coordinate = coordinate
+        id = "\(name)|" + String(format: "%.4f,%.4f", coordinate.latitude, coordinate.longitude)
+    }
+
+    init(_ place: PinnedLocation) {
+        self.init(name: place.name, address: place.address ?? "", coordinate: place.coordinate)
+    }
 
     static func == (lhs: GeocodingResult, rhs: GeocodingResult) -> Bool {
         lhs.id == rhs.id

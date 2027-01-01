@@ -66,7 +66,7 @@ struct HomeView: View {
     @State private var showSettings = false
     @State private var search = HomeSearch()
     @State private var showAddLocation = false
-    // Add Place save flow — seeds AddLocationSheet from a search result or
+    // Save Place flow — seeds AddLocationSheet from a search result or
     // the current location (reverse-geocoded).
     @State private var addPlaceCoordinate: CLLocationCoordinate2D?
     @State private var addPlaceName: String?
@@ -86,6 +86,8 @@ struct HomeView: View {
     /// What the driving screen and the upright home panel cover of the map.
     @State private var driveCover = MapCover()
     @State private var panelHeight: CGFloat = 0
+    /// Where the room above the keyboard ends, in screen points.
+    @State private var keyboardTop: CGFloat = .infinity
     @State private var safeArea = EdgeInsets(top: 54, leading: 0, bottom: 34, trailing: 0)
     /// Two whole cards and the top of a third.
     @ScaledMetric(relativeTo: .body) private var scaledListHeight: CGFloat = 176
@@ -157,6 +159,8 @@ struct HomeView: View {
         let _ = accentColor // force SwiftUI re-render on accent change
         ZStack {
             watcher
+            Color.clear
+                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { keyboardTop = $0 }
             mainScreen
             if showsCompanion {
                 PhoneCompanionView(onSwitchRoute: { routeID in
@@ -697,7 +701,10 @@ struct HomeView: View {
     private var searchView: some View {
         ExpandedSearchView(
             search: search,
+            saved: pinnedLocations,
             currentLocation: locationService.currentLocation?.coordinate,
+            isNarrow: isLandscape,
+            keyboardTop: keyboardTop,
             onSelectResult: { navigateTo(name: $0.name, coordinate: $0.coordinate, address: $0.address) },
             onPinResult: { pinLocation(from: $0) }
         )
@@ -747,6 +754,7 @@ struct HomeView: View {
                 // Search bar compact
                 if search.isOpen {
                     searchView
+                    Spacer(minLength: 0)
                 } else {
                     // Search + settings row — grouped glass cluster.
                     GlassEffectContainer(spacing: 8) {
@@ -1306,14 +1314,14 @@ struct HomeView: View {
         .confirmsDeletion(of: $placeDeletion, delete: deletePlace)
     }
 
-    /// "Add Place" entry point on the Places tab. Mirrors the Commutes tab's
+    /// "Save Place" entry point on the Places tab. Mirrors the Commutes tab's
     /// New Commute affordance but offers a menu: Search opens the search flow,
     /// Use Current Location reverse-geocodes and opens the category picker.
     @ViewBuilder
     private func addPlaceMenu(compact: Bool) -> some View {
         Menu {
             Button {
-                search.open()
+                search.open(toSave: true)
             } label: {
                 Label("Search", systemImage: "magnifyingglass")
             }
@@ -1323,7 +1331,7 @@ struct HomeView: View {
                 Label("Use Current Location", systemImage: "location.fill")
             }
         } label: {
-            let title = isResolvingCurrentLocation ? "Finding your location…" : "Add Place"
+            let title = isResolvingCurrentLocation ? "Finding your location…" : "Save Place"
             let icon = isResolvingCurrentLocation ? "location.fill" : "plus"
             if compact {
                 Label(title, systemImage: icon)
@@ -1651,7 +1659,7 @@ struct HomeView: View {
         VStack(spacing: 16) {
             ProgressView()
                 .tint(SteddiTheme.accent)
-            Text("Finding your route...")
+            Text("Finding your route…")
                 .font(SteddiTheme.heading(16))
                 .foregroundStyle(SteddiTheme.textPrimary)
             Button("Cancel") { _ = session.end(.userEnded) }
@@ -1674,10 +1682,10 @@ struct HomeView: View {
             Image(systemName: "mappin.and.ellipse")
                 .font(.title2)
                 .foregroundStyle(SteddiTheme.accent)
-            Text("No pinned locations yet")
+            Text("No places yet")
                 .font(SteddiTheme.heading(16))
                 .foregroundStyle(SteddiTheme.textPrimary)
-            Text("Long press the map or search to save a place")
+            Text("Press and hold the map, or search, to save a place")
                 .font(SteddiTheme.body(14))
                 .foregroundStyle(SteddiTheme.textSecondary)
                 .multilineTextAlignment(.center)
@@ -1808,19 +1816,45 @@ enum PinnedLocationCategoryMigration {
 
 private struct ExpandedSearchView: View {
     @Bindable var search: HomeSearch
+    let saved: [PinnedLocation]
     let currentLocation: CLLocationCoordinate2D?
+    /// The side panel, where a name needs the width the distance would take.
+    let isNarrow: Bool
+    let keyboardTop: CGFloat
     let onSelectResult: (GeocodingResult) -> Void
     let onPinResult: (GeocodingResult) -> Void
 
     @Environment(\.modelContext) private var modelContext
     @FocusState private var isSearchFocused: Bool
+    @State private var fieldBottom: CGFloat = 0
 
-    private var results: [GeocodingResult] { search.places.results }
+    private static let tallestList: CGFloat = 360
+    private static let shortestList: CGFloat = 88
+
+    private var listHeight: CGFloat {
+        min(Self.tallestList, max(Self.shortestList, keyboardTop - fieldBottom - 14))
+    }
+
+    private var savedRows: [PinnedLocation] { HomeSearch.savedPlaces(for: search.query, in: saved) }
+
+    /// What Apple found, without the places already shown above it as saved.
+    private func foundRows(below shown: [PinnedLocation]) -> [(index: Int, result: GeocodingResult)] {
+        search.rows.filter { !PickedPlace.found($0, among: shown).isSaved }
+            .enumerated().map { (index: $0.offset, result: $0.element) }
+    }
+
+    private func isSaved(_ result: GeocodingResult) -> Bool { PickedPlace.found(result, among: saved).isSaved }
 
     private var words: Binding<String> {
         Binding(get: { search.query }, set: { text in
             search.type(text, near: currentLocation) { PlaceSearch.kept(in: modelContext) }
         })
+    }
+
+    private func choose(_ result: GeocodingResult) {
+        isSearchFocused = false
+        if search.isForSaving, !isSaved(result) { return pin(result) }
+        withAnimation(.easeOut(duration: 0.2)) { search.pick(result) }
     }
 
     private func pin(_ result: GeocodingResult) {
@@ -1830,6 +1864,8 @@ private struct ExpandedSearchView: View {
     }
 
     var body: some View {
+        let savedRows = self.savedRows
+        let foundRows = self.foundRows(below: savedRows)
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 Button { search.close() } label: {
@@ -1844,7 +1880,7 @@ private struct ExpandedSearchView: View {
                 }
                 .accessibilityLabel("Close search")
 
-                TextField("Search an address", text: words)
+                TextField("Where to?", text: words)
                     .font(SteddiTheme.body(17))
                     .foregroundStyle(SteddiTheme.textPrimary)
                     .focused($isSearchFocused)
@@ -1868,6 +1904,7 @@ private struct ExpandedSearchView: View {
                     .fill(SteddiTheme.surfacePrimary)
                     .overlay(Capsule().stroke(SteddiTheme.accent.opacity(0.25), lineWidth: 1))
             }
+            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { fieldBottom = $0 }
             .padding(.horizontal, 16)
             .padding(.top, 8)
 
@@ -1876,6 +1913,7 @@ private struct ExpandedSearchView: View {
                     name: selected.name,
                     address: selected.address,
                     distanceText: formattedDistance(to: selected),
+                    isSaved: isSaved(selected),
                     onNavigate: {
                         isSearchFocused = false
                         search.touch()
@@ -1889,10 +1927,13 @@ private struct ExpandedSearchView: View {
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
                 .transition(.move(edge: .top).combined(with: .opacity))
-            } else if !results.isEmpty {
+            } else if !savedRows.isEmpty || !foundRows.isEmpty {
                 ScrollView {
                     VStack(spacing: 2) {
-                        if let message = search.places.message {
+                        ForEach(savedRows) { place in
+                            row(GeocodingResult(place), icon: place.icon, isSaved: true) { choose($0) }
+                        }
+                        if let message = search.places.message, search.places.status != .empty || savedRows.isEmpty {
                             Text(message)
                                 .font(SteddiTheme.body(14))
                                 .foregroundStyle(SteddiTheme.textSecondary)
@@ -1900,59 +1941,11 @@ private struct ExpandedSearchView: View {
                                 .padding(.horizontal, 16)
                                 .padding(.vertical, 8)
                         }
-                        ForEach(results) { result in
-                            Button {
-                                isSearchFocused = false
-                                withAnimation(.easeOut(duration: 0.2)) { search.pick(result) }
-                            } label: {
-                                HStack(spacing: 12) {
-                                    Image(systemName: "mappin")
-                                        .font(.body)
-                                        .foregroundStyle(SteddiTheme.accent)
-                                        .frame(width: 32)
-
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        Text(result.name)
-                                            .font(.body.weight(.medium))
-                                            .foregroundStyle(SteddiTheme.textPrimary)
-                                        if !result.address.isEmpty && result.address != result.name {
-                                            Text(result.address)
-                                                .font(.caption)
-                                                .foregroundStyle(SteddiTheme.textSecondary)
-                                                .lineLimit(1)
-                                        }
-                                    }
-
-                                    Spacer()
-
-                                    if let distanceText = formattedDistance(to: result) {
-                                        Text(distanceText)
-                                            .font(SteddiTheme.mono(12))
-                                            .foregroundStyle(SteddiTheme.textMuted)
-                                    }
-
-                                    Button { pin(result) } label: {
-                                        Image(systemName: "mappin.circle.fill")
-                                            .font(.title3)
-                                            .foregroundStyle(SteddiTheme.accent)
-                                            // Icon-only glyph is ~20pt; expand the
-                                            // hit area to the 44pt minimum so it's
-                                            // tappable next to the row's own action.
-                                            .frame(width: 44, height: 44)
-                                            .contentShape(Rectangle())
-                                    }
-                                    .buttonStyle(.plain)
-                                    .accessibilityLabel("Pin location")
-                                }
-                                .padding(.horizontal, 16)
-                                .padding(.vertical, 12)
-                            }
-                            .buttonStyle(.plain)
-
-                            if result.id != results.last?.id {
-                                Divider()
-                                    .background(SteddiTheme.surfaceElevated)
-                                    .padding(.leading, 60)
+                        ForEach(foundRows, id: \.result.id) { index, result in
+                            row(result, icon: "mappin", isSaved: isSaved(result)) {
+                                choose(search.place(at: index, tapped: $0) {
+                                    !PickedPlace.found($0, among: savedRows).isSaved
+                                })
                             }
                         }
                     }
@@ -1961,7 +1954,7 @@ private struct ExpandedSearchView: View {
                 }
                 .scrollPosition(id: $search.topResult, anchor: .top)
                 .onScrollPhaseChange { _, phase in
-                    if phase == .interacting { search.touch() }
+                    search.listTouched(phase == .tracking || phase == .interacting)
                 }
                 .background {
                     RoundedRectangle(cornerRadius: SteddiTheme.radiusMedium)
@@ -1971,7 +1964,7 @@ private struct ExpandedSearchView: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 6)
-                .frame(maxHeight: 360)
+                .frame(maxHeight: listHeight)
                 .transition(.opacity.combined(with: .scale(scale: 0.95, anchor: .top)))
             } else if search.places.status == .searching {
                 ProgressView()
@@ -2002,6 +1995,73 @@ private struct ExpandedSearchView: View {
             guard search.takesKeyboard() else { return }
             DispatchQueue.main.async { isSearchFocused = true }
         }
+    }
+
+    private func row(
+        _ result: GeocodingResult, icon: String, isSaved: Bool, onTap: @escaping (GeocodingResult) -> Void
+    ) -> some View {
+        VStack(spacing: 2) {
+            Button { onTap(result) } label: {
+                HStack(spacing: isNarrow ? 8 : 12) {
+                    Image(systemName: icon)
+                        .font(.body)
+                        .foregroundStyle(SteddiTheme.accent)
+                        .frame(width: isNarrow ? 22 : 32)
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(result.name)
+                            .font(.body.weight(.medium))
+                            .foregroundStyle(SteddiTheme.textPrimary)
+                            .lineLimit(isNarrow ? 1 : 2)
+                        if !result.address.isEmpty && result.address != result.name {
+                            Text(result.address)
+                                .font(.caption)
+                                .foregroundStyle(SteddiTheme.textSecondary)
+                                .lineLimit(1)
+                        }
+                        if isNarrow, let distanceText = formattedDistance(to: result) { distance(distanceText) }
+                    }
+
+                    Spacer(minLength: 0)
+
+                    if !isNarrow, let distanceText = formattedDistance(to: result) { distance(distanceText) }
+
+                    if isSaved {
+                        Text("Saved")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(SteddiTheme.textSecondary)
+                            .frame(minWidth: 44, minHeight: 44)
+                    } else {
+                        Button { pin(result) } label: {
+                            Image(systemName: "bookmark")
+                                .font(.title3)
+                                .foregroundStyle(SteddiTheme.accent)
+                                // Icon-only glyph is ~20pt; expand the
+                                // hit area to the 44pt minimum so it's
+                                // tappable next to the row's own action.
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Save Place")
+                    }
+                }
+                .padding(.horizontal, isNarrow ? 10 : 16)
+                .padding(.vertical, 12)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Divider()
+                .background(SteddiTheme.surfaceElevated)
+                .padding(.leading, isNarrow ? 40 : 60)
+        }
+    }
+
+    private func distance(_ text: String) -> some View {
+        Text(text)
+            .font(SteddiTheme.mono(12))
+            .foregroundStyle(SteddiTheme.textMuted)
     }
 
     private func formattedDistance(to result: GeocodingResult) -> String? {
@@ -2041,7 +2101,7 @@ private struct AddLocationSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section { TextField("Location name", text: $draft.name) }
+                Section { TextField("Place name", text: $draft.name) }
                 Section("Category") {
                     categoryPicker
                 }
@@ -2062,7 +2122,7 @@ private struct AddLocationSheet: View {
                     }
                 }
             }
-            .navigationTitle("Pin Location")
+            .navigationTitle("Save Place")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { Button("Cancel") { dismiss() } }
