@@ -70,6 +70,7 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
         mapView = map
 
         let follower = NavMapFollower(map: map, tracesRoute: false, publishesState: false)
+        follower.turnTightening = NavCameraPolicy.carTurnTightening
         follower.engine = { [weak self] in self?.engine() }
         follower.isVisible = { [weak self] in self?.isOnScreen() ?? false }
         follower.screen = { [weak self] in self?.screen() }

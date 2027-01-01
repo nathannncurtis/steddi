@@ -15,9 +15,14 @@ enum NavCameraPolicy {
     static let farDistance: Double = 1400
     private static let closeSpeedMPS: Double = 11.2
     private static let farSpeedMPS: Double = 31.3
+    /// The view starts closing in this long before a turn and is done while there is still time to read it.
+    static let turnApproachStartSeconds: Double = 18
+    static let turnApproachEndSeconds: Double = 8
     private static let turnApproachStart: Double = 250
     private static let turnApproachEnd: Double = 100
-    private static let turnTightening: Double = 0.6
+    static let turnTightening: Double = 0.6
+    /// The car's screen is short, so it needs a closer view to tell two branches apart.
+    static let carTurnTightening: Double = 0.4
 
     static let tiltedPitch: Double = 45
     /// A flat view covers less road than a tilted one from the same distance.
@@ -27,14 +32,26 @@ enum NavCameraPolicy {
     /// MapKit does not publish its field of view; 30 degrees matches its camera altitudes.
     static let verticalFieldOfView: Double = 30
 
-    /// Camera distance for the tilted view. Continuous in both inputs, so no speed makes it hunt.
-    static func distance(speedMPS: Double, distanceToTurn: Double?) -> Double {
-        let bySpeed = closeDistance + (farDistance - closeDistance)
+    /// Camera distance for the tilted view on an open road.
+    static func cruising(speedMPS: Double) -> Double {
+        closeDistance + (farDistance - closeDistance)
             * unit((speedMPS - closeSpeedMPS) / (farSpeedMPS - closeSpeedMPS))
-        guard let distanceToTurn, distanceToTurn > 0 else { return bySpeed }
-        let nearness = unit((turnApproachStart - distanceToTurn) / (turnApproachStart - turnApproachEnd))
-        let tight = max(closeDistance, bySpeed * turnTightening)
-        return bySpeed + (tight - bySpeed) * nearness
+    }
+
+    /// 0 far from a turn, 1 at it.
+    static func nearness(speedMPS: Double, distanceToTurn: Double) -> Double {
+        let start = max(turnApproachStart, speedMPS * turnApproachStartSeconds)
+        let end = max(turnApproachEnd, speedMPS * turnApproachEndSeconds)
+        return unit((start - distanceToTurn) / (start - end))
+    }
+
+    /// - Parameter cruiseMPS: the speed the open view is sized for, which outlasts a stop.
+    static func distance(
+        speedMPS: Double, cruiseMPS: Double, nearness: Double, tightening: Double = turnTightening
+    ) -> Double {
+        let open = cruising(speedMPS: max(speedMPS, cruiseMPS))
+        let tight = min(open, max(closeDistance, cruising(speedMPS: speedMPS) * tightening))
+        return open + (tight - open) * unit(nearness)
     }
 
     /// Meters from the car to the camera's center that put the car `carDrop` below the middle.
@@ -66,6 +83,86 @@ enum NavCameraPolicy {
     private static func radians(_ degrees: Double) -> Double { degrees * .pi / 180 }
 }
 
+/// Where the coming turns are along the route, for the camera. Empty off the route.
+struct NavTurnView: Equatable {
+    var along: Double?
+    var turns: [Double] = []
+
+    init() {}
+
+    init(along: Double?, turns: [Double]) {
+        self.along = along
+        self.turns = turns
+    }
+}
+
+/// Holds the close view through a turn. Guidance moves on to the next turn a second after the last one,
+/// while the driver is still steering.
+struct NavTurnHold {
+    static let heldPastTurnMeters: Double = 60
+    /// Turns this close together are driven as one.
+    static let pairMeters: Double = 300
+    static let openSeconds: TimeInterval = 3
+
+    private var ahead: Double?
+    private var passed: Double?
+    private var releasedAt: TimeInterval?
+
+    /// True once, when a turn is done.
+    private(set) var isReleased = false
+
+    mutating func nearness(_ view: NavTurnView, speedMPS: Double, at now: TimeInterval) -> Double {
+        isReleased = false
+        guard let along = view.along else {
+            self = NavTurnHold()
+            return 0
+        }
+        if let ahead, along >= ahead, along < ahead + Self.heldPastTurnMeters {
+            passed = ahead
+            releasedAt = nil
+        }
+        ahead = view.turns.first { $0 > along }
+        let approach = ahead.map { NavCameraPolicy.nearness(speedMPS: speedMPS, distanceToTurn: $0 - along) } ?? 0
+        guard let passed else { return approach }
+        guard along >= passed else {
+            self.passed = nil
+            return approach
+        }
+        let isPair = ahead.map { $0 - passed <= Self.pairMeters } ?? false
+        if along < passed + Self.heldPastTurnMeters || isPair { return 1 }
+        if releasedAt == nil {
+            releasedAt = now
+            isReleased = true
+        }
+        let left = 1 - (now - (releasedAt ?? now)) / Self.openSeconds
+        if left <= 0 { self.passed = nil }
+        return max(approach, left)
+    }
+}
+
+/// The speed the open view is sized for. It opens at once, and closes only after a turn or a long slow
+/// stretch, so the map does not close in at every light.
+struct NavCruiseSpeed {
+    static let slowMPS: Double = 6.7
+    static let slowSeconds: TimeInterval = 20
+
+    private(set) var metersPerSecond: Double = 0
+    private var slowSince: TimeInterval?
+
+    mutating func update(speedMPS: Double, at now: TimeInterval) {
+        if speedMPS < Self.slowMPS {
+            let since = slowSince ?? now
+            slowSince = since
+            if now - since >= Self.slowSeconds { metersPerSecond = speedMPS }
+        } else {
+            slowSince = nil
+        }
+        metersPerSecond = max(metersPerSecond, speedMPS)
+    }
+
+    mutating func reset(to speedMPS: Double) { metersPerSecond = speedMPS }
+}
+
 /// Turns display frames into camera states: zoom easing, the driver's own zoom, and glides
 /// back to the car that land on it while it is moving.
 struct NavCameraRig {
@@ -73,12 +170,15 @@ struct NavCameraRig {
     static let glideDuration: TimeInterval = 0.8
     private static let zoomTimeConstant: TimeInterval = 0.7
 
+    var turnTightening = NavCameraPolicy.turnTightening
     private(set) var is3D = true
     /// Driver's zoom relative to the standard framing; 2 is twice as far out.
     private(set) var zoom: Double = 1
     /// Distance the policy asks for before the driver's zoom.
     private(set) var standardDistance: Double = NavCameraPolicy.closeDistance
 
+    private var hold = NavTurnHold()
+    private var cruise = NavCruiseSpeed()
     private var easedDistance: Double?
     private var lastTime: TimeInterval?
     private var glideFrom: NavCameraState?
@@ -95,6 +195,9 @@ struct NavCameraRig {
         zoom = min(range.upperBound, max(range.lowerBound, value))
     }
 
+    /// Distances along the route mean nothing on another one.
+    mutating func routeChanged() { hold = NavTurnHold() }
+
     /// Glide from `state` to the live camera, starting at the next frame.
     mutating func glide(from state: NavCameraState) {
         glideFrom = state
@@ -103,11 +206,15 @@ struct NavCameraRig {
 
     mutating func camera(
         for frame: NavDisplayFrame,
-        distanceToTurn: Double?,
+        turns: NavTurnView = NavTurnView(),
         at now: TimeInterval
     ) -> NavCameraState {
-        standardDistance = NavCameraPolicy.distance(speedMPS: frame.speedMPS, distanceToTurn: distanceToTurn)
-            * (is3D ? 1 : NavCameraPolicy.flatDistanceFactor)
+        let nearness = hold.nearness(turns, speedMPS: frame.speedMPS, at: now)
+        if hold.isReleased { cruise.reset(to: frame.speedMPS) }
+        cruise.update(speedMPS: frame.speedMPS, at: now)
+        standardDistance = NavCameraPolicy.distance(
+            speedMPS: frame.speedMPS, cruiseMPS: cruise.metersPerSecond, nearness: nearness, tightening: turnTightening
+        ) * (is3D ? 1 : NavCameraPolicy.flatDistanceFactor)
         let target = standardDistance * zoom
         let distance: Double
         if let easedDistance, let lastTime {

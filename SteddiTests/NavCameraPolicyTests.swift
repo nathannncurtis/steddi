@@ -16,28 +16,86 @@ struct NavCameraPolicyTests {
 
     @Test("Faster driving shows more road", arguments: [(0.0, 450.0), (25, 450), (70, 1400), (90, 1400)])
     func distanceBySpeed(speed: Double, expected: Double) {
-        #expect(abs(NavCameraPolicy.distance(speedMPS: speed * mph, distanceToTurn: nil) - expected) < 5)
+        #expect(abs(NavCameraPolicy.cruising(speedMPS: speed * mph) - expected) < 5)
+    }
+
+    private func distance(speed: Double, toTurn: Double) -> Double {
+        NavCameraPolicy.distance(
+            speedMPS: speed, cruiseMPS: speed,
+            nearness: NavCameraPolicy.nearness(speedMPS: speed, distanceToTurn: toTurn)
+        )
     }
 
     @Test("Small speed changes never make the zoom hunt")
     func noOscillation() {
         for speed in stride(from: 5.0, through: 90, by: 1) {
-            let slow = NavCameraPolicy.distance(speedMPS: speed * mph, distanceToTurn: 180)
-            let fast = NavCameraPolicy.distance(speedMPS: (speed + 0.5) * mph, distanceToTurn: 180)
-            #expect(fast >= slow)
-            #expect(fast - slow < 15)
+            let slow = distance(speed: speed * mph, toTurn: 180)
+            let fast = distance(speed: (speed + 0.5) * mph, toTurn: 180)
+            #expect(abs(fast - slow) < 15)
         }
     }
 
     @Test("The view closes in on an approaching turn")
     func tightensBeforeTurn() {
-        let far = NavCameraPolicy.distance(speedMPS: 25, distanceToTurn: 400)
-        let approaching = NavCameraPolicy.distance(speedMPS: 25, distanceToTurn: 180)
-        let near = NavCameraPolicy.distance(speedMPS: 25, distanceToTurn: 80)
-        #expect(far == NavCameraPolicy.distance(speedMPS: 25, distanceToTurn: nil))
+        let far = distance(speed: 25, toTurn: 500)
+        let approaching = distance(speed: 25, toTurn: 300)
+        let near = distance(speed: 25, toTurn: 80)
+        #expect(far == NavCameraPolicy.cruising(speedMPS: 25))
         #expect(approaching < far)
         #expect(near < approaching)
         #expect(near >= NavCameraPolicy.closeDistance)
+    }
+
+    @Test("At 65 mph the view is close 8 seconds before the split, and stays close until past it")
+    func freewaySplit() {
+        #expect(NavCameraPolicy.nearness(speedMPS: 29, distanceToTurn: 29 * 18.1) == 0)
+        #expect(NavCameraPolicy.nearness(speedMPS: 29, distanceToTurn: 29 * 7.9) == 1)
+        #expect(NavCameraPolicy.nearness(speedMPS: 12, distanceToTurn: 251) == 0)
+
+        var hold = NavTurnHold()
+        _ = hold.nearness(NavTurnView(along: 990, turns: [1_000, 5_000]), speedMPS: 29, at: 0)
+        let steering = hold.nearness(NavTurnView(along: 1_045, turns: [5_000]), speedMPS: 29, at: 2)
+        let released = hold.nearness(NavTurnView(along: 1_062, turns: [5_000]), speedMPS: 29, at: 3)
+        let opening = hold.nearness(NavTurnView(along: 1_105, turns: [5_000]), speedMPS: 29, at: 4.5)
+        let open = hold.nearness(NavTurnView(along: 1_160, turns: [5_000]), speedMPS: 29, at: 6.1)
+        #expect(steering == 1 && released == 1)
+        #expect(opening > 0.4 && opening < 0.6)
+        #expect(open == 0)
+    }
+
+    @Test("Two turns close together are one close look, and leaving the route opens the view at once")
+    func turnPair() {
+        var hold = NavTurnHold()
+        _ = hold.nearness(NavTurnView(along: 990, turns: [1_000, 1_290]), speedMPS: 15, at: 0)
+        _ = hold.nearness(NavTurnView(along: 1_005, turns: [1_000, 1_290]), speedMPS: 15, at: 1)
+        let between = hold.nearness(NavTurnView(along: 1_080, turns: [1_290]), speedMPS: 15, at: 6)
+        let offRoute = hold.nearness(NavTurnView(), speedMPS: 15, at: 7)
+        #expect(between == 1)
+        #expect(offRoute == 0)
+    }
+
+    @Test("The car's short screen closes in further")
+    func carScreen() {
+        let phone = NavCameraPolicy.distance(speedMPS: 29, cruiseMPS: 29, nearness: 1)
+        let car = NavCameraPolicy.distance(
+            speedMPS: 29, cruiseMPS: 29, nearness: 1, tightening: NavCameraPolicy.carTurnTightening
+        )
+        #expect(car < phone * 0.7 && car >= NavCameraPolicy.closeDistance)
+    }
+
+    @Test("A red light leaves the zoom alone; twenty slow seconds or a turn closes in")
+    func redLight() {
+        var cruise = NavCruiseSpeed()
+        cruise.update(speedMPS: 20, at: 0)
+        cruise.update(speedMPS: 0, at: 5)
+        cruise.update(speedMPS: 0, at: 24)
+        #expect(cruise.metersPerSecond == 20)
+        cruise.update(speedMPS: 0, at: 26)
+        #expect(cruise.metersPerSecond == 0)
+        cruise.update(speedMPS: 20, at: 30)
+        cruise.reset(to: 8)
+        cruise.update(speedMPS: 8, at: 31)
+        #expect(cruise.metersPerSecond == 8)
     }
 
     @Test("The car sits in the lower third, inside the view", arguments: [0.0, 45.0])
@@ -59,7 +117,7 @@ struct NavCameraPolicyTests {
         let map = MKMapView(frame: CGRect(origin: .zero, size: size))
         var rig = NavCameraRig()
         rig.set3D(is3D)
-        let state = rig.camera(for: frame(north: 0, speed: 20), distanceToTurn: nil, at: 0)
+        let state = rig.camera(for: frame(north: 0, speed: 20), at: 0)
         map.setCamera(MKMapCamera(
             lookingAtCenter: state.center, fromDistance: state.distance,
             pitch: CGFloat(state.pitch), heading: state.heading
@@ -77,7 +135,7 @@ struct NavCameraPolicyTests {
         var previous: CLLocationCoordinate2D?
         for index in 0..<60 {
             let now = Double(index) / 30
-            let state = rig.camera(for: frame(north: 31 * now, speed: 31), distanceToTurn: nil, at: now)
+            let state = rig.camera(for: frame(north: 31 * now, speed: 31), at: now)
             if index == 0 { #expect(TestGrid.meters(state.center, TestGrid.at(200, 0)) < 1) }
             if now > 0.75, let previous { #expect(TestGrid.meters(state.center, previous) < 3) }
             previous = state.center
@@ -87,9 +145,9 @@ struct NavCameraPolicyTests {
     @Test("Zoom eases to a new speed instead of jumping")
     func zoomEases() {
         var rig = NavCameraRig()
-        let start = rig.camera(for: frame(north: 0, speed: 10), distanceToTurn: nil, at: 0).distance
-        let next = rig.camera(for: frame(north: 0, speed: 31.3), distanceToTurn: nil, at: 1.0 / 30).distance
-        let later = rig.camera(for: frame(north: 0, speed: 31.3), distanceToTurn: nil, at: 5).distance
+        let start = rig.camera(for: frame(north: 0, speed: 10), at: 0).distance
+        let next = rig.camera(for: frame(north: 0, speed: 31.3), at: 1.0 / 30).distance
+        let later = rig.camera(for: frame(north: 0, speed: 31.3), at: 5).distance
         #expect(next / start < 1.1)
         #expect(abs(later - 1400) < 20)
     }

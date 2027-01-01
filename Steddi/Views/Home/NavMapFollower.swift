@@ -51,6 +51,8 @@ final class NavMapFollower {
     var zoom: Double { rig.zoom }
     var puckCoordinate: CLLocationCoordinate2D? { puck?.coordinate }
 
+    var turnTightening = NavCameraPolicy.turnTightening
+
     private let map: MKMapView
     private let tracesRoute: Bool
     private let publishesState: Bool
@@ -96,6 +98,7 @@ final class NavMapFollower {
         isActive = true
         motion = NavMotionModel()
         rig = NavCameraRig()
+        rig.turnTightening = turnTightening
         rig.set3D(is3D)
         freeLook.end()
         zoomedInFreeLook = false
@@ -209,6 +212,7 @@ final class NavMapFollower {
         let engineRoute = engine.routePolylineCoordinates
         if engineRoute.count >= 2, !motion.isFollowing(engineRoute) {
             motion.setRoute(engineRoute, at: now)
+            rig.routeChanged()
             traceStart = nil
             traceProgress = 1
             hideLine()
@@ -239,7 +243,7 @@ final class NavMapFollower {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         movePuck(to: frame.coordinate)
-        let state = rig.camera(for: frame, distanceToTurn: engine.stepDistanceRaw, at: now)
+        let state = rig.camera(for: frame, turns: turnView(engine, frame), at: now)
         if !freeLook.isActive, gate.shouldWrite(state) {
             map.setCamera(
                 MKMapCamera(
@@ -263,6 +267,13 @@ final class NavMapFollower {
 
         publish(heading: frame.headingDegrees)
         setIdle(!freeLook.isActive && now - lastCameraWrite > Self.settledInterval)
+    }
+
+    /// A step that only says to continue is nothing to look at up close.
+    private func turnView(_ engine: NavigationEngine, _ frame: NavDisplayFrame) -> NavTurnView {
+        guard engine.guidanceState == .onRoute, let along = frame.distanceAlongRoute else { return NavTurnView() }
+        let turns = engine.upcomingManeuvers.lazy.filter { $0.kind != .continueOn }.map(\.along).prefix(2)
+        return NavTurnView(along: along, turns: Array(turns))
     }
 
     /// Half as strong while nobody knows where the car really is.
