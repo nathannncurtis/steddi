@@ -13,7 +13,7 @@ struct ThresholdExplainerView: View {
 
     static func ruleText(for settings: RerouteDefaults) -> String {
         let percent = settings.percentage.formatted(.percent.precision(.fractionLength(0)))
-        return "Steddi suggests another route when it saves about \(percent) of your remaining time, or at least \(settings.floorMinutes) minutes. Either one is enough."
+        return "Steddi suggests another of your saved routes when it saves about \(percent) of your remaining time, or at least \(settings.floorMinutes) minutes. Either one is enough."
     }
 
     var body: some View {

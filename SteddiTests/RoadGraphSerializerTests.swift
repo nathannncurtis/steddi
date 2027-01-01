@@ -169,6 +169,23 @@ struct RoadGraphSerializerTests {
         #expect(RoadGraphSerializer.deserialize(data) == nil)
     }
 
+    @Test("Roads saved before ramps were told apart still load, with every ramp counted as highway")
+    func olderFileKeepsItsRamps() throws {
+        let elements = [
+            nodeJSON(1, 33.12, -107.11), nodeJSON(2, 33.13, -107.11),
+            wayElementJSON(100, nodes: [1, 2], tags: ["highway": "primary_link"]),
+        ]
+        let json = #"{"version":0.6,"elements":[\#(elements.joined(separator: ","))]}"#
+        let response = try JSONDecoder().decode(OverpassGraphResponse.self, from: Data(json.utf8))
+        var data = RoadGraphSerializer.serialize(RoadGraphBuilder.buildGraph(from: response))
+        let current = try #require(RoadGraphSerializer.deserialize(data))
+        #expect(!current.edges.contains { $0.attrs.contains(.highwayRamp) })
+        data[data.startIndex + 4] = RoadGraphSerializer.versionWithoutRamps
+        let older = try #require(RoadGraphSerializer.deserialize(data))
+        #expect(!older.edges.isEmpty)
+        #expect(older.edges.allSatisfy { $0.attrs.contains(.highwayRamp) })
+    }
+
     @Test("Truncated blob returns nil rather than crashing")
     func truncated() {
         let data = RoadGraphSerializer.serialize(buildSampleGraph())

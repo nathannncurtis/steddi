@@ -5,6 +5,8 @@ import MapKit
 struct RoutePlan {
     enum Kind: Equatable {
         case saved(routeID: UUID?)
+        /// A route the driver chose over the first one offered.
+        case picked
         case adhoc
     }
 
@@ -14,10 +16,22 @@ struct RoutePlan {
     var expectedTravelTime: TimeInterval?
     var mkRoute: MKRoute?
     var zoneNote: ZoneNote?
+    /// Where the last toll road ends on a route found on the phone, which has no `mkRoute` to ask.
+    var lastTollMeters: Double?
 
     var isSaved: Bool {
         if case .saved = kind { return true }
         return false
+    }
+
+    /// A road the driver chose, and is led back to after a missed turn.
+    var isOwn: Bool { isSaved || kind == .picked }
+
+    /// Whether the line starts by sending the car back the way it came.
+    func turnsBack(from course: Double) -> Bool {
+        RouteGeometry.bearing(
+            atDistance: 0, polyline: polyline, cumulative: RouteGeometry.cumulativeDistances(polyline), lookAheadMeters: 30
+        ).map { RouteGeometry.angularDifference(course, $0) > 120 } ?? true
     }
 
     var savedRouteID: UUID? {
@@ -40,6 +54,7 @@ struct FetchedRoute {
     var name: String
     var mkRoute: MKRoute?
     var zoneNote: ZoneNote?
+    var lastTollMeters: Double?
 
     var beginsWithUTurn: Bool {
         steps.prefix(2).contains { $0.instruction.lowercased().contains("u-turn") }
@@ -59,8 +74,15 @@ struct FetchedRoute {
         RoutePlan(
             kind: .adhoc, polyline: polyline, steps: steps,
             expectedTravelTime: expectedTravelTime > 0 ? expectedTravelTime : nil, mkRoute: mkRoute,
-            zoneNote: zoneNote
+            zoneNote: zoneNote,
+            lastTollMeters: lastTollMeters
         )
+    }
+
+    func plan(isPicked: Bool) -> RoutePlan {
+        var plan = adhocPlan
+        if isPicked { plan.kind = .picked }
+        return plan
     }
 
     var zoneCandidate: ZoneCandidate {
@@ -285,6 +307,8 @@ struct DriveSnapshot: Codable {
     var lacksLiveTraffic: Bool?
     /// The zones the route goes around. Missing from snapshots saved by older versions.
     var zoneNote: ZoneNote?
+    var lastTollMeters: Double?
+    var isPickedRoute: Bool?
 }
 
 @MainActor
@@ -370,6 +394,8 @@ protocol DriveDataStore: AnyObject {
         commuteID: UUID, direction: CommuteDirection, startingAt start: CLLocationCoordinate2D, now: Date
     ) -> TimeInterval?
     func savedPlan(routeID: UUID) -> RoutePlan?
+    /// The commute's other saved routes in this direction; empty for any other drive.
+    func otherRoutes(for context: DriveContext, than routeID: UUID?) -> [SavedLine]
     /// Whether a saved route's turns did not yet come from the roads it runs on.
     func needsRoadTurns(routeID: UUID) -> Bool
     func saveRoadTurns(_ turns: [Maneuver], routeID: UUID)
@@ -412,6 +438,12 @@ struct DriveEffects {
     var emergencyIsOpen: () -> Bool = { false }
 }
 
+struct DriveNetwork {
+    /// Goes up by one each time the phone regains a connection.
+    var returns: @MainActor () -> Int = { 0 }
+    var isConnected: @MainActor () -> Bool = { true }
+}
+
 /// The one place a route is picked from fetched candidates, for a fresh start
 /// and for a reroute to the destination.
 enum DriveRouteChoice {
@@ -443,14 +475,20 @@ enum DriveRouteChoice {
         return Start(routes: ordered, warning: plan.validation.warning)
     }
 
+    /// - Parameter isLate: whether the car cannot make the route's first turn in time.
     static func forReroute(
-        _ routes: [FetchedRoute], zones: ZoneAvoidanceService, course: Double? = nil
+        _ routes: [FetchedRoute], zones: ZoneAvoidanceService, course: Double? = nil,
+        closed: [ClosedStretch] = [], isLate: (FetchedRoute) -> Bool = { _ in false },
+        goesStraight: (FetchedRoute) -> Bool = { _ in true }
     ) -> FetchedRoute? {
-        zones.leastCrossing(routes.map(\.zoneCandidate)).map { routes[$0.index] }.min { a, b in
-            let back = (a: a.turnsBack(from: course), b: b.turnsBack(from: course))
-            if back.a != back.b { return !back.a }
-            return a.expectedTravelTime < b.expectedTravelTime
-        }
+        let allowed = RecoveryRules.allowed(
+            routes, route: { $0 }, whole: \.zoneCandidate, zones: zones, course: course, closed: closed
+        ).map { (route: $0, seconds: $0.expectedTravelTime + RecoveryRules.penalty(isLate: isLate($0), goesStraight: goesStraight($0))) }
+        guard let best = allowed.map(\.seconds).min() else { return nil }
+        return allowed.filter { $0.seconds <= best + RecoveryRules.tieSeconds }.min { a, b in
+            let turns = (a: RecoveryRules.turnCount(a.route), b: RecoveryRules.turnCount(b.route))
+            return turns.a != turns.b ? turns.a < turns.b : a.seconds < b.seconds
+        }?.route
     }
 
     /// Whether `route` is the same drive as `line`: about as long, and never far from it.

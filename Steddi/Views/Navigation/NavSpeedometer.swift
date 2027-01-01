@@ -10,7 +10,7 @@ struct NavSpeedometer: View {
     @State private var warning = SpeedWarning()
 
     private struct Input: Equatable {
-        let speed: Double
+        let speed: Double?
         let limit: Double?
         let isEstimated: Bool
     }
@@ -49,7 +49,7 @@ struct NavSpeedometer: View {
             of: Input(speed: readout.speedMph, limit: readout.limitMph, isEstimated: readout.limitIsEstimated),
             initial: true
         ) { _, input in
-            warning.update(speedMph: input.speed, limitMph: input.limit, isEstimated: input.isEstimated)
+            warning.update(speedMph: input.speed ?? 0, limitMph: input.limit, isEstimated: input.isEstimated)
         }
     }
 

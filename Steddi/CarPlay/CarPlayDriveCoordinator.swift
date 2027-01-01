@@ -181,7 +181,7 @@ final class CarPlayDriveCoordinator {
         let maneuver = CarPlayEstimate(
             meters: toTurn,
             seconds: CarPlayGuidance.secondsToManeuver(
-                meters: toTurn, speedMph: engine.currentSpeedMph,
+                meters: toTurn, speedMph: engine.knownSpeedMph ?? 0,
                 tripMeters: engine.distanceRemainingMeters, tripSeconds: engine.etaSeconds
             ),
             unit: unit, now: now()
@@ -193,14 +193,14 @@ final class CarPlayDriveCoordinator {
 
         let problem = locationProblem()
         let reason = CarPlayGuidance.pause(
-            engine: engine.guidanceState, session: session.guidance, locationProblem: problem
+            engine: engine.guidanceState, session: session.guidance, locationProblem: problem, signal: engine.signal
         )
         speedWarning.update(
-            speedMph: engine.currentSpeedMph, limitMph: engine.speedLimitMph, isEstimated: engine.speedLimitIsEstimated
+            speedMph: engine.knownSpeedMph ?? 0, limitMph: engine.speedLimitMph, isEstimated: engine.speedLimitIsEstimated
         )
         let speed = problem == nil ? CarPlaySpeed(
-            mph: engine.currentSpeedMph, limitMph: engine.speedLimitMph, isEstimated: engine.speedLimitIsEstimated,
-            level: speedWarning.level, unit: unit
+            mph: engine.knownSpeedMph, limitMph: engine.speedLimitMph, isEstimated: engine.speedLimitIsEstimated,
+            level: speedWarning.level, unit: unit, signal: engine.signal
         ) : nil
         if reason == nil, paused != nil {
             paused = nil

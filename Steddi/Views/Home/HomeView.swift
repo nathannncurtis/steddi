@@ -483,7 +483,8 @@ struct HomeView: View {
         self.preview = nil
         var context = preview.context
         context.preferences = preview.preferences
-        session.begin(plan: chosen.adhocPlan, context: context)
+        let isPicked = preview.routes.first?.mkRoute !== chosen.mkRoute
+        session.begin(plan: chosen.plan(isPicked: isPicked), context: context)
     }
 
     /// Mirrors the session's drive into what only this screen shows: map

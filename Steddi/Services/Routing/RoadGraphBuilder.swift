@@ -414,6 +414,7 @@ enum RoadGraphBuilder {
         let junction = tags["junction"]?.lowercased()
         if junction == "roundabout" || junction == "circular" { attrs.insert(.roundabout) }
         if roadClass == .link { attrs.insert(.link) }
+        if OSMTagParsing.isHighwayRamp(tags["highway"]) { attrs.insert(.highwayRamp) }
         if roadClass == .motorway { attrs.insert(.isMotorway) }
         if roadClass == .residential { attrs.insert(.isResidential) }
         if roadClass == .service { attrs.insert(.isService) }

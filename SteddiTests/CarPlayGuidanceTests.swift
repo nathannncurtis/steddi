@@ -86,8 +86,15 @@ struct CarPlayGuidanceTests {
             let car = CarPlayGuidance.tripDistance(meters: meters, unit: unit)
             let isShort = car.unit == UnitLength.feet || car.unit == UnitLength.meters
             let number = isShort || car.value >= 10 ? "\(Int(car.value))" : String(format: "%.1f", car.value)
-            #expect("\(number) \(car.unit.symbol)" == unit.formatNavDistance(meters: meters))
+            #expect("\(number) \(car.unit.symbol)" == unit.formatTripDistance(meters: meters))
         }
+    }
+
+    @Test("The last stretch to the destination counts in steps of 50 feet, then 10")
+    func lastStretch() {
+        #expect(MeasurementUnit.miles.formatTripDistance(meters: 133.2) == "450 ft")
+        #expect(MeasurementUnit.miles.formatTripDistance(meters: 20) == "70 ft")
+        #expect(CarPlayGuidance.tripDistance(meters: 133.2, unit: .miles) == Measurement(value: 450, unit: .feet))
     }
 
     @Test("The car lands on the arrival minute the phone shows, whenever it works it out")

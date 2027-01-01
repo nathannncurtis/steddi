@@ -12,6 +12,9 @@ struct NavPoseInterpolator {
     /// Corrections larger than this are a gap or a new match, not drift, and are shown at once.
     static let snapMeters: Double = 80
     static let stationarySpeedMPS: Double = 0.5
+    /// A guess was this much off at most for the arrow to slide to the real spot; farther away it jumps.
+    static let longestSlideMeters: Double = 150
+    static let slideSeconds: TimeInterval = 0.8
 
     private(set) var currentPose: NavPose?
     /// Last distance handed to the display.
@@ -21,6 +24,7 @@ struct NavPoseInterpolator {
     private var pushTime: TimeInterval = 0
     private var correction: Double = 0
     private var easesBackward = false
+    private var slides = false
     private var heldDistance: Double?
     private var limit = Double.infinity
 
@@ -34,7 +38,8 @@ struct NavPoseInterpolator {
         _ pose: NavPose,
         at now: TimeInterval,
         fixAge: TimeInterval = 0,
-        maxDistance: Double = .infinity
+        maxDistance: Double = .infinity,
+        endsGuess: Bool = false
     ) {
         let shown = displayedDistance == nil ? nil : distanceAlongRoute(at: now)
 
@@ -44,6 +49,7 @@ struct NavPoseInterpolator {
         pushTime = now
         correction = 0
         easesBackward = false
+        slides = false
         heldDistance = nil
 
         guard let shown else { return }
@@ -51,6 +57,10 @@ struct NavPoseInterpolator {
 
         if pose.speedMPS < Self.stationarySpeedMPS, abs(error) < Self.backwardHoldMeters {
             heldDistance = shown
+        } else if endsGuess, abs(error) >= Self.backwardHoldMeters, abs(error) <= Self.longestSlideMeters {
+            correction = error
+            easesBackward = error > 0
+            slides = true
         } else if abs(error) > Self.snapMeters {
             displayedDistance = nil
         } else {
@@ -84,6 +94,10 @@ struct NavPoseInterpolator {
     /// Exponential decay, but a large correction is first worked off at a fixed speed.
     private func remainingCorrection(after elapsed: TimeInterval) -> Double {
         let elapsed = max(0, elapsed)
+        if slides {
+            let left = 1 - min(1, elapsed / Self.slideSeconds)
+            return correction * left * left
+        }
         let size = abs(correction)
         let decaying = min(size, Self.maximumCorrectionSpeed * Self.correctionTimeConstant)
         let steadyTime = (size - decaying) / Self.maximumCorrectionSpeed

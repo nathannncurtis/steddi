@@ -123,18 +123,16 @@ struct NavBannerTests {
         #expect(NavDisplay.banner(NavReadout()).headline == "Starting navigation")
     }
 
-    @Test("GPS state from location health", arguments: [
-        (LocationHealth.denied, true, false, NavGPS.off),
-        (.reduced, true, false, .imprecise),
-        (.lost, true, false, .lost),
-        (.lost, false, false, .waiting),
-        (.weak, true, false, .weak),
-        (.ok, true, true, .weak),
-        (.ok, false, false, .waiting),
-        (.ok, true, false, .ok)
+    @Test("GPS state from what iOS allows, then from the signal", arguments: [
+        (LocationHealth.denied, GPSSignal.lost, NavGPS.off),
+        (.reduced, .good, .imprecise),
+        (.ok, .lost, .lost),
+        (.lost, .waiting, .waiting),
+        (.ok, .weak, .weak),
+        (.ok, .good, .ok)
     ])
-    func gpsState(health: LocationHealth, hasFix: Bool, isWeak: Bool, expected: NavGPS) {
-        #expect(NavGPS.state(health: health, hasFix: hasFix, isWeak: isWeak) == expected)
+    func gpsState(health: LocationHealth, signal: GPSSignal, expected: NavGPS) {
+        #expect(NavGPS.state(health: health, signal: signal) == expected)
     }
 
     @Test("A replayed drive shows the coming turn, then the one after it")
@@ -262,12 +260,23 @@ struct NavSpeedTests {
         #expect(metric.spoken.hasSuffix("Over the limit"))
     }
 
-    @Test("Without GPS the speed is unknown, not zero", arguments: [NavGPS.lost, .waiting, .off])
+    @Test("Without GPS the speed is unknown, not zero", arguments: [NavGPS.waiting, .off])
     func noGPS(gps: NavGPS) {
         var readout = NavReadout()
         readout.speedMph = 65
         let speed = NavSpeed.display(readout, gps: gps, level: .none)
         #expect(speed.value == "--" && speed.gauge == 0)
+    }
+
+    @Test("A lost signal says so where the speed was; an unknown speed shows dashes")
+    func lostSignal() {
+        var readout = NavReadout()
+        readout.speedMph = 65
+        readout.limitMph = 65
+        let lost = NavSpeed.display(readout, gps: .lost, level: .none)
+        #expect(lost.value == "No" && lost.unit == "GPS" && lost.limit == nil && lost.gauge == 0)
+        readout.speedMph = nil
+        #expect(NavSpeed.display(readout, gps: .ok, level: .none).value == "--")
     }
 }
 

@@ -96,6 +96,8 @@ final class LiveEngineWiring: DriveEngineWiring {
                 at: coordinate, heading: heading, directionAware: directionAware
             )
         }
+        engine.roadLimitProvider = { OSMSpeedLimitService.shared.speedLimit(of: $0) }
+        if engine.motionSource == nil { engine.motionSource = DriveMotionRecorder() }
         engine.speedCameraProvider = { coordinate, heading in
             SpeedCameraService.shared.camerasAhead(currentCoord: coordinate, heading: heading)
         }
@@ -281,7 +283,10 @@ extension DriveSession {
             uiRoutes: .shared,
             roads: RoadAheadCache.shared,
             phoneRoutes: PhoneRouteFinder.shared,
-            makeEngine: { NavigationEngine() }
+            makeEngine: { NavigationEngine() },
+            network: DriveNetwork(
+                returns: { NetworkReturns.shared.count }, isConnected: { NetworkReturns.shared.isOnline }
+            )
         ))
     }
 

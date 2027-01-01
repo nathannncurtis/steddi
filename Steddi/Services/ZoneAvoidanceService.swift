@@ -111,10 +111,11 @@ struct ZoneAvoidanceService: Sendable {
     }
 
     /// Indices worth choosing from: every clear candidate, or the one with the fewest
-    /// meters inside zones when none is clear.
+    /// meters inside zones when none is clear. Within `tolerance` meters of it others count as equal.
     func leastCrossing(
         _ candidates: [ZoneCandidate],
         timing: ZoneTiming = .now,
+        tolerance: Double = 0,
         calendar: Calendar = .current
     ) -> [ZoneChoice] {
         let choices = candidates.enumerated().map { index, candidate in
@@ -130,7 +131,8 @@ struct ZoneAvoidanceService: Sendable {
             if insideA != insideB { return insideA < insideB }
             return candidates[a.index].duration < candidates[b.index].duration
         }
-        return least.map { [$0] } ?? []
+        guard let least, tolerance > 0 else { return least.map { [$0] } ?? [] }
+        return choices.filter { $0.validation.metersInside <= least.validation.metersInside + tolerance }
     }
 
     /// The first candidate if it is clear, so zones never change a route that avoids them.

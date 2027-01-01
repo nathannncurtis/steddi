@@ -61,7 +61,9 @@ struct CarPlayRoutePreviewTests {
         let preview = CarPlayRoutePreview(preview: drivePreview()) { _, _ in 900 }
         preview.load()
         #expect(preview.seconds(for: 0) == nil)
+        #expect(preview.startPlan?.plan.kind == .adhoc)
         preview.select(1)
+        #expect(preview.startPlan?.plan.kind == .picked)
         #expect(preview.selectedIndex == 1)
         #expect(preview.startPlan?.context.destinationName == "Library")
         #expect(preview.startPlan?.context.preferences?.avoidsTolls == true)

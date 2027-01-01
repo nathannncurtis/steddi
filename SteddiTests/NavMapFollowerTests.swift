@@ -181,6 +181,44 @@ struct NavMapFollowerTests {
         #expect(!follower.isFreeLook)
     }
 
+    private func pinch(
+        to factor: Double, center offset: Double = 0, _ check: (NavMapFollower, MKMapView) -> Void
+    ) {
+        let engine = NavigationEngine()
+        start(engine, on: north(0, 4000))
+        let (follower, map) = makeFollower(for: engine)
+        follower.start(route: engine.routePolylineCoordinates, at: 0)
+        defer { follower.stop(); engine.stopNavigation() }
+        for second in 0..<3 {
+            feed(engine, TestGrid.at(0, 10 * Double(second)), speed: 10, t: Double(second))
+            step(follower, Double(second))
+        }
+        let finger = NSObject()
+        follower.touchBegan(ObjectIdentifier(finger), zooms: true, at: 2.1)
+        map.setCamera(MKMapCamera(
+            lookingAtCenter: RouteGeometry.offsetCoordinate(
+                map.centerCoordinate, distanceMeters: offset, bearingDegrees: 90
+            ),
+            fromDistance: map.camera.centerCoordinateDistance * factor, pitch: map.camera.pitch, heading: map.camera.heading
+        ), animated: false)
+        follower.touchEnded(ObjectIdentifier(finger), at: 2.8)
+        check(follower, map)
+    }
+
+    @Test("A small pinch sets the zoom and the map keeps following")
+    func smallPinch() {
+        pinch(to: 1.5) { follower, _ in
+            #expect(!follower.isFreeLook)
+            #expect(abs(follower.zoom - 1.5) < 0.15)
+        }
+    }
+
+    @Test("A big pinch, or one that moves the map away, is a look and leaves the zoom alone")
+    func bigPinch() {
+        pinch(to: 6) { follower, _ in #expect(follower.isFreeLook && follower.zoom == 1) }
+        pinch(to: 1.5, center: 2_000) { follower, _ in #expect(follower.isFreeLook && follower.zoom == 1) }
+    }
+
     @Test("After arrival the map's own location carries the puck")
     func followsAfterArrival() throws {
         let engine = NavigationEngine()
@@ -276,6 +314,70 @@ struct CarPlayMapControllerTests {
         #expect(controller.follower?.isFreeLook == false)
     }
 
+    @Test("Pinching keeps the place between the fingers there")
+    func pinchAroundFingers() throws {
+        let controller = makeController()
+        controller.engine = { nil }
+        controller.startNavigation(routeCoords: [TestGrid.at(0, 0), TestGrid.at(0, 500)])
+        defer { controller.stopNavigation() }
+        controller.setFreeLook(true, zooms: true)
+        let map = try mapView(in: controller)
+        map.setCamera(
+            MKMapCamera(lookingAtCenter: TestGrid.at(0, 0), fromDistance: 2_000, pitch: 0, heading: 0),
+            animated: false
+        )
+        let fingers = CGPoint(x: 700, y: 100)
+        let place = map.convert(fingers, toCoordinateFrom: map)
+        controller.zoomMap(scale: 2, around: fingers)
+        let after = map.convert(place, toPointTo: map)
+        #expect(hypot(after.x - fingers.x, after.y - fingers.y) < 10)
+        #expect(abs(map.camera.centerCoordinateDistance - 1_000) < 20)
+    }
+
+    @Test("A flick slides to a stop within a third of the screen; a held arrow moves steadily")
+    func mapSlides() {
+        func travel(_ slide: CarPlayMapSlide, seconds: Double) -> (distance: CGFloat, hasStopped: Bool) {
+            var slide = slide
+            var distance: CGFloat = 0
+            for _ in 0..<Int(seconds * 60) {
+                guard let move = slide.move(after: 1 / 60) else { return (distance, true) }
+                distance += move.x
+            }
+            return (distance, false)
+        }
+        let size = CGSize(width: 800, height: 480)
+        let flick = travel(.flick(CGPoint(x: 5_000, y: 0), in: size), seconds: 3)
+        #expect(flick.hasStopped && flick.distance > 200 && flick.distance < 800 / 3)
+        let gentle = travel(.flick(CGPoint(x: 100, y: 0), in: size), seconds: 3)
+        #expect(gentle.hasStopped && gentle.distance < 33)
+        let held = travel(.held(CGPoint(x: 320, y: 0)), seconds: 2)
+        #expect(!held.hasStopped && abs(held.distance - 640) < 1)
+    }
+
+    @Test("Before the car has moved it is a dot without a direction, then the arrow")
+    func dotUntilMoving() throws {
+        let controller = makeController()
+        let map = try mapView(in: controller)
+        let view = try #require(controller.mapView(map, viewFor: map.userLocation))
+        #expect(view.image?.pngData() == SteddiMapContainer.makePuckImage(showsDirection: false).pngData())
+        #expect(view.transform == .identity)
+    }
+
+    @Test("The car says when the time knows nothing of traffic")
+    func trafficNote() throws {
+        func controller(lacksTraffic: Bool) -> CarPlayMapController {
+            let made = CarPlayMapController()
+            made.isFullScreen = true
+            made.lacksLiveTraffic = { lacksTraffic }
+            made.loadViewIfNeeded()
+            return made
+        }
+        let hidden = try #require(controller(lacksTraffic: false).trafficNote).isHidden
+        let shown = try #require(controller(lacksTraffic: true).trafficNote).isHidden
+        #expect(hidden && !shown)
+        #expect(makeController().trafficNote == nil)
+    }
+
     @Test("Zoom buttons keep following the car")
     func zoomButtons() {
         let controller = makeController()
@@ -285,6 +387,11 @@ struct CarPlayMapControllerTests {
         controller.zoomOut()
         #expect(controller.follower?.zoom == 2)
         #expect(controller.follower?.isFreeLook == false)
+        controller.noteLook()
+        controller.zoomOut()
+        #expect(controller.follower?.zoom == 2 && controller.follower?.isFreeLook == true)
+        controller.endLook()
+        #expect(controller.follower?.zoom == 2 && controller.follower?.isFreeLook == false)
         controller.recenter()
         #expect(controller.follower?.zoom == 1)
     }
@@ -309,6 +416,48 @@ struct CarPlayMapControllerTests {
         #expect(controller.view.bounds.contains(speedometer.frame))
         controller.stopNavigation()
         #expect(speedometer.isHidden)
+    }
+
+    @Test("The car's map runs on the car's screen, also when the drive began before the map had one")
+    func carScreen() throws {
+        let screens = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.screen }
+        let screen = try #require(screens.first)
+        var current: UIScreen?
+        let controller = CarPlayMapController()
+        controller.engine = { nil }
+        controller.screen = { current }
+        controller.loadViewIfNeeded()
+        controller.startNavigation(routeCoords: [TestGrid.at(0, 0), TestGrid.at(0, 500)])
+        defer { controller.stopNavigation() }
+        let follower = try #require(controller.follower)
+        #expect(follower.timingScreen == nil && !follower.isPaused)
+        current = screen
+        controller.viewDidLayoutSubviews()
+        #expect(follower.timingScreen === screen && !follower.isPaused)
+        current = nil
+        controller.viewDidLayoutSubviews()
+        #expect(follower.timingScreen === screen)
+    }
+
+    @Test("The arrow is there as soon as a map joins a running drive, before the first frame")
+    func arrowAtOnce() {
+        let engine = NavigationEngine()
+        let route = [TestGrid.at(0, 0), TestGrid.at(0, 500), TestGrid.at(0, 1_000)]
+        engine.startNavigation(polyline: route, steps: [
+            NavStep(instruction: "", distance: 1_000, coordinate: route[0], maneuverSymbol: "arrow.up"),
+            NavStep(instruction: "", distance: 0, coordinate: route[2], maneuverSymbol: "flag.fill")
+        ])
+        defer { engine.stopNavigation() }
+        engine.updateLocation(CLLocation(
+            coordinate: TestGrid.at(0, 200), altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5,
+            course: 0, courseAccuracy: 5, speed: 10, speedAccuracy: 1, timestamp: Date()
+        ))
+        let controller = CarPlayMapController()
+        controller.engine = { engine }
+        controller.loadViewIfNeeded()
+        controller.startNavigation(routeCoords: route)
+        defer { controller.stopNavigation() }
+        #expect(controller.follower?.puckCoordinate != nil)
     }
 
     @Test("The compass shows the direction in the top right corner, only during a drive")

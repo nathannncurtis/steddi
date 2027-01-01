@@ -82,6 +82,6 @@ final class CarPlayRoutePreview {
         guard let selectedRoute else { return nil }
         var context = preview.context
         context.preferences = preview.preferences
-        return (selectedRoute.adhocPlan, context)
+        return (selectedRoute.plan(isPicked: selectedIndex > 0), context)
     }
 }

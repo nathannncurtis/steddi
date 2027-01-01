@@ -122,7 +122,8 @@ class CarPlayDashboardDelegate: UIResponder, CPTemplateApplicationDashboardScene
             return Buttons(kind: .shortcuts, accent: accent)
         }
         let pause = CarPlayGuidance.pause(
-            engine: engine.guidanceState, session: session.guidance, locationProblem: locationProblem
+            engine: engine.guidanceState, session: session.guidance, locationProblem: locationProblem,
+            signal: engine.signal
         )
         return Buttons(
             kind: .driving(

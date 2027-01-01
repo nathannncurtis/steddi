@@ -130,6 +130,7 @@ final class CustomRouter: RouteProvider {
         context.avoidsTolls = preferences.avoidsTolls
         context.avoidsHighways = preferences.avoidsHighways
         context.departureHour = Calendar.current.component(.hour, from: date)
+        context.isWeekend = Calendar.current.isDateInWeekend(date)
         let straight = RouteGeometry.haversineDistance(from: origin, to: destination)
         let latestArrival = date.addingTimeInterval(straight * roadsPerStraightMeter / slowTripMPS)
         context.hardZones = zones.filter { zone in
