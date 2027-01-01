@@ -527,9 +527,13 @@ struct PostArrivalSheet: View {
             return
         }
         do {
-            phase = .review(try await matcher.matchTrace(
-                points, hints: plannedLines, evidence: DriveTraceStore.shared.evidence(for: points)
-            ))
+            let named = try await matcher.matchTrace(
+                points, hints: plannedLines, evidence: DriveTraceStore.shared.evidence(for: points),
+                onLine: { phase = .review($0) }
+            )
+            // Saved or refused meanwhile: a saved route gets its street names by itself.
+            guard !Task.isCancelled, case .review = phase else { return }
+            phase = .review(named)
         } catch is CancellationError {
             return
         } catch {

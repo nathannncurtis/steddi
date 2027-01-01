@@ -64,3 +64,14 @@ final class PinnedLocation {
             : "\(list) use this place. They can't start until you pick a new one."
     }
 }
+
+extension PinnedLocation {
+    /// The driver's own order, then the order they were saved in.
+    static let listOrder = [SortDescriptor(\PinnedLocation.sortOrder), SortDescriptor(\PinnedLocation.createdAt)]
+
+    /// Puts a new place at the end of the list.
+    static func nextSortOrder(in context: ModelContext) -> Int {
+        let places = (try? context.fetch(FetchDescriptor<PinnedLocation>())) ?? []
+        return (places.map(\.sortOrder).max() ?? -1) + 1
+    }
+}

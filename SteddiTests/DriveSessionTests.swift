@@ -464,6 +464,37 @@ struct DriveSessionTests {
         #expect(h.store.offeredDetours == [detour])
     }
 
+    @Test("A road around a zone from newer routes on an open route choice is known for what it is too")
+    func zoneDetourFromNewerRoutes() async throws {
+        let h = DriveHarness()
+        h.placeFreshFix()
+        h.store.commute = CommuteStart(
+            context: h.commuteContext(), address: nil, savedPlan: nil, skipsPreview: false,
+            preferences: RoutePreferences(avoidsTolls: false, avoidsHighways: false)
+        )
+        h.store.zoneList = [zone(east: 5_000)]
+        func answer(north: Double) {
+            h.fetcher.respond = { origin, target in
+                var around = DriveTestRoad.fetched(from: origin, to: target, seconds: 900)
+                around.polyline = [origin, DriveTestRoad.point(east: 5_000, north: north), target]
+                return [DriveTestRoad.fetched(from: origin, to: target, seconds: 700), around]
+            }
+        }
+        answer(north: 1_500)
+        guard case .needsPreview(let old) = await h.session.start(outbound, preview: .always) else {
+            Issue.record("expected the route screen")
+            return
+        }
+        h.clock.advance(DrivePreview.oldSeconds)
+        h.placeFreshFix()
+        answer(north: 1_800)
+        let newer = try #require(await h.session.newerPreview(than: old))
+        h.session.begin(plan: newer.routes[0].adhocPlan, context: newer.context, foundAt: newer.foundAt)
+        let detour = try #require(h.session.drive?.zoneDetour)
+        #expect(detour.begins(with: newer.routes[0].polyline))
+        #expect(detour.lastingZones.map(\.name) == ["School"])
+    }
+
     @Test("A saved route that no zone blocks carries no such note")
     func noZoneNoDetour() async {
         let h = await startedHarness()
@@ -483,6 +514,31 @@ struct DriveSessionTests {
         #expect(h.session.drive?.plan.isSaved == true)
         #expect(h.session.zoneWarning == "Passes through School")
         #expect(h.spoken == ["Passes through School."])
+    }
+
+    @Test("Canceled while a saved route with a zone waits for a position: nothing starts")
+    func cancelDuringPositionWait() async {
+        let h = DriveHarness()
+        h.useSavedCommute()
+        h.store.zoneList = [zone(east: 5_000)]
+        h.location.onWait = { [unowned h] in _ = h.session.end(.userEnded) }
+        let outcome = await h.session.start(outbound)
+        #expect(!outcome.didStart)
+        #expect(h.session.phase == .idle)
+        #expect(h.session.drive == nil)
+        #expect(h.store.loggedStarts == 0)
+        #expect(h.spoken.isEmpty)
+    }
+
+    @Test("A trip ended while the next stop's route waits for a position: nothing starts")
+    func endTripDuringPositionWait() async {
+        let h = await tripHarness(continuous: false)
+        h.store.zoneList = [zone(east: 500)]
+        h.location.onWait = { [unowned h] in _ = h.session.end(.userEnded) }
+        await h.session.advanceLeg()
+        #expect(h.session.phase == .idle)
+        #expect(h.session.drive == nil)
+        #expect(h.activity.filter { $0.hasPrefix("start") } == ["start:Stop 1"])
     }
 
     @Test("A no-go zone is named for a few seconds at the start, and once more just before it")
@@ -607,6 +663,33 @@ struct DriveSessionTests {
             return
         }
         #expect(preview.routes.map(\.zoneNote?.label) == ["Passes through School"])
+    }
+
+    @Test("Each route on the route screen says whether it goes through the zone or around it")
+    func previewNamesZones() async {
+        let h = DriveHarness()
+        h.placeFreshFix()
+        h.store.zoneList = [zone(east: 2_500)]
+        h.fetcher.respond = { origin, target in
+            var around = DriveTestRoad.fetched(from: origin, to: target, seconds: 900)
+            around.polyline = [origin, DriveTestRoad.point(east: 2_500, north: 1_500), target]
+            return [DriveTestRoad.fetched(from: origin, to: target, seconds: 400), around]
+        }
+        let depot = DriveStartRequest.place(name: "Depot", coordinate: DriveTestRoad.point(east: 5_000), address: nil)
+        guard case .needsPreview(let preview) = await h.session.start(depot, preview: .always) else {
+            Issue.record("expected the route screen")
+            return
+        }
+        #expect(preview.labels(for: 0) == ["Avoiding School"])
+        #expect(preview.labels(for: 1) == ["Passes through School"])
+        #expect(preview.passesThroughZone(1))
+
+        h.store.zoneList = []
+        guard case .needsPreview(let plain) = await h.session.start(depot, preview: .always) else {
+            Issue.record("expected the route screen")
+            return
+        }
+        #expect(plain.labels(for: 0).isEmpty)
     }
 
     // MARK: - End and saving

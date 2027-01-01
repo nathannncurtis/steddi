@@ -329,9 +329,12 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
             let summary = route.name.isEmpty ? "Route \(index + 1)" : "Via \(route.name)"
             let choice = CPRouteChoice(
                 summaryVariants: [summary],
-                additionalInformationVariants: Self.details(of: route, distance: CarPlayRoutePreview.detail(
-                    index, seconds: times, distance: unit.formatNavDistance(meters: route.distance)
-                )),
+                additionalInformationVariants: Self.details(
+                    of: route, labels: drivePreview.labels(for: index),
+                    distance: CarPlayRoutePreview.detail(
+                        index, seconds: times, distance: unit.formatNavDistance(meters: route.distance)
+                    )
+                ),
                 selectionSummaryVariants: [summary]
             )
             choice.userInfo = index
@@ -357,9 +360,11 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
     }
 
     /// Longest first; a route's no-go zone stays in the short one.
-    static func details(of route: FetchedRoute, distance: String) -> [String] {
-        guard let note = route.zoneNote else { return [distance] }
-        return ["\(distance), \(note.label)", note.label]
+    static func details(of route: FetchedRoute, labels: [String], distance: String) -> [String] {
+        guard let first = labels.first else { return [distance] }
+        let all = ([distance] + labels).joined(separator: ", ")
+        let short = route.zoneNote?.label ?? distance
+        return labels.count > 1 ? [all, "\(distance), \(first)", short] : [all, short]
     }
 
     static func choiceOrder(count: Int, selected: Int) -> [Int] {

@@ -15,6 +15,8 @@ struct RoutePlan {
     var steps: [NavStep]
     var expectedTravelTime: TimeInterval?
     var mkRoute: MKRoute?
+    /// Set for a route found on the phone: what the driver should know about it.
+    var phoneNotice: String?
     var zoneNote: ZoneNote?
     /// Where the last toll road ends on a route found on the phone, which has no `mkRoute` to ask.
     var lastTollMeters: Double?
@@ -53,6 +55,8 @@ struct FetchedRoute {
     var distance: Double
     var name: String
     var mkRoute: MKRoute?
+    /// Set for a route found on the phone: what the driver should know about it.
+    var phoneNotice: String?
     var zoneNote: ZoneNote?
     var lastTollMeters: Double?
 
@@ -74,6 +78,7 @@ struct FetchedRoute {
         RoutePlan(
             kind: .adhoc, polyline: polyline, steps: steps,
             expectedTravelTime: expectedTravelTime > 0 ? expectedTravelTime : nil, mkRoute: mkRoute,
+            phoneNotice: phoneNotice,
             zoneNote: zoneNote,
             lastTollMeters: lastTollMeters
         )
@@ -159,6 +164,45 @@ struct DrivePreview {
     var routes: [FetchedRoute]
     var context: DriveContext
     var preferences: RoutePreferences
+    var address: String?
+    /// When the routes were asked for.
+    var foundAt: Date?
+
+    /// Older than this, the minutes say little about the traffic now.
+    static let oldSeconds: TimeInterval = 3 * 60
+    /// This far from where the routes begin, the car has already set off.
+    static let leftStartMeters: CLLocationDistance = 150
+
+    func isOld(at now: Date) -> Bool {
+        foundAt.map { now.timeIntervalSince($0) >= Self.oldSeconds } ?? false
+    }
+
+    /// "Via" and the road, as in the car. A number where the name is missing or says nothing.
+    func choiceName(_ index: Int) -> String {
+        guard routes.indices.contains(index) else { return "" }
+        let name = routes[index].name
+        let isOnlyOne = routes.filter { $0.name == name }.count == 1
+        return name.isEmpty || !isOnlyOne ? "Route \(index + 1)" : "Via \(name)"
+    }
+
+    /// Where the route picked before is among these.
+    func index(of picked: FetchedRoute) -> Int {
+        routes.firstIndex { DriveRouteChoice.follows($0.polyline, picked.polyline) }
+            ?? routes.firstIndex { !$0.name.isEmpty && $0.name == picked.name } ?? 0
+    }
+
+    func passesThroughZone(_ index: Int) -> Bool {
+        routes.indices.contains(index) && routes[index].zoneNote?.isAvoided == false
+    }
+
+    func labels(for index: Int) -> [String] {
+        guard routes.indices.contains(index) else { return [] }
+        let route = routes[index]
+        let hasTolls = route.mkRoute?.hasTolls ?? (route.lastTollMeters == nil ? nil : true)
+        return [route.zoneNote?.label].compactMap { $0 }
+            + (route.phoneNotice == nil ? [] : [SteddiRoutePrefBadge.noTraffic])
+            + preferences.labels(hasTolls: hasTolls, hasHighways: route.mkRoute?.hasHighways)
+    }
 }
 
 /// The route choice open on the phone. The car can show the same one.
@@ -190,7 +234,7 @@ struct DriveDirectionQuestion: Identifiable, Equatable {
 enum DriveStartFailure: Equatable {
     case noLocation
     /// Neither Apple nor the roads on the phone had one.
-    case noRoute(PhoneRouteGap, to: String)
+    case noRoute(PhoneRouteGap, AppleMapsTrouble, to: String)
     case notFound
     case underway(to: String)
 
@@ -199,9 +243,27 @@ enum DriveStartFailure: Equatable {
     var message: String {
         switch self {
         case .noLocation: return LocationProblem.current().message
-        case .noRoute(let gap, let name): return gap.message(to: name)
+        case .noRoute(let gap, let trouble, let name): return gap.message(to: name, after: trouble)
         case .notFound: return "That destination is no longer available."
         case .underway(let name): return "You're still on a drive to \(name). End it first."
+        }
+    }
+
+    enum Remedy: Equatable {
+        case retry, settings, none
+    }
+
+    /// The button that can help. `cause` is why there is no position.
+    func remedy(cause: LocationProblem) -> Remedy {
+        switch self {
+        case .noRoute(_, .nothingFound, _), .notFound, .underway: return .none
+        case .noRoute: return .retry
+        case .noLocation:
+            switch cause {
+            case .off, .approximate: return .settings
+            case .restricted: return .none
+            case .waiting, .notAsked: return .retry
+            }
         }
     }
 }
@@ -353,6 +415,7 @@ protocol DriveLocationSource: AnyObject {
         maxAge: TimeInterval, maxAccuracy: CLLocationAccuracy, timeout: TimeInterval
     ) async -> CLLocation?
     func health(now: Date) -> LocationHealth
+    var accessProblem: LocationProblem? { get }
     /// iOS shows its question only once.
     var wasNeverAsked: Bool { get }
     func requestPermission()
@@ -470,6 +533,9 @@ struct DriveEffects {
     /// Saves the camera and returns the id its alerts carry.
     var reportCamera: (CameraReportKind, CLLocationCoordinate2D, Double?) -> String?
     var now: () -> Date
+    var sleep: (Duration) async -> Void
+    /// Whether the phone or the car shows the app.
+    var isOnScreen: () -> Bool = { true }
     /// False when the phone has no passcode.
     var isPhoneLocked: () -> Bool = { false }
     var isInTunnel: () -> Bool = { false }
@@ -493,8 +559,6 @@ enum DriveRouteChoice {
         var routes: [FetchedRoute]
         /// Set when even the best route runs through a no-go zone.
         var warning: String?
-        /// Set for a route found on the phone: what the driver should know about it.
-        var phoneNotice: String?
         /// The zones the route to drive goes around.
         var avoided: [ZoneSnapshot] = []
     }

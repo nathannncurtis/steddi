@@ -59,7 +59,7 @@ struct CarPlayCommuteRow: Equatable {
         }
     }
 
-    private static func minutes(_ commute: Commute, _ direction: CommuteDirection) -> String? {
+    static func minutes(_ commute: Commute, _ direction: CommuteDirection, now: Date = Date()) -> String? {
         commute.preferredRoute(for: direction)?.typicalDurationSeconds.map {
             "about " + NavigationAttributes.ContentState.duration(minutes: NavigationAttributes.ContentState.minutes(seconds: $0))
         }
@@ -106,6 +106,11 @@ final class CarPlayBrowser: NSObject {
     /// The rows were made before the first position, so they may ask for a direction that is known by now.
     private var rowsLackPosition = false
     private weak var failure: CPAlertTemplate?
+    private weak var pressedRow: CPListItem?
+    /// The row whose drive is being started, and what it said before.
+    private weak var startedRow: CPListItem?
+    private var startedDetail: String?
+    private var stopSpinner: (() -> Void)?
 
     init(
         interfaceController: CPInterfaceController,
@@ -127,6 +132,7 @@ final class CarPlayBrowser: NSObject {
         super.init()
         interfaceController.delegate = self
         watchFailedStarts()
+        watchWaitingStart()
     }
 
     // MARK: - Lists
@@ -172,8 +178,9 @@ final class CarPlayBrowser: NSObject {
             let item = CPListItem(text: row.name, detailText: row.detail)
             item.setImage(Self.icon("arrow.triangle.swap"))
             item.isEnabled = row.tap != .unavailable
-            item.handler = { [weak self, weak list] _, completion in
+            item.handler = { [weak self, weak list] pressed, completion in
                 guard let self else { return completion() }
+                self.press(pressed)
                 self.tapped(row, from: list, completion: completion)
             }
             return item
@@ -191,8 +198,9 @@ final class CarPlayBrowser: NSObject {
             let address = place.address
             let item = CPListItem(text: name, detailText: address)
             item.setImage(Self.icon(place.icon) ?? Self.icon("mappin.circle.fill"))
-            item.handler = { [weak self, weak list] _, completion in
+            item.handler = { [weak self, weak list] pressed, completion in
                 guard let self else { return completion() }
+                self.press(pressed)
                 self.start(
                     .place(name: name, coordinate: coordinate, address: address),
                     name: name, preview: .always, from: list, completion: completion
@@ -208,7 +216,7 @@ final class CarPlayBrowser: NSObject {
     /// In the order the driver gave them on the phone.
     static func places(in context: ModelContext) -> [PinnedLocation] {
         (try? context.fetch(FetchDescriptor<PinnedLocation>(
-            sortBy: [SortDescriptor(\.sortOrder), SortDescriptor(\.createdAt)]
+            sortBy: PinnedLocation.listOrder
         ))) ?? []
     }
 
@@ -226,8 +234,9 @@ final class CarPlayBrowser: NSObject {
         let items = choices.map { choice in
             let item = CPListItem(text: choice.title, detailText: choice.detail)
             item.setImage(Self.icon("arrow.triangle.turn.up.right.diamond.fill"))
-            item.handler = { [weak self, weak list] _, completion in
+            item.handler = { [weak self, weak list] pressed, completion in
                 guard let self else { return completion() }
+                self.press(pressed)
                 self.startCommute(row, choice.direction, from: list, completion: completion)
             }
             return item
@@ -304,17 +313,30 @@ final class CarPlayBrowser: NSObject {
         from list: CPListTemplate?,
         completion: @escaping () -> Void
     ) {
+        if session.waitingStart?.isReady == true, pending.isRunning, list != nil,
+           let startedRow, startedRow === pressedRow {
+            session.showWaitingRoute()
+            return completion()
+        }
         let cancel = CPBarButton(title: "Cancel") { [weak self] _ in self?.pending.cancel() }
+        // Without a list there is nowhere to show what the drive waits for.
         pending.begin(
-            request, preview: preview,
-            stopped: { [weak list] in
+            request, preview: preview, waits: list != nil,
+            stopped: { [weak self, weak list] in
                 list?.trailingNavigationBarButtons = []
-                completion()
+                guard let self else { return completion() }
+                self.startedRow?.setDetailText(self.startedDetail)
+                self.startedRow = nil
+                self.endSpinner()
             },
             finished: { [weak self, goBack = list.flatMap { self.wayBack(to: $0) }] outcome in
                 self?.finish(outcome, name: name, goBack: goBack)
             }
         )
+        // The start before this one has put its own row back by now.
+        stopSpinner = completion
+        startedRow = list == nil ? nil : pressedRow
+        startedDetail = startedRow?.detailText
         pendingList = list
         list?.trailingNavigationBarButtons = [cancel]
     }
@@ -339,6 +361,27 @@ final class CarPlayBrowser: NSObject {
         }
     }
 
+    private func endSpinner() {
+        stopSpinner?()
+        stopSpinner = nil
+    }
+
+    private func press(_ row: any CPSelectableListItem) {
+        pressedRow = row as? CPListItem
+    }
+
+    /// The pressed row says what its drive waits for, and can be pressed again once the route is ready.
+    private func watchWaitingStart() {
+        let waiting = withObservationTracking {
+            session.waitingStart
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in self?.watchWaitingStart() }
+        }
+        guard pending.isRunning else { return }
+        if waiting != nil { endSpinner() }
+        startedRow?.setDetailText(waiting?.message ?? startedDetail)
+    }
+
     /// Siri and notifications start a drive without this list, so their failures are shown as they happen.
     private func watchFailedStarts() {
         let failed = withObservationTracking {
@@ -360,7 +403,8 @@ final class CarPlayBrowser: NSObject {
         case .noLocation:
             let problem = access ?? .waiting
             return [problem.message, problem.shortMessage]
-        case .noRoute(_, let place): return [failure.message, "No route to \(place). Try again later."]
+        case .noRoute(_, .nothingFound, let place): return [failure.message, "No road to \(place)."]
+        case .noRoute(_, _, let place): return [failure.message, "No route to \(place). Try again later."]
         case .underway: return [failure.message]
         case .notFound: return [name.map { "\($0) is no longer saved." } ?? failure.message]
         }

@@ -26,6 +26,14 @@ enum PlaceLookup {
         }
     }
 
+    /// The name by itself and an address without its country, to fill in a place being saved.
+    @MainActor
+    static func at(_ coordinate: CLLocationCoordinate2D) async -> Found? {
+        guard let item = await mapItem(at: coordinate) else { return nil }
+        let address = item.addressRepresentations?.fullAddress(includingRegion: false, singleLine: true)
+        return Found(name: item.name ?? "", address: address)
+    }
+
     @MainActor
     static func address(at coordinate: CLLocationCoordinate2D) async -> String? {
         await mapItem(at: coordinate).flatMap(fullAddress)

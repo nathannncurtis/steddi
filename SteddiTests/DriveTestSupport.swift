@@ -106,6 +106,7 @@ final class FakeFetcher: RouteFetching {
 
     private(set) var calls: [Call] = []
     var fails = false
+    var error: Error = TestFetchError()
     /// How long Apple takes to say anything, in real time.
     var delay: Duration?
     var onCall: (() -> Void)?
@@ -122,7 +123,7 @@ final class FakeFetcher: RouteFetching {
         calls.append(Call(origin: origin, destination: destination, alternates: alternates, preferences: preferences))
         onCall?()
         if let delay { try await Task.sleep(for: delay) }
-        if fails { throw TestFetchError() }
+        if fails { throw error }
         return respond(origin, destination)
     }
 
@@ -149,16 +150,20 @@ final class FakeLocation: DriveLocationSource {
     private(set) var navigationMode = false
     private(set) var waits: [(accuracy: CLLocationAccuracy, seconds: TimeInterval)] = []
     private(set) var permissionRequests = 0
+    /// Runs while a start waits for a position.
+    var onWait: (() -> Void)?
 
     func freshLocation(
         maxAge: TimeInterval, maxAccuracy: CLLocationAccuracy, timeout: TimeInterval
     ) async -> CLLocation? {
+        onWait?()
         waits.append((maxAccuracy, timeout))
         guard let fix = currentLocation, fix.horizontalAccuracy <= maxAccuracy,
               now().timeIntervalSince(fix.timestamp) <= maxAge else { return nil }
         return fix
     }
     func health(now: Date) -> LocationHealth { state }
+    var accessProblem: LocationProblem?
     var wasNeverAsked = true
     func requestPermission() {
         permissionRequests += 1
@@ -363,6 +368,10 @@ final class DriveHarness {
     private(set) var cancelledPrompts = 0
     private(set) var reportedCameras: [(kind: CameraReportKind, heading: Double?)] = []
 
+    var isOnScreen = true
+    /// Runs after each wait, with the clock moved on.
+    var onSleep: (() -> Void)?
+
     private(set) var session: DriveSession!
 
     /// `relaunching` is the app after a kill: the same files and store, everything else new.
@@ -410,6 +419,11 @@ final class DriveHarness {
                     return "report-\(self.reportedCameras.count)"
                 },
                 now: { clock.now },
+                sleep: { [weak self] duration in
+                    clock.advance(Double(duration.components.seconds) + Double(duration.components.attoseconds) / 1e18)
+                    self?.onSleep?()
+                },
+                isOnScreen: { [weak self] in self?.isOnScreen ?? true },
                 isPhoneLocked: { [weak self] in self?.isPhoneLocked ?? false },
                 isInTunnel: { [weak self] in self?.isInTunnel ?? false },
                 hush: { [weak self] in self?.isHushed = $0 },
