@@ -1,6 +1,6 @@
 import UIKit
 
-/// A small circle with the direction the car's map faces. Dark day and night, like the turn card.
+/// A small circle with the direction the car's map faces, once it is known. Dark day and night, like the turn card.
 final class CarPlayCompass: UILabel {
     static let size: CGFloat = 36
     private var sector: Int?
@@ -9,6 +9,7 @@ final class CarPlayCompass: UILabel {
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         isUserInteractionEnabled = false
+        isHidden = true
         textAlignment = .center
         font = .systemFont(ofSize: 15, weight: .bold)
         textColor = ThemePalette.dark.textPrimary.uiColor
@@ -29,5 +30,12 @@ final class CarPlayCompass: UILabel {
         guard next != sector else { return }
         sector = next
         text = NavDisplay.compassLetters[next]
+        isHidden = false
+    }
+
+    func forget() {
+        sector = nil
+        text = nil
+        isHidden = true
     }
 }

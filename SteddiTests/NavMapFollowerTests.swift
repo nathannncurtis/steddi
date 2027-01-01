@@ -311,7 +311,7 @@ struct CarPlayMapControllerTests {
         #expect(speedometer.isHidden)
     }
 
-    @Test("The compass shows the direction in the top right corner, only during a drive")
+    @Test("The compass shows in the top right corner during a drive, once the direction is known")
     func compass() throws {
         #expect(makeController().compass == nil)
         let controller = CarPlayMapController()
@@ -322,13 +322,21 @@ struct CarPlayMapControllerTests {
         let compass = try #require(controller.compass)
         #expect(compass.isHidden)
         controller.startNavigation(routeCoords: [TestGrid.at(0, 0), TestGrid.at(0, 500)])
-        defer { controller.stopNavigation() }
         controller.view.layoutIfNeeded()
-        #expect(!compass.isHidden)
+        #expect(compass.isHidden)
         #expect(compass.frame.minX > 700 && compass.frame.maxY < 100)
         controller.follower?.onHeading?(268)
+        #expect(!compass.isHidden)
         #expect(compass.text == "W")
         controller.follower?.onHeading?(2)
+        #expect(compass.text == "N")
+
+        controller.stopNavigation()
+        controller.startNavigation(routeCoords: [TestGrid.at(0, 0), TestGrid.at(0, 500)])
+        defer { controller.stopNavigation() }
+        #expect(compass.isHidden)
+        controller.follower?.onHeading?(2)
+        #expect(!compass.isHidden)
         #expect(compass.text == "N")
     }
 

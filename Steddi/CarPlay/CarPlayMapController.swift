@@ -169,7 +169,6 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
     private func addCompass() {
         let safe = view.safeAreaLayoutGuide
         let compass = CarPlayCompass()
-        compass.isHidden = !isInNavigation
         view.addSubview(compass)
         NSLayoutConstraint.activate([
             compass.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -8),
@@ -216,7 +215,7 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
         isInNavigation = true
         pendingRoute = routeCoords
         speedometer?.isHidden = false
-        compass?.isHidden = false
+        compass?.forget()
         startSongs()
         follower?.start(route: routeCoords)
     }
@@ -226,7 +225,7 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
         isInNavigation = false
         pendingRoute = []
         speedometer?.isHidden = true
-        compass?.isHidden = true
+        compass?.forget()
         songCard?.stop()
         follower?.stop()
     }
