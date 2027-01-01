@@ -11,8 +11,9 @@ final class CarPlayCardHost: NSObject {
     let controller: UIViewController
     let window: UIWindow
     private let relay: CardRelay
+    private var line: CarLine?
 
-    init?(template: CPMapTemplate, size: CGSize = CGSize(width: 775, height: 291)) {
+    init?(template: CPMapTemplate, size: CGSize = CGSize(width: 775, height: 291), overWire: Bool = false) {
         dlopen("/System/Library/PrivateFrameworks/CarPlaySupport.framework/CarPlaySupport", RTLD_NOW)
         guard let type = NSClassFromString("CPSMapTemplateViewController") else { return nil }
         let start = NSSelectorFromString("initWithMapTemplate:templateDelegate:safeAreaDelegate:destinationSharingDelegate:applicationStateMonitor:templateEnvironment:")
@@ -35,6 +36,13 @@ final class CarPlayCardHost: NSObject {
         window.layoutIfNeeded()
         relay = CardRelay(controller)
         super.init()
+        if overWire {
+            guard let line = CarLine(host: controller) else { return nil }
+            self.line = line
+            _ = template.perform(NSSelectorFromString("connectTemplateProvider:"), with: line.template)
+            _ = template.perform(NSSelectorFromString("setNavigationSessionProvider:"), with: line.navigation)
+            return
+        }
         _ = template.perform(NSSelectorFromString("connectTemplateProvider:"), with: relay)
         _ = template.perform(NSSelectorFromString("setNavigationSessionProvider:"), with: relay)
     }
@@ -100,6 +108,84 @@ final class CarPlayCardHost: NSObject {
         add("paused", frame(Self.value("currentPausedCardView", of: card)))
         add("safe", NSCoder.string(for: controller.view.safeAreaInsets))
         return parts.joined(separator: " ")
+    }
+}
+
+/// The same kind of connection, with the same lists of allowed classes, as between the app and the car's process.
+final class CarLine: NSObject, NSXPCListenerDelegate {
+    private let listener = NSXPCListener.anonymous()
+    private let host: NSObject
+    private var connections: [NSXPCConnection] = []
+    private var pending: [NSXPCInterface] = []
+    private(set) var template: AnyObject = NSNull()
+    private(set) var navigation: AnyObject = NSNull()
+
+    init?(host: NSObject) {
+        self.host = host
+        super.init()
+        guard let top = (CPInterfaceController.self as AnyObject)
+            .perform(NSSelectorFromString("_templateProvidingInterface"))?.takeUnretainedValue() as? NSXPCInterface
+        else { print("CARDS no interface"); return nil }
+        guard let map = Self.find("hostUpdateTravelEstimates:forTripIdentifier:", in: top),
+              let session = Self.find("hostStartNavigationSessionForTrip:sendsNavigationMetadata:supportsRouteSharing:reply:", in: top)
+        else { print("CARDS no map interface"); return nil }
+        print("CARDS wire \(NSStringFromProtocol(map.protocol)) \(NSStringFromProtocol(session.protocol))")
+        listener.delegate = self
+        listener.resume()
+        template = connect(map, "template")
+        navigation = connect(session, "navigation")
+    }
+
+    private func connect(_ interface: NSXPCInterface, _ name: String) -> AnyObject {
+        pending.append(interface)
+        let connection = NSXPCConnection(listenerEndpoint: listener.endpoint)
+        connection.remoteObjectInterface = interface
+        connection.interruptionHandler = { print("CARDS line \(name) interrupted") }
+        connection.invalidationHandler = { print("CARDS line \(name) invalid") }
+        connection.resume()
+        connections.append(connection)
+        return connection.remoteObjectProxyWithErrorHandler { print("CARDS line \(name) error \($0)") } as AnyObject
+    }
+
+    func listener(_ listener: NSXPCListener, shouldAcceptNewConnection connection: NSXPCConnection) -> Bool {
+        guard !pending.isEmpty else { return false }
+        connection.exportedInterface = pending.removeFirst()
+        connection.exportedObject = host
+        connection.invalidationHandler = { print("CARDS host end invalid") }
+        connection.resume()
+        return true
+    }
+
+    private static func selectors(_ found: Protocol) -> [Selector] {
+        var all: [Selector] = []
+        for required in [true, false] {
+            var count: UInt32 = 0
+            guard let list = protocol_copyMethodDescriptionList(found, required, true, &count) else { continue }
+            all += (0..<Int(count)).compactMap { list[$0].name }
+            free(list)
+        }
+        var count: UInt32 = 0
+        if let parents = protocol_copyProtocolList(found, &count) {
+            for index in 0..<Int(count) where NSStringFromProtocol(parents[index]) != "NSObject" { all += selectors(parents[index]) }
+        }
+        return all
+    }
+
+    private static func find(_ name: String, in interface: NSXPCInterface, depth: Int = 0) -> NSXPCInterface? {
+        let names = selectors(interface.protocol)
+        if names.contains(NSSelectorFromString(name)) { return interface }
+        guard depth < 4 else { return nil }
+        for selector in names {
+            for (reply, last) in [(true, 1), (false, 3)] {
+                for index in 0..<last {
+                    guard let inner = interface.forSelector(selector, argumentIndex: index, ofReply: reply),
+                          let found = find(name, in: inner, depth: depth + 1) else { continue }
+                    print("CARDS \(name.prefix(28)) by \(selector) \(index) \(reply)")
+                    return found
+                }
+            }
+        }
+        return nil
     }
 }
 
@@ -243,17 +329,28 @@ struct CarPlayCardsTests {
         print("no-turns \(host.summary)")
     }
 
-    @Test func secondTripOnTheSameScreen() async throws {
-        let (screen, host) = try await begin()
-        guide(screen)
-        await host.settle(2)
-        screen.finishTrip()
-        screen.beginTrip(to: "Museum", destination: near, route: [far, near])
-        guide(screen)
+    private func wire(_ name: String, _ speed: CarPlaySpeed?) async throws {
+        let interface = (CPInterfaceController.self as NSObject.Type).init() as! CPInterfaceController
+        let screen = CarPlayScreen(interfaceController: interface, map: CarPlayMapController())
+        let host = try #require(CarPlayCardHost(template: screen.mapTemplate, overWire: true))
+        await host.settle(0.5)
+        screen.showIdle()
+        screen.beginTrip(to: "Library", destination: far, route: [near, far])
+        screen.setManeuvers([turn(1, "Turn right onto Maple Avenue"), turn(2, "Turn left onto Oak Street")])
+        screen.updateManeuver(id: 1, estimate(900, 60))
+        screen.updateTrip(estimate(20_000, 1500, trip: true), speed: speed)
         await host.settle(3)
-        host.picture("second")
-        print("second \(host.summary)")
+        host.picture(name)
+        print("\(name) \(host.summary)")
+        screen.updateTrip(estimate(10_000, 700, trip: true), speed: speed)
+        await host.settle(2)
+        host.picture(name + "-later")
+        print("\(name) later \(host.summary)")
     }
+
+    @Test func wirePlain() async throws { try await wire("wire-plain", nil) }
+    @Test func wireSpeed() async throws { try await wire("wire-speed", speed(45)) }
+    @Test func wireRed() async throws { try await wire("wire-red", speed(80, .wellOver)) }
 
     private func pauseAndResume(_ name: String, _ reason: CarPlayPause) async throws {
         let (screen, host) = try await begin()
