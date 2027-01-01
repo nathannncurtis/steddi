@@ -314,6 +314,70 @@ struct CarPlayMapControllerTests {
         #expect(controller.follower?.isFreeLook == false)
     }
 
+    @Test("Pinching keeps the place between the fingers there")
+    func pinchAroundFingers() throws {
+        let controller = makeController()
+        controller.engine = { nil }
+        controller.startNavigation(routeCoords: [TestGrid.at(0, 0), TestGrid.at(0, 500)])
+        defer { controller.stopNavigation() }
+        let map = try mapView(in: controller)
+        map.setCamera(
+            MKMapCamera(lookingAtCenter: TestGrid.at(0, 0), fromDistance: 2_000, pitch: 0, heading: 0),
+            animated: false
+        )
+        let fingers = CGPoint(x: 700, y: 100)
+        let place = map.convert(fingers, toCoordinateFrom: map)
+        controller.setFreeLook(true, zooms: true)
+        controller.zoomMap(scale: 2, around: fingers)
+        let after = map.convert(place, toPointTo: map)
+        #expect(hypot(after.x - fingers.x, after.y - fingers.y) < 10)
+        #expect(abs(map.camera.centerCoordinateDistance - 1_000) < 20)
+    }
+
+    @Test("A flick slides to a stop within a third of the screen; a held arrow moves steadily")
+    func mapSlides() {
+        func travel(_ slide: CarPlayMapSlide, seconds: Double) -> (distance: CGFloat, hasStopped: Bool) {
+            var slide = slide
+            var distance: CGFloat = 0
+            for _ in 0..<Int(seconds * 60) {
+                guard let move = slide.move(after: 1 / 60) else { return (distance, true) }
+                distance += move.x
+            }
+            return (distance, false)
+        }
+        let size = CGSize(width: 800, height: 480)
+        let flick = travel(.flick(CGPoint(x: 5_000, y: 0), in: size), seconds: 3)
+        #expect(flick.hasStopped && flick.distance > 200 && flick.distance < 800 / 3)
+        let gentle = travel(.flick(CGPoint(x: 100, y: 0), in: size), seconds: 3)
+        #expect(gentle.hasStopped && gentle.distance < 33)
+        let held = travel(.held(CGPoint(x: 320, y: 0)), seconds: 2)
+        #expect(!held.hasStopped && abs(held.distance - 640) < 1)
+    }
+
+    @Test("Before the car has moved it is a dot without a direction, then the arrow")
+    func dotUntilMoving() throws {
+        let controller = makeController()
+        let map = try mapView(in: controller)
+        let view = try #require(controller.mapView(map, viewFor: map.userLocation))
+        #expect(view.image?.pngData() == SteddiMapContainer.makePuckImage(showsDirection: false).pngData())
+        #expect(view.transform == .identity)
+    }
+
+    @Test("The car says when the time knows nothing of traffic")
+    func trafficNote() throws {
+        func controller(lacksTraffic: Bool) -> CarPlayMapController {
+            let made = CarPlayMapController()
+            made.isFullScreen = true
+            made.lacksLiveTraffic = { lacksTraffic }
+            made.loadViewIfNeeded()
+            return made
+        }
+        let hidden = try #require(controller(lacksTraffic: false).trafficNote).isHidden
+        let shown = try #require(controller(lacksTraffic: true).trafficNote).isHidden
+        #expect(hidden && !shown)
+        #expect(makeController().trafficNote == nil)
+    }
+
     @Test("Zoom buttons keep following the car")
     func zoomButtons() {
         let controller = makeController()

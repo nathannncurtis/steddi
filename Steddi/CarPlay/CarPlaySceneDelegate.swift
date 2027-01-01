@@ -73,6 +73,7 @@ class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate {
         map.isFullScreen = true
         map.songs = .shared
         map.location = { [weak phoneLocation] in phoneLocation }
+        map.lacksLiveTraffic = { [weak session] in session?.lacksLiveTraffic ?? false }
         window.rootViewController = map
         // UIKit loads the view at the next layout pass; loading it now draws an active route at once.
         map.loadViewIfNeeded()

@@ -33,7 +33,6 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
     private var previewTrip: CPTrip?
 
     private var isPanning = false
-    private var holdTask: Task<Void, Never>?
     private var pinchScale: CGFloat = 1
 
     init(interfaceController: CPInterfaceController, map: CarPlayMapController) {
@@ -62,7 +61,7 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
     }
 
     func close() {
-        holdTask?.cancel()
+        map.stopSlide()
         preview?.cancel()
         map.stopNavigation()
         map.onFreeLookChanged = nil
@@ -414,7 +413,7 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
     // MARK: - Panning
 
     private func endPanning() {
-        holdTask?.cancel()
+        map.stopSlide()
         guard isPanning else { return }
         isPanning = false
         mapTemplate.dismissPanningInterface(animated: false)
@@ -535,7 +534,7 @@ extension CarPlayScreen: CPMapTemplateDelegate {
     }
 
     func mapTemplateDidDismissPanningInterface(_ mapTemplate: CPMapTemplate) {
-        holdTask?.cancel()
+        map.stopSlide()
         guard isPanning else { return }
         isPanning = false
         applyButtons()
@@ -548,17 +547,11 @@ extension CarPlayScreen: CPMapTemplateDelegate {
 
     func mapTemplate(_ mapTemplate: CPMapTemplate, panBeganWith direction: CPMapTemplate.PanDirection) {
         map.setFreeLook(true)
-        holdTask?.cancel()
-        holdTask = Task { @MainActor [weak self] in
-            while !Task.isCancelled {
-                self?.move(direction, by: 0.02, animated: false)
-                try? await Task.sleep(for: .milliseconds(50))
-            }
-        }
+        map.startSlide(.held(Self.translation(direction, size: map.view.bounds.size, fraction: 0.4)))
     }
 
     func mapTemplate(_ mapTemplate: CPMapTemplate, panEndedWith direction: CPMapTemplate.PanDirection) {
-        holdTask?.cancel()
+        map.stopSlide()
         map.setFreeLook(false)
     }
 
@@ -577,6 +570,7 @@ extension CarPlayScreen: CPMapTemplateDelegate {
 
     func mapTemplate(_ mapTemplate: CPMapTemplate, didEndPanGestureWithVelocity velocity: CGPoint) {
         map.setFreeLook(false)
+        map.flick(velocity: velocity)
     }
 
     func mapTemplateDidBeginZoomGesture(_ mapTemplate: CPMapTemplate) {
@@ -591,7 +585,7 @@ extension CarPlayScreen: CPMapTemplateDelegate {
         velocity: CGFloat
     ) {
         guard scale > 0 else { return }
-        map.zoomMap(scale: scale / pinchScale)
+        map.zoomMap(scale: scale / pinchScale, around: center)
         pinchScale = scale
     }
 

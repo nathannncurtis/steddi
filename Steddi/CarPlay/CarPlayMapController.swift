@@ -13,7 +13,12 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
     private var isInNavigation = false
     private var pendingRoute: [CLLocationCoordinate2D] = []
     private var hasReceivedLocation = false
-    private var course: Double = 0
+    /// Nil until the car has moved.
+    private var course: Double?
+    private var slide: CarPlayMapSlide?
+    private var slideTime: TimeInterval?
+    private var slideLink: CADisplayLink?
+    private(set) var trafficNote: CarPlayTrafficNote?
     private let panTouch = NSObject()
     private var previewLines: [MKPolyline] = []
     private var selectedPreview = 0
@@ -35,6 +40,7 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
         return true
     }()
     var location: @MainActor () -> LocationService? = { nil }
+    var lacksLiveTraffic: @MainActor () -> Bool = { false }
     /// Nil on the small dashboard map, which has no song card.
     var songs: SongCardService?
     private(set) var songCard: CarPlaySongCardSlot?
@@ -83,6 +89,7 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
         if isFullScreen {
             if showsSpeed { addSpeedometer() }
             addWeather()
+            addTrafficNote()
             addCompass()
             follower.onHeading = { [weak self] in self?.compass?.show(degrees: $0) }
         }
@@ -144,7 +151,7 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
 
     @objc private func accentColorChanged() {
         follower?.refreshColors()
-        if let mapView { mapView.view(for: mapView.userLocation)?.image = SteddiMapContainer.makePuckImage() }
+        if let mapView { mapView.view(for: mapView.userLocation)?.image = puckImage() }
     }
 
     private func addSpeedometer() {
@@ -168,6 +175,17 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
             chip.topAnchor.constraint(equalTo: safe.topAnchor, constant: 8),
         ])
         weather = chip
+    }
+
+    private func addTrafficNote() {
+        guard let weather else { return }
+        let note = CarPlayTrafficNote(isShown: { [weak self] in self?.lacksLiveTraffic() ?? false })
+        view.addSubview(note)
+        NSLayoutConstraint.activate([
+            note.leadingAnchor.constraint(equalTo: weather.leadingAnchor),
+            note.topAnchor.constraint(equalTo: weather.bottomAnchor, constant: 6),
+        ])
+        trafficNote = note
     }
 
     private func addCompass() {
@@ -215,6 +233,7 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
     // MARK: - Navigation
 
     func startNavigation(routeCoords: [CLLocationCoordinate2D]) {
+        stopSlide()
         guard !isInNavigation else { return }
         clearPreview()
         isInNavigation = true
@@ -226,6 +245,7 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
     }
 
     func stopNavigation() {
+        stopSlide()
         guard isInNavigation else { return }
         isInNavigation = false
         pendingRoute = []
@@ -293,6 +313,7 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
 
     func setFreeLook(_ enabled: Bool, zooms: Bool = false) {
         if enabled {
+            stopSlide()
             follower?.touchBegan(ObjectIdentifier(panTouch), zooms: zooms)
         } else {
             follower?.touchEnded(ObjectIdentifier(panTouch))
@@ -304,6 +325,7 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
 
     /// The driver is done looking.
     func endLook() {
+        stopSlide()
         guard follower?.isActive == true else { return recenter() }
         follower?.resumeFollowing(at: CACurrentMediaTime())
     }
@@ -319,14 +341,57 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
         ), animated: animated)
     }
 
-    /// Pinch the map; above 1 moves closer.
-    func zoomMap(scale: CGFloat) {
-        guard scale > 0 else { return }
-        scaleCamera(by: 1 / Double(scale), animated: false)
+    /// Pinch the map; above 1 moves closer. The place between the fingers stays between them.
+    func zoomMap(scale: CGFloat, around fingers: CGPoint) {
+        guard scale > 0, let mapView else { return }
+        if !isInNavigation { mapView.setUserTrackingMode(.none, animated: false) }
+        let now = mapView.camera.centerCoordinateDistance
+        let distance = Self.cameraDistance(now / Double(scale))
+        let share = 1 - CGFloat(distance / now)
+        let middle = mapView.convert(mapView.centerCoordinate, toPointTo: mapView)
+        let center = mapView.convert(CGPoint(
+            x: middle.x + (fingers.x - middle.x) * share, y: middle.y + (fingers.y - middle.y) * share
+        ), toCoordinateFrom: mapView)
+        setCamera(
+            center: CLLocationCoordinate2DIsValid(center) ? center : mapView.centerCoordinate,
+            distance: distance, animated: false
+        )
+    }
+
+    /// The map slides on after a flick and comes to a stop.
+    func flick(velocity: CGPoint) {
+        guard SteddiMotion.shouldAnimate else { return }
+        startSlide(.flick(velocity, in: view.bounds.size))
+    }
+
+    func startSlide(_ next: CarPlayMapSlide) {
+        stopSlide()
+        slide = next
+        let proxy = SlideLinkProxy(self)
+        let tick = #selector(SlideLinkProxy.tick(_:))
+        let link = screen()?.displayLink(withTarget: proxy, selector: tick)
+            ?? CADisplayLink(target: proxy, selector: tick)
+        link.add(to: .main, forMode: .common)
+        slideLink = link
+    }
+
+    func stopSlide() {
+        slideLink?.invalidate()
+        slideLink = nil
+        slide = nil
+        slideTime = nil
+    }
+
+    func stepSlide(at now: TimeInterval) {
+        let passed = min(max(0, now - (slideTime ?? now)), 0.1)
+        slideTime = now
+        guard let move = slide?.move(after: passed) else { return stopSlide() }
+        if move != .zero { panMap(translation: move) }
     }
 
     func recenter() {
         guard let mapView else { return }
+        stopSlide()
         if isInNavigation {
             follower?.recenter()
         } else if currentUserLocation != nil {
@@ -350,9 +415,12 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
 
     private func scaleCamera(by factor: Double, animated: Bool) {
         guard let mapView else { return }
-        let distance = min(max(mapView.camera.centerCoordinateDistance * factor, 100), 200_000)
+        stopSlide()
+        let distance = Self.cameraDistance(mapView.camera.centerCoordinateDistance * factor)
         setCamera(center: mapView.centerCoordinate, distance: distance, animated: animated)
     }
+
+    private static func cameraDistance(_ meters: Double) -> Double { min(max(meters, 100), 200_000) }
 
     private func moveCenter(to center: CLLocationCoordinate2D, animated: Bool) {
         guard let mapView, CLLocationCoordinate2DIsValid(center) else { return }
@@ -380,7 +448,7 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
         let view = mapView.dequeueReusableAnnotationView(withIdentifier: identifier)
             ?? MKAnnotationView(annotation: annotation, reuseIdentifier: identifier)
         view.annotation = annotation
-        view.image = SteddiMapContainer.makePuckImage()
+        view.image = puckImage()
         view.canShowCallout = false
         view.isHidden = follower?.isActive ?? false
         turn(view, on: mapView)
@@ -394,8 +462,12 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
 
     /// The arrow outside a drive points the way the car last moved.
     private func turn(_ view: MKAnnotationView, on mapView: MKMapView) {
-        view.transform = CGAffineTransform(rotationAngle: (course - mapView.camera.heading) * .pi / 180)
+        view.transform = course.map {
+            CGAffineTransform(rotationAngle: ($0 - mapView.camera.heading) * .pi / 180)
+        } ?? .identity
     }
+
+    private func puckImage() -> UIImage { SteddiMapContainer.makePuckImage(showsDirection: course != nil) }
 
     func mapView(_ mapView: MKMapView, didAdd views: [MKAnnotationView]) {
         for view in views where view.annotation is MKUserLocation {
@@ -409,8 +481,12 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
 
     func mapView(_ mapView: MKMapView, didUpdate userLocation: MKUserLocation) {
         if let location = userLocation.location, location.course >= 0, location.speed > 1 {
+            let isFirst = course == nil
             course = location.course
-            if !isInNavigation, let view = mapView.view(for: userLocation) { turn(view, on: mapView) }
+            if let view = mapView.view(for: userLocation) {
+                if isFirst { view.image = puckImage() }
+                if !isInNavigation { turn(view, on: mapView) }
+            }
         }
         guard !hasReceivedLocation, !isInNavigation, previewLines.isEmpty else { return }
         hasReceivedLocation = true
@@ -418,5 +494,17 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
             let region = MKCoordinateRegion(center: coordinate, latitudinalMeters: 2000, longitudinalMeters: 2000)
             mapView.setRegion(region, animated: true)
         }
+    }
+}
+
+@MainActor
+private final class SlideLinkProxy: NSObject {
+    private weak var map: CarPlayMapController?
+
+    init(_ map: CarPlayMapController) { self.map = map }
+
+    @objc func tick(_ link: CADisplayLink) {
+        guard let map else { return link.invalidate() }
+        map.stepSlide(at: link.timestamp)
     }
 }

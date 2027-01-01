@@ -91,14 +91,19 @@ class SteddiMapContainer: UIViewController, UIGestureRecognizerDelegate {
     var onLongPress: ((CLLocationCoordinate2D) -> Void)?
 
     /// The car's position: an arrow with a notched tail, pointing up.
-    static func makePuckImage() -> UIImage {
+    /// The arrow, or a plain dot while nobody knows which way the car faces.
+    static func makePuckImage(showsDirection: Bool = true) -> UIImage {
         UIGraphicsImageRenderer(size: CGSize(width: 44, height: 44)).image { _ in
             let path = UIBezierPath()
-            path.move(to: CGPoint(x: 22, y: 5))
-            path.addLine(to: CGPoint(x: 37, y: 38))
-            path.addLine(to: CGPoint(x: 22, y: 30))
-            path.addLine(to: CGPoint(x: 7, y: 38))
-            path.close()
+            if showsDirection {
+                path.move(to: CGPoint(x: 22, y: 5))
+                path.addLine(to: CGPoint(x: 37, y: 38))
+                path.addLine(to: CGPoint(x: 22, y: 30))
+                path.addLine(to: CGPoint(x: 7, y: 38))
+                path.close()
+            } else {
+                path.append(UIBezierPath(ovalIn: CGRect(x: 12, y: 12, width: 20, height: 20)))
+            }
             path.lineJoinStyle = .round
             path.lineWidth = 3
             UIColor.white.setStroke()
