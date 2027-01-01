@@ -311,6 +311,27 @@ struct CarPlayMapControllerTests {
         #expect(speedometer.isHidden)
     }
 
+    @Test("The compass shows the direction in the top right corner, only during a drive")
+    func compass() throws {
+        #expect(makeController().compass == nil)
+        let controller = CarPlayMapController()
+        controller.engine = { nil }
+        controller.isFullScreen = true
+        controller.loadViewIfNeeded()
+        controller.view.frame = CGRect(x: 0, y: 0, width: 800, height: 300)
+        let compass = try #require(controller.compass)
+        #expect(compass.isHidden)
+        controller.startNavigation(routeCoords: [TestGrid.at(0, 0), TestGrid.at(0, 500)])
+        defer { controller.stopNavigation() }
+        controller.view.layoutIfNeeded()
+        #expect(!compass.isHidden)
+        #expect(compass.frame.minX > 700 && compass.frame.maxY < 100)
+        controller.follower?.onHeading?(268)
+        #expect(compass.text == "W")
+        controller.follower?.onHeading?(2)
+        #expect(compass.text == "N")
+    }
+
     @Test("Apple's label sits in the corner by the arrival card, and the map keeps its middle")
     func labelPlace() {
         let onCard = CarPlayMapController.mapMargins(isFullScreen: true, showsSpeed: false)
