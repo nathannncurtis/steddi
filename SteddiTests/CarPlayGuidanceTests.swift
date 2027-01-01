@@ -58,7 +58,7 @@ struct CarPlayGuidanceTests {
         let far = maneuver("Take exit 12", kind: .exit, side: .right, id: 2, along: 40_000)
         let shown = CarPlayGuidance.maneuvers(from: [first, close], cruising: nil)
         #expect(shown.map(\.id) == [1, 2])
-        #expect(!shown.contains(where: \.isCruise))
+        #expect(shown.map(\.isCruise) == [false, false])
         #expect(shown.first?.leadMeters == 500)
         #expect(shown.first?.leadSeconds == 40)
         #expect(CarPlayGuidance.maneuvers(from: [first, far], cruising: nil).map(\.id) == [1])
