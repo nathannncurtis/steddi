@@ -1596,16 +1596,30 @@ final class DriveSession {
 
     /// Redraws the line the way the driver went around here on an earlier day, with no word and no buzz.
     private func followUsualWayAround(_ event: OffRouteEvent, engine: NavigationEngine) -> Bool {
-        guard let drive, let routeID = ownRouteID, drive.plan.savedRouteID == routeID,
-              let around = store.planAround(
-                  routeID: routeID, event: event, context: drive.context, now: effects.now(), except: waysFollowed
-              ) else { return false }
+        guard let around = usualWayAround(event) else { return false }
         waysFollowed.insert(around.wayID)
         recovery.returnedToRoute()
         put(engine, on: around.plan)
         chose(around.plan)
         persistSnapshot()
         return true
+    }
+
+    private func usualWayAround(_ event: OffRouteEvent) -> (plan: RoutePlan, wayID: UUID)? {
+        guard let drive, let routeID = ownRouteID, drive.plan.savedRouteID == routeID else { return nil }
+        return store.planAround(
+            routeID: routeID, event: event, context: drive.context, now: effects.now(), except: waysFollowed
+        )
+    }
+
+    /// The screen turns to "Rerouting" a few seconds before the line is redrawn along the usual way around.
+    private func mayFollowUsualWayAround(_ engine: NavigationEngine) -> Bool {
+        guard waysBackGiven == 0, let fix = lastFix else { return false }
+        return usualWayAround(OffRouteEvent(
+            coordinate: fix.coordinate, courseDegrees: fix.course >= 0 ? fix.course : nil,
+            speedMPS: max(0, fix.speed), distanceAlongRoute: engine.navPose?.distanceAlongRoute ?? 0,
+            currentStepIndex: engine.currentStepIndex
+        )) != nil
     }
 
     func answerWayAround(_ takesIt: Bool) {
@@ -1623,7 +1637,7 @@ final class DriveSession {
         }
         detour?.update(target: engine.currentStepIndex, isOnRoute: false, now: effects.now())
         guard trial == nil, mirror.switchingRouteID == nil, pullOff?.isSearching != true,
-              departure?.hasBuzzed != true, !mayTakeOtherRoad else { return }
+              departure?.hasBuzzed != true, !mayTakeOtherRoad, !mayFollowUsualWayAround(engine) else { return }
         noteSearch()
     }
 

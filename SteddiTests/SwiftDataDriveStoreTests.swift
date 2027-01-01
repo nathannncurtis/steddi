@@ -105,7 +105,7 @@ struct SwiftDataDriveStoreTests {
 
         commute.scheduleToOriginDays = "1,2,3,4,5,6,7"
         commute.scheduleToOriginStartHour = 0
-        commute.scheduleToOriginEndHour = 24
+        commute.scheduleToOriginEndHour = 23
         #expect(start()?.question == nil)
         #expect(start()?.context.direction == .destinationToOrigin)
     }

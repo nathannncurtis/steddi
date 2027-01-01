@@ -107,7 +107,7 @@ struct MapCoverTests {
         #expect(raised.y + 22 < cardTop)
         #expect(raised.y > cardTop - 120)
         #expect(abs(raised.x - plain.x) < 6)
-        #expect(margins.bottom == 125 + 190 + 10)
+        #expect(margins.bottom == CGFloat(125 + 190 + 10))
     }
 
     @Test("A card that ends below the car leaves the map's middle alone")

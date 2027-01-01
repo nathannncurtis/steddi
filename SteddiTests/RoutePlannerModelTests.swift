@@ -215,7 +215,9 @@ struct RoutePlannerModelTests {
         #expect(model.save(name: "", preferred: true, in: context))
         #expect(model.savedRoute?.typicalDurationSeconds == nil)
 
-        let live = RoutePlannerModel(commute: commute, timer: { $0 }, router: { _ in line })
+        let live = RoutePlannerModel(
+            commute: commute, direction: .originToDestination, timer: { $0 }, router: { _ in line }
+        )
         live.calculate()
         await wait { live.canSave }
         #expect(live.hasLiveTime)
