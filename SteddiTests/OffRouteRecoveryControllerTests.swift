@@ -321,15 +321,23 @@ struct OffRouteRecoveryControllerTests {
         #expect(first == (fartherSeconds == 400 ? 500 : 20))
     }
 
-    @Test("Missing a turn there was hardly time for does not count as passing up a way back")
-    func lateTurnIsNotCounted() async {
+    @Test("Missing a turn there was hardly time for does not count as passing up a way back", arguments: [false, true])
+    func lateTurnIsNotCounted(hasWayFromFarther: Bool) async {
         let rig = Rig()
-        rig.fetcher.respond = { origin, target in [self.turning(after: 20, from: origin, to: target)] }
-        guard case .spliced = await rig.attempt(saved, event: rig.event(speed: 20)) else {
+        let event = rig.event(speed: 20)
+        rig.fetcher.respond = { origin, target in
+            let isFarther = NavigationEngine.haversineDistance(from: event.coordinate, to: origin) > 150
+            return isFarther && !hasWayFromFarther ? [] : [self.turning(after: 20, from: origin, to: target)]
+        }
+        guard case .spliced(let plan, _) = await rig.attempt(saved, event: event) else {
             Issue.record("expected a splice")
             return
         }
-        #expect(rig.controller.rejoinTimes.isEmpty)
+        let isLate = RecoveryRules.isLate(
+            steps: plan.steps, polyline: plan.polyline, car: event.coordinate, speedMPS: event.speedMPS
+        )
+        #expect(isLate == !hasWayFromFarther)
+        #expect(rig.controller.rejoinTimes.count == (hasWayFromFarther ? 1 : 0))
     }
 
     @Test("Turned away twice at one place: the next way back joins the road half a mile past it")
