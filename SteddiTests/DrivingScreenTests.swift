@@ -56,16 +56,19 @@ struct CameraAlarmTests {
     func passing() {
         var alarm = CameraAlarm()
         let driving = car(45, limit: 45)
+        func passed(ahead: [SpeedCameraAlert] = []) -> [String] {
+            alarm.takePassed(ahead: ahead, speedMPS: 20).map { $0.id }
+        }
         _ = alarm.see(camera(30), bearing: 10, car: driving) { _, _ in false }
         alarm.startNewRoad()
-        #expect(alarm.takePassed(ahead: [], speedMPS: 20).isEmpty)
+        #expect(passed().isEmpty)
         _ = alarm.see(camera(30), bearing: 10, car: driving) { _, _ in false }
-        #expect(alarm.takePassed(ahead: [camera(30)], speedMPS: 20).isEmpty)
-        #expect(alarm.takePassed(ahead: [], speedMPS: 20).map(\.id) == ["osm-1"])
+        #expect(passed(ahead: [camera(30)]).isEmpty)
+        #expect(passed() == ["osm-1"])
         _ = alarm.see(camera(30), bearing: 10, car: driving) { _, _ in false }
-        #expect(alarm.takePassed(ahead: [], speedMPS: 20).isEmpty)
+        #expect(passed().isEmpty)
         _ = alarm.see(camera(300, id: "osm-2"), bearing: 10, car: driving) { _, _ in false }
-        #expect(alarm.takePassed(ahead: [], speedMPS: 20).isEmpty)
+        #expect(passed().isEmpty)
     }
 
     @Test("The warning comes twelve seconds ahead, and never nearer than 150 or farther than 500 meters", arguments: [
@@ -108,18 +111,23 @@ struct CameraAlarmTests {
     ] as [(Double, [CameraSounds.Action])])
     func tooLate(mph: Double, expected: [CameraSounds.Action]) {
         var sounds = warning(mph: mph, limit: 45, meters: 240)
-        let late = startDate().addingTimeInterval(8.5)
-        #expect(sounds.tick(now: startDate(), isVoiceBusy: true).isEmpty)
-        #expect(sounds.tick(now: late, isVoiceBusy: false) == expected)
+        func tick(_ seconds: Double, busy: Bool) -> [CameraSounds.Action] {
+            sounds.tick(now: startDate().addingTimeInterval(seconds), isVoiceBusy: busy)
+        }
+        #expect(tick(0, busy: true).isEmpty)
+        #expect(tick(8.5, busy: false) == expected)
         #expect(sounds.isIdle)
     }
 
     @Test("From 30 percent over the chime does not wait for the voice, the words do")
     func wellOverChimesAtOnce() {
         var sounds = warning(mph: 60, limit: 45, meters: 320)
-        #expect(sounds.tick(now: startDate(), isVoiceBusy: true) == [.chime])
-        #expect(sounds.tick(now: startDate().addingTimeInterval(1), isVoiceBusy: true).isEmpty)
-        #expect(sounds.tick(now: startDate().addingTimeInterval(2), isVoiceBusy: false) == [.words(alertID: "osm-1")])
+        func tick(_ seconds: Double, busy: Bool) -> [CameraSounds.Action] {
+            sounds.tick(now: startDate().addingTimeInterval(seconds), isVoiceBusy: busy)
+        }
+        #expect(tick(0, busy: true) == [.chime])
+        #expect(tick(1, busy: true).isEmpty)
+        #expect(tick(2, busy: false) == [.words(alertID: "osm-1")])
     }
 
     @Test("The words say how far the camera is")
@@ -215,25 +223,27 @@ struct ArrivalClockTests {
     @Test("A new minute has to last three minutes, 20 seconds past the change")
     func waits() {
         var clock = ArrivalClock()
-        #expect(minute(clock.update(at(30, 50), now: now)) == 30)
-        #expect(minute(clock.update(at(31, 15), now: at(1))) == 30)
-        #expect(minute(clock.update(at(31, 30), now: at(2))) == 30)
-        #expect(minute(clock.update(at(31, 10), now: at(3))) == 30)
-        #expect(minute(clock.update(at(31, 30), now: at(4))) == 30)
-        #expect(minute(clock.update(at(31, 30), now: at(6, 59))) == 30)
-        #expect(minute(clock.update(at(31, 30), now: at(7))) == 31)
-        #expect(minute(clock.update(at(30, 30), now: at(8))) == 31)
-        #expect(minute(clock.update(at(30, 30), now: at(11))) == 30)
+        func shown(_ arrival: Date, now: Date) -> Int { minute(clock.update(arrival, now: now)) }
+        #expect(shown(at(30, 50), now: now) == 30)
+        #expect(shown(at(31, 15), now: at(1)) == 30)
+        #expect(shown(at(31, 30), now: at(2)) == 30)
+        #expect(shown(at(31, 10), now: at(3)) == 30)
+        #expect(shown(at(31, 30), now: at(4)) == 30)
+        #expect(shown(at(31, 30), now: at(6, 59)) == 30)
+        #expect(shown(at(31, 30), now: at(7)) == 31)
+        #expect(shown(at(30, 30), now: at(8)) == 31)
+        #expect(shown(at(30, 30), now: at(11)) == 30)
     }
 
     @Test("It changes at once when it is two minutes off, when the clock reaches it, and near the end")
     func atOnce() {
         var clock = ArrivalClock()
+        func shown(_ arrival: Date, now: Date) -> Int { minute(clock.update(arrival, now: now)) }
         _ = clock.update(at(30), now: now)
-        #expect(minute(clock.update(at(32, 30), now: at(1))) == 32)
-        #expect(minute(clock.update(at(30, 30), now: at(2))) == 30)
-        #expect(minute(clock.update(at(31, 30), now: at(27))) == 31)
-        #expect(minute(clock.update(at(32, 5), now: at(31, 10))) == 32)
+        #expect(shown(at(32, 30), now: at(1)) == 32)
+        #expect(shown(at(30, 30), now: at(2)) == 30)
+        #expect(shown(at(31, 30), now: at(27)) == 31)
+        #expect(shown(at(32, 5), now: at(31, 10)) == 32)
     }
 
     @Test("Standing at a red light does not move the arrival time")

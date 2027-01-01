@@ -12,42 +12,57 @@ struct RouteOfferGateTests {
     @Test("The question waits for the turn and three seconds more")
     func waitsForTheTurn() {
         var gate = RouteOfferGate()
-        #expect(gate.update(Moment(secondsToTurn: 14), isShown: false, now: start) == .hide)
+        func update(_ moment: Moment, isShown: Bool, after seconds: Double = 0) -> RouteOfferGate.Verdict {
+            gate.update(moment, isShown: isShown, now: start.addingTimeInterval(seconds))
+        }
+        #expect(update(Moment(secondsToTurn: 14), isShown: false) == .hide)
         let passed = Moment(secondsToTurn: 200)
-        #expect(gate.update(passed, isShown: false, now: start.addingTimeInterval(2)) == .hide)
-        #expect(gate.update(passed, isShown: false, now: start.addingTimeInterval(3)) == .show)
-        #expect(gate.update(Moment(secondsToTurn: 15), isShown: true, now: start.addingTimeInterval(4)) == .show)
+        #expect(update(passed, isShown: false, after: 2) == .hide)
+        #expect(update(passed, isShown: false, after: 3) == .show)
+        #expect(update(Moment(secondsToTurn: 15), isShown: true, after: 4) == .show)
     }
 
     @Test("A camera card takes the question off the screen")
     func yieldsToCameras() {
         var gate = RouteOfferGate()
-        #expect(gate.update(Moment(), isShown: false, now: start) == .show)
-        #expect(gate.update(Moment(hasCameraCard: true), isShown: true, now: start) == .hide)
+        func update(_ moment: Moment, isShown: Bool, after seconds: Double = 0) -> RouteOfferGate.Verdict {
+            gate.update(moment, isShown: isShown, now: start.addingTimeInterval(seconds))
+        }
+        #expect(update(Moment(), isShown: false) == .show)
+        #expect(update(Moment(hasCameraCard: true), isShown: true) == .hide)
     }
 
     @Test("Under 25 seconds to the split it does not ask, and a card that is up leaves at 15")
     func leavesBeforeTheSplit() {
         var gate = RouteOfferGate()
-        #expect(gate.update(Moment(secondsToSplit: 24), isShown: false, now: start) == .drop)
-        #expect(gate.update(Moment(secondsToSplit: 24), isShown: true, now: start) == .show)
-        #expect(gate.update(Moment(secondsToSplit: 15), isShown: true, now: start) == .drop)
-        #expect(gate.update(Moment(secondsToSplit: 25), isShown: false, now: start) == .show)
+        func update(_ moment: Moment, isShown: Bool, after seconds: Double = 0) -> RouteOfferGate.Verdict {
+            gate.update(moment, isShown: isShown, now: start.addingTimeInterval(seconds))
+        }
+        #expect(update(Moment(secondsToSplit: 24), isShown: false) == .drop)
+        #expect(update(Moment(secondsToSplit: 24), isShown: true) == .show)
+        #expect(update(Moment(secondsToSplit: 15), isShown: true) == .drop)
+        #expect(update(Moment(secondsToSplit: 25), isShown: false) == .show)
     }
 
     @Test("An offer that finds no room within a minute is dropped")
     func dropsAfterAMinute() {
         var gate = RouteOfferGate()
+        func update(_ moment: Moment, isShown: Bool, after seconds: Double = 0) -> RouteOfferGate.Verdict {
+            gate.update(moment, isShown: isShown, now: start.addingTimeInterval(seconds))
+        }
         let hidden = Moment(isInView: false)
-        #expect(gate.update(hidden, isShown: false, now: start) == .hide)
-        #expect(gate.update(hidden, isShown: false, now: start.addingTimeInterval(59)) == .hide)
-        #expect(gate.update(hidden, isShown: false, now: start.addingTimeInterval(60)) == .drop)
+        #expect(update(hidden, isShown: false) == .hide)
+        #expect(update(hidden, isShown: false, after: 59) == .hide)
+        #expect(update(hidden, isShown: false, after: 60) == .drop)
     }
 
     @Test("Off the route there is nothing to ask")
     func offRoute() {
         var gate = RouteOfferGate()
-        #expect(gate.update(Moment(isOffRoute: true), isShown: true, now: start) == .drop)
+        func update(_ moment: Moment, isShown: Bool, after seconds: Double = 0) -> RouteOfferGate.Verdict {
+            gate.update(moment, isShown: isShown, now: start.addingTimeInterval(seconds))
+        }
+        #expect(update(Moment(isOffRoute: true), isShown: true) == .drop)
     }
 
     /// Leaves the straight road at 2 km, runs 300 m north of it and comes back.
