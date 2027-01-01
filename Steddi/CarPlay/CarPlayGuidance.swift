@@ -51,20 +51,11 @@ struct CarPlayEstimate: Equatable {
 /// The speed as the arrival card shows it.
 struct CarPlaySpeed: Equatable {
     let text: String
-    let limit: String?
-    let level: SpeedWarning.Level
 
     /// `mph` is nil when the speed is not known.
-    init(
-        mph: Double?, limitMph: Double?, isEstimated: Bool, level: SpeedWarning.Level, unit: MeasurementUnit,
-        signal: GPSSignal = .good
-    ) {
+    init(mph: Double?, unit: MeasurementUnit, signal: GPSSignal = .good) {
         text = signal == .lost ? "No GPS" : mph.map { unit.formatSpeed(mph: $0) } ?? "--"
-        limit = signal == .lost ? nil : limitMph.map { (isEstimated ? "~" : "") + "\(unit.speedValue(mph: $0))" }
-        self.level = mph == nil ? .none : level
     }
-
-    var display: String { limit.map { "\(text) · limit \($0)" } ?? text }
 }
 
 enum CarPlayPause: Equatable {

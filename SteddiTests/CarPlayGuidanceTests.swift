@@ -253,12 +253,21 @@ struct CarPlayGuidanceTests {
         #expect(CarPlayScreen.estimates(turn).distanceRemaining == Measurement(value: 200, unit: .feet))
         let trip = CarPlayEstimate(meters: 32_186.8, seconds: 1_800, unit: .miles, now: Date())
         #expect(CarPlayScreen.estimates(trip).distanceRemaining == Measurement(value: 20, unit: .miles))
-        let speed = CarPlaySpeed(mph: 62, limitMph: 65, isEstimated: false, level: .none, unit: .miles)
-        #expect(speed.display == "\(MeasurementUnit.miles.formatSpeed(mph: 62)) · limit 65")
+    }
+
+    @Test("The speed follows the distance on the arrival card, and the distance stays true")
+    @MainActor
+    func speedOnTheCard() {
+        let trip = CarPlayEstimate(meters: 32_186.8, seconds: 1_800, unit: .miles, now: Date())
+        let speed = CarPlaySpeed(mph: 62, unit: .miles)
+        let sent = CarPlayScreen.estimates(trip, speed: speed)
         if #available(iOS 27.0, *) {
-            #expect(CarPlayScreen.estimates(trip, speed: speed).routeDetails.count == 1)
-            #expect(CarPlayScreen.estimates(trip).routeDetails.isEmpty)
+            #expect(sent.distanceRemaining.unit.symbol == "mi · 62 mph")
+        } else {
+            #expect(sent.distanceRemaining.unit.symbol == "mi")
         }
+        #expect(abs(sent.distanceRemaining.converted(to: .meters).value - 32_186.8) < 1)
+        #expect(sent.timeRemaining == 1_800)
     }
 }
 

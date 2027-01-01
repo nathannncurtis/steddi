@@ -55,7 +55,6 @@ final class CarPlayDriveCoordinator {
     private var maneuverShown: (id: Int, shown: CarPlayEstimate.Shown)?
     private var tripShown: CarPlayEstimate.Shown?
     private var speedShown: CarPlaySpeed?
-    private var speedWarning = SpeedWarning()
     private var paused: CarPlayPause?
     private var limit: String?
     private var stops: (arrived: String, next: String?)?
@@ -271,18 +270,7 @@ final class CarPlayDriveCoordinator {
     }
 
     private func readSpeed(_ engine: NavigationEngine) -> CarPlaySpeed {
-        if let speed = engine.knownSpeedMph {
-            speedWarning.update(
-                speedMph: speed, limitMph: engine.speedLimitMph, isEstimated: engine.speedLimitIsEstimated,
-                at: engine.navPose?.fixTimestamp ?? now()
-            )
-        } else {
-            speedWarning = SpeedWarning()
-        }
-        return CarPlaySpeed(
-            mph: engine.knownSpeedMph, limitMph: engine.speedLimitMph, isEstimated: engine.speedLimitIsEstimated,
-            level: speedWarning.level, unit: unit(), signal: engine.signal
-        )
+        CarPlaySpeed(mph: engine.knownSpeedMph, unit: unit(), signal: engine.signal)
     }
 
     /// The car may still be rolling when it has arrived.
@@ -361,7 +349,6 @@ final class CarPlayDriveCoordinator {
         maneuverShown = nil
         tripShown = nil
         speedShown = nil
-        speedWarning = SpeedWarning()
         paused = nil
         stops = nil
         arrivedName = nil
