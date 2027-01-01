@@ -16,6 +16,7 @@ Navigation does need outside services. To find routes, speed limits, cameras and
 - Road and camera reports you add. They are not sent to anyone.
 - Your settings
 - An emergency contact if you add one (the number, and the name and kind of number when you pick it from Contacts), encrypted in the iPhone's Keychain
+- Roughly where you were last, to about 70 miles, to work out sunset
 - The keys to your Spotify account if you connect it, encrypted in the iPhone's Keychain. Steddi never sees your Spotify password.
 - Road, speed limit and camera data downloaded for your routes. Steddi keeps the roads along a whole route, not only the part you are driving, so directions work without signal. It also keeps the roads around your saved places, commute ends and trip stops, and between them, so a new trip can start without signal. Up to 200 MB of road map is kept. It is refreshed after 30 days, and older roads are still used when there is no signal.
 

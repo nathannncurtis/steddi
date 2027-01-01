@@ -16,7 +16,7 @@ private func fix(
 @Suite("Location fixes")
 @MainActor
 struct LocationServiceTests {
-    private let service = LocationService(refreshWeather: { _ in })
+    private let service = LocationService(refreshWeather: { _ in }, refreshColors: {})
     private let now = Date()
 
     @Test("Every fix of a batch arrives in order")

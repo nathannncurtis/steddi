@@ -225,6 +225,67 @@ struct ThemeReadableTextTests {
     }
 }
 
+// MARK: - Sun and clouds
+
+@Suite("Sun and clouds")
+struct SunAndCloudsTests {
+
+    @Test("A rainy or snowy night is as dark as a clear one", arguments: WeatherConditionSnapshot.Kind.allCases)
+    func cloudsAtNight(kind: WeatherConditionSnapshot.Kind) {
+        func night(_ weather: WeatherThemeCoefficients) -> ThemeState {
+            ThemeEngine.composeState(
+                mode: .dynamic, components: DynamicThemeComponents(), solarElevation: -20, fallbackHour: 0,
+                weatherCoefficients: weather
+            )
+        }
+        #expect(night(WeatherKitService.coefficients(for: kind)).surfacePrimary == night(.neutral).surfacePrimary)
+    }
+
+    @Test("Noon follows the sun, which is early in November and late in February")
+    func realNoon() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .gmt
+        func highest(month: Int, day: Int) throws -> Double {
+            let noon = try #require(calendar.date(from: DateComponents(year: 2026, month: month, day: day, hour: 12)))
+            let place = CLLocationCoordinate2D(latitude: 40, longitude: 0)
+            let minutes = stride(from: -30.0, through: 30, by: 0.5)
+            return try #require(minutes.max {
+                ThemeEngine.computeSolarElevation(at: place, timestamp: noon.addingTimeInterval($0 * 60))
+                    < ThemeEngine.computeSolarElevation(at: place, timestamp: noon.addingTimeInterval($1 * 60))
+            })
+        }
+        #expect(abs(try highest(month: 11, day: 3) + 16.4) < 1.5)
+        #expect(abs(try highest(month: 2, day: 11) - 14.2) < 1.5)
+    }
+
+    @Test("The rough place is whole degrees, and another time zone forgets it")
+    func sunPlace() throws {
+        let name = "sun-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let eastern = try #require(TimeZone(identifier: "America/New_York"))
+        let central = try #require(TimeZone(identifier: "America/Chicago"))
+
+        #expect(SunPlace.load(from: defaults, timeZone: eastern) == nil)
+        SunPlace(CLLocationCoordinate2D(latitude: 40.689, longitude: -74.045), timeZone: eastern).save(to: defaults)
+        let place = try #require(SunPlace.load(from: defaults, timeZone: eastern))
+        #expect(place.latitude == 41 && place.longitude == -74)
+        #expect(SunPlace.load(from: defaults, timeZone: central) == nil)
+        #expect(SunPlace.load(from: defaults, timeZone: eastern) == nil)
+    }
+
+    @Test("A calm moment is standing still, or a turn far ahead with the last one behind")
+    func calmMoment() {
+        var moment = CalmMoment()
+        let start = Date(timeIntervalSince1970: 1_750_000_000)
+        #expect(!moment.isCalm(turn: 3, metersToTurn: 2_000, speedMPS: 20, at: start), "Just turned")
+        #expect(moment.isCalm(turn: 3, metersToTurn: 2_000, speedMPS: 20, at: start.addingTimeInterval(5)))
+        #expect(!moment.isCalm(turn: 3, metersToTurn: 290, speedMPS: 20, at: start.addingTimeInterval(90)))
+        #expect(moment.isCalm(turn: 3, metersToTurn: 290, speedMPS: 0, at: start.addingTimeInterval(95)))
+        #expect(!moment.isCalm(turn: 4, metersToTurn: 2_000, speedMPS: 20, at: start.addingTimeInterval(100)))
+    }
+}
+
 // MARK: - Changes over time
 
 /// Runs the engine's timer by hand.
@@ -283,6 +344,68 @@ struct ThemeEngineTimeTests {
         engine.baseMode = .dynamic
         engine.dynamicComponents = DynamicThemeComponents()
         return engine
+    }
+
+    /// Seconds until the words change side.
+    private func untilFlip(_ engine: ThemeEngine, _ clock: ManualClock, atMost seconds: Int) -> Int? {
+        let wasDark = engine.currentState.prefersDarkChrome
+        for second in 1...seconds {
+            clock.run(for: 1)
+            if engine.currentState.prefersDarkChrome != wasDark { return second }
+        }
+        return nil
+    }
+
+    @Test("At dusk during a drive, the screen flips at a calm moment, or after 3 minutes")
+    func flipWaits() throws {
+        let free = ManualClock(try date(hour: 17, minute: 30))
+        let natural = try #require(untilFlip(makeEngine(free), free, atMost: 5_400))
+
+        // A turn is close for one minute, and then it is not.
+        let waiting = ManualClock(try date(hour: 17, minute: 30))
+        let engine = makeEngine(waiting)
+        engine.isCalm = { false }
+        waiting.run(for: Double(natural) + 60)
+        #expect(!engine.currentState.prefersDarkChrome)
+        #expect(ContrastRatio.ratio(engine.currentState.textPrimary, engine.currentState.surfacePrimary) >= 3.5)
+        engine.isCalm = { true }
+        waiting.run(for: 2)
+        #expect(engine.currentState.prefersDarkChrome)
+
+        let busy = ManualClock(try date(hour: 17, minute: 30))
+        let neverCalm = makeEngine(busy)
+        neverCalm.isCalm = { false }
+        let flipped = try #require(untilFlip(neverCalm, busy, atMost: 5_400))
+        #expect(flipped > natural + 170 && flipped < natural + 200)
+    }
+
+    @Test("A tunnel and a theme picked by hand never wait for a calm moment")
+    func flipAtOnce() throws {
+        let clock = ManualClock(try date(hour: 12))
+        let engine = makeEngine(clock)
+        engine.isCalm = { false }
+        engine.setTunnel(isDetected: true)
+        clock.run(for: 2)
+        #expect(engine.currentState.prefersDarkChrome)
+        engine.setTunnel(isDetected: false)
+        clock.run(for: 6)
+        #expect(!engine.currentState.prefersDarkChrome)
+        engine.baseMode = .dark
+        #expect(engine.currentState.prefersDarkChrome)
+    }
+
+    @Test("Before the first position, the sun is worked out from the last rough place")
+    func opensInTheRightColors() throws {
+        let clock = ManualClock(try date(hour: 12))
+        // Noon in UTC is the middle of the night at the 180th meridian.
+        let engine = ThemeEngine(
+            locationProvider: { nil }, rememberedPlace: { CLLocationCoordinate2D(latitude: 0, longitude: 180) },
+            now: { MainActor.assumeIsolated { clock.now } }, schedule: { clock.schedule($0, $1) }
+        )
+        engine.baseMode = .dynamic
+        engine.dynamicComponents = DynamicThemeComponents()
+        #expect(engine.currentState.solarElevationNorm == 0)
+        #expect(engine.currentState.prefersDarkChrome)
     }
 
     private func show(_ kind: WeatherConditionSnapshot.Kind, on engine: ThemeEngine) {
@@ -417,7 +540,24 @@ struct ThemeEngineTimeTests {
         #expect(!engine.currentState.prefersDarkChrome)
     }
 
-    @Test("The first weather shows at once, a change eases in")
+    @Test("The first weather fades in within two seconds")
+    func firstWeatherFades() throws {
+        let clock = ManualClock(try date(hour: 12))
+        let engine = makeEngine(clock)
+        let clear = engine.currentState.surfacePrimary.r
+        show(.overcast, on: engine)
+        #expect(engine.currentState.surfacePrimary.r == clear)
+        clock.run(for: 0.8)
+        let halfway = engine.currentState.surfacePrimary.r
+        clock.run(for: 1.2)
+        let overcast = engine.currentState.surfacePrimary.r
+        #expect(halfway < clear)
+        #expect(overcast < halfway)
+        clock.run(for: 10)
+        #expect(engine.currentState.surfacePrimary.r == overcast)
+    }
+
+    @Test("A change in the weather eases in")
     func weatherEases() throws {
         let clock = ManualClock(try date(hour: 12))
         let engine = makeEngine(clock)

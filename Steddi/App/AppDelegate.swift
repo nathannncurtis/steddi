@@ -127,6 +127,14 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
             NavigationStateManager.shared.reconcileWidgetSessionAtLaunch()
 
             driveSession.attach()
+            var moment = CalmMoment()
+            ThemeEngine.shared.isCalm = { [driveSession] in
+                guard let engine = driveSession.drive?.engine, engine.isNavigating else { return nil }
+                return moment.isCalm(
+                    turn: engine.currentStepIndex, metersToTurn: engine.stepDistanceRaw,
+                    speedMPS: engine.currentSpeedMph / 2.23694, at: Date()
+                )
+            }
             tripRoads.registerBackgroundTask()
         }
 
