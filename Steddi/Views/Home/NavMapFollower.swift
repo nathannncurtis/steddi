@@ -64,6 +64,7 @@ final class NavMapFollower {
     private var rig = NavCameraRig()
     private var gate = NavCameraGate()
     private var freeLook = FreeLookTimer()
+    private var lostView = NavLostView()
     private var pinch: (center: CLLocationCoordinate2D, began: TimeInterval, zooms: Bool)?
 
     private var puck: SteddiPuckAnnotation?
@@ -104,6 +105,7 @@ final class NavMapFollower {
         rig.turnTightening = turnTightening
         rig.set3D(is3D)
         freeLook.end()
+        lostView = NavLostView()
         pinch = nil
 
         map.setUserTrackingMode(.none, animated: false)
@@ -205,10 +207,12 @@ final class NavMapFollower {
 
     /// Scale the driver's zoom; above 1 shows more road.
     func scaleZoom(by factor: Double) {
+        lostView.dismiss()
         rig.setZoom(rig.zoom * factor, in: Self.zoomRange)
     }
 
     private func followingChanged() {
+        if freeLook.isActive { lostView.dismiss() }
         if publishesState { NavDisplayState.shared.isFreeLook = freeLook.isActive }
         onFollowingChanged?()
     }
@@ -263,7 +267,11 @@ final class NavMapFollower {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         movePuck(to: frame.coordinate)
-        let state = rig.camera(for: frame, turns: turnView(engine, frame), at: now)
+        lostView.update(isLost: engine.isOffRoute, car: frame.coordinate, route: engineRoute, at: now)
+        let state = rig.camera(
+            for: frame, turns: turnView(engine, frame), showing: lostView.target,
+            aspect: map.bounds.height > 0 ? map.bounds.width / map.bounds.height : 1, at: now
+        )
         if !freeLook.isActive, gate.shouldWrite(state) {
             map.setCamera(
                 MKMapCamera(

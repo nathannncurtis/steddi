@@ -68,6 +68,29 @@ enum NavCameraPolicy {
         return 0.5 + 0.5 * tan(below) / tan(radians(verticalFieldOfView / 2))
     }
 
+    /// Share of the view a point has to fall in to count as shown.
+    private static let shownShare: Double = 0.85
+
+    /// The closest view, no closer than `closest`, that shows a point this far ahead and to the side
+    /// of the car.
+    /// - Parameter aspect: the view's width over its height.
+    static func distance(
+        showing point: (ahead: Double, aside: Double), pitch: Double, aspect: Double, within range: ClosedRange<Double>
+    ) -> Double {
+        let tilt = radians(pitch), half = tan(radians(verticalFieldOfView / 2))
+        func isShown(from distance: Double) -> Bool {
+            let forward = distance * sin(tilt) - lookAhead(distance: distance, pitch: pitch) + point.ahead
+            let height = distance * cos(tilt)
+            let depth = forward * sin(tilt) + height * cos(tilt)
+            guard depth > 0 else { return false }
+            return abs(forward * cos(tilt) - height * sin(tilt)) <= depth * half * shownShare
+                && abs(point.aside) <= depth * half * aspect * shownShare
+        }
+        var distance = range.lowerBound
+        while distance < range.upperBound, !isShown(from: distance) { distance *= 1.05 }
+        return min(distance, range.upperBound)
+    }
+
     static func blend(from: NavCameraState, to: NavCameraState, progress: Double) -> NavCameraState {
         let t = unit(progress)
         let eased = t * t * t * (t * (t * 6 - 15) + 10)
@@ -140,6 +163,47 @@ struct NavTurnHold {
     }
 }
 
+/// A lost driver sees the car and the nearest part of the route together, until there is a way back.
+struct NavLostView {
+    static let waitSeconds: TimeInterval = 10
+    static let farthestMeters: Double = 3_219
+    private static let lookSeconds: TimeInterval = 1
+
+    private var lostSince: TimeInterval?
+    private var isDismissed = false
+    private var lastLook: TimeInterval?
+    private(set) var target: CLLocationCoordinate2D?
+
+    /// The driver moved the map, so it is left alone until the car is off the route again.
+    mutating func dismiss() {
+        if target != nil { isDismissed = true }
+        target = nil
+    }
+
+    mutating func update(
+        isLost: Bool, car: CLLocationCoordinate2D, route: [CLLocationCoordinate2D], at now: TimeInterval
+    ) {
+        guard isLost else {
+            self = NavLostView()
+            return
+        }
+        let since = lostSince ?? now
+        lostSince = since
+        guard !isDismissed, now - since >= Self.waitSeconds,
+              lastLook.map({ now - $0 >= Self.lookSeconds }) ?? true else { return }
+        lastLook = now
+        let cumulative = RouteGeometry.cumulativeDistances(route)
+        guard let nearest = RouteGeometry.coordinate(
+            atDistance: RouteGeometry.alongDistance(of: car, polyline: route, cumulative: cumulative),
+            polyline: route, cumulative: cumulative
+        ) else { return }
+        let meters = RouteGeometry.haversineDistance(from: car, to: nearest)
+        target = meters <= Self.farthestMeters ? nearest : RouteGeometry.offsetCoordinate(
+            car, distanceMeters: Self.farthestMeters, bearingDegrees: RouteGeometry.bearing(from: car, to: nearest)
+        )
+    }
+}
+
 /// The speed the open view is sized for. It opens at once, and closes only after a turn or a long slow
 /// stretch, so the map does not close in at every light.
 struct NavCruiseSpeed {
@@ -169,6 +233,7 @@ struct NavCameraRig {
 
     static let glideDuration: TimeInterval = 0.8
     private static let zoomTimeConstant: TimeInterval = 0.7
+    private static let farthestDistance: Double = 15_000
 
     var turnTightening = NavCameraPolicy.turnTightening
     private(set) var is3D = true
@@ -207,6 +272,8 @@ struct NavCameraRig {
     mutating func camera(
         for frame: NavDisplayFrame,
         turns: NavTurnView = NavTurnView(),
+        showing point: CLLocationCoordinate2D? = nil,
+        aspect: Double = 1,
         at now: TimeInterval
     ) -> NavCameraState {
         let nearness = hold.nearness(turns, speedMPS: frame.speedMPS, at: now)
@@ -215,7 +282,16 @@ struct NavCameraRig {
         standardDistance = NavCameraPolicy.distance(
             speedMPS: frame.speedMPS, cruiseMPS: cruise.metersPerSecond, nearness: nearness, tightening: turnTightening
         ) * (is3D ? 1 : NavCameraPolicy.flatDistanceFactor)
-        let target = standardDistance * zoom
+        let pitch = is3D ? NavCameraPolicy.tiltedPitch : 0
+        var target = standardDistance * zoom
+        if let point {
+            let meters = RouteGeometry.haversineDistance(from: frame.coordinate, to: point)
+            let angle = (RouteGeometry.bearing(from: frame.coordinate, to: point) - frame.headingDegrees) * .pi / 180
+            target = NavCameraPolicy.distance(
+                showing: (ahead: meters * cos(angle), aside: meters * sin(angle)),
+                pitch: pitch, aspect: aspect, within: target...max(target, Self.farthestDistance)
+            )
+        }
         let distance: Double
         if let easedDistance, let lastTime {
             let alpha = 1 - exp(-max(0, now - lastTime) / Self.zoomTimeConstant)
@@ -226,7 +302,6 @@ struct NavCameraRig {
         easedDistance = distance
         lastTime = now
 
-        let pitch = is3D ? NavCameraPolicy.tiltedPitch : 0
         let live = NavCameraState(
             center: RouteGeometry.offsetCoordinate(
                 frame.coordinate,

@@ -26,6 +26,38 @@ struct NavCameraPolicyTests {
         )
     }
 
+    @Test("A point far off is shown by moving the camera out, and a near one changes nothing")
+    func showsPoint() {
+        func distance(_ ahead: Double, _ aside: Double) -> Double {
+            NavCameraPolicy.distance(showing: (ahead: ahead, aside: aside), pitch: 45, aspect: 0.5, within: 450...15_000)
+        }
+        #expect(distance(50, 0) == 450)
+        #expect(distance(0, 800) > 2_000)
+        #expect(distance(-800, 0) > 2_000)
+        #expect(distance(0, 1_600) > distance(0, 800))
+        #expect(distance(0, 50_000) == 15_000)
+    }
+
+    @Test("Ten seconds off the route the nearest part of it comes into view, until the driver moves the map")
+    func lostView() throws {
+        let route = [TestGrid.at(0, 0), TestGrid.at(0, 5_000)]
+        let car = TestGrid.at(400, 1_000)
+        var view = NavLostView()
+        view.update(isLost: true, car: car, route: route, at: 0)
+        view.update(isLost: true, car: car, route: route, at: 9)
+        #expect(view.target == nil)
+        view.update(isLost: true, car: car, route: route, at: 10)
+        let target = try #require(view.target)
+        #expect(RouteGeometry.haversineDistance(from: target, to: TestGrid.at(0, 1_000)) < 5)
+        view.dismiss()
+        view.update(isLost: true, car: car, route: route, at: 20)
+        #expect(view.target == nil)
+        view.update(isLost: false, car: car, route: route, at: 21)
+        view.update(isLost: true, car: car, route: route, at: 22)
+        view.update(isLost: true, car: car, route: route, at: 33)
+        #expect(view.target != nil)
+    }
+
     @Test("Small speed changes never make the zoom hunt")
     func noOscillation() {
         for speed in stride(from: 5.0, through: 90, by: 1) {
