@@ -5,7 +5,7 @@ date; lim 150 xcrun simctl bootstatus "$id" -b | tail -2; date
 cp build.log "$o/"
 ( lim 290 xcrun simctl spawn "$id" log stream --style compact --level debug --predicate 'process == "Steddi" AND (subsystem CONTAINS[c] "xpc" OR subsystem CONTAINS[c] "carplay" OR category CONTAINS[c] "xpc" OR eventMessage CONTAINS[c] "decod" OR eventMessage CONTAINS[c] "nsxpc")' > "$o/log.txt" 2>&1 ) &
 lim 280 xcodebuild test-without-building -project Steddi.xcodeproj -scheme Steddi -destination "id=$id" -derivedDataPath dd \
-  -parallel-testing-enabled NO -only-testing:SteddiTests/CarPlayCardsTests > "$o/test.log" 2>&1
+  -parallel-testing-enabled NO $(for t in wirePlain wireSpeed wireRed offRouteThenOn lostThenOn loadingThenOn; do echo "-only-testing:SteddiTests/CarPlayCardsTests/$t()"; done) > "$o/test.log" 2>&1
 echo "xcodebuild ended $?"; date
 grep -E "CARDS|Test .*(passed|failed|crash)|recorded an issue|Fatal|xception" "$o/test.log" | cut -c1-900 | head -90
 tail -5 "$o/test.log" | cut -c1-300

@@ -133,6 +133,7 @@ targets:
       - SteddiWidget/CommuteETAWidget.swift
       - Shared/SharedAccent.swift
     settings:
+      SWIFT_OBJC_BRIDGING_HEADER: SteddiTests/Catching.h
       GENERATE_INFOPLIST_FILE: YES
       DEVELOPMENT_TEAM: Z46423B3U9
       CODE_SIGN_STYLE: Automatic
