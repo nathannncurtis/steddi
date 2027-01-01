@@ -189,17 +189,15 @@ struct TripPlannerView: View {
             }
 
             // Flow mode toggle
-            HStack {
+            VStack(alignment: .leading, spacing: 6) {
                 Text("Between stops")
                     .font(SteddiTheme.body(14))
                     .foregroundStyle(SteddiTheme.textPrimary)
-                Spacer()
-                Picker("Flow mode", selection: $flowMode) {
-                    Text("Continuous").tag(TripFlowMode.continuous)
-                    Text("Manual").tag(TripFlowMode.manual)
+                Picker("Between stops", selection: $flowMode) {
+                    Text("Keep going").tag(TripFlowMode.continuous)
+                    Text("Ask at each stop").tag(TripFlowMode.manual)
                 }
                 .pickerStyle(.segmented)
-                .frame(width: 200)
             }
 
             // Route preferences

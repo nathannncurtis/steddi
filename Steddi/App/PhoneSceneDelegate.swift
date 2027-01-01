@@ -229,7 +229,7 @@ class PhoneSceneDelegate: UIResponder, UIWindowSceneDelegate {
                 PendingCommuteStartStore.shared.request(.firstActive)
             }
         case .showPlaces:
-            // CarPlay dashboard "Recent Places" button — foreground on Places.
+            // CarPlay dashboard "Places" button — foreground on Places.
             MainActor.assumeIsolated {
                 PendingUIRouteStore.shared.request(.showPlaces)
             }

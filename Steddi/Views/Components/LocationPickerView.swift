@@ -100,7 +100,7 @@ struct LocationPickerView: View {
                     }
                 }
             }
-            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search an address")
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search for a place or address")
             .autocorrectionDisabled()
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)

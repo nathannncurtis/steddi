@@ -158,9 +158,15 @@ struct RoutePreviewView: View {
             .contentShape(Capsule())
     }
 
+    /// Counted as the drive counts them, so Start does not change the number.
+    private static func minutes(_ seconds: TimeInterval) -> Int {
+        let now = Date()
+        return NavigationEngine.minutesLeft(until: now.addingTimeInterval(seconds), now: now)
+    }
+
     private var travelTime: NavTrip {
         var readout = NavReadout()
-        readout.etaMinutes = Int(ceil(activeRoute.expectedTravelTime / 60))
+        readout.etaMinutes = Self.minutes(activeRoute.expectedTravelTime)
         return NavDisplay.trip(readout)
     }
 
@@ -209,11 +215,12 @@ struct RoutePreviewView: View {
             selectedIndex = index
         } label: {
             VStack(spacing: 4) {
-                Text(index == 0 ? "Primary" : "Alt \(index)")
+                Text(route.name.isEmpty ? "Route \(index + 1)" : "Via \(route.name)")
                     .font(SteddiTheme.body(12, highContrast: highContrast))
-                    .lineLimit(1)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.center)
                     .minimumScaleFactor(0.7)
-                Text(NavigationAttributes.ContentState.duration(minutes: Int(ceil(route.expectedTravelTime / 60))))
+                Text(NavigationAttributes.ContentState.duration(minutes: Self.minutes(route.expectedTravelTime)))
                     .font(SteddiTheme.mono(14))
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)

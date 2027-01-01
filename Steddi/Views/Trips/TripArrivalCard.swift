@@ -66,7 +66,7 @@ struct TripArrivalCard: View {
                         .legibleOverMap()
 
                     if let nextStopName {
-                        Text("Next: \(nextStopName)")
+                        Text("Next stop: \(nextStopName)")
                             .font(SteddiTheme.body(13 * textScale, highContrast: highContrast))
                             // Contrast-adaptive on-card foreground (NOT `textSecondary`,
                             // sized against `surfacePrimary`) so the subtitle clears AA

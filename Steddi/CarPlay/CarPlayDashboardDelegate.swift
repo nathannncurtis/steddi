@@ -137,13 +137,13 @@ class CarPlayDashboardDelegate: UIResponder, CPTemplateApplicationDashboardScene
     private func make(_ kind: Buttons.Kind) -> [CPDashboardButton] {
         switch kind {
         case .driving(let instruction, let eta, let distance):
-            return [button("location.fill", [instruction, "Navigating"], [eta, distance]) {
+            return [button("location.fill", [instruction, "Navigating"], distance.isEmpty ? [eta] : ["\(eta), \(distance)", eta]) {
                 $0.openMainScreen(.showNavigation)
             }]
         case .shortcuts:
             return [
                 button("car.fill", ["Start Commute", "Commute"], ["Tap to navigate", "Go"]) { $0.startCommute() },
-                button("clock.fill", ["Recent Places", "Recents"], ["Navigate somewhere", "Places"]) {
+                button("clock.fill", ["Places"], ["Pick a place"]) {
                     $0.openMainScreen(.showPlaces)
                 },
             ]

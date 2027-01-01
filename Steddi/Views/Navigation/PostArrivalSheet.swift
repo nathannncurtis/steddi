@@ -277,7 +277,7 @@ struct PostArrivalSheet: View {
                 saveRoute(matched, lineConfirmed: false)
             }
         } label: {
-            Text("Looks good — save it")
+            Text("Looks good, save it")
                 .font(SteddiTheme.heading(16))
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 14)
@@ -293,7 +293,7 @@ struct PostArrivalSheet: View {
                 onEditRoute()
             }
         } label: {
-            Text("Not quite — let me plan it")
+            Text("Not quite, let me plan it")
                 .font(SteddiTheme.body(15))
                 .foregroundStyle(SteddiTheme.textSecondary)
                 .frame(maxWidth: .infinity)

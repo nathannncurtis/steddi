@@ -14,10 +14,10 @@ struct TripCardView: View {
 
     private var totalStops: Int { trip.orderedStops.count }
 
-    /// "2/5 stops" while in progress, "5 stops" before starting.
+    /// "Stop 2 of 5" while in progress, "5 stops" before starting.
     private var progressBadge: String {
         if trip.isInProgress {
-            return "\(trip.currentStopIndex + 1)/\(totalStops) stops"
+            return "Stop \(trip.currentStopIndex + 1) of \(totalStops)"
         }
         return "\(totalStops) stop\(totalStops == 1 ? "" : "s")"
     }

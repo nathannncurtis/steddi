@@ -9,7 +9,7 @@ enum TripEditing {
         if isDriving {
             message = "You're driving this trip now. Deleting it ends the directions. \(loss)"
         } else if trip.isInProgress {
-            message = "It's paused on leg \(trip.currentStopIndex + 1) of \(trip.orderedStops.count). \(loss)"
+            message = "It's paused on the way to stop \(trip.currentStopIndex + 1) of \(trip.orderedStops.count). \(loss)"
         } else {
             message = loss
         }
@@ -43,6 +43,8 @@ struct TripEditorView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
     @AppStorage("accentColor") private var accentColor = "lavender"
+    @AppStorage(RoutePreferenceDefaultsKey.avoidsTolls) private var avoidsTolls = false
+    @AppStorage(RoutePreferenceDefaultsKey.avoidsHighways) private var avoidsHighways = false
     @AppStorage(ThemeModeEx.defaultsKey) private var themeModeEx: String = ThemeModeEx.dynamic.rawValue
 
     @Environment(DriveSession.self) private var session: DriveSession?
@@ -63,14 +65,16 @@ struct TripEditorView: View {
         }
     }
 
+    private func inherited(_ avoids: Bool) -> String { "Same as Settings (\(avoids ? "avoid" : "allow"))" }
+
     private var editor: some View {
         Form {
             Section("Trip") {
                 TextField("Trip name", text: $trip.name)
 
                 Picker("Between stops", selection: $trip.flowMode) {
-                    Text("Continuous — auto-start next leg").tag(TripFlowMode.continuous)
-                    Text("Manual — confirm each leg").tag(TripFlowMode.manual)
+                    Text("Keep going").tag(TripFlowMode.continuous)
+                    Text("Ask at each stop").tag(TripFlowMode.manual)
                 }
                 .pickerStyle(.menu)
             }
@@ -95,8 +99,8 @@ struct TripEditorView: View {
             }
 
             Section("Route Preferences") {
-                AvoidancePicker(title: "Tolls", choice: $trip.avoidsTolls, inherited: "Use Settings")
-                AvoidancePicker(title: "Highways", choice: $trip.avoidsHighways, inherited: "Use Settings")
+                AvoidancePicker(title: "Tolls", choice: $trip.avoidsTolls, inherited: inherited(avoidsTolls))
+                AvoidancePicker(title: "Highways", choice: $trip.avoidsHighways, inherited: inherited(avoidsHighways))
             }
 
             Section {
@@ -244,7 +248,7 @@ struct TripStopEditorView: View {
                 ), axis: .vertical)
             }
 
-            Section("This Leg") {
+            Section("The Drive to This Stop") {
                 AvoidancePicker(title: "Tolls", choice: $stop.avoidsTolls, inherited: "Same as trip")
                 AvoidancePicker(title: "Highways", choice: $stop.avoidsHighways, inherited: "Same as trip")
 
@@ -259,7 +263,7 @@ struct TripStopEditorView: View {
                         .font(.caption)
                     }
                 } else {
-                    Text("No saved route — live routing is used for this leg")
+                    Text("No saved route. Steddi uses the fastest one.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

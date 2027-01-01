@@ -17,7 +17,7 @@ struct FailedStartAlert: ViewModifier {
             presenting: session.failedStart
         ) { failed in
             if let request = failed.request {
-                Button("Retry") { retry(request, failed.preview) }
+                Button("Try Again") { retry(request, failed.preview) }
                 Button("Cancel", role: .cancel) {}
             } else {
                 Button("OK", role: .cancel) {}

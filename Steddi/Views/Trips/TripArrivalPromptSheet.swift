@@ -49,7 +49,7 @@ struct TripArrivalPromptSheet: View {
                     }
                 }
 
-                Text("Leg \(legIndex) of \(totalLegs)")
+                Text("Next: stop \(legIndex) of \(totalLegs)")
                     .font(SteddiTheme.mono(12))
                     .foregroundStyle(SteddiTheme.textMuted)
             }
@@ -93,7 +93,7 @@ struct TripArrivalPromptSheet: View {
             // and never collide with the content at large Dynamic Type sizes.
             VStack(spacing: 10) {
                 Button(action: onNextLeg) {
-                    Label("Start Next Leg", systemImage: "arrow.triangle.turn.up.right.diamond.fill")
+                    Label("Go to Next Stop", systemImage: "arrow.triangle.turn.up.right.diamond.fill")
                         .font(SteddiTheme.heading(16))
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 14)
@@ -101,7 +101,7 @@ struct TripArrivalPromptSheet: View {
                 .buttonStyle(.steddiPrimary)
 
                 Button(action: onSwitchToContinuous) {
-                    Text("Continue automatically for remaining stops")
+                    Text("Keep going at every stop")
                         .font(SteddiTheme.body(14))
                         .foregroundStyle(SteddiTheme.accent)
                         // Bare ~37pt text button — expand to the 44pt HIG hit

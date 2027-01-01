@@ -77,7 +77,7 @@ struct SearchResultActionCard: View {
                     .padding(.vertical, 6)
                     // Bare text link is only ~29pt tall; expand the hit area to the
                     // 44pt minimum tap target without changing the type, matching
-                    // the New Commute / Add Place inline-link pattern in HomeView.
+                    // the New Commute / Save Place inline-link pattern in HomeView.
                     .frame(maxWidth: .infinity, minHeight: 44)
                     .contentShape(Rectangle())
             }

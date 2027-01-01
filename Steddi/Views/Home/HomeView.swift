@@ -65,7 +65,7 @@ struct HomeView: View {
     /// `ExpandedSearchView` appears.
     @State private var searchSeedQuery = ""
     @State private var showAddLocation = false
-    // Add Place save flow — seeds AddLocationSheet from a search result or
+    // Save Place flow — seeds AddLocationSheet from a search result or
     // the current location (reverse-geocoded).
     @State private var addPlaceCoordinate: CLLocationCoordinate2D?
     @State private var addPlaceName: String?
@@ -175,7 +175,7 @@ struct HomeView: View {
         }
         .modifier(FailedStartAlert(isHidden: { session.awaitingNextLeg || isEmergencyShowing }) { run($0, preview: $1) })
         .confirmationDialog(
-            session.directionQuestion?.commuteName ?? "",
+            "Where are you headed?",
             isPresented: afterEmergency(Binding(
                 get: { session.directionQuestion != nil },
                 set: { if !$0 { session.dismissDirectionQuestion() } }
@@ -283,10 +283,10 @@ struct HomeView: View {
             titleVisibility: .visible
         ) {
             if let commute = directionPickerCommute {
-                Button(commute.origin?.name ?? "Origin") {
+                Button("To \(commute.origin?.name ?? "Start")") {
                     startCommute(commute, direction: .destinationToOrigin)
                 }
-                Button(commute.destination?.name ?? "Destination") {
+                Button("To \(commute.destination?.name ?? "Destination")") {
                     startCommute(commute, direction: .originToDestination)
                 }
                 Button("Cancel", role: .cancel) {}
@@ -1212,7 +1212,7 @@ struct HomeView: View {
         .confirmsDeletion(of: $placeDeletion, delete: deletePlace)
     }
 
-    /// "Add Place" entry point on the Places tab. Mirrors the Commutes tab's
+    /// "Save Place" entry point on the Places tab. Mirrors the Commutes tab's
     /// New Commute affordance but offers a menu: Search opens the search flow,
     /// Use Current Location reverse-geocodes and opens the category picker.
     @ViewBuilder
@@ -1229,7 +1229,7 @@ struct HomeView: View {
                 Label("Use Current Location", systemImage: "location.fill")
             }
         } label: {
-            let title = isResolvingCurrentLocation ? "Finding your location…" : "Add Place"
+            let title = isResolvingCurrentLocation ? "Finding your location…" : "Save Place"
             let icon = isResolvingCurrentLocation ? "location.fill" : "plus"
             if compact {
                 Label(title, systemImage: icon)
@@ -1331,7 +1331,7 @@ struct HomeView: View {
                     Text("No trips yet")
                         .font(SteddiTheme.heading(16))
                         .foregroundStyle(SteddiTheme.textPrimary)
-                    Text("Plan a multi-stop journey")
+                    Text("Plan a drive with several stops")
                         .font(SteddiTheme.body(14))
                         .foregroundStyle(SteddiTheme.textSecondary)
                     Button {
@@ -1472,7 +1472,7 @@ struct HomeView: View {
             remainingLegs: legs
         )
         typealias Time = NavigationAttributes.ContentState
-        return "\(Time.duration(minutes: Time.minutes(seconds: total))) · \(remaining.count) more"
+        return "\(Time.duration(minutes: Time.minutes(seconds: total))) · \(remaining.count) more \(remaining.count == 1 ? "stop" : "stops")"
     }
 
     // MARK: - Resume Trip Banner
@@ -1495,7 +1495,7 @@ struct HomeView: View {
                     .font(SteddiTheme.heading(14))
                     .foregroundStyle(SteddiTheme.textPrimary)
                 HStack(spacing: 4) {
-                    Text("Leg \(trip.currentStopIndex + 1) of \(trip.orderedStops.count)")
+                    Text("Stop \(trip.currentStopIndex + 1) of \(trip.orderedStops.count)")
                     if let last = trip.lastNavigatedAt {
                         Text("·")
                         Text(last.formatted(date: .abbreviated, time: .shortened))
@@ -1561,7 +1561,7 @@ struct HomeView: View {
         VStack(spacing: 16) {
             ProgressView()
                 .tint(SteddiTheme.accent)
-            Text("Finding your route...")
+            Text("Finding your route…")
                 .font(SteddiTheme.heading(16))
                 .foregroundStyle(SteddiTheme.textPrimary)
             Button("Cancel") { _ = session.end(.userEnded) }
@@ -1584,10 +1584,10 @@ struct HomeView: View {
             Image(systemName: "mappin.and.ellipse")
                 .font(.title2)
                 .foregroundStyle(SteddiTheme.accent)
-            Text("No pinned locations yet")
+            Text("No places yet")
                 .font(SteddiTheme.heading(16))
                 .foregroundStyle(SteddiTheme.textPrimary)
-            Text("Long press the map or search to save a place")
+            Text("Press and hold the map, or search, to save a place")
                 .font(SteddiTheme.body(14))
                 .foregroundStyle(SteddiTheme.textSecondary)
                 .multilineTextAlignment(.center)
@@ -1740,7 +1740,7 @@ private struct ExpandedSearchView: View {
                 }
                 .accessibilityLabel("Close search")
 
-                TextField("Search an address", text: $query)
+                TextField("Search for a place or address", text: $query)
                     .font(SteddiTheme.body(17))
                     .foregroundStyle(SteddiTheme.textPrimary)
                     .focused($isSearchFocused)
@@ -1839,7 +1839,7 @@ private struct ExpandedSearchView: View {
                                             .contentShape(Rectangle())
                                     }
                                     .buttonStyle(.plain)
-                                    .accessibilityLabel("Pin location")
+                                    .accessibilityLabel("Save Place")
                                 }
                                 .padding(.horizontal, 16)
                                 .padding(.vertical, 12)
@@ -1945,7 +1945,7 @@ private struct AddLocationSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section { TextField("Location name", text: $name) }
+                Section { TextField("Place name", text: $name) }
                 Section("Category") {
                     categoryPicker
                 }
@@ -1956,14 +1956,9 @@ private struct AddLocationSheet: View {
                     Section("Address") {
                         Text(address).foregroundStyle(.secondary)
                     }
-                } else if let coord = coordinate {
-                    Section {
-                        HStack { Text("Latitude"); Spacer(); Text(String(format: "%.4f", coord.latitude)).foregroundStyle(.secondary) }
-                        HStack { Text("Longitude"); Spacer(); Text(String(format: "%.4f", coord.longitude)).foregroundStyle(.secondary) }
-                    }
                 }
             }
-            .navigationTitle("Pin Location")
+            .navigationTitle("Save Place")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { Button("Cancel") { dismiss() } }

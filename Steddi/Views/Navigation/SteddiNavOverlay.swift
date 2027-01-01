@@ -301,7 +301,7 @@ struct SteddiNavOverlay: View {
                 .font(.system(size: screen.points(.street), weight: .semibold))
                 .foregroundStyle(SteddiTheme.accent)
                 .accessibilityHidden(true)
-            Text("Leg \(trip.legIndex) of \(trip.totalLegs) · \(trip.nextStopName)")
+            Text("Stop \(trip.legIndex) of \(trip.totalLegs) · \(trip.nextStopName)")
                 .font(SteddiTheme.body(screen.base(.street), highContrast: highContrast).weight(.medium))
             Spacer(minLength: 4)
             if let summary = trip.remainingSummary {

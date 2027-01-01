@@ -126,7 +126,7 @@ extension NavigationAttributes.ContentState {
         return minutes > 0 ? "\(duration(minutes: minutes)) over usual" : "\(duration(minutes: -minutes)) under usual"
     }
 
-    /// Time left counts up to the next whole minute, as the driving screen does.
+    /// Time left counts up to the next whole minute.
     static func minutes(seconds: TimeInterval) -> Int {
         max(1, Int((seconds / 60).rounded(.up)))
     }
