@@ -111,6 +111,19 @@ enum RoadGraphBuilder {
             }
         }
 
+        // A ring that meets other roads at one place gets two more nodes, since no edge may end where it began.
+        for way in validWays {
+            var start = 0
+            for end in way.nodeIDs.indices.dropFirst() where promoted.contains(way.nodeIDs[end]) {
+                let span = end - start
+                if span >= 3, way.nodeIDs[start] == way.nodeIDs[end] {
+                    promoted.insert(way.nodeIDs[start + span / 3])
+                    promoted.insert(way.nodeIDs[start + span * 2 / 3])
+                }
+                start = end
+            }
+        }
+
         for way in validWays {
             for nodeID in way.nodeIDs where promoted.contains(nodeID) {
                 guard nodeAcc[nodeID]?.nodeIndex == nil else { continue }
