@@ -176,7 +176,10 @@ final class CarLine: NSObject, NSXPCListenerDelegate {
         if names.contains(NSSelectorFromString(name)) { return interface }
         guard depth < 4 else { return nil }
         for selector in names {
-            for (reply, last) in [(true, 1), (false, 3)] {
+            let text = NSStringFromSelector(selector)
+            let answers = text.lowercased().hasSuffix("reply:") || text.lowercased().hasSuffix("completion:")
+            let count = text.filter { $0 == ":" }.count
+            for (reply, last) in [(true, answers ? 1 : 0), (false, count)] {
                 for index in 0..<last {
                     guard let inner = interface.forSelector(selector, argumentIndex: index, ofReply: reply),
                           let found = find(name, in: inner, depth: depth + 1) else { continue }
