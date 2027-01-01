@@ -346,6 +346,7 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
         guard scale > 0, let mapView else { return }
         if !isInNavigation { mapView.setUserTrackingMode(.none, animated: false) }
         let now = mapView.camera.centerCoordinateDistance
+        guard now > 0 else { return }
         let distance = Self.cameraDistance(now / Double(scale))
         let share = 1 - CGFloat(distance / now)
         let middle = mapView.convert(mapView.centerCoordinate, toPointTo: mapView)

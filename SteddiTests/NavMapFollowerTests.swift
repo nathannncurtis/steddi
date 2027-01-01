@@ -320,6 +320,7 @@ struct CarPlayMapControllerTests {
         controller.engine = { nil }
         controller.startNavigation(routeCoords: [TestGrid.at(0, 0), TestGrid.at(0, 500)])
         defer { controller.stopNavigation() }
+        controller.setFreeLook(true, zooms: true)
         let map = try mapView(in: controller)
         map.setCamera(
             MKMapCamera(lookingAtCenter: TestGrid.at(0, 0), fromDistance: 2_000, pitch: 0, heading: 0),
@@ -327,7 +328,6 @@ struct CarPlayMapControllerTests {
         )
         let fingers = CGPoint(x: 700, y: 100)
         let place = map.convert(fingers, toCoordinateFrom: map)
-        controller.setFreeLook(true, zooms: true)
         controller.zoomMap(scale: 2, around: fingers)
         let after = map.convert(place, toPointTo: map)
         #expect(hypot(after.x - fingers.x, after.y - fingers.y) < 10)

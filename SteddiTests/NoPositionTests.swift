@@ -110,7 +110,7 @@ struct NoPositionTests {
         defer { near.engine.stopNavigation() }
         wait(near.engine, near.clock, seconds: 20)
         #expect(abs(along(near.engine) - 1900) < 5)
-        #expect(near.engine.stepDistanceRaw < 5 && near.engine.currentManeuver?.display.contains("5") == true)
+        #expect(near.engine.stepDistanceRaw < 5 && near.engine.instruction == "Take exit 5")
     }
 
     @Test("A car standing in a tunnel is not moved on, and the first position ends the guess")
