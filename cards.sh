@@ -3,6 +3,9 @@ id=$1; o=out/$2; mkdir -p "$o"; rm -rf /tmp/cards
 lim() { perl -e 'alarm shift; exec @ARGV' "$@"; }
 date; lim 150 xcrun simctl bootstatus "$id" -b | tail -2; date
 cp build.log "$o/"
+if [ "$2" = old ]; then
+  ( for i in 1 2 3 4; do sleep 60; pgrep -lf Steddi.app/Steddi; for p in $(pgrep -f Steddi.app/Steddi); do lim 20 sample "$p" 2 -file "$o/sample-$i-$p.txt" > /dev/null 2>&1; done; done ) &
+fi
 lim 280 xcodebuild test-without-building -project Steddi.xcodeproj -scheme Steddi -destination "id=$id" -derivedDataPath dd \
   -parallel-testing-enabled NO -only-testing:SteddiTests/CarPlayCardsTests > "$o/test.log" 2>&1
 echo "xcodebuild ended $?"; date
