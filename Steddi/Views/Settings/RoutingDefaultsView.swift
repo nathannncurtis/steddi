@@ -12,7 +12,16 @@ struct RoutingDefaultsView: View {
     @AppStorage(RoutePreferenceDefaultsKey.avoidsHighways) private var avoidsHighways = false
 
     @State private var showNoGoEditor = false
+    @State private var editedZone: NoGoZone?
+    @State private var deletion: DeletionRequest?
+    @State private var deleteFailed = false
     @State private var showExplainer = false
+
+    private var zonesByName: [NoGoZone] {
+        globalNoGoZones.sorted {
+            ($0.name ?? "").localizedStandardCompare($1.name ?? "") == .orderedAscending
+        }
+    }
 
     var body: some View {
         List {
@@ -35,16 +44,26 @@ struct RoutingDefaultsView: View {
             }
 
             Section {
-                ForEach(globalNoGoZones) { zone in
-                    VStack(alignment: .leading) {
-                        Text(zone.name ?? "Unnamed zone")
-                        Text(zone.displayLabel)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                ForEach(zonesByName) { zone in
+                    Button {
+                        editedZone = zone
+                    } label: {
+                        VStack(alignment: .leading) {
+                            Text(zone.name ?? "Unnamed zone")
+                                .foregroundStyle(.primary)
+                            Text(zone.displayLabel)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
                     }
-                }
-                .onDelete { offsets in
-                    for zone in offsets.map({ globalNoGoZones[$0] }) { modelContext.delete(zone) }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("Opens the zone to change it")
+                    .swipeActions(allowsFullSwipe: false) {
+                        Button("Delete") { deletion = .zone(zone) }
+                            .tint(.red)
+                    }
                 }
 
                 Button {
@@ -55,7 +74,7 @@ struct RoutingDefaultsView: View {
             } header: {
                 Text("No-Go Zones")
             } footer: {
-                Text("Steddi goes around these areas when it finds a way. If it can't, voice guidance says so when the drive starts. A zone around your start or destination doesn't count. Swipe a zone to delete it.")
+                Text("Steddi goes around these areas when it finds a way. If it can't, voice guidance says so when the drive starts. A zone around your start or destination doesn't count. Tap a zone to change it, or swipe to delete it.")
             }
         }
         .navigationTitle("Routing Defaults")
@@ -63,10 +82,40 @@ struct RoutingDefaultsView: View {
         .sheet(isPresented: $showNoGoEditor) {
             NoGoZoneEditorView()
         }
+        .sheet(item: $editedZone) { NoGoZoneEditorView(editing: $0) }
+        .confirmsDeletion(of: $deletion, delete: deleteZone)
+        .alert("The zone wasn't deleted", isPresented: $deleteFailed) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Steddi couldn't save the change. Try again.")
+        }
         .sheet(isPresented: $showExplainer) {
             ThresholdExplainerView(settings: RerouteDefaults(percentage: percentage, floorMinutes: floorMinutes))
                 .presentationDetents([.medium, .large])
         }
+    }
+}
+
+private extension RoutingDefaultsView {
+    func deleteZone(_ id: UUID) {
+        guard let zone = globalNoGoZones.first(where: { $0.id == id }) else { return }
+        modelContext.delete(zone)
+        do {
+            try modelContext.save()
+        } catch {
+            modelContext.rollback()
+            deleteFailed = true
+        }
+    }
+}
+
+extension DeletionRequest {
+    static func zone(_ zone: NoGoZone) -> DeletionRequest {
+        DeletionRequest(
+            id: zone.id,
+            title: zone.name.map { "Delete \u{201C}\($0)\u{201D}?" } ?? "Delete this zone?",
+            message: "Steddi stops going around it. You can't undo this."
+        )
     }
 }
 
