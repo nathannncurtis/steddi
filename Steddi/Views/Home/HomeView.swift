@@ -143,6 +143,11 @@ struct HomeView: View {
 
     var body: some View {
         let _ = accentColor // force SwiftUI re-render on accent change
+        withRoutePages
+    }
+
+    /// One chain with every page takes the compiler too long, so it comes in parts.
+    private var screens: some View {
         ZStack {
             mainScreen
             if showsCompanion {
@@ -159,6 +164,10 @@ struct HomeView: View {
         .onChange(of: forms.isOpen) { _, isOpen in
             if !isOpen, closesPagesAfterForm { closePages() }
         }
+    }
+
+    private var withWatchers: some View {
+        screens
         .onAppear {
             locationService.startUpdating()
             migrateExistingPinsToCategories()
@@ -185,6 +194,10 @@ struct HomeView: View {
             withAnimation(.easeOut(duration: 0.3)) { session.dismissTripArrival() }
         }
         .modifier(FailedStartAlert(isHidden: { session.awaitingNextLeg || isEmergencyShowing || pageIsUp }) { run($0, preview: $1) })
+    }
+
+    private var withRouteChoice: some View {
+        withWatchers
         .confirmationDialog(
             session.directionQuestion?.commuteName ?? "",
             isPresented: afterEmergency(Binding(
@@ -224,6 +237,10 @@ struct HomeView: View {
                 )
             }
         }
+    }
+
+    private var withPages: some View {
+        withRouteChoice
         .sheet(isPresented: afterEmergency($showSettings), onDismiss: pageClosed) {
             SettingsView()
                 .onAppear { pageIsUp = true }
@@ -264,6 +281,10 @@ struct HomeView: View {
         .fullScreenCover(isPresented: afterEmergency($showTripPlanner)) {
             TripPlannerView()
         }
+    }
+
+    private var withTripPages: some View {
+        withPages
         .sheet(isPresented: afterEmergency(Binding(
             get: { session.awaitingNextLeg },
             set: { if !$0, session.awaitingNextLeg { _ = session.end(.tripPaused) } }
@@ -311,6 +332,10 @@ struct HomeView: View {
                 Button("Cancel", role: .cancel) {}
             }
         }
+    }
+
+    private var withRoutePages: some View {
+        withTripPages
         .sheet(item: itemAfterEmergency($postArrivalDrive), onDismiss: {
             session.clearRouteSaveOffer()
             presentRoadConditionReconfirmIfNeeded()
