@@ -112,6 +112,8 @@ final class VoiceGuidanceService: GuidanceSpeaking {
     static let turnedOnPromptDueSeconds = 4.0
     static let turnedOnRepeatSeconds = 10.0
     static let toneGapSeconds = 5.0
+    /// A sentence not over this long after twice its length is never going to end.
+    static let unansweredSeconds = 10.0
 
     typealias Scheduler = (TimeInterval, @escaping @MainActor () -> Void) -> Void
 
@@ -308,7 +310,8 @@ final class VoiceGuidanceService: GuidanceSpeaking {
 
     func guidanceBegan() {
         isGuiding = true
-        arbiter.dropWaitingTurns()
+        arbiter.dropWaitingForLastRoute()
+        currentAlong = nil
         isInterrupted = false
         callHidTurn = callHidTurn && calls.isOnCall
         knownEnabled = enabled
@@ -381,15 +384,31 @@ final class VoiceGuidanceService: GuidanceSpeaking {
         lastSpokenAt = clock()
         nextID += 1
         currentID = nextID
-        output.speak(request.text(at: currentAlong, speed: currentSpeed, leadIn: lead), id: nextID, leadIn: lead)
+        let text = request.text(at: currentAlong, speed: currentSpeed, leadIn: lead)
+        output.speak(text, id: nextID, leadIn: lead)
+        giveUp(on: nextID, after: lead + Double(text.count) * SpeechRequest.secondsPerCharacter * 2 + Self.unansweredSeconds)
         if isInterrupted {
             isInterrupted = false
             onSpeechResumed?()
         }
     }
 
+    private func giveUp(on id: Int, after seconds: TimeInterval) {
+        schedule(seconds) { [weak self] in
+            guard let self, id == self.currentID else { return }
+            self.currentID = nil
+            self.output.stopSpeaking()
+            if let current = self.arbiter.current { self.lose(current) }
+            self.advance()
+        }
+    }
+
     private func utteranceEnded(id: Int, finished: Bool) {
-        guard id == currentID else { return }
+        guard id == currentID else {
+            // The synthesizer opens the session by itself, so a late start can take it again after it was given back.
+            if arbiter.current == nil, !holdsSession { ducking.deactivateVoiceGuidance() }
+            return
+        }
         currentID = nil
         if let current = arbiter.current {
             if !finished {
@@ -442,6 +461,8 @@ final class VoiceGuidanceService: GuidanceSpeaking {
 
     private func interruptionBegan() {
         isInterrupted = true
+        // A chime cut off by an interruption never reports its end.
+        ducking.deactivateAlert()
         cutOff()
     }
 
@@ -524,6 +545,15 @@ final class VoiceGuidanceService: GuidanceSpeaking {
             let reason = raw.flatMap(AVAudioSession.RouteChangeReason.init(rawValue:))
             guard reason == .newDeviceAvailable || reason == .oldDeviceUnavailable else { return }
             Task { @MainActor in self?.routeChanged() }
+        })
+        observers.append(center.addObserver(
+            forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                SpeedCameraAlertTone.dropPlayers()
+                self?.interruptionBegan()
+                self?.interruptionEnded()
+            }
         })
     }
 

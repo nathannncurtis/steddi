@@ -102,8 +102,9 @@ struct SpeechArbiter {
         waiting.removeAll { $0.request.priority.isTurn || $0.request.priority.isAlert }
     }
 
-    mutating func dropWaitingTurns() {
-        waiting.removeAll { $0.request.priority.isTurn }
+    /// Turns and distances belong to the route they were measured on.
+    mutating func dropWaitingForLastRoute() {
+        waiting.removeAll { $0.request.priority.isTurn || $0.request.validUntilAlong != nil }
     }
 
     mutating func submit(_ request: SpeechRequest, now: Date) -> Decision {

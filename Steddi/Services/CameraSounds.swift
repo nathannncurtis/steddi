@@ -98,6 +98,14 @@ final class CameraSoundPlayer {
         }
     }
 
+    /// Distances along the last route mean nothing on a new one.
+    func startNewRoad() {
+        for id in Array(words.keys) {
+            words[id]?.distanceToAlong = nil
+            words[id]?.validUntilAlong = nil
+        }
+    }
+
     func cancel() {
         task?.cancel()
         task = nil
