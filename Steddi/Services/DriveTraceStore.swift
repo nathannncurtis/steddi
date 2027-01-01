@@ -235,7 +235,8 @@ final class DriveTraceStore {
         for url in files where url.pathExtension == "jsonl" {
             if url.deletingPathExtension().lastPathComponent == current?.header.id.uuidString { continue }
             guard let trace = read(url) else {
-                try? FileManager.default.removeItem(at: url)
+                // After a restart of the phone nothing can be read until it is unlocked once.
+                if (try? Data(contentsOf: url)) != nil { try? FileManager.default.removeItem(at: url) }
                 continue
             }
             if let record = try store(trace, in: context) { recovered.append(record) }
