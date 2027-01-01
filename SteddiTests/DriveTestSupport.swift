@@ -325,6 +325,11 @@ final class DriveHarness {
     private(set) var cancelledPrompts = 0
     private(set) var reportedCameras: [(kind: CameraReportKind, heading: Double?)] = []
 
+    var isOnScreen = true
+    var isOnline = true
+    /// Runs after each wait, with the clock moved on.
+    var onSleep: (() -> Void)?
+
     private(set) var session: DriveSession!
 
     /// `relaunching` is the app after a kill: the same files and store, everything else new.
@@ -367,9 +372,12 @@ final class DriveHarness {
                     return "report-\(self.reportedCameras.count)"
                 },
                 now: { clock.now },
-                sleep: { duration in
+                sleep: { [unowned self] duration in
                     clock.advance(Double(duration.components.seconds) + Double(duration.components.attoseconds) / 1e18)
-                }
+                    self.onSleep?()
+                },
+                isOnScreen: { [unowned self] in self.isOnScreen },
+                isOnline: { [unowned self] in self.isOnline }
             ),
             mirror: mirror,
             commuteStarts: commuteStarts,

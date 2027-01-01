@@ -227,11 +227,11 @@ final class CarPlayBrowser {
         from list: CPListTemplate?,
         completion: @escaping () -> Void
     ) {
-        guard !isStarting else { return completion() }
+        guard !isStarting || session.waitingStart != nil else { return completion() }
         isStarting = true
         Task { @MainActor [weak self, weak list] in
             guard let self else { return completion() }
-            let outcome = await self.session.start(request, preview: preview)
+            let outcome = await self.session.start(request, preview: preview, waits: true)
             self.isStarting = false
             completion()
 
@@ -243,8 +243,7 @@ final class CarPlayBrowser {
                 if let list, !self.interfaceController.templates.contains(where: { $0 === list }) { return }
                 self.showPreview(drivePreview)
             case .busy:
-                guard !self.session.isDriving, !self.session.isCalculatingRoute else { return }
-                self.showError("\(name) did not start. Try again.")
+                break
             case .needsDirection:
                 self.showError("Pick a direction for \(name).")
             case .failed(let failure):

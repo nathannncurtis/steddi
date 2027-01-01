@@ -601,7 +601,7 @@ struct HomeView: View {
         newCard = nil
         askedFor = request
         Task {
-            switch await session.start(request, preview: policy) {
+            switch await session.start(request, preview: policy, waits: true) {
             case .needsPreview(let routes):
                 preview = routes
             case .started, .busy, .needsDirection, .failed:
@@ -854,6 +854,7 @@ struct HomeView: View {
                         .frame(maxWidth: .infinity, alignment: .trailing)
                 }
                 VStack(spacing: 10) {
+                    waitingStartCard
                     if let trip = resumableTrip {
                         resumeTripBanner(trip)
                     }
@@ -994,6 +995,7 @@ struct HomeView: View {
                         .padding(.trailing, 16)
                         .frame(maxWidth: .infinity, alignment: .trailing)
                 }
+                waitingStartCard.frame(maxWidth: 440)
                 if !search.isOpen, let trip = resumableTrip {
                     resumeTripBanner(trip).frame(maxWidth: 440)
                 }
@@ -1726,8 +1728,40 @@ struct HomeView: View {
     /// First in-progress trip not currently navigating — offered for resume
     /// after an app death or an early End.
     private var resumableTrip: Trip? {
-        guard !isNavigating, activeTrip == nil else { return nil }
+        guard !isNavigating, activeTrip == nil, session.waitingStart == nil else { return nil }
         return trips.first { $0.isInProgress && !$0.isArchived && !dismissedResumeBanners.contains($0.id) }
+    }
+
+    /// What the drive that was asked for is waiting on. The map stays usable around it.
+    @ViewBuilder
+    private var waitingStartCard: some View {
+        if let waiting = session.waitingStart, !isCalculatingRoute {
+            HStack(spacing: 10) {
+                if !waiting.isReady { ProgressView().controlSize(.small) }
+                Text(waiting.message)
+                    .font(SteddiTheme.heading(14))
+                    .foregroundStyle(SteddiTheme.textPrimary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if waiting.isReady {
+                    Button("Show") { session.showWaitingRoute() }
+                        .font(SteddiTheme.heading(14))
+                        .foregroundStyle(SteddiTheme.accent)
+                        .frame(minWidth: 44, minHeight: 44)
+                }
+                Button("Cancel") { session.cancelStart() }
+                    .font(SteddiTheme.body(14))
+                    .foregroundStyle(SteddiTheme.accent)
+                    .frame(minWidth: 44, minHeight: 44)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background {
+                RoundedRectangle(cornerRadius: SteddiTheme.radiusMedium)
+                    .fill(SteddiTheme.surfacePrimary.opacity(0.95))
+                    .shadow(color: .black.opacity(0.25), radius: 10, y: 4)
+            }
+            .padding(.horizontal, 16)
+        }
     }
 
     private func resumeTripBanner(_ trip: Trip) -> some View {

@@ -221,7 +221,12 @@ extension DriveEffects {
                     .map { "report-\($0.id.uuidString)" }
             },
             now: { Date() },
-            sleep: { try? await Task.sleep(for: $0) }
+            sleep: { try? await Task.sleep(for: $0) },
+            isOnScreen: {
+                UIApplication.shared.connectedScenes.contains {
+                    $0.activationState == .foregroundActive || $0.activationState == .foregroundInactive
+                }
+            }
         )
     }
 }

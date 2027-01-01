@@ -474,6 +474,9 @@ struct DriveEffects {
     var reportCamera: (CameraReportKind, CLLocationCoordinate2D, Double?) -> String?
     var now: () -> Date
     var sleep: (Duration) async -> Void
+    /// Whether the phone or the car shows the app.
+    var isOnScreen: () -> Bool = { true }
+    var isOnline: () -> Bool = { NetworkReturns.shared.isOnline }
 }
 
 /// The one place a route is picked from fetched candidates, for a fresh start
