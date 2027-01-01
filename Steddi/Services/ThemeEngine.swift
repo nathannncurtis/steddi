@@ -170,6 +170,16 @@ final class ThemeEngine {
         dynamicComponents = DynamicThemeComponents.load()
         currentState = ThemeEngine.snapshot
         updateThemeState()
+        if schedule == nil { followTheClock() }
+    }
+
+    /// A timer stands still while the phone sleeps, so opening the app in the morning would show the night's colors.
+    private func followTheClock() {
+        for name in [UIApplication.willEnterForegroundNotification, UIApplication.significantTimeChangeNotification] {
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.updateThemeState() }
+            }
+        }
     }
 
     // MARK: - Input setters
