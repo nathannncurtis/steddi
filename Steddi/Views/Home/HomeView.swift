@@ -168,7 +168,7 @@ struct HomeView: View {
     private func formattedDistance(to coord: CLLocationCoordinate2D) -> String? {
         guard let location = locationService.currentLocation else { return nil }
         let meters = location.distance(from: CLLocation(latitude: coord.latitude, longitude: coord.longitude))
-        return (MeasurementUnit(rawValue: units) ?? .miles).formatDistance(meters: meters)
+        return (MeasurementUnit(rawValue: units) ?? .miles).formatNavDistance(meters: meters)
     }
 
     // The question after a card was tapped and no position came
