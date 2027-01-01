@@ -236,7 +236,7 @@ final class CommuteWeatherService {
         condition: WeatherCondition.WeatherKitCondition
     ) -> (severity: WeatherSeverity, summary: String) {
         // Hard harsh triggers.
-        if condition.isSnow { return (.harsh, "Snow expected") }
+        if let winter = condition.winterSummary { return (.harsh, winter) }
         if precipMmPerHour >= heavyPrecipMmPerHour { return (.harsh, "Heavy rain") }
         if temperatureC <= extremeColdC { return (.harsh, "Extreme cold") }
         if temperatureC >= extremeHotC { return (.harsh, "Extreme heat") }
@@ -310,14 +310,14 @@ extension WeatherCondition {
 }
 
 extension WeatherKit.WeatherCondition {
-    /// Whether this condition is snow / wintry mix — always harsh for driving.
-    var isSnow: Bool {
+    /// Snow, ice and hail, always harsh for driving. Nil for anything else.
+    var winterSummary: String? {
         switch self {
-        case .blizzard, .blowingSnow, .flurries, .heavySnow, .snow,
-             .sleet, .freezingRain, .freezingDrizzle, .wintryMix, .hail:
-            return true
-        default:
-            return false
+        case .blizzard, .blowingSnow, .flurries, .sunFlurries, .heavySnow, .snow: return "Snow expected"
+        case .sleet, .wintryMix: return "Sleet expected"
+        case .freezingRain, .freezingDrizzle: return "Freezing rain expected"
+        case .hail: return "Hail expected"
+        default: return nil
         }
     }
 }
