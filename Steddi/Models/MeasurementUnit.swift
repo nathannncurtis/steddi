@@ -63,10 +63,23 @@ enum MeasurementUnit: String, CaseIterable, Identifiable {
         "\(speedValue(mph: mph)) \(speedAbbreviation)"
     }
 
+    static let defaultsKey = "steddi.units"
+
+    /// Until the driver picks a unit, it is the one the iPhone uses. Someone with commutes or
+    /// drives has been reading miles and keeps them.
+    static func chooseAtLaunch(
+        in defaults: UserDefaults = .standard, system: Locale.MeasurementSystem = Locale.current.measurementSystem,
+        hasHistory: () -> Bool
+    ) {
+        guard defaults.string(forKey: defaultsKey) == nil else { return }
+        let unit: MeasurementUnit = system == .metric && !hasHistory() ? .kilometers : .miles
+        defaults.set(unit.rawValue, forKey: defaultsKey)
+    }
+
     /// The user's persisted unit preference (AppStorage key "steddi.units"),
     /// defaulting to miles. Usable from non-SwiftUI contexts like CarPlay.
     static var current: MeasurementUnit {
-        let raw = UserDefaults.standard.string(forKey: "steddi.units") ?? MeasurementUnit.miles.rawValue
+        let raw = UserDefaults.standard.string(forKey: defaultsKey) ?? MeasurementUnit.miles.rawValue
         return MeasurementUnit(rawValue: raw) ?? .miles
     }
 

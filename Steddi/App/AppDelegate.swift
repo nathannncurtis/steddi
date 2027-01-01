@@ -76,6 +76,16 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         ThemeModeEx.migrateLegacyIfNeeded()
         _ = ThemeEngine.shared
 
+        MainActor.assumeIsolated {
+            let context = modelContainer.mainContext
+            MeasurementUnit.chooseAtLaunch {
+                // A store that cannot be read may hold commutes, so it counts as history.
+                let commutes = (try? context.fetchCount(FetchDescriptor<Commute>())) ?? 1
+                let drives = (try? context.fetchCount(FetchDescriptor<DriveRecord>())) ?? 1
+                return commutes + drives > 0
+            }
+        }
+
         // Register media remote commands (play/pause/skip/seek) so phone nav and
         // CarPlay both route steering-wheel + Control Center input to the active
         // audio app (music-ducking spec).
