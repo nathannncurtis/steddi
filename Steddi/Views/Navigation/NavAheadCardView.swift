@@ -38,7 +38,7 @@ struct NavAheadCardView: View {
             .foregroundStyle(foreground)
             .legibleOverMap()
             .lineLimit(card.isCompact ? NavLayout.aheadLines(card, on: screen) : 1)
-            .minimumScaleFactor(0.8)
+            .minimumScaleFactor(0.7)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(card.spoken)
 
