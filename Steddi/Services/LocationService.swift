@@ -69,7 +69,6 @@ final class LocationService {
     private static let answerSeconds: TimeInterval = 60
 
     var currentLocation: CLLocation?
-    var deviceHeading: Double = 0 // magnetometer heading (direction phone is facing)
     var authorizationStatus: CLAuthorizationStatus = .notDetermined
 
     private(set) var isReducedAccuracy = false
@@ -87,7 +86,6 @@ final class LocationService {
     @ObservationIgnored private var isNavigationMode = false
     @ObservationIgnored private var hasAskedPermission = false
     @ObservationIgnored private var askedForFullAccuracyAt: Date?
-    nonisolated(unsafe) private var orientationObserver: NSObjectProtocol?
 
     /// Readable off the main actor, for the background commute check.
     nonisolated private static let latestFix = OSAllocatedUnfairLock<CLLocation?>(initialState: nil)
@@ -112,26 +110,6 @@ final class LocationService {
             self?.ingest(locations)
         }
         delegate.onAuthChange = { [weak self] in self?.readAccess() }
-        delegate.onHeadingUpdate = { [weak self] heading in
-            self?.deviceHeading = heading
-        }
-
-        UIDevice.current.beginGeneratingDeviceOrientationNotifications()
-        orientationObserver = NotificationCenter.default.addObserver(
-            forName: UIDevice.orientationDidChangeNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.updateHeadingOrientation()
-            }
-        }
-    }
-
-    deinit {
-        if let orientationObserver {
-            NotificationCenter.default.removeObserver(orientationObserver)
-        }
     }
 
     private func readAccess() {
@@ -152,23 +130,7 @@ final class LocationService {
 
     func startUpdating() {
         if updatingSince == nil { updatingSince = Date() }
-        updateHeadingOrientation()
         locationManager.startUpdatingLocation()
-        locationManager.startUpdatingHeading()
-    }
-
-    /// Point the heading reference frame at the device's physical orientation.
-    /// Flat or unknown orientations keep the last known frame.
-    private func updateHeadingOrientation() {
-        let orientation: CLDeviceOrientation
-        switch UIDevice.current.orientation {
-        case .portrait: orientation = .portrait
-        case .portraitUpsideDown: orientation = .portraitUpsideDown
-        case .landscapeLeft: orientation = .landscapeLeft
-        case .landscapeRight: orientation = .landscapeRight
-        default: return
-        }
-        locationManager.headingOrientation = orientation
     }
 
     /// Enable high-accuracy background location for active navigation.
@@ -325,21 +287,9 @@ final class LocationService {
 private final class LocationDelegate: NSObject, CLLocationManagerDelegate {
     var onLocations: (([CLLocation]) -> Void)?
     var onAuthChange: (() -> Void)?
-    var onHeadingUpdate: ((Double) -> Void)?
 
     nonisolated func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         MainActor.assumeIsolated { onLocations?(locations) }
-    }
-
-    nonisolated func locationManager(_ manager: CLLocationManager, didUpdateHeading newHeading: CLHeading) {
-        // Negative accuracy means the magnetometer reading is invalid.
-        guard newHeading.headingAccuracy >= 0 else { return }
-        let heading = newHeading.trueHeading >= 0 ? newHeading.trueHeading : newHeading.magneticHeading
-        MainActor.assumeIsolated { onHeadingUpdate?(heading) }
-    }
-
-    nonisolated func locationManagerShouldDisplayHeadingCalibration(_ manager: CLLocationManager) -> Bool {
-        true
     }
 
     nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
