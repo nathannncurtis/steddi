@@ -171,7 +171,7 @@ struct DriveSessionTests {
         let h = await startedHarness()
         h.session.attach()
         h.drive(from: 0, to: 650)
-        h.commuteStarts.request(.firstActive)
+        h.commuteStarts.request(.firstActive, at: h.clock.now)
         h.session.drainPendingStarts()
         await h.session.pendingStartTask?.value
         #expect(h.spoken == ["You're still on a drive to Work. End it first."])

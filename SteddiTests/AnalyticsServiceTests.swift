@@ -749,8 +749,8 @@ struct CommuteTrendTests {
     @Test("Logging more slow drives home lately doesn't make the commute look slower")
     func directionsDontMix() throws {
         let id = UUID()
-        let mornings = (0..<12).map { Self.drive(id, .originToDestination, day: Double($0) * 2, minutes: 20) }
-        let evenings = (0..<10).map { Self.drive(id, .destinationToOrigin, day: 12.5 + Double($0), minutes: 45) }
+        let mornings = (0..<12).map { Self.drive(id, .originToDestination, day: Double($0) * 1.5, minutes: 20) }
+        let evenings = (0..<10).map { Self.drive(id, .destinationToOrigin, day: 12.6 + Double($0), minutes: 45) }
         let drives = (mornings + evenings).sorted { $0.startedAt < $1.startedAt }
 
         let mixed = AnalyticsService.computeTrends(samples: drives, calendar: try Self.calendar())
@@ -834,7 +834,7 @@ struct CommuteTrendTests {
         #expect(service.recentDrives.count == 2)
         await service.countTask?.value
         #expect(service.aggregateStats?.driveCount == 2)
-        #expect(service.aggregateStats?.totalDrivingSeconds == 420 * 60)
+        #expect(service.aggregateStats?.totalDrivingSeconds == 25_200.0)
 
         let wrong = try #require(service.recentDrives.first { $0.totalDurationSeconds == 24_000 })
         try service.delete(wrong, context: context)
