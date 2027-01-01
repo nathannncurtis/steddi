@@ -1041,9 +1041,12 @@ final class DriveSession {
     // MARK: - Reports
 
     /// The driver just named this camera, so it is not announced back to them.
-    func reportCamera(_ kind: CameraReportKind, at coordinate: CLLocationCoordinate2D, heading: Double?) {
-        guard let alertID = effects.reportCamera(kind, coordinate, heading) else { return }
+    /// - Returns: the alert id of the saved report, nil when it could not be saved.
+    @discardableResult
+    func reportCamera(_ kind: CameraReportKind, at coordinate: CLLocationCoordinate2D, heading: Double?) -> String? {
+        guard let alertID = effects.reportCamera(kind, coordinate, heading) else { return nil }
         drive?.engine.markCameraAlerted(alertID)
+        return alertID
     }
 
     // MARK: - End

@@ -6,6 +6,8 @@ struct NavSpeedometer: View {
     let gps: NavGPS
     let size: CGFloat
     let highContrast: Bool
+    /// The driving screen shows a posted limit large. A guess stays small, so its size tells how sure it is.
+    var hasLargeLimit = false
 
     @State private var warning = SpeedWarning()
 
@@ -18,6 +20,10 @@ struct NavSpeedometer: View {
 
     private var level: SpeedWarning.Level { gps.isStale ? .none : warning.level }
     private var scale: CGFloat { size / 64 }
+    /// Room beside the dial for the limit, kept whether there is one or not.
+    private var limitRoom: CGFloat { hasLargeLimit ? 28 * max(1, scale) : 8 }
+    private var isLimitLarge: Bool { hasLargeLimit && !readout.limitIsEstimated }
+    private var limitPoints: CGFloat { isLimitLarge ? max(18, 20 * scale) : 14 * scale }
 
     private var gaugeColor: Color {
         switch level {
@@ -40,10 +46,12 @@ struct NavSpeedometer: View {
         ZStack(alignment: .topTrailing) {
             dial(speed)
                 .frame(width: size, height: size)
-                .frame(width: size + 8, height: size + 8, alignment: .bottomLeading)
-            if let limit = speed.limit { badge(limit) }
+                .frame(width: size + limitRoom, height: size + 8, alignment: .bottomLeading)
+            if let limit = speed.limit {
+                badge(limit).padding(.trailing, isLimitLarge ? 0 : limitRoom - 8)
+            }
         }
-        .frame(width: size + 8, height: size + 8)
+        .frame(width: size + limitRoom, height: size + 8)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(speed.spoken)
         .onChange(
@@ -100,9 +108,9 @@ struct NavSpeedometer: View {
     }
 
     private func badge(_ limit: String) -> some View {
-        let side = 28 * scale
+        let side = 2 * limitPoints
         return Text(limit)
-            .font(.system(size: 14 * scale, weight: .bold, design: .rounded))
+            .font(.system(size: limitPoints, weight: .bold, design: .rounded))
             .foregroundStyle(textColor)
             .lineLimit(1)
             .minimumScaleFactor(0.5)

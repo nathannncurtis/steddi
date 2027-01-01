@@ -13,6 +13,8 @@ struct PhoneCompanionView: View {
 
     @State private var emergency = DriveEmergencyScreen.shared
     @State private var gps = NavGPS.ok
+    @State private var weakSignal = WeakSignalNotice()
+    @State private var isAskingToEnd = false
 
     var onSwitchRoute: ((UUID) -> Void)? = nil
 
@@ -82,7 +84,8 @@ struct PhoneCompanionView: View {
         .preferredColorScheme((ThemeModeEx(rawValue: themeModeEx) ?? .dynamic).colorScheme)
         .task {
             while !Task.isCancelled {
-                let state = engine.map { NavGPS.current(engine: $0, location: location) } ?? .ok
+                let signal = engine.map { NavGPS.current(engine: $0, location: location) } ?? .ok
+                let state = weakSignal.state(for: signal, at: Date())
                 if gps != state { gps = state }
                 try? await Task.sleep(for: .seconds(1))
             }
@@ -171,9 +174,19 @@ struct PhoneCompanionView: View {
                 divider
                 stat(trip.arrival, label: "arrival", isStrong: true, screen)
             }
-            .opacity(readout.hasArrived ? 0.4 : 1)
+            .opacity(isAskingToEnd ? 0 : readout.hasArrived ? 0.4 : 1)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(trip.spoken)
+            .overlay {
+                if isAskingToEnd {
+                    Text("Tap again to end")
+                        .font(SteddiTheme.body(screen.base(.card), highContrast: highContrast).weight(.semibold))
+                        .foregroundStyle(SteddiTheme.textPrimary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                        .accessibilityHidden(true)
+                }
+            }
             if !readout.roadName.isEmpty {
                 Text(readout.roadName)
                     .font(SteddiTheme.body(screen.base(.street), highContrast: highContrast))
@@ -212,12 +225,13 @@ struct PhoneCompanionView: View {
         let isDone = readout.hasArrived && session?.drive?.context.tripID == nil
         return HStack {
             NavSpeedometer(
-                readout: readout, gps: gps, size: min(screen.speedometer, 64), highContrast: highContrast
+                readout: readout, gps: gps, size: min(screen.speedometer, 64), highContrast: highContrast,
+                hasLargeLimit: true
             )
             Spacer()
             emergencyButton(screen.companionButtonSize)
             Spacer()
-            NavEndButton(hasArrived: isDone, fontSize: screen.points(.button), horizontalPadding: 28) {
+            NavEndButton(hasArrived: isDone, fontSize: screen.points(.button), horizontalPadding: 28, isAsking: $isAskingToEnd) {
                 _ = session?.end(.userEnded)
             }
         }

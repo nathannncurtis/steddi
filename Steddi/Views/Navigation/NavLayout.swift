@@ -3,7 +3,7 @@ import UIKit
 
 /// Text on the driving screen grows with the system and in-app settings up to a cap that still fits the screen.
 enum NavText: CaseIterable {
-    case distance, title, detail, street, eta, trip, card, savings, button
+    case distance, title, detail, street, eta, arrival, trip, card, savings, button
 
     var base: Double {
         switch self {
@@ -12,6 +12,7 @@ enum NavText: CaseIterable {
         case .detail: return 15
         case .street: return 14
         case .eta: return 32
+        case .arrival: return 24
         case .trip: return 15
         case .card: return 16
         case .savings: return 22
@@ -25,6 +26,7 @@ enum NavText: CaseIterable {
         case .title: return 30
         case .detail, .street, .trip, .card: return 22
         case .eta: return 44
+        case .arrival: return 32
         case .savings: return 30
         case .button: return 24
         }
@@ -105,6 +107,8 @@ struct NavContent: Equatable {
     var hasToward = false
     var hasNotice = false
     var hasNext = false
+    /// Landscape only: the line already moved beside the sign for this turn, and stays there until the turn is done.
+    var nextStaysAside = false
     var hasTrip = false
     var hasStreet = false
     var hasBadge = false
@@ -171,7 +175,10 @@ enum NavLayout {
             }
         }
 
-        plan.showsNext = content.hasNext && column.take(nextHeight(on: screen))
+        let asideFits = edges + cardsHeight(content, nameLines: plan.rerouteNameLines, on: screen) + pill
+            + nextHeight(on: screen) <= screen.height
+        let staysAside = screen.isLandscape && content.nextStaysAside && asideFits
+        plan.showsNext = content.hasNext && !staysAside && column.take(nextHeight(on: screen))
         plan.showsToward = content.hasToward && column.take(towardHeight(on: screen))
         guard screen.isLandscape else {
             plan.showsTrip = content.hasTrip && column.take(tripHeight(on: screen))
@@ -279,7 +286,7 @@ enum NavLayout {
             ? min(380, screen.width - screen.leading - screen.trailing - screen.bannerWidth - 12)
             : cardWidth(beside: buttons(on: screen), on: screen)
         let room = column - 28 - screen.points(.card) * 1.4 - 12
-        let text = Double("\(card.title), \(card.distance)".count) * screen.points(.card) * 0.55
+        let text = Double(card.line.count) * screen.points(.card) * 0.55
         return text * 0.65 <= room ? 1 : 2
     }
 
@@ -298,7 +305,7 @@ enum NavLayout {
     private static func badgeHeight(on screen: NavScreen) -> Double { screen.line(.street) + 12 + 8 }
 
     private static func barHeight(on screen: NavScreen) -> Double {
-        let trip = screen.line(.eta) + 2 * screen.line(.trip) + 4
+        let trip = screen.line(.eta) + screen.line(.arrival) + screen.line(.trip) + 4
         return (screen.isLandscape ? 20 : 24) + max(screen.speedometer + 8, trip)
     }
 }

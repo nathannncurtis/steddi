@@ -29,7 +29,7 @@ struct NavLayoutTests {
     }
 
     private static let camera = NavAheadCard(
-        title: "Red Light Camera ahead", distance: "500 ft", isCompact: true, canDismiss: false, spoken: ""
+        title: "Red light camera ahead", distance: "500 ft", isCompact: true, canDismiss: false, spoken: ""
     )
 
     private static func full(_ screen: NavScreen) -> NavContent {
@@ -110,6 +110,17 @@ struct NavLayoutTests {
         content.hasNext = true
         let plan = NavLayout.plan(content, on: screen)
         #expect(plan.showsNext || plan.showsNextAside)
+    }
+
+    @Test("Sideways the turn after next stays on its side until that turn is done")
+    func nextKeepsItsSide() {
+        var content = NavContent(hasNext: true)
+        let screen = Self.phones[4]
+        #expect(NavLayout.plan(content, on: screen).showsNext)
+        content.nextStaysAside = true
+        let plan = NavLayout.plan(content, on: screen)
+        #expect(plan.showsNextAside && !plan.showsNext)
+        #expect(NavLayout.plan(content, on: Self.phones[1]).showsNext)
     }
 
     @Test("At the default size everything shows on a large phone, and on a tall one all but the trip's rows")
@@ -248,7 +259,7 @@ struct NavLayoutTests {
     @Test("Not there is a full-size target")
     @MainActor
     func cameraCardSize() {
-        let card = NavAheadCard(title: "Speed Camera ahead", distance: "500 ft", isCompact: false, canDismiss: true, spoken: "")
+        let card = NavAheadCard(title: "Speed camera ahead", distance: "500 ft", isCompact: false, canDismiss: true, spoken: "")
         let alert = SpeedCameraAlert(
             alertID: "osm-1", kind: .speedCamera, coordinate: TestGeometry.origin, distanceMeters: 150
         )

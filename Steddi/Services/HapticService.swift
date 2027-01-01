@@ -117,7 +117,9 @@ final class HapticService {
     }
 
     /// Fire a haptic for the given event.
-    func fire(_ event: HapticEvent) {
+    /// - Parameter floor: the least strength, for an event that matters more here than it usually
+    ///   does. An event the driver turned all the way down stays silent.
+    func fire(_ event: HapticEvent, atLeast floor: Double = 0) {
         switch level {
         case .off:
             return
@@ -126,9 +128,10 @@ final class HapticService {
         case .standard:
             impactMedium.impactOccurred(intensity: 0.6)
         case .dynamic:
-            fireAtIntensity(event.dynamicDefault)
+            fireAtIntensity(max(floor, event.dynamicDefault))
         case .advanced:
-            fireAtIntensity(intensity(for: event))
+            let chosen = intensity(for: event)
+            fireAtIntensity(chosen > 0 ? max(floor, chosen) : 0)
         }
     }
 

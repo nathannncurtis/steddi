@@ -23,12 +23,14 @@ struct NavAheadCardView: View {
                     .frame(width: iconSide, height: iconSide)
                     .background(ahead.color, in: RoundedRectangle(cornerRadius: 10))
                 if card.isCompact {
-                    Text("\(card.title), \(card.distance)")
+                    Text(card.line)
                         .font(titleFont)
                 } else {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(card.title).font(titleFont)
-                        Text(card.distance).font(SteddiTheme.mono(screen.base(.card)))
+                        if !card.distance.isEmpty {
+                            Text(card.distance).font(SteddiTheme.mono(screen.base(.card)))
+                        }
                     }
                 }
                 Spacer(minLength: 0)
@@ -55,7 +57,7 @@ struct NavAheadCardView: View {
                         .contentShape(Capsule())
                 }
                 .buttonStyle(.steddiPress)
-                .accessibilityHint("Removes your report of this camera")
+                .accessibilityHint("Removes your report")
             }
         }
         .padding(.horizontal, 14)

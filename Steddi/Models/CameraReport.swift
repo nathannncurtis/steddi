@@ -93,8 +93,8 @@ enum CameraReportKind: String, CaseIterable, Identifiable, Codable {
     var icon: String {
         switch self {
         case .speedCamera:     return "camera.fill"
-        case .redLightCamera:  return "light.beacon.max.fill"
-        case .mobileSpeedTrap: return "badge.plus.radiowaves.right"
+        case .redLightCamera:  return "exclamationmark.octagon.fill"
+        case .mobileSpeedTrap: return "shield.lefthalf.filled"
         }
     }
 
