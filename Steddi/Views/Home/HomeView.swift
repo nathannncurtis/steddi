@@ -16,6 +16,17 @@ enum HomeTopBar {
     static let buttonsWidth = 2 * (button + gap)
 }
 
+/// The Grey theme has a light map and a white clock on top of it.
+private struct StatusBarFade: View {
+    var body: some View {
+        LinearGradient(colors: [.black.opacity(0.5), .black.opacity(0)], startPoint: .top, endPoint: .bottom)
+            .frame(height: 76)
+            .frame(maxHeight: .infinity, alignment: .top)
+            .ignoresSafeArea()
+            .allowsHitTesting(false)
+    }
+}
+
 struct HomeView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(LocationService.self) private var locationService
@@ -29,6 +40,8 @@ struct HomeView: View {
 
     // Accent color — triggers re-render of entire home + children when changed
     @AppStorage("accentColor") private var accentColor = "lavender"
+
+    @AppStorage(ThemeModeEx.defaultsKey) private var themeModeEx = ThemeModeEx.dynamic.rawValue
 
     // Bottom sheet tab
     @State private var sheetTab: SheetTab = .commutes
@@ -375,6 +388,8 @@ struct HomeView: View {
                 }
             )
             .ignoresSafeArea() // map fills everything, UI floats on top
+
+            if themeModeEx == ThemeModeEx.grey.rawValue { StatusBarFade() }
 
             if let drive = session.drive, !showsCompanion {
                 SteddiNavOverlay(
