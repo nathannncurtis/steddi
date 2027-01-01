@@ -58,6 +58,8 @@ final class NavigationStateManager {
     /// instead of reaching into HomeView state.
     var activeTrip: Trip? = nil
 
+    @ObservationIgnored var answeredCameras = AnsweredCameras()
+
     /// The currently surfaced reroute suggestion, as a `Sendable` VALUE snapshot —
     /// NOT a live `@Model Route`. The reroute card (SteddiNavOverlay /
     /// PhoneCompanionView) renders for up to ~30s and re-reads this on EVERY
@@ -1118,6 +1120,9 @@ final class NavigationStateManager {
     func updateIdleCommuteETA(commuteName: String?, destinationName: String?, etaMinutes: Int) {
         guard !isNavigating else { return }
         guard etaMinutes > 0 else { return }
+        CheckedCommute.shared.note(
+            commute: commuteName, destination: destinationName, minutes: etaMinutes, at: Date()
+        )
 
         if let commuteName {
             widgetDefaults?.set(commuteName, forKey: Self.kCommuteName)

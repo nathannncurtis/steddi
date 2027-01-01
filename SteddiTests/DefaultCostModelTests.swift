@@ -17,7 +17,9 @@ private func way(_ id: Int64, _ nodes: [Int64], tags: [String: String]) -> Strin
     return #"{"type":"way","id":\#(id),"nodes":[\#(nodeList)],"tags":{\#(tagJSON)}}"#
 }
 
-private func buildGraph(_ elements: String...) -> RoadGraph {
+private func buildGraph(_ elements: String...) -> RoadGraph { buildGraph(elements) }
+
+private func buildGraph(_ elements: [String]) -> RoadGraph {
     let json = #"{"version":0.6,"elements":[\#(elements.joined(separator: ","))]}"#
     let response = try! JSONDecoder().decode(OverpassGraphResponse.self, from: Data(json.utf8))
     return RoadGraphBuilder.buildGraph(from: response)
@@ -210,6 +212,40 @@ struct LeftTurnCostTests {
         #expect(c4 > c1)
     }
 
+    /// A street from the south meets a main road with two lanes each way, and goes on north.
+    private func mainRoadCost(
+        hour: Int, to target: Int64, light: Bool = false, mainRoad: String = "primary", lanes: String? = "4"
+    ) -> Double {
+        var main = ["highway": mainRoad]
+        main["lanes"] = lanes
+        let g = buildGraph(
+            node(1, 34.0000, -107.0000, tags: light ? ["highway": "traffic_signals"] : ["highway": "stop"]),
+            node(2, 34.0010, -107.0000), node(3, 33.9990, -107.0000),
+            node(4, 34.0000, -106.9988), node(5, 34.0000, -107.0012),
+            way(10, [3, 1, 2], tags: ["highway": "residential", "lanes": "2"]),
+            way(11, [5, 1, 4], tags: main)
+        )
+        return DefaultCostModel(context: RoutingContext(departureHour: hour)).turnCost(
+            from: edge(in: g, from: 3, to: 1)!, to: edge(in: g, from: 1, to: target)!,
+            at: g.nodes[Int(g.osmToIndex[1]!)], in: g
+        )
+    }
+
+    @Test("Without a light, each lane of a bigger road crossed or joined costs 6 seconds, 12 in rush hour")
+    func biggerRoads() {
+        #expect(mainRoadCost(hour: 13, to: 5) == 57 && mainRoadCost(hour: 17, to: 5) == 75)
+        #expect(mainRoadCost(hour: 13, to: 2) == 29 && mainRoadCost(hour: 17, to: 2) == 53)
+        #expect(mainRoadCost(hour: 13, to: 5, lanes: nil) == 57)
+        #expect(mainRoadCost(hour: 17, to: 2, lanes: "12") == 65)
+    }
+
+    @Test("Right turns, lights and streets of the same size cost what they did")
+    func noBiggerRoad() {
+        #expect(mainRoadCost(hour: 17, to: 4) == 9)
+        #expect(mainRoadCost(hour: 17, to: 5, light: true) == 42)
+        #expect(mainRoadCost(hour: 17, to: 5, mainRoad: "residential") == 39)
+    }
+
     @Test("Origin maneuver (nil incoming) has zero turn cost")
     func originNoTurn() {
         let g = graph(signal: false, leftLane: false, oncomingLanes: 2)
@@ -311,13 +347,49 @@ struct EdgeCostTests {
         #expect(avoid > plain)
     }
 
-    @Test("avoidsTolls adds a penalty to tolled edges only")
-    func avoidTolls() {
-        let g = tollGraph()
-        let e = edge(in: g, from: 1, to: 2)!
-        let plain = DefaultCostModel(context: RoutingContext(avoidsTolls: false)).edgeCost(e, in: g)
-        let avoid = DefaultCostModel(context: RoutingContext(avoidsTolls: true)).edgeCost(e, in: g)
-        #expect(avoid - plain >= CostWeights.default.tollPenalty - 0.001)
+    @Test("A toll road costs ten minutes once, plus a minute a mile, however many pieces the map cuts it into")
+    func avoidTolls() throws {
+        func charge(pieces: Int) throws -> Double {
+            let nodes = (0...(pieces + 1)).map { node(Int64($0 + 1), 34 + 0.02 * Double($0) / Double(pieces), -107) }
+            let ways = (0...pieces).map {
+                way(Int64(100 + $0), [Int64($0 + 1), Int64($0 + 2)],
+                    tags: ["highway": "primary", "toll": $0 == 0 ? "no" : "yes", "maxspeed": "45 mph"])
+            }
+            let g = buildGraph(nodes + ways)
+            let plain = DefaultCostModel(), avoiding = DefaultCostModel(context: RoutingContext(avoidsTolls: true))
+            var total = 0.0
+            for piece in 1...pieces {
+                let before = try #require(edge(in: g, from: Int64(piece), to: Int64(piece + 1)))
+                let here = try #require(edge(in: g, from: Int64(piece + 1), to: Int64(piece + 2)))
+                let junction = g.nodes[Int(before.to)]
+                total += avoiding.edgeCost(here, in: g) - plain.edgeCost(here, in: g)
+                total += avoiding.turnCost(from: before, to: here, at: junction, in: g)
+                    - plain.turnCost(from: before, to: here, at: junction, in: g)
+            }
+            return total
+        }
+        let whole = try charge(pieces: 1)
+        let cut = try charge(pieces: 12)
+        let miles = RouteGeometry.haversineDistance(
+            from: .init(latitude: 34, longitude: -107), to: .init(latitude: 34.02, longitude: -107)
+        ) / 1609.344
+        #expect(abs(whole - (600 + miles * 60)) < 2)
+        #expect(abs(cut - whole) < 2)
+    }
+
+    @Test("A turn lane on a city street is not a highway ramp", arguments: [
+        ("motorway_link", true), ("trunk_link", true), ("primary_link", false), ("tertiary_link", false),
+    ])
+    func rampsAreHighways(highway: String, isHighway: Bool) throws {
+        let g = buildGraph(
+            node(1, 34.0000, -107.0000),
+            node(2, 34.0100, -107.0000),
+            way(10, [1, 2], tags: ["highway": highway])
+        )
+        let e = try #require(edge(in: g, from: 1, to: 2))
+        let plain = DefaultCostModel().edgeCost(e, in: g)
+        let avoiding = DefaultCostModel(context: RoutingContext(avoidsHighways: true)).edgeCost(e, in: g)
+        #expect((avoiding > plain) == isHighway)
     }
 
     @Test("Rush hour inflates edge time")

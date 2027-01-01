@@ -63,6 +63,8 @@ struct GuidanceAnnouncer {
         let speed: Double
         /// The route replaced another mid-drive, so there is no depart to announce.
         let isRestart: Bool
+        /// False while the position is only worked out: then no call may say that the turn is here.
+        var mayCallNow = true
     }
 
     struct Thresholds {
@@ -165,6 +167,7 @@ struct GuidanceAnnouncer {
             tier = .early
         }
         guard let tier, !hasFired(target.id, atOrAbove: tier) else { return out }
+        if tier == .now, !input.mayCallNow { return out }
         if level == .nowOnly, tier != .now { return out }
 
         if tier != .now {
@@ -177,7 +180,7 @@ struct GuidanceAnnouncer {
             let secondsUntilTighter = (distance - tighter) / max(input.speed, 1)
             let utterance = Double(target.spoken.count + 20) * Self.secondsPerCharacter + 2
             if secondsUntilTighter < utterance {
-                mark(target.id, tier)
+                if input.mayCallNow { mark(target.id, tier) }
                 return out
             }
         }

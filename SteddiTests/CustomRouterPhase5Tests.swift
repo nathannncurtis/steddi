@@ -194,6 +194,21 @@ struct RoutingContextMappingTests {
         #expect(context.isRushHour == true)   // 8am is in the default 6...9 window
     }
 
+    @Test("Rush hour is a weekday matter")
+    func weekendHasNoRushHour() throws {
+        func isRush(day: Int) throws -> Bool {
+            let date = try #require(Calendar.current.date(from: DateComponents(year: 2026, month: 6, day: day, hour: 8)))
+            return CustomRouter.routingContext(for: RouteRequest(
+                origin: CLLocationCoordinate2D(latitude: 0, longitude: 0),
+                destination: CLLocationCoordinate2D(latitude: 0, longitude: 0.01),
+                preferences: RoutePreferences(avoidsTolls: false, avoidsHighways: false),
+                departureDate: date
+            )).isRushHour
+        }
+        let friday = try isRush(day: 12), saturday = try isRush(day: 13), sunday = try isRush(day: 14)
+        #expect(friday && !saturday && !sunday)
+    }
+
     @Test("inactive zones are dropped, active zones become hard exclusions")
     func zoneActiveFiltering() {
         // A global circular zone with no time window is always active.
@@ -265,6 +280,27 @@ struct RoutingContextMappingTests {
         let context = CustomRouter.routingContext(for: request)
         #expect(context.hardZones.isEmpty)
         #expect(context.softZones.isEmpty)
+    }
+
+    @Test("A zone that opens while the car is on its way is shut, one that opens long after is not")
+    func zoneOpeningOnTheWay() throws {
+        let tuesday = DateComponents(year: 2026, month: 6, day: 9, hour: 6, minute: 40)
+        let leaving = try #require(Calendar.current.date(from: tuesday))
+        func hardZones(openingAt hour: Int) -> Int {
+            CustomRouter.routingContext(
+                preferences: RoutePreferences(avoidsTolls: false, avoidsHighways: false),
+                zones: [ZoneSnapshot(
+                    id: UUID(), name: "School",
+                    geometry: .circle(center: CLLocationCoordinate2D(latitude: 0, longitude: 0.1), radiusMeters: 150),
+                    timeWindow: TimeWindow(daysOfWeek: [3], startHour: hour, endHour: hour + 2)
+                )],
+                from: CLLocationCoordinate2D(latitude: 0, longitude: 0),
+                to: CLLocationCoordinate2D(latitude: 0, longitude: 0.2),
+                departing: leaving
+            ).hardZones.count
+        }
+        #expect(hardZones(openingAt: 7) == 1)
+        #expect(hardZones(openingAt: 12) == 0)
     }
 
     @Test("off-rush departure hour yields isRushHour false")

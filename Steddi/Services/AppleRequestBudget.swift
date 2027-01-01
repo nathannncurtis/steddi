@@ -1,4 +1,5 @@
 import Foundation
+import MapKit
 
 /// Apple refuses directions for a while once a phone asks too often, and publishes no number.
 /// Refusals have been reported at 50 a minute, so drive times stop short of that and leave room
@@ -37,6 +38,11 @@ actor AppleRequestBudget {
     /// Apple turned a request away.
     func rest() {
         restingUntil = now().addingTimeInterval(Self.window)
+    }
+
+    /// Rests when a request failed because there were too many, not for a lost connection.
+    func rest(after error: Error) {
+        if (error as? MKError)?.code == .loadingThrottled { rest() }
     }
 
     private func forgetOld(_ time: Date) {

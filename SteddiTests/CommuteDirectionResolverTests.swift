@@ -356,14 +356,8 @@ struct StartDirectionTests {
         let (container, commute) = try makeScheduledCommute()
         _ = container
         let monday4pm = try date(day: 8, hour: 16)
-        guard case .confident(.destinationToOrigin, _) = HomeView.cardResult(commute, at: nil, now: monday4pm) else {
-            Issue.record("Expected the scheduled way")
-            return
-        }
+        #expect(CommuteCardState.of(commute, at: nil, now: monday4pm) == .going(.destinationToOrigin))
         let mondayNoon = try date(day: 8, hour: 12)
-        guard case .ambiguous = HomeView.cardResult(commute, at: nil, now: mondayNoon) else {
-            Issue.record("Expected to be asked")
-            return
-        }
+        #expect(CommuteCardState.of(commute, at: nil, now: mondayNoon) == .ask)
     }
 }

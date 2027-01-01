@@ -10,12 +10,36 @@ final class HomeMapState {
     private(set) var isAway = false
     @ObservationIgnored fileprivate var onRecenter: (@MainActor () -> Void)?
 
+    @ObservationIgnored fileprivate var onMark: (@MainActor (CLLocationCoordinate2D?) -> Void)?
+
     func recenter() { onRecenter?() }
+
+    /// Marks a spot and keeps it in view above the form that names it.
+    func mark(_ coordinate: CLLocationCoordinate2D) { onMark?(coordinate) }
+
+    /// Takes the mark away and puts the map back.
+    func unmark() { onMark?(nil) }
 
     /// During a drive the camera is not MapKit's to follow, and the driving screen has its own recenter.
     func trackingChanged(to mode: MKUserTrackingMode, isDriving: Bool) {
         let isAway = mode == .none && !isDriving
         if self.isAway != isAway { self.isAway = isAway }
+    }
+}
+
+/// The way the car last moved. Outside a drive the arrow points there, as it does in the car.
+struct PuckCourse: Equatable {
+    static let movingMPS = 1.0
+
+    private(set) var degrees: Double?
+
+    mutating func note(_ fix: CLLocation) {
+        if fix.course >= 0, fix.speed > Self.movingMPS { degrees = fix.course }
+    }
+
+    /// Straight up until the car has moved.
+    func turn(mapHeading: Double) -> CGFloat {
+        degrees.map { CGFloat(($0 - mapHeading) * .pi / 180) } ?? 0
     }
 }
 
@@ -30,13 +54,19 @@ struct SteddiMapView: UIViewControllerRepresentable {
     /// Active conditions for the displayed route, rendered as map badges.
     var roadConditions: [RoadCondition] = []
     var home: HomeMapState?
+    /// The panels over the map, so that Apple's label stays clear of them.
+    var cover = MapCover()
+    /// Where the map is when it first appears. Without it, the map flies in once there is a position.
+    var opensAt: CLLocationCoordinate2D?
     let onLongPress: (CLLocationCoordinate2D) -> Void
 
     func makeUIViewController(context: Context) -> SteddiMapContainer {
         let vc = SteddiMapContainer()
         vc.onLongPress = onLongPress
         vc.home = home
+        vc.opensAt = opensAt
         home?.onRecenter = { [weak vc] in vc?.recenter() }
+        home?.onMark = { [weak vc] in vc?.mark($0) }
         vc.view.insetsLayoutMarginsFromSafeArea = false
         return vc
     }
@@ -48,6 +78,7 @@ struct SteddiMapView: UIViewControllerRepresentable {
     func apply(to vc: SteddiMapContainer) {
         vc.navigationEngine = engine
         vc.setRoadConditions(roadConditions)
+        vc.setCover(cover, isDriving: isNavigating)
         guard isNavigating else {
             vc.stopNavigation()
             return
@@ -75,9 +106,15 @@ class SteddiMapContainer: UIViewController, UIGestureRecognizerDelegate {
 
     private var mapView: MKMapView!
     var home: HomeMapState?
+    var opensAt: CLLocationCoordinate2D?
     private(set) var follower: NavMapFollower?
     var isInNavigation: Bool { follower?.isActive ?? false }
     private var currentIs3D = true
+    private var cover = MapCover()
+    private var coversDrive = false
+    private var puckCourse = PuckCourse()
+    private var spot: MKPointAnnotation?
+    private var mapBeforeSpot: (camera: MKMapCamera, follows: Bool)?
 
     weak var navigationEngine: NavigationEngine?
 
@@ -91,14 +128,19 @@ class SteddiMapContainer: UIViewController, UIGestureRecognizerDelegate {
     var onLongPress: ((CLLocationCoordinate2D) -> Void)?
 
     /// The car's position: an arrow with a notched tail, pointing up.
-    static func makePuckImage() -> UIImage {
+    /// The arrow, or a plain dot while nobody knows which way the car faces.
+    static func makePuckImage(showsDirection: Bool = true) -> UIImage {
         UIGraphicsImageRenderer(size: CGSize(width: 44, height: 44)).image { _ in
             let path = UIBezierPath()
-            path.move(to: CGPoint(x: 22, y: 5))
-            path.addLine(to: CGPoint(x: 37, y: 38))
-            path.addLine(to: CGPoint(x: 22, y: 30))
-            path.addLine(to: CGPoint(x: 7, y: 38))
-            path.close()
+            if showsDirection {
+                path.move(to: CGPoint(x: 22, y: 5))
+                path.addLine(to: CGPoint(x: 37, y: 38))
+                path.addLine(to: CGPoint(x: 22, y: 30))
+                path.addLine(to: CGPoint(x: 7, y: 38))
+                path.close()
+            } else {
+                path.append(UIBezierPath(ovalIn: CGRect(x: 12, y: 12, width: 20, height: 20)))
+            }
             path.lineJoinStyle = .round
             path.lineWidth = 3
             UIColor.white.setStroke()
@@ -119,6 +161,38 @@ class SteddiMapContainer: UIViewController, UIGestureRecognizerDelegate {
             width: view.bounds.width + insets.left + insets.right,
             height: view.bounds.height + insets.top
         )
+        applyMargins()
+    }
+
+    func setCover(_ cover: MapCover, isDriving: Bool) {
+        guard cover != self.cover || isDriving != coversDrive else { return }
+        let startsDrive = isDriving && !coversDrive
+        self.cover = cover
+        coversDrive = isDriving
+        applyMargins(keepsPicture: startsDrive)
+    }
+
+    /// The margins move the map's middle. `keepsPicture` leaves the map where it is on screen all the same,
+    /// so the driving camera glides from what the driver sees.
+    private func applyMargins(keepsPicture: Bool = false) {
+        guard let mapView, !mapView.bounds.isEmpty else { return }
+        let insets = view.safeAreaInsets
+        let margins = cover.margins(
+            mapSize: mapView.bounds.size,
+            overhang: UIEdgeInsets(top: insets.top, left: insets.left, bottom: 0, right: insets.right),
+            isDriving: coversDrive
+        )
+        guard mapView.layoutMargins != margins else { return }
+        guard keepsPicture, let camera = mapView.camera.copy() as? MKMapCamera else {
+            mapView.layoutMargins = margins
+            return
+        }
+        let room = mapView.bounds.inset(by: margins)
+        let middle = mapView.convert(CGPoint(x: room.midX, y: room.midY), toCoordinateFrom: mapView)
+        mapView.layoutMargins = margins
+        guard CLLocationCoordinate2DIsValid(middle) else { return }
+        camera.centerCoordinate = middle
+        mapView.setCamera(camera, animated: false)
     }
 
     override func viewDidLoad() {
@@ -134,18 +208,14 @@ class SteddiMapContainer: UIViewController, UIGestureRecognizerDelegate {
 
         // Show user location with custom puck (handled in delegate)
         mapView.showsUserLocation = true
+        mapView.tintColor = .systemBlue
 
         // Hide ornaments that clash with Steddi UI
         mapView.showsCompass = false
         mapView.showsScale = false
 
         // Match the bottom sheet color so there's no visible gap below the sheet
-        let sheetColor = UIColor { traits in
-            traits.userInterfaceStyle == .dark
-                ? UIColor(red: 0.11, green: 0.10, blue: 0.09, alpha: 1)
-                : UIColor(red: 0.98, green: 0.97, blue: 0.96, alpha: 1)
-        }
-        view.backgroundColor = sheetColor
+        view.backgroundColor = UIColor(SteddiTheme.surfacePrimary)
 
         view.addSubview(mapView)
 
@@ -174,6 +244,11 @@ class SteddiMapContainer: UIViewController, UIGestureRecognizerDelegate {
         NotificationCenter.default.addObserver(self, selector: #selector(appDidEnterBackground), name: UIApplication.didEnterBackgroundNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(appWillEnterForeground), name: UIApplication.willEnterForegroundNotification, object: nil)
 
+        if let opensAt {
+            mapView.setRegion(
+                MKCoordinateRegion(center: opensAt, latitudinalMeters: 1500, longitudinalMeters: 1500), animated: false
+            )
+        }
         mapView.setUserTrackingMode(.follow, animated: false)
 
         let follower = NavMapFollower(map: mapView, tracesRoute: true, publishesState: true)
@@ -185,7 +260,6 @@ class SteddiMapContainer: UIViewController, UIGestureRecognizerDelegate {
                 isCarPlayActive: NavigationStateManager.shared.isCarPlayActive
             )
         }
-        follower.onFollowingChanged = { [weak self] in self?.followingChanged() }
         follower.onNewFix = { [weak self] in self?.applyThemeStyle() }
         self.follower = follower
     }
@@ -238,10 +312,6 @@ class SteddiMapContainer: UIViewController, UIGestureRecognizerDelegate {
         }
     }
 
-    private func followingChanged() {
-        syncRoadConditionAnnotations()
-    }
-
     // MARK: - Road Condition Badges
 
     /// Update the route-scoped condition badges shown on the map. Diffs against
@@ -253,18 +323,8 @@ class SteddiMapContainer: UIViewController, UIGestureRecognizerDelegate {
     }
 
     /// Reconcile on-map condition annotations with `pendingRoadConditions`.
-    /// Suppressed entirely while the user is free-looking so badges don't pop in
-    /// and out as they pan; restored on recenter.
     private func syncRoadConditionAnnotations() {
         guard mapView != nil else { return }
-
-        if follower?.isFreeLook == true {
-            if !roadConditionAnnotations.isEmpty {
-                mapView.removeAnnotations(Array(roadConditionAnnotations.values))
-                roadConditionAnnotations.removeAll()
-            }
-            return
-        }
 
         let desired = Dictionary(uniqueKeysWithValues: pendingRoadConditions.map { ($0.id, $0) })
 
@@ -300,12 +360,55 @@ class SteddiMapContainer: UIViewController, UIGestureRecognizerDelegate {
         mapView.setUserTrackingMode(.follow, animated: SteddiMotion.shouldAnimate)
     }
 
+    func mark(_ coordinate: CLLocationCoordinate2D?) {
+        guard mapView != nil else { return }
+        if let spot { mapView.removeAnnotation(spot) }
+        spot = nil
+        guard let coordinate else {
+            if let before = mapBeforeSpot, !isInNavigation, !coversDrive {
+                if before.follows { recenter() } else {
+                    mapView.setCamera(before.camera, animated: SteddiMotion.shouldAnimate)
+                }
+            }
+            mapBeforeSpot = nil
+            return
+        }
+        let added = MKPointAnnotation()
+        added.coordinate = coordinate
+        spot = added
+        mapView.addAnnotation(added)
+
+        guard let camera = mapView.camera.copy() as? MKMapCamera else { return }
+        mapBeforeSpot = (mapView.camera, mapView.userTrackingMode != .none)
+        let point = mapView.convert(coordinate, toPointTo: mapView)
+        let wanted = CGPoint(x: point.x, y: Self.heightAboveForm(of: point.y, in: mapView.bounds.size))
+        guard wanted != point else { return }
+        let under = MKMapPoint(mapView.convert(wanted, toCoordinateFrom: mapView))
+        let from = MKMapPoint(coordinate), middle = MKMapPoint(camera.centerCoordinate)
+        camera.centerCoordinate = MKMapPoint(
+            x: middle.x + from.x - under.x, y: middle.y + from.y - under.y
+        ).coordinate
+        mapView.setCamera(camera, animated: SteddiMotion.shouldAnimate)
+    }
+
+    /// The form takes the lower half of an upright phone, and all of one held sideways.
+    static func heightAboveForm(of y: CGFloat, in size: CGSize) -> CGFloat {
+        guard size.height > size.width else { return y }
+        return min(max(y, size.height * 0.2), size.height * 0.4)
+    }
+
     func startNavigation(route: [CLLocationCoordinate2D]) {
         follower?.start(route: route, is3D: currentIs3D)
     }
 
     func stopNavigation() {
         follower?.stop()
+        turnPuck()
+    }
+
+    private func turnPuck() {
+        guard let mapView, !isInNavigation, let view = mapView.view(for: mapView.userLocation) else { return }
+        view.transform = CGAffineTransform(rotationAngle: puckCourse.turn(mapHeading: mapView.camera.heading))
     }
 
     @objc private func appDidEnterBackground() {
@@ -322,7 +425,7 @@ class SteddiMapContainer: UIViewController, UIGestureRecognizerDelegate {
 extension SteddiMapContainer: MKMapViewDelegate {
 
     func mapView(_ mapView: MKMapView, didChange mode: MKUserTrackingMode, animated: Bool) {
-        home?.trackingChanged(to: mode, isDriving: isInNavigation)
+        home?.trackingChanged(to: mode, isDriving: isInNavigation || coversDrive)
     }
 
     func mapView(_ mapView: MKMapView, viewFor annotation: MKAnnotation) -> MKAnnotationView? {
@@ -340,6 +443,14 @@ extension SteddiMapContainer: MKMapViewDelegate {
             return view
         }
 
+        if annotation === spot {
+            let marker = MKMarkerAnnotationView(annotation: annotation, reuseIdentifier: nil)
+            marker.markerTintColor = SteddiTheme.accentUIColor
+            marker.glyphImage = UIImage(systemName: "mappin")
+            marker.displayPriority = .required
+            return marker
+        }
+
         guard annotation is MKUserLocation else { return nil }
 
         let identifier = "SteddiPuck"
@@ -349,7 +460,20 @@ extension SteddiMapContainer: MKMapViewDelegate {
         annotationView.canShowCallout = false
         annotationView.centerOffset = .zero
         annotationView.isHidden = isInNavigation
+        annotationView.transform = CGAffineTransform(
+            rotationAngle: puckCourse.turn(mapHeading: mapView.camera.heading)
+        )
         return annotationView
+    }
+
+    func mapView(_ mapView: MKMapView, didUpdate userLocation: MKUserLocation) {
+        guard let fix = userLocation.location else { return }
+        puckCourse.note(fix)
+        turnPuck()
+    }
+
+    func mapViewDidChangeVisibleRegion(_ mapView: MKMapView) {
+        turnPuck()
     }
 
     func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {

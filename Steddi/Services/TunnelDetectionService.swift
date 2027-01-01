@@ -29,7 +29,15 @@ final class TunnelDetectionService {
     /// Speed at the last good fix. A phone that loses signal while parked is not in a tunnel.
     @ObservationIgnored private var lastGoodSpeed: Double = 0
 
+    @ObservationIgnored private var dimming = TunnelDimming()
+    /// The last good position on the route. Tunnels stop the positions, so the car is moved on from here.
+    @ObservationIgnored private var anchor: (along: Double, at: Date)?
+    @ObservationIgnored private var isBlind = false
+    @ObservationIgnored private var clock: Task<Void, Never>?
+    private let runsClock: Bool
+
     init(apply: ((Bool) -> Void)? = nil) {
+        runsClock = apply == nil
         self.apply = apply ?? { ThemeEngine.shared.setTunnel(isDetected: $0) }
     }
 
@@ -60,6 +68,7 @@ final class TunnelDetectionService {
         }
         loaded = roads.loaded
         tunnels = roads.tunnels.filter { $0.upperBound - $0.lowerBound >= Tuning.shortestTunnelMeters }
+            .sorted { $0.lowerBound < $1.lowerBound }
     }
 
     func clearRoute() {
@@ -71,6 +80,11 @@ final class TunnelDetectionService {
         weakSince = nil
         lastFixTimestamp = nil
         lastGoodSpeed = 0
+        dimming = TunnelDimming()
+        anchor = nil
+        isBlind = false
+        clock?.cancel()
+        clock = nil
         publish(false)
     }
 
@@ -81,6 +95,7 @@ final class TunnelDetectionService {
         guard let hit = projector?.project(location.coordinate) else { return }
         lastFixTimestamp = location.timestamp
 
+        let along = hit.distanceAlongRoute
         if location.horizontalAccuracy < 0 || location.horizontalAccuracy > Tuning.weakAccuracyMeters {
             weakFixes += 1
             if weakSince == nil { weakSince = location.timestamp }
@@ -88,27 +103,59 @@ final class TunnelDetectionService {
             weakFixes = 0
             weakSince = nil
             if location.speed >= 0 { lastGoodSpeed = location.speed }
+            anchor = hit.perpendicularDistance <= Tuning.insideRadiusMeters ? (along: along, at: location.timestamp) : nil
         }
 
-        let along = hit.distanceAlongRoute
-        let isInside = hit.perpendicularDistance <= Tuning.insideRadiusMeters
-            && tunnels.contains { $0.contains(along) }
-        let isNear = hit.perpendicularDistance <= Tuning.portalMeters && tunnels.contains {
-            along >= $0.lowerBound - Tuning.portalMeters && along <= $0.upperBound + Tuning.portalMeters
-        }
-
-        if !isNear, let weakSince,
+        if !dimming.isDark, let weakSince,
            location.timestamp.timeIntervalSince(weakSince) >= Tuning.blindLatchMaxSeconds {
             lastGoodSpeed = 0
         }
 
         // Lost signal alone only counts where the map has not said whether there is a tunnel.
         let isMapped = loaded.contains { $0.contains(along) }
-        let isBlind = !isMapped
+        isBlind = !isMapped
             && weakFixes >= Tuning.weakFixesBlind
             && lastGoodSpeed >= Tuning.blindMinSpeed
 
-        publish(isInside || (isNear && weakFixes >= Tuning.weakFixesNearTunnel) || isBlind)
+        move(to: location.timestamp)
+        if runsClock, clock == nil, isNearTunnel(at: location.timestamp) { startClock() }
+    }
+
+    /// Where the car should be by now at its last speed, decided again.
+    func move(to now: Date) {
+        publish(isInside(at: now) || isBlind)
+    }
+
+    private func isInside(at now: Date) -> Bool {
+        guard let along = along(at: now) else {
+            dimming = TunnelDimming()
+            return false
+        }
+        return dimming.update(along: along, speedMPS: lastGoodSpeed, tunnels: tunnels, at: now)
+    }
+
+    private func along(at now: Date) -> Double? {
+        anchor.map { $0.along + lastGoodSpeed * max(0, now.timeIntervalSince($0.at)) }
+    }
+
+    private func isNearTunnel(at now: Date) -> Bool {
+        guard let along = along(at: now) else { return false }
+        let ahead = along + max(lastGoodSpeed, Tuning.blindMinSpeed) * Tuning.clockLeadSeconds
+        return tunnels.contains { $0.lowerBound <= ahead && along <= $0.upperBound }
+    }
+
+    private func startClock() {
+        clock = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(500))
+                guard !Task.isCancelled, let self else { return }
+                self.move(to: Date())
+                guard self.isNearTunnel(at: Date()) else {
+                    self.clock = nil
+                    return
+                }
+            }
+        }
     }
 
     private func publish(_ isDetected: Bool) {
@@ -125,10 +172,8 @@ private enum Tuning {
     /// Shorter than this is a bridge overhead: gone before the screen has finished dimming.
     static let shortestTunnelMeters: Double = 60
     static let insideRadiusMeters: Double = 30
-    /// GPS fixes stall at the portal, so signal loss this close to a tunnel confirms it.
-    static let portalMeters: Double = 150
     static let weakAccuracyMeters: Double = 80
-    static let weakFixesNearTunnel = 3
+    static let clockLeadSeconds: TimeInterval = 10
     static let weakFixesBlind = 6
     static let blindMinSpeed: Double = 8
     static let blindLatchMaxSeconds: TimeInterval = 180

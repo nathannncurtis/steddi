@@ -110,6 +110,29 @@ struct MapMatchingServiceTests {
         expectOnRoad(try await matcher.matchTrace(road.drive()).coordinates)
     }
 
+    @Test("The line is there before the street names, and does not change when they come")
+    @MainActor
+    func lineBeforeNames() async throws {
+        let server = FakeRoadServer(road)
+        var events: [String] = []
+        var shown: MatchedRoute?
+        let matcher = MapMatchingService(
+            transport: { try server.answer($0) },
+            turnFinder: { _ in
+                events.append("names")
+                throw DirectionsError.noRoute
+            },
+            pause: { _ in }
+        )
+        let matched = try await matcher.matchTrace(road.drive(), onLine: {
+            events.append("line")
+            shown = $0
+        })
+        #expect(events.first == "line")
+        #expect(events.contains("names"))
+        #expect(shown?.encodedPolyline == matched.encodedPolyline)
+    }
+
     @Test("A hand-drawn stroke with widely spaced points still snaps")
     func drawnStroke() async throws {
         let stroke = stride(from: 0.0, through: 4500, by: 300).enumerated().map { index, distance in

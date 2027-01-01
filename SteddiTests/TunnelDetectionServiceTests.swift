@@ -126,6 +126,77 @@ struct TunnelDetectionServiceTests {
     }
 }
 
+@Suite("Which covered stretches go dark")
+@MainActor
+struct TunnelDimmingTests {
+    private nonisolated static let highway = 29.0
+
+    /// Ten looks a second, and the seconds at which the screen was dark.
+    private func darkSeconds(
+        _ tunnels: [ClosedRange<Double>], speed: (Double) -> Double = { _ in TunnelDimmingTests.highway }
+    ) -> [Double] {
+        var dimming = TunnelDimming()
+        var along = 0.0
+        var dark: [Double] = []
+        for step in 0..<1_200 {
+            let second = Double(step) / 10
+            let now = Date(timeIntervalSince1970: 1_750_000_000 + second)
+            if dimming.update(along: along, speedMPS: speed(second), tunnels: tunnels, at: now) { dark.append(second) }
+            along += speed(second) / 10
+        }
+        return dark
+    }
+
+    @Test("A wide overpass at highway speed stays bright, also two in a row")
+    func overpass() {
+        #expect(darkSeconds([290...370]).isEmpty)
+        #expect(darkSeconds([290...370, 480...560]).isEmpty)
+        #expect(darkSeconds([290...435]).isEmpty, "Five seconds")
+    }
+
+    @Test("A tunnel goes dark at its entrance and turns bright 2 seconds before its exit")
+    func tunnel() throws {
+        let dark = darkSeconds([290...870])
+        let first = try #require(dark.first)
+        let last = try #require(dark.last)
+        #expect(abs(first - 10) < 0.3)
+        #expect(abs(last - 28) < 0.3)
+    }
+
+    @Test("Two tunnels close together are one dark stretch")
+    func closeTogether() throws {
+        let dark = darkSeconds([290...580, 695...985])
+        let first = try #require(dark.first)
+        let last = try #require(dark.last)
+        #expect(Double(dark.count) >= (last - first) * 10)
+        #expect(last > 30)
+    }
+
+    @Test("Stuck under an overpass, it goes dark after 4 seconds, and only once")
+    func stuck() throws {
+        // Brakes to a crawl at 290 m, under a 100 m overpass that starts at 280 m.
+        let dark = darkSeconds([280...380]) { $0 < 10 ? Self.highway : 2 }
+        let first = try #require(dark.first)
+        #expect(first > 13 && first < 15)
+        #expect(zip(dark, dark.dropFirst()).allSatisfy { $1 - $0 < 0.15 })
+    }
+
+    @Test("With no signal at all, the screen still goes dark in the tunnel and turns bright at its end")
+    func noSignal() async {
+        let service = TunnelDetectionService(apply: { _ in })
+        await service.prefetch(for: tunnelRoute, routeKey: "a")
+        service.install(roads(tunnels: [500...1_000]))
+        service.updateLocation(fix(480, t: 0))
+        let start = Date(timeIntervalSince1970: 1_750_000_000)
+        service.move(to: start.addingTimeInterval(2))
+        #expect(service.status == .inTunnel)
+        service.move(to: start.addingTimeInterval(20))
+        #expect(service.status == .inTunnel)
+        service.move(to: start.addingTimeInterval(24.5))
+        #expect(service.status == .outdoor)
+    }
+}
+
 @Suite("TunnelDetectionService blind-latch decay")
 @MainActor
 struct TunnelDetectionBlindLatchTests {

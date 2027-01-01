@@ -245,6 +245,29 @@ struct SpotifyAccountTests {
         #expect(vault.value?.contains("refresh-2") == true)
     }
 
+    @Test("Half a year after signing in the connection ends, and renewing does not move that day")
+    func connectedUntil() async throws {
+        let account = await connected()
+        let end = clock.now.addingTimeInterval(180 * 86_400)
+        #expect(account.connectedUntil == end)
+        clock.advance(90 * 86_400)
+        spotify.answers = [FakeSpotify.tokens("access-2", refresh: "refresh-2")]
+        _ = try await account.accessToken()
+        let relaunched = makeAccount().connectedUntil
+        #expect(account.connectedUntil == end)
+        #expect(abs(try #require(relaunched).timeIntervalSince(end)) < 1)
+        account.disconnect()
+        #expect(account.connectedUntil == nil)
+    }
+
+    @Test("The phone asks to connect again once, and only when a drive had sound but no connection")
+    func reconnectQuestion() {
+        #expect(SpotifyReconnectQuestion.isDue(gap: .spotifyEnded, status: .accessLost, hasAsked: false))
+        #expect(!SpotifyReconnectQuestion.isDue(gap: .spotifyEnded, status: .accessLost, hasAsked: true))
+        #expect(!SpotifyReconnectQuestion.isDue(gap: .spotifyEnded, status: .connected, hasAsked: false))
+        #expect(!SpotifyReconnectQuestion.isDue(gap: nil, status: .accessLost, hasAsked: false))
+    }
+
     @Test("Two callers share one renewal, since the old refresh token works once")
     func oneRenewal() async throws {
         let account = await connected()

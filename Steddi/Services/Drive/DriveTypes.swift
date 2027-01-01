@@ -5,6 +5,8 @@ import MapKit
 struct RoutePlan {
     enum Kind: Equatable {
         case saved(routeID: UUID?)
+        /// A route the driver chose over the first one offered.
+        case picked
         case adhoc
     }
 
@@ -13,10 +15,25 @@ struct RoutePlan {
     var steps: [NavStep]
     var expectedTravelTime: TimeInterval?
     var mkRoute: MKRoute?
+    /// Set for a route found on the phone: what the driver should know about it.
+    var phoneNotice: String?
+    var zoneNote: ZoneNote?
+    /// Where the last toll road ends on a route found on the phone, which has no `mkRoute` to ask.
+    var lastTollMeters: Double?
 
     var isSaved: Bool {
         if case .saved = kind { return true }
         return false
+    }
+
+    /// A road the driver chose, and is led back to after a missed turn.
+    var isOwn: Bool { isSaved || kind == .picked }
+
+    /// Whether the line starts by sending the car back the way it came.
+    func turnsBack(from course: Double) -> Bool {
+        RouteGeometry.bearing(
+            atDistance: 0, polyline: polyline, cumulative: RouteGeometry.cumulativeDistances(polyline), lookAheadMeters: 30
+        ).map { RouteGeometry.angularDifference(course, $0) > 120 } ?? true
     }
 
     var savedRouteID: UUID? {
@@ -38,6 +55,10 @@ struct FetchedRoute {
     var distance: Double
     var name: String
     var mkRoute: MKRoute?
+    /// Set for a route found on the phone: what the driver should know about it.
+    var phoneNotice: String?
+    var zoneNote: ZoneNote?
+    var lastTollMeters: Double?
 
     var beginsWithUTurn: Bool {
         steps.prefix(2).contains { $0.instruction.lowercased().contains("u-turn") }
@@ -56,8 +77,17 @@ struct FetchedRoute {
     var adhocPlan: RoutePlan {
         RoutePlan(
             kind: .adhoc, polyline: polyline, steps: steps,
-            expectedTravelTime: expectedTravelTime > 0 ? expectedTravelTime : nil, mkRoute: mkRoute
+            expectedTravelTime: expectedTravelTime > 0 ? expectedTravelTime : nil, mkRoute: mkRoute,
+            phoneNotice: phoneNotice,
+            zoneNote: zoneNote,
+            lastTollMeters: lastTollMeters
         )
+    }
+
+    func plan(isPicked: Bool) -> RoutePlan {
+        var plan = adhocPlan
+        if isPicked { plan.kind = .picked }
+        return plan
     }
 
     var zoneCandidate: ZoneCandidate {
@@ -133,6 +163,57 @@ struct DrivePreview {
     var routes: [FetchedRoute]
     var context: DriveContext
     var preferences: RoutePreferences
+    var address: String?
+    /// When the routes were asked for.
+    var foundAt: Date?
+
+    /// Older than this, the minutes say little about the traffic now.
+    static let oldSeconds: TimeInterval = 3 * 60
+    /// This far from where the routes begin, the car has already set off.
+    static let leftStartMeters: CLLocationDistance = 150
+
+    func isOld(at now: Date) -> Bool {
+        foundAt.map { now.timeIntervalSince($0) >= Self.oldSeconds } ?? false
+    }
+
+    /// "Via" and the road, as in the car. A number where the name is missing or says nothing.
+    func choiceName(_ index: Int) -> String {
+        guard routes.indices.contains(index) else { return "" }
+        let name = routes[index].name
+        let isOnlyOne = routes.filter { $0.name == name }.count == 1
+        return name.isEmpty || !isOnlyOne ? "Route \(index + 1)" : "Via \(name)"
+    }
+
+    /// Where the route picked before is among these.
+    func index(of picked: FetchedRoute) -> Int {
+        routes.firstIndex { DriveRouteChoice.follows($0.polyline, picked.polyline) }
+            ?? routes.firstIndex { !$0.name.isEmpty && $0.name == picked.name } ?? 0
+    }
+
+    func passesThroughZone(_ index: Int) -> Bool {
+        routes.indices.contains(index) && routes[index].zoneNote?.isAvoided == false
+    }
+
+    func labels(for index: Int) -> [String] {
+        guard routes.indices.contains(index) else { return [] }
+        let route = routes[index]
+        let hasTolls = route.mkRoute?.hasTolls ?? (route.lastTollMeters == nil ? nil : true)
+        return [route.zoneNote?.label].compactMap { $0 }
+            + (route.phoneNotice == nil ? [] : [SteddiRoutePrefBadge.noTraffic])
+            + preferences.labels(hasTolls: hasTolls, hasHighways: route.mkRoute?.hasHighways)
+    }
+}
+
+/// The route choice open on the phone. The car can show the same one.
+struct OpenPreview: Identifiable {
+    /// After this the traffic behind it says little, and the driver has likely moved on.
+    static let maxAge: TimeInterval = 30 * 60
+    static let maxMetersFromStart: Double = 305
+
+    let id = UUID()
+    let preview: DrivePreview
+    let openedAt: Date
+    var selectedIndex = 0
 }
 
 /// Neither the driver's place nor the schedule says which way the commute goes.
@@ -152,7 +233,7 @@ struct DriveDirectionQuestion: Identifiable, Equatable {
 enum DriveStartFailure: Equatable {
     case noLocation
     /// Neither Apple nor the roads on the phone had one.
-    case noRoute(PhoneRouteGap, to: String)
+    case noRoute(PhoneRouteGap, AppleMapsTrouble, to: String)
     case notFound
 
     /// The same words on the phone, in the car and spoken.
@@ -160,9 +241,34 @@ enum DriveStartFailure: Equatable {
     var message: String {
         switch self {
         case .noLocation: return LocationProblem.current().message
-        case .noRoute(let gap, let name): return gap.message(to: name)
+        case .noRoute(let gap, let trouble, let name): return gap.message(to: name, after: trouble)
         case .notFound: return "That destination is no longer available."
         }
+    }
+
+    enum Remedy: Equatable {
+        case retry, settings, none
+    }
+
+    /// The button that can help. `cause` is why there is no position.
+    func remedy(cause: LocationProblem) -> Remedy {
+        switch self {
+        case .noRoute(_, .nothingFound, _), .notFound: return .none
+        case .noRoute: return .retry
+        case .noLocation:
+            switch cause {
+            case .off, .approximate: return .settings
+            case .restricted: return .none
+            case .waiting, .notAsked: return .retry
+            }
+        }
+    }
+}
+
+extension DriveStartFailure {
+    @MainActor
+    var phoneMessage: String {
+        self == .noLocation ? LocationProblem.current().phoneMessage : message
     }
 }
 
@@ -273,6 +379,10 @@ struct DriveSnapshot: Codable {
     var destinationLongitude: Double?
     /// The time in it has no live traffic. Missing from snapshots saved by older versions.
     var lacksLiveTraffic: Bool?
+    /// The zones the route goes around. Missing from snapshots saved by older versions.
+    var zoneNote: ZoneNote?
+    var lastTollMeters: Double?
+    var isPickedRoute: Bool?
 }
 
 @MainActor
@@ -300,12 +410,19 @@ protocol DriveLocationSource: AnyObject {
         maxAge: TimeInterval, maxAccuracy: CLLocationAccuracy, timeout: TimeInterval
     ) async -> CLLocation?
     func health(now: Date) -> LocationHealth
+    var accessProblem: LocationProblem? { get }
     /// iOS shows its question only once.
     var wasNeverAsked: Bool { get }
     func requestPermission()
     func startUpdating()
     func enableNavigationMode()
+    /// Precise enough to notice the car driving off, and still on with the phone locked.
+    func easeNavigationMode()
     func disableNavigationMode()
+}
+
+extension DriveLocationSource {
+    func easeNavigationMode() {}
 }
 
 @MainActor
@@ -352,6 +469,8 @@ protocol DriveDataStore: AnyObject {
         commuteID: UUID, direction: CommuteDirection, startingAt start: CLLocationCoordinate2D, now: Date
     ) -> TimeInterval?
     func savedPlan(routeID: UUID) -> RoutePlan?
+    /// The commute's other saved routes in this direction; empty for any other drive.
+    func otherRoutes(for context: DriveContext, than routeID: UUID?) -> [SavedLine]
     /// Whether a saved route's turns did not yet come from the roads it runs on.
     func needsRoadTurns(routeID: UUID) -> Bool
     func saveRoadTurns(_ turns: [Maneuver], routeID: UUID)
@@ -364,6 +483,7 @@ protocol DriveDataStore: AnyObject {
     func arriveAtTripStop(tripID: UUID, now: Date) -> TripArrivalResult
     func pauseTrip(id: UUID, now: Date)
     func models(for context: DriveContext) -> (commute: Commute?, trip: Trip?)
+    var zoneLines: ZoneLineMemory { get }
 }
 
 @MainActor
@@ -387,6 +507,18 @@ struct DriveEffects {
     var reportCamera: (CameraReportKind, CLLocationCoordinate2D, Double?) -> String?
     var now: () -> Date
     var sleep: (Duration) async -> Void
+    /// Whether the phone or the car shows the app.
+    var isOnScreen: () -> Bool = { true }
+    /// Keeps the voice quiet while another app gives directions.
+    var hush: (Bool) -> Void = { _ in }
+    var isCharging: () -> Bool = { true }
+    var emergencyIsOpen: () -> Bool = { false }
+}
+
+struct DriveNetwork {
+    /// Goes up by one each time the phone regains a connection.
+    var returns: @MainActor () -> Int = { 0 }
+    var isConnected: @MainActor () -> Bool = { true }
 }
 
 /// The one place a route is picked from fetched candidates, for a fresh start
@@ -395,16 +527,15 @@ enum DriveRouteChoice {
     struct Start {
         /// The route to drive, then the others that came back.
         var routes: [FetchedRoute]
-        var isDetour = false
         /// Set when even the best route runs through a no-go zone.
         var warning: String?
-        /// Set for a route found on the phone: what the driver should know about it.
-        var phoneNotice: String?
     }
 
+    /// `usual` is the saved route being replaced, if there is one.
     @MainActor
     static func forStart(
         _ routes: [FetchedRoute],
+        insteadOf usual: [CLLocationCoordinate2D]? = nil,
         zones: ZoneAvoidanceService,
         from origin: CLLocationCoordinate2D,
         to destination: CLLocationCoordinate2D,
@@ -414,22 +545,25 @@ enum DriveRouteChoice {
         guard !zones.zones.isEmpty, let plan = await zones.plan(
             routes.map(\.zoneCandidate), through: [origin, destination], detour: detour
         ) else { return Start(routes: routes) }
-        if let detour = plan.detour {
-            return Start(routes: [FetchedRoute(detour)], isDetour: true, warning: plan.validation.warning)
-        }
-        var ordered = routes
-        ordered.insert(ordered.remove(at: plan.index), at: 0)
+        var ordered = zones.marked(routes + [plan.detour].compactMap { $0.map { FetchedRoute($0) } }, insteadOf: usual)
+        ordered.insert(ordered.remove(at: plan.detour == nil ? plan.index : ordered.count - 1), at: 0)
         return Start(routes: ordered, warning: plan.validation.warning)
     }
 
+    /// - Parameter isLate: whether the car cannot make the route's first turn in time.
     static func forReroute(
-        _ routes: [FetchedRoute], zones: ZoneAvoidanceService, ends: ZoneTripEnds, course: Double? = nil
+        _ routes: [FetchedRoute], zones: ZoneAvoidanceService, course: Double? = nil,
+        closed: [ClosedStretch] = [], isLate: (FetchedRoute) -> Bool = { _ in false },
+        goesStraight: (FetchedRoute) -> Bool = { _ in true }
     ) -> FetchedRoute? {
-        zones.leastCrossing(routes.map(\.zoneCandidate), ends: ends).map { routes[$0.index] }.min { a, b in
-            let back = (a: a.turnsBack(from: course), b: b.turnsBack(from: course))
-            if back.a != back.b { return !back.a }
-            return a.expectedTravelTime < b.expectedTravelTime
-        }
+        let allowed = RecoveryRules.allowed(
+            routes, route: { $0 }, whole: \.zoneCandidate, zones: zones, course: course, closed: closed
+        ).map { (route: $0, seconds: $0.expectedTravelTime + RecoveryRules.penalty(isLate: isLate($0), goesStraight: goesStraight($0))) }
+        guard let best = allowed.map(\.seconds).min() else { return nil }
+        return allowed.filter { $0.seconds <= best + RecoveryRules.tieSeconds }.min { a, b in
+            let turns = (a: RecoveryRules.turnCount(a.route), b: RecoveryRules.turnCount(b.route))
+            return turns.a != turns.b ? turns.a < turns.b : a.seconds < b.seconds
+        }?.route
     }
 
     /// Whether `route` is the same drive as `line`: about as long, and never far from it.

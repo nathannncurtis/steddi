@@ -84,7 +84,7 @@ struct TripArrivalPromptSheet: View {
                 }
             }
             .padding(.top, 20)
-            .padding(.horizontal, 16)
+            .padding(.horizontal, SteddiTheme.pageMargin)
             .padding(.bottom, 20)
             }
         }
@@ -95,8 +95,7 @@ struct TripArrivalPromptSheet: View {
                 Button(action: onNextLeg) {
                     Label("Start Next Leg", systemImage: "arrow.triangle.turn.up.right.diamond.fill")
                         .font(SteddiTheme.heading(16))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 14)
+                        .frame(maxWidth: .infinity, minHeight: SteddiTheme.mainButtonHeight)
                 }
                 .buttonStyle(.steddiPrimary)
 
@@ -128,7 +127,7 @@ struct TripArrivalPromptSheet: View {
                         .contentShape(Rectangle())
                 }
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, SteddiTheme.pageMargin)
             .padding(.top, 8)
             .padding(.bottom, 20)
             .background(SteddiTheme.surfacePrimary)

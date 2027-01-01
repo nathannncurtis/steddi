@@ -913,3 +913,33 @@ struct ThemeContrastTests {
         }
     }
 }
+
+@Suite("List pages in the theme's colors")
+struct PageColorsTests {
+    private static let pages: [(name: String, colors: PageColors, palette: ThemePalette)] = [
+        ("dark", .colors(for: .dark, isDark: true), .dark),
+        ("light", .colors(for: .light, isDark: false), .light),
+        ("grey", .colors(for: .grey, isDark: true), .grey)
+    ]
+
+    @Test("Each theme has a page of its own")
+    func themesDiffer() {
+        for (index, page) in Self.pages.enumerated() {
+            #expect(page.colors.page != page.colors.row, "\(page.name)")
+            for other in Self.pages.dropFirst(index + 1) {
+                #expect(page.colors.page != other.colors.page, "\(page.name) and \(other.name)")
+            }
+        }
+    }
+
+    @Test("Words, and links in the driver's color, read on the rows")
+    func wordsRead() {
+        for page in Self.pages {
+            #expect(ContrastRatio.ratio(page.palette.textPrimary, page.colors.row) >= 7, "\(page.name)")
+            for accent in SteddiTheme.AccentOption.allCases {
+                let link = SteddiTheme.textSafeAccent(accent.rgb, onSurface: page.palette.surfacePrimary)
+                #expect(ContrastRatio.ratio(link, page.colors.row) >= 4.5, "\(page.name), \(accent.rawValue)")
+            }
+        }
+    }
+}

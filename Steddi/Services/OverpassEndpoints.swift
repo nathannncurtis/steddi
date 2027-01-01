@@ -77,7 +77,7 @@ final class NetworkReturns {
     static let shared = NetworkReturns()
 
     private(set) var count = 0
-    private var isOnline = true
+    private(set) var isOnline = true
     private let monitor = NWPathMonitor()
 
     private init() {

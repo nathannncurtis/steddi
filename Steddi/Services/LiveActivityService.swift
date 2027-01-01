@@ -137,15 +137,18 @@ final class LiveActivityService {
         }
     }
 
-    /// Call on every accepted fix; redundant pushes are dropped here.
+    /// Call on every accepted fix, and every second while none comes in; redundant pushes are dropped here.
     func updateActivity(engine: NavigationEngine, isOffRoute: Bool = false, usualDeltaMinutes: Int? = nil) {
         guard isSessionActive, handoffTask == nil, engine.isNavigating else { return }
 
         var state = makeState(engine: engine, isOffRoute: isOffRoute)
         state.usualDeltaMinutes = usualDeltaMinutes
-        let staleDate = engine.navPose?.fixTimestamp.addingTimeInterval(Self.staleAfter)
+        state.gps = gpsNotice(engine)
+        var staleDate = engine.navPose?.fixTimestamp.addingTimeInterval(Self.staleAfter)
             ?? latest?.staleDate
             ?? now().addingTimeInterval(Self.staleAfter)
+        // The card knows the signal is gone, so it goes stale only when the app itself stops.
+        if state.gps != nil { staleDate = now().addingTimeInterval(Self.staleAfter) }
         latest = (state, staleDate)
 
         // iOS suspends the app soon after an arrival with the phone locked, so nothing could take it down later.
@@ -255,6 +258,8 @@ final class LiveActivityService {
         guard let lastPush else { return true }
         let old = lastPush.state
         if state.phase != old.phase
+            || state.gps != old.gps
+            || state.isRerouting != old.isRerouting
             || state.instruction != old.instruction
             || state.maneuverSymbol != old.maneuverSymbol
             || state.destinationName != old.destinationName
@@ -290,6 +295,14 @@ final class LiveActivityService {
 
     // MARK: - Content
 
+    private func gpsNotice(_ engine: NavigationEngine) -> NavigationAttributes.GPSNotice? {
+        switch engine.signal {
+        case .waiting: return .waiting
+        case .lost: return engine.secondsWithoutFix(now: now()) >= GPSSignal.lockScreenSeconds ? .lost : nil
+        case .good, .weak: return nil
+        }
+    }
+
     private func makeState(engine: NavigationEngine?, isOffRoute: Bool) -> NavigationAttributes.ContentState {
         var state = NavigationAttributes.ContentState(
             phase: .navigating,
@@ -312,6 +325,7 @@ final class LiveActivityService {
             state.phase = .arrived
         } else if isOffRoute {
             state.phase = .offRoute
+            state.isRerouting = engine.guidanceState == .rerouting
         }
         if !engine.instruction.isEmpty { state.instruction = engine.instruction }
         if !engine.stepDistance.isEmpty {

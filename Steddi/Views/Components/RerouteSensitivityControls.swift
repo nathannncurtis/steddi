@@ -32,7 +32,7 @@ struct RerouteExamplesView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Steddi suggests another route when it saves:")
+            Text("Steddi suggests another of your saved routes when it saves:")
                 .font(.caption)
                 .foregroundStyle(.secondary)
             ForEach(Self.remainingMinutes, id: \.self) { remaining in

@@ -8,11 +8,14 @@ struct PhoneRoute: Sendable {
     let seconds: TimeInterval
     /// From the end of the route to the place asked for, when no saved road goes nearer.
     let metersShort: Double
+    /// Where the last toll road on it ends; nil when the saved roads show none.
+    var lastTollMeters: Double?
 
     var fetched: FetchedRoute {
         FetchedRoute(
             polyline: polyline, steps: steps, expectedTravelTime: seconds,
-            distance: RouteGeometry.cumulativeDistances(polyline).last ?? 0, name: "", mkRoute: nil
+            distance: RouteGeometry.cumulativeDistances(polyline).last ?? 0, name: "", mkRoute: nil,
+            lastTollMeters: lastTollMeters
         )
     }
 }
@@ -29,7 +32,16 @@ enum PhoneRouteGap: Sendable, Equatable {
     case tooFar
     case tooSlow
 
-    func message(to name: String, unit: MeasurementUnit = .current) -> String {
+    /// Only a phone with no connection is told to look for a signal.
+    func message(to name: String, after trouble: AppleMapsTrouble, unit: MeasurementUnit = .current) -> String {
+        switch trouble {
+        case .nothingFound: return "Apple Maps found no road to \(name)."
+        case .busy: return "No route to \(name) right now. Try again in a moment."
+        case .offline: return offlineMessage(to: name, unit: unit)
+        }
+    }
+
+    private func offlineMessage(to name: String, unit: MeasurementUnit) -> String {
         func amount(_ meters: Double) -> String { SpokenText.stretchPhrase(meters: meters, unit: unit) }
         let reason: String
         switch self {
@@ -176,7 +188,8 @@ final class PhoneRouteFinder: PhoneRouteFinding {
             polyline: synthesis.coordinates,
             steps: WayBackSearch.clearOfStart(synthesis.steps, on: synthesis.coordinates),
             seconds: synthesis.freeFlowSeconds + LegSearch.delaySeconds([found], in: graph),
-            metersShort: RouteGeometry.haversineDistance(from: end, to: trip.to)
+            metersShort: RouteGeometry.haversineDistance(from: end, to: trip.to),
+            lastTollMeters: StepSynthesizer.lastTollMeters(found, in: graph)
         )
     }
 

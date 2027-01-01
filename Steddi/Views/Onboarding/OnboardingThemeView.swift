@@ -115,7 +115,7 @@ struct OnboardingThemeView: View {
             }
 
             VStack(spacing: 14) {
-                sectionTitle("Choose your look", subtitle: "Light, dark, or follow the sun and weather")
+                sectionTitle("Choose your look", subtitle: "Light, dark, or one that changes with the day")
                 VStack(spacing: 12) {
                     ForEach(themeCards, id: \.mode) { card in
                         themeCard(card)
@@ -123,7 +123,7 @@ struct OnboardingThemeView: View {
                 }
             }
         }
-        .padding(.horizontal, 24)
+        .padding(.horizontal, 28)
         .padding(.top, 32)
         .padding(.bottom, 24)
         // Cap the beat copy AND the @ScaledMetric swatch at the app's Dynamic Type
@@ -344,14 +344,14 @@ struct OnboardingThemeView: View {
                 // dark enough for near-white copy to clear ≥5:1 on every accent (a
                 // 0.18 wash dipped gold to ~4.4:1). Selection is reinforced by the
                 // on-surface border below and the checkmark.
-                RoundedRectangle(cornerRadius: 14)
+                RoundedRectangle(cornerRadius: SteddiTheme.radiusButton)
                     .fill(isSelected ? Color.white.opacity(0.12) : Color.white.opacity(0.05))
             )
             .overlay(
                 // Selected border in the row's on-surface foreground (near-black on
                 // light accents, near-white on dark) so the affordance reads on
                 // every tint — a fixed-white border washed out on the light accents.
-                RoundedRectangle(cornerRadius: 14)
+                RoundedRectangle(cornerRadius: SteddiTheme.radiusButton)
                     .stroke(isSelected ? onThemeCard(selected: true).opacity(0.8) : .clear, lineWidth: 2)
             )
         }

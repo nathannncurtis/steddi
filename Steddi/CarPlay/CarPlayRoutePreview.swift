@@ -1,8 +1,10 @@
 import Foundation
 import CoreLocation
+import Observation
 
 /// The routes offered before a drive starts. The minutes are the live-traffic ones, which arrive
 /// after the preview is already on screen.
+@Observable
 @MainActor
 final class CarPlayRoutePreview {
 
@@ -17,11 +19,11 @@ final class CarPlayRoutePreview {
     let preview: DrivePreview
     private(set) var selectedIndex = 0
     private(set) var minutes: Minutes = .loading
-    private(set) var loadTask: Task<Void, Never>?
+    @ObservationIgnored private(set) var loadTask: Task<Void, Never>?
 
-    var onChange: (() -> Void)?
+    @ObservationIgnored var onChange: (() -> Void)?
 
-    private let fetchETA: ETAFetch
+    @ObservationIgnored private let fetchETA: ETAFetch
 
     init(
         preview: DrivePreview,
@@ -65,22 +67,40 @@ final class CarPlayRoutePreview {
         onChange?()
     }
 
-    /// Nil while the live time is still loading. The live time is for the first route; the others
-    /// keep their planned difference from it. Without a live time the planned one is shown.
+    /// Nil while the live time is still loading. The live time is for the quickest route, which is not
+    /// the first one when that goes around a zone; the others keep their planned difference from it.
+    /// Without a live time the planned one is shown.
     func seconds(for index: Int) -> TimeInterval? {
-        guard let first = routes.first, routes.indices.contains(index) else { return nil }
+        guard let quickest = routes.map(\.expectedTravelTime).min(), routes.indices.contains(index) else { return nil }
         let planned = routes[index].expectedTravelTime
         switch minutes {
         case .loading: return nil
-        case .live(let live): return max(60, live + planned - first.expectedTravelTime)
+        case .live(let live): return max(60, live + planned - quickest)
         case .unavailable: return planned
         }
+    }
+
+    static let movingSpeedMPS = 4.47
+    static let leftMeters = 805.0
+
+    static func hasLeft(_ routes: [[CLLocationCoordinate2D]], at place: CLLocationCoordinate2D) -> Bool {
+        routes.allSatisfy { RouteGeometry.distance(from: place, toPolyline: $0) > leftMeters }
+    }
+
+    /// How a route compares with the quickest one. The live minutes come too late for this text.
+    static func detail(_ index: Int, seconds: [TimeInterval], distance: String) -> String {
+        guard seconds.count > 1, seconds.allSatisfy({ $0 > 0 }), let quickest = seconds.min() else { return distance }
+        if index == seconds.firstIndex(of: quickest) { return "Fastest, \(distance)" }
+        let minutes = Int((seconds[index] - quickest) / 60)
+        return minutes < 1
+            ? "Same time, \(distance)"
+            : "\(NavigationAttributes.ContentState.duration(minutes: minutes)) slower, \(distance)"
     }
 
     var startPlan: (plan: RoutePlan, context: DriveContext)? {
         guard let selectedRoute else { return nil }
         var context = preview.context
         context.preferences = preview.preferences
-        return (selectedRoute.adhocPlan, context)
+        return (selectedRoute.plan(isPicked: selectedIndex > 0), context)
     }
 }

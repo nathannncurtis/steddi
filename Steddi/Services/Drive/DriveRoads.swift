@@ -21,6 +21,14 @@ extension RoadAheadCache: DriveRoadSource {
 
 extension RoadLineMatcher: RoadLineMatching {}
 
+/// The road the car was last surely on, and the way it was going.
+struct RoadSighting {
+    let name: String
+    let heading: Double
+    let coordinate: CLLocationCoordinate2D
+    let at: Date
+}
+
 /// The roads around one drive: where the car is on them, which of them the route takes, and the
 /// way back to it.
 @MainActor
@@ -36,6 +44,7 @@ final class DriveRoads {
     private static let behindMeters = 1_500.0
     private static let aheadMeters = 30_000.0
     private static let sampleMeters = 100.0
+    private static let movingMPS = 2.5
 
     private let source: DriveRoadSource
     private let rerouter: OfflineRerouter
@@ -44,6 +53,8 @@ final class DriveRoads {
     private var checkedTiles: Set<RoadTile> = []
     private var covered: ClosedRange<Double>?
     private(set) var position: RoadPosition?
+    private(set) var sighting: RoadSighting?
+    private var movingCourse: Double?
     private(set) var trackTask: Task<Void, Never>?
 
     init(source: DriveRoadSource) {
@@ -64,16 +75,39 @@ final class DriveRoads {
     func stop() {
         follow([])
         position = nil
+        sighting = nil
+        movingCourse = nil
         source.stop()
+    }
+
+    func name(of position: RoadPosition) -> String? {
+        let label = source.roads(near: position.coordinate, radiusMeters: RoadMatcher.Tuning.reachMax)?
+            .label(of: position.edge)
+        return label?.name ?? label?.ref
     }
 
     /// Call once per fix, before guidance sees it.
     func read(_ fix: CLLocation) -> RoadReading {
         position = source.position(for: fix)
-        return RoadReading(
-            position: position,
-            graph: source.roads(near: fix.coordinate, radiusMeters: RoadMatcher.Tuning.reachMax)
-        )
+        let graph = source.roads(near: fix.coordinate, radiusMeters: RoadMatcher.Tuning.reachMax)
+        if fix.speed >= Self.movingMPS, fix.course >= 0 { movingCourse = fix.course }
+        if let graph, let name = name(in: graph), let movingCourse {
+            sighting = RoadSighting(name: name, heading: movingCourse, coordinate: fix.coordinate, at: fix.timestamp)
+        }
+        return RoadReading(position: position, graph: graph)
+    }
+
+    /// Nil unless the match is strong and on a real road, not a parking lot or a driveway.
+    private func name(in graph: RoadGraph) -> String? {
+        guard let position, position.confidence >= NavigationEngine.placementConfidence,
+              let node = graph.osmToIndex[position.fromNode],
+              let edge = graph.outEdgeRange(of: node).first(where: {
+                  graph.edges[Int($0)].osmWayID == position.wayID
+              }) else { return nil }
+        let roadClass = graph.edges[Int(edge)].roadClass
+        guard roadClass != .service, roadClass != .unknown else { return nil }
+        let label = graph.label(of: edge)
+        return [label?.name, label?.ref].compactMap { $0 }.first { !$0.isEmpty }
     }
 
     /// Lays the route out on its roads each time more of them are loaded.

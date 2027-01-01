@@ -1,3 +1,4 @@
+import StoreKit
 import SwiftUI
 
 /// Steddi's first-run flow: a cinematic-but-fast 4-beat experience that
@@ -14,29 +15,25 @@ import SwiftUI
 /// the `steddi://reset-onboarding` hook (both in PhoneSceneDelegate). Theme/accent
 /// selections are persisted and their change notifications posted only on
 /// completion, so the home screen never flashes a stale palette mid-flow. Skip is
-/// available on every beat except permissions, where the user makes an explicit
-/// allow/defer choice.
+/// at the top right of every beat except permissions, where iOS asks its question.
 struct OnboardingView: View {
     @AppStorage("hasCompletedOnboarding") private var hasCompletedOnboarding = false
     @AppStorage("accentColor") private var accentColor = SteddiTheme.AccentOption.lavender.rawValue
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(LocationService.self) private var locationService
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     @State private var coordinator = OnboardingCoordinator(offersSpotify: SpotifyAccount.shared.isOffered)
     @State private var showDonation = false
+    @State private var tips: [Product] = []
 
     // MARK: - Autoplay (showcase reel)
 
-    /// The cancellable per-beat autoplay timer. Keyed to `currentBeat`: tapping
-    /// Next or Skip cancels it and advances immediately; it's never armed under
-    /// Reduce Motion or VoiceOver (the user advances manually). Lives in the view,
-    /// not the coordinator, so the coordinator stays a pure, timer-free model.
+    /// Runs the coordinator's clock for a page that turns by itself.
     @State private var autoplayTask: Task<Void, Never>?
-    /// 0→1 dwell progress for the card's autoplay hairline.
-    @State private var autoplayProgress: Double = 0
-    /// True while an autoplay dwell is running for the current beat.
-    @State private var autoplayActive = false
 
     // MARK: - Fall-into-Home settle
 
@@ -55,11 +52,13 @@ struct OnboardingView: View {
         VStack(spacing: 0) {
             beatContent
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .simultaneousGesture(DragGesture(minimumDistance: 30).onEnded(turnPage))
 
             if !settling { footer }
         }
         .background(beatBackground.ignoresSafeArea())
-        .overlay(alignment: .topTrailing) { if !settling { skipIntroButton } }
+        .overlay(alignment: .topTrailing) { if !settling { skipButton } }
+        .simultaneousGesture(DragGesture(minimumDistance: 0).onChanged { _ in cancelAutoplay() })
         .overlay(alignment: .top) { settlePill }
         // The entire onboarding flow floats on a FIXED dark cinematic backdrop
         // (beatBackground == .black / the hero's dark map) regardless of the
@@ -75,10 +74,23 @@ struct OnboardingView: View {
         // Scheme returns `.dark` while onboarding is active). See that comment.
         .preferredColorScheme(.dark)
         .sheet(isPresented: $showDonation, onDismiss: beginSettle) {
-            DonationView(fromOnboarding: true)
+            DonationView(fromOnboarding: true, products: tips)
         }
-        .onChange(of: coordinator.currentBeat) { _, _ in
-            armAutoplayIfNeeded()
+        .task { tips = await DonationView.loadTips() }
+        .onChange(of: coordinator.currentBeat) { _, beat in
+            // Home then opens on the driver's position instead of flying there.
+            if beat == .music || beat == .emergency, !locationService.wasNeverAsked {
+                locationService.startUpdating()
+            }
+        }
+        .onChange(of: scenePhase, initial: true) { _, phase in
+            coordinator.isAppActive = phase == .active
+        }
+        .onChange(of: locationService.authorizationStatus) { _, status in
+            guard coordinator.locationAnswered(status) else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                if coordinator.currentBeat == .permissions { advance() }
+            }
         }
         .onDisappear { cancelAutoplay() }
     }
@@ -152,8 +164,10 @@ struct OnboardingView: View {
                 .glassEffectID("onboarding.beatCard", in: beatCardNamespace)
                 .glassEffectTransition(.matchedGeometry)
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 62) // align with Home's top bar (status-bar inset + 8)
+            .padding(.leading, HomeTopBar.margin)
+            .padding(.trailing, HomeTopBar.margin + HomeTopBar.buttonsWidth)
+            .padding(.top, HomeTopBar.inset)
+            .frame(maxHeight: .infinity, alignment: .top)
             .transition(.opacity)
             .accessibilityHidden(true)
         }
@@ -192,13 +206,14 @@ struct OnboardingView: View {
                     OnboardingShowpieceCard(
                         beat: coordinator.currentBeat,
                         accent: coordinator.selectedAccent.color,
-                        autoplayProgress: autoplayHairlineProgress,
+                        autoplayProgress: coordinator.autoplayProgress,
                         beatCardNamespace: beatCardNamespace
                     ) {
                         innerBeatContent
                             .id(coordinator.currentBeat)
                             .transition(beatTransition)
                     }
+                    .safeAreaPadding(.top, coordinator.currentBeat.allowsSkip ? 52 : 0)
                 }
             }
         }
@@ -223,10 +238,7 @@ struct OnboardingView: View {
 
         case .permissions:
             OnboardingPermissionsView(
-                onContinue: requestLocation,
-                onNotNow: { advance() },
-                accent: coordinator.selectedAccent,
-                onAccentLabel: coordinator.selectedAccent.contrastingGlyph
+                isRefused: coordinator.locationStep == .refused, accent: coordinator.selectedAccent
             )
 
         case .music:
@@ -235,13 +247,6 @@ struct OnboardingView: View {
         case .emergency:
             OnboardingEmergencyView(coordinator: coordinator)
         }
-    }
-
-    /// Progress 0→1 for the card's autoplay hairline, or `nil` when autoplay is
-    /// not armed for this beat (so the hairline is hidden). Driven by the per-beat
-    /// autoplay `Task` below.
-    private var autoplayHairlineProgress: Double? {
-        autoplayActive ? autoplayProgress : nil
     }
 
     /// Asymmetric beat transition: gentle fade-in, scale-and-fade out. Collapses
@@ -256,160 +261,142 @@ struct OnboardingView: View {
 
     // MARK: - Footer
 
-    @ViewBuilder
     private var footer: some View {
-        VStack(spacing: 16) {
-            // The hero's primary button waits for the draw-on to finish; other
-            // beats show it immediately.
-            if showsPrimaryButton {
-                Button {
-                    HapticService.shared.fire(.uiToggle)
-                    advance()
-                } label: {
-                    Text(coordinator.currentBeat.primaryLabel)
-                        .font(.headline)
-                        // On-fill label: the brand accents are light/mid-tone
-                        // hues, so a system-white label (what `.glassProminent`
-                        // paints) failed WCAG AA on the fill (gold ~2.4:1).
-                        // `contrastingGlyph` is the luminance-correct on-fill
-                        // color for the IN-FLIGHT accent (the picks aren't
-                        // persisted until completion, so `SteddiTheme.onAccent`
-                        // would lag a beat behind the live recolor).
-                        .foregroundStyle(coordinator.selectedAccent.contrastingGlyph)
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                        .contentShape(Capsule())
-                }
-                // The genuine primary CTA: a glass fill in the IN-FLIGHT brand
-                // hue (so it glows the user's chosen color live from the delight
-                // beat onward) with a luminance-correct on-fill label, instead of
-                // `.glassProminent` (which forces a white label that fails AA on
-                // the light accents).
-                .buttonStyle(.plain)
-                // Under Reduce Transparency / Increase Contrast, glass is off:
-                // paint a FULLY OPAQUE in-flight-accent capsule (not the default
-                // near-white `surfacePrimary` fallback, which would lose the brand
-                // accent on the dark cinematic flow). `fallbackProminent` makes the
-                // rendered surface exactly the in-flight accent — the same opaque
-                // hue `contrastingGlyph` above is computed for — so the on-fill
-                // label contrast stays correct (6–9:1) and matches the glass state.
-                .steddiGlass(
-                    tint: coordinator.selectedAccent.color,
-                    interactive: true,
-                    in: Capsule(),
-                    fallbackFill: coordinator.selectedAccent.color,
-                    fallbackProminent: true
-                )
-                .disabled(coordinator.isTransitioning)
-                .transition(.opacity)
-            }
-
-            // One skip control per beat. The autoplay showcase beats use the
-            // top-right "Skip setup" affordance instead (alongside "Next"), so we
-            // suppress the footer skip there to avoid two identical controls.
-            if coordinator.currentBeat.allowsSkip && !coordinator.currentBeat.autoAdvances {
-                Button("Skip setup") { skip() }
-                    .font(.subheadline)
-                    // The onboarding hero/card backdrop is a fixed dark cinematic
-                    // surface, not theme-colored — so the skip must stay light in
-                    // every resolved theme. A theme `textSecondary` would resolve
-                    // dark in Light and fail AA on the dark backdrop. Match the
-                    // hero copy's near-white (mirrors `skipIntroButton`).
-                    .foregroundStyle(.white.opacity(0.85))
-                    // The ~20pt subheadline label leaves the bare button far under
-                    // the 44pt HIG hit-target floor the rest of the app enforces.
-                    // Expand the tappable region to 44pt (visual text unchanged),
-                    // matching the floors HomeView / the sheet tabs already pin.
-                    .frame(minHeight: 44)
-                    .contentShape(Rectangle())
-                    .disabled(coordinator.isTransitioning)
-                    .accessibilityHint("Skips the rest of setup and goes to the app")
-            }
+        Button {
+            guard coordinator.bottomButtonWorks() else { return }
+            HapticService.shared.fire(.uiToggle)
+            goForward()
+        } label: {
+            Text(coordinator.primaryLabel)
+                .font(.headline)
+                // On-fill label: the brand accents are light/mid-tone
+                // hues, so a system-white label (what `.glassProminent`
+                // paints) failed WCAG AA on the fill (gold ~2.4:1).
+                // `contrastingGlyph` is the luminance-correct on-fill
+                // color for the IN-FLIGHT accent (the picks aren't
+                // persisted until completion, so `SteddiTheme.onAccent`
+                // would lag a beat behind the live recolor).
+                .foregroundStyle(coordinator.selectedAccent.contrastingGlyph)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .contentShape(Capsule())
         }
+        // The genuine primary CTA: a glass fill in the IN-FLIGHT brand
+        // hue (so it glows the user's chosen color live from the delight
+        // beat onward) with a luminance-correct on-fill label, instead of
+        // `.glassProminent` (which forces a white label that fails AA on
+        // the light accents).
+        .buttonStyle(.plain)
+        // Under Reduce Transparency / Increase Contrast, glass is off:
+        // paint a FULLY OPAQUE in-flight-accent capsule (not the default
+        // near-white `surfacePrimary` fallback, which would lose the brand
+        // accent on the dark cinematic flow). `fallbackProminent` makes the
+        // rendered surface exactly the in-flight accent — the same opaque
+        // hue `contrastingGlyph` above is computed for — so the on-fill
+        // label contrast stays correct (6–9:1) and matches the glass state.
+        .steddiGlass(
+            tint: coordinator.selectedAccent.color,
+            interactive: true,
+            in: Capsule(),
+            fallbackFill: coordinator.selectedAccent.color,
+            fallbackProminent: true
+        )
+        .disabled(coordinator.isTransitioning)
+        // The hero's button keeps its place while the route draws, so it never moves.
+        .opacity(showsPrimaryButton ? 1 : 0)
+        .allowsHitTesting(showsPrimaryButton)
+        .accessibilityHidden(!showsPrimaryButton)
+        .animation(SteddiMotion.resolve(.easeOut(duration: 0.3)), value: showsPrimaryButton)
         .padding(.horizontal, 24)
         .padding(.bottom, 32)
         .padding(.top, 8)
     }
 
-    /// Permissions has its own in-card Continue/Not-now buttons, so the footer's
-    /// primary is hidden there. The hero shows it only once its animation lands.
     private var showsPrimaryButton: Bool {
-        switch coordinator.currentBeat {
-        case .permissions: return false
-        case .hero: return coordinator.heroAnimationComplete
-        default: return true
-        }
+        coordinator.currentBeat != .hero || coordinator.heroAnimationComplete
     }
 
-    /// The single skip control for the autoplaying showcase beats. Labeled
-    /// "Skip setup" (not "Skip intro") because it ends the *entire* onboarding —
-    /// not just the showcase reel — so the scope is unambiguous. The footer skip
-    /// is suppressed on these beats so this is the only skip affordance shown.
-    /// Hidden on the hero (footer skip) and on `permissions` (no skip there).
+    /// Ends the whole of setup, so it says "Skip setup". Permissions has none, because iOS asks there.
     @ViewBuilder
-    private var skipIntroButton: some View {
-        if coordinator.currentBeat.autoAdvances {
-            Button("Skip setup") { skip() }
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(.white.opacity(0.85))
-                .padding(.horizontal, 16)
-                // The ~20pt label + 8pt vpad landed the hit target at ~36pt, under
-                // the 44pt HIG floor the app enforces everywhere else. Pin a 44pt
-                // hit region (visual text unchanged) BEFORE the outer edge insets
-                // that position it in the top-trailing corner.
-                .frame(minWidth: 44, minHeight: 44)
-                .contentShape(Rectangle())
-                .padding(.top, 8)
-                .padding(.trailing, 12)
-                .disabled(coordinator.isTransitioning)
-                .transition(.opacity)
-                .accessibilityLabel("Skip setup")
-                .accessibilityHint("Skips the rest of setup and goes to the app")
+    private var skipButton: some View {
+        if coordinator.currentBeat.allowsSkip {
+            Button { skip() } label: {
+                Text("Skip setup")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.white.opacity(0.85))
+                    .padding(.horizontal, 16)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .padding(.top, 8)
+            .padding(.trailing, 12)
+            .disabled(coordinator.isTransitioning)
+            .transition(.opacity)
+            .accessibilityHint("Skips the rest of setup and goes to the app")
         }
     }
 
     // MARK: - Autoplay control
 
-    /// Arm the per-beat autoplay dwell if this beat auto-advances and motion is
-    /// allowed. Cancels any prior dwell first. The dwell drives `autoplayProgress`
-    /// 0→1 over `TransitionKit.onboardingBeatDwell`, then advances. Disabled
-    /// entirely under Reduce Motion or VoiceOver — the user advances manually.
-    private func armAutoplayIfNeeded() {
+    /// Never under Reduce Motion, VoiceOver or the accessibility text sizes, which need more time to read.
+    private func armAutoplay() {
         cancelAutoplay()
-        guard coordinator.currentBeat.autoAdvances,
-              SteddiMotion.shouldAnimate,
-              !UIAccessibility.isVoiceOverRunning else {
-            return
-        }
-        autoplayActive = true
-        autoplayProgress = 0
-        let dwell = TransitionKit.onboardingBeatDwell
-        let start = Date()
+        coordinator.startClock(
+            canAutoplay: SteddiMotion.shouldAnimate && !UIAccessibility.isVoiceOverRunning
+                && !dynamicTypeSize.isAccessibilitySize
+        )
+        guard coordinator.elapsed != nil else { return }
+        let coordinator = self.coordinator
         autoplayTask = Task { @MainActor in
-            // Tick the hairline at ~60fps until the dwell elapses, then advance.
+            var last = Date()
             while !Task.isCancelled {
-                let elapsed = Date().timeIntervalSince(start)
-                autoplayProgress = min(1, elapsed / dwell)
-                if elapsed >= dwell { break }
                 try? await Task.sleep(nanoseconds: 16_000_000)
+                let now = Date()
+                // A suspended app comes back with one long step, which is not time spent reading.
+                let isDue = coordinator.tick(by: min(0.1, now.timeIntervalSince(last)))
+                last = now
+                if isDue { break }
             }
             guard !Task.isCancelled else { return }
-            autoplayActive = false
+            coordinator.pageTurnedItself()
             advance()
         }
     }
 
-    /// Cancel the current autoplay dwell (on tap-through, skip, or teardown).
     private func cancelAutoplay() {
         autoplayTask?.cancel()
         autoplayTask = nil
-        autoplayActive = false
-        autoplayProgress = 0
+        coordinator.stopClock()
     }
 
     // MARK: - Flow control
 
-    /// Advance one beat, or finish the flow when there's no next beat. A user tap
-    /// (or the autoplay timer firing) cancels any in-flight dwell first.
+    /// Next, or iOS's question on the location page.
+    private func goForward() {
+        guard coordinator.currentBeat == .permissions,
+              !coordinator.continueFromLocation(locationService.authorizationStatus) else {
+            advance()
+            return
+        }
+        locationService.requestPermission()
+    }
+
+    /// Left for the next page and right for the one before. The last page waits for Get Started, and the
+    /// location page for an answer to iOS's question.
+    private func turnPage(_ swipe: DragGesture.Value) {
+        let across = swipe.translation.width
+        guard abs(across) > 60, abs(across) > 2 * abs(swipe.translation.height),
+              !coordinator.isTransitioning else { return }
+        if across > 0 {
+            cancelAutoplay()
+            animateTurn { coordinator.goBack() }
+        } else if showsPrimaryButton, coordinator.hasNextBeat,
+                  coordinator.currentBeat != .permissions || !locationService.wasNeverAsked {
+            advance()
+        }
+    }
+
+    /// Advance one beat, or finish the flow when there's no next beat.
     private func advance() {
         guard !coordinator.isTransitioning else { return }
         cancelAutoplay()
@@ -417,11 +404,16 @@ struct OnboardingView: View {
             finishFlow()
             return
         }
+        animateTurn { coordinator.advance() }
+        armAutoplay()
+    }
+
+    private func animateTurn(_ turn: () -> Bool) {
         coordinator.isTransitioning = true
         // The card's glass morph rides this same withAnimation, so it's
         // Reduce-Motion-gated automatically (resolves to nil → instant).
         withAnimation(SteddiMotion.resolve(.easeInOut(duration: 0.35))) {
-            _ = coordinator.advance()
+            _ = turn()
         }
         // Re-enable the footer after the transition window (instant under Reduce
         // Motion so it never sticks disabled).
@@ -435,45 +427,37 @@ struct OnboardingView: View {
     private func skip() {
         guard !coordinator.isTransitioning else { return }
         cancelAutoplay()
-        finishFlow()
-    }
-
-    /// Request location in-context. Advancing happens immediately — the system
-    /// prompt floats over beat 3, and any grant flows into the map later.
-    private func requestLocation() {
-        locationService.requestPermission()
-        advance()
+        persistSelections()
+        beginSettle()
     }
 
     /// Persist selections, post deferred theme/accent notifications, then run the
-    /// completion path (donation sheet, which flips the gate on dismiss).
+    /// completion path: the tip sheet when its tips have loaded, and then Home.
     private func finishFlow() {
         persistSelections()
-        showDonation = true
+        if tips.isEmpty { beginSettle() } else { showDonation = true }
     }
 
     /// Write the in-flight accent/theme picks to their shared stores and notify
     /// observers — only now, so the home screen renders the final palette once.
     private func persistSelections() {
+        OnboardingCoordinator.markFinished()
         accentColor = coordinator.selectedAccent.rawValue
         NotificationCenter.default.post(name: .steddiAccentColorChanged, object: nil)
 
         // Route the theme mode through the engine: it persists, syncs the legacy
         // "themeMode" shadow for map surfaces, and posts .steddiThemeModeChanged.
         ThemeEngine.shared.baseMode = coordinator.selectedTheme
-
-        if let phone = coordinator.emergencyContact {
-            EmergencyContactStore.shared.save(phone)
-        }
     }
 
-    /// After the donation sheet dismisses, play the fall-into-Home settle (the
+    /// Play the fall-into-Home settle (the
     /// beat card morphs into the "Where to?" pill) and *then* flip the gate so the
     /// root swaps to Home — whose search pill is already glass at the same spot —
     /// reading as one continuous move. Under Reduce Motion the morph is skipped and
     /// the gate flips on the next runloop (an instant cross-dissolve to Home).
     private func beginSettle() {
-        guard SteddiMotion.shouldAnimate else {
+        // Home has no search field at the top in landscape.
+        guard SteddiMotion.shouldAnimate, verticalSizeClass != .compact else {
             completeOnboarding()
             return
         }
