@@ -293,6 +293,7 @@ final class VoiceGuidanceService: GuidanceSpeaking {
     func guidanceEnded(finishingSentence: Bool) {
         isGuiding = false
         ducking.setRingingKeepsSound(false)
+        waitingForQuiet.removeAll()
         arbiter.keepOnlyArrivalWaiting()
         guard finishingSentence, !arbiter.isIdle else {
             stop()
