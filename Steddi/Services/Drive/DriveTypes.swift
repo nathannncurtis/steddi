@@ -146,6 +146,32 @@ struct DrivePreview {
     var preferences: RoutePreferences
     /// One for each route.
     var zoneEffects: [ZoneEffect] = []
+    var address: String?
+    /// When the routes were asked for.
+    var foundAt: Date?
+
+    /// Older than this, the minutes say little about the traffic now.
+    static let oldSeconds: TimeInterval = 3 * 60
+    /// This far from where the routes begin, the car has already set off.
+    static let leftStartMeters: CLLocationDistance = 150
+
+    func isOld(at now: Date) -> Bool {
+        foundAt.map { now.timeIntervalSince($0) >= Self.oldSeconds } ?? false
+    }
+
+    /// "Via" and the road, as in the car. A number where the name is missing or says nothing.
+    func choiceName(_ index: Int) -> String {
+        guard routes.indices.contains(index) else { return "" }
+        let name = routes[index].name
+        let isOnlyOne = routes.filter { $0.name == name }.count == 1
+        return name.isEmpty || !isOnlyOne ? "Route \(index + 1)" : "Via \(name)"
+    }
+
+    /// Where the route picked before is among these.
+    func index(of picked: FetchedRoute) -> Int {
+        routes.firstIndex { DriveRouteChoice.follows($0.polyline, picked.polyline) }
+            ?? routes.firstIndex { !$0.name.isEmpty && $0.name == picked.name } ?? 0
+    }
 
     /// `dodged` are the zones on the roads Apple offered before a way around them was built.
     static func zoneEffects(

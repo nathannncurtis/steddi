@@ -1118,6 +1118,9 @@ final class NavigationStateManager {
     func updateIdleCommuteETA(commuteName: String?, destinationName: String?, etaMinutes: Int) {
         guard !isNavigating else { return }
         guard etaMinutes > 0 else { return }
+        CheckedCommute.shared.note(
+            commute: commuteName, destination: destinationName, minutes: etaMinutes, at: Date()
+        )
 
         if let commuteName {
             widgetDefaults?.set(commuteName, forKey: Self.kCommuteName)

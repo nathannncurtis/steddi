@@ -1,8 +1,10 @@
 import Foundation
 import CoreLocation
+import Observation
 
 /// The routes offered before a drive starts. The minutes are the live-traffic ones, which arrive
 /// after the preview is already on screen.
+@Observable
 @MainActor
 final class CarPlayRoutePreview {
 
@@ -17,11 +19,11 @@ final class CarPlayRoutePreview {
     let preview: DrivePreview
     private(set) var selectedIndex = 0
     private(set) var minutes: Minutes = .loading
-    private(set) var loadTask: Task<Void, Never>?
+    @ObservationIgnored private(set) var loadTask: Task<Void, Never>?
 
-    var onChange: (() -> Void)?
+    @ObservationIgnored var onChange: (() -> Void)?
 
-    private let fetchETA: ETAFetch
+    @ObservationIgnored private let fetchETA: ETAFetch
 
     init(
         preview: DrivePreview,

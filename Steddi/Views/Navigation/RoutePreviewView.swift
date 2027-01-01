@@ -5,14 +5,29 @@ struct RoutePreviewView: View {
     let preview: DrivePreview
     let onStart: (Int) -> Void
     let onCancel: () -> Void
+    /// Back after a while away: shows newer routes and says where the picked one went, or nil.
+    let onReturn: (Int) async -> Int?
 
     @AppStorage("accentColor") private var accentColor = "lavender"
     @AppStorage(ThemeModeEx.defaultsKey) private var themeModeEx: String = ThemeModeEx.dynamic.rawValue
     @State private var selectedIndex = 0
     @State private var cardHeight: CGFloat = 0
+    @State private var choices: RouteChoices
+    @State private var isLookingAgain = false
+
+    init(
+        preview: DrivePreview, onStart: @escaping (Int) -> Void, onCancel: @escaping () -> Void,
+        onReturn: @escaping (Int) async -> Int?
+    ) {
+        self.preview = preview
+        self.onStart = onStart
+        self.onCancel = onCancel
+        self.onReturn = onReturn
+        _choices = State(initialValue: RouteChoices(preview))
+    }
 
     private var routes: [FetchedRoute] { preview.routes }
-    private var activeRoute: FetchedRoute { routes[min(selectedIndex, routes.count - 1)] }
+    private var pickedIndex: Int { min(selectedIndex, routes.count - 1) }
 
     private var highContrast: Bool { DisplayModeService.shared.useHighContrast }
 
@@ -26,8 +41,8 @@ struct RoutePreviewView: View {
             let layout = RoutePreviewLayout(safeSize: space.size, insets: space.safeAreaInsets)
             ZStack {
                 NavigationPreviewMap(
-                    lines: routes.map(\.line),
-                    selectedIndex: selectedIndex,
+                    lines: choices.lines,
+                    selectedIndex: pickedIndex,
                     padding: cardHeight > 0 ? layout.mapPadding(cardHeight: cardHeight) : nil,
                     margins: layout.mapMargins(cardHeight: cardHeight),
                     onSelect: { selectedIndex = $0 }
@@ -40,6 +55,16 @@ struct RoutePreviewView: View {
             }
         }
         .preferredColorScheme(resolvedColorScheme)
+        .onAppear { choices.times.load() }
+        .onDisappear { choices.times.cancel() }
+        .onChange(of: preview.foundAt) {
+            choices.times.cancel()
+            choices = RouteChoices(preview)
+            choices.times.load()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            lookAgain()
+        }
     }
 
     private func card(_ layout: RoutePreviewLayout) -> some View {
@@ -66,29 +91,64 @@ struct RoutePreviewView: View {
         .padding(layout.cardMargins)
     }
 
+    /// Every route's details are laid out, so that picking another one never changes the card's size.
     private var details: some View {
         VStack(spacing: 16) {
-            Text(preview.context.destinationName)
-                .font(SteddiTheme.body(16, highContrast: highContrast))
-                .foregroundStyle(SteddiTheme.textSecondary(highContrast: highContrast))
-                .multilineTextAlignment(.center)
-                .lineLimit(2)
-                .minimumScaleFactor(0.7)
-
-            HStack(spacing: 24) {
-                figure(travelTime.value, caption: travelTime.unit)
-
-                Rectangle()
-                    .fill(SteddiTheme.textMuted.opacity(0.3))
-                    .frame(width: 1, height: 40)
-
-                figure(NavigationEngine.formatDistance(activeRoute.distance), caption: "distance")
+            VStack(spacing: 2) {
+                Text(preview.context.destinationName)
+                    .font(SteddiTheme.body(16, highContrast: highContrast))
+                    .foregroundStyle(SteddiTheme.textSecondary(highContrast: highContrast))
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.7)
+                if let address = preview.address, !address.isEmpty, address != preview.context.destinationName {
+                    Text(address)
+                        .font(SteddiTheme.body(12, highContrast: highContrast))
+                        .foregroundStyle(SteddiTheme.textMuted(highContrast: highContrast))
+                        .lineLimit(1)
+                }
             }
 
-            if !routeIndicators.isEmpty {
+            ZStack(alignment: .top) {
+                ForEach(routes.indices, id: \.self) { index in
+                    figures(index)
+                        .opacity(index == pickedIndex ? 1 : 0)
+                        .accessibilityHidden(index != pickedIndex)
+                }
+            }
+        }
+    }
+
+    private func figures(_ index: Int) -> some View {
+        VStack(spacing: 16) {
+            VStack(spacing: 6) {
+                HStack(spacing: 24) {
+                    figure(minutes(index), caption: "time")
+
+                    Rectangle()
+                        .fill(SteddiTheme.textMuted.opacity(0.3))
+                        .frame(width: 1, height: 40)
+
+                    figure(NavigationEngine.formatDistance(routes[index].distance), caption: "distance")
+                }
+
+                TimelineView(.everyMinute) { moment in
+                    Text("Arrives \(moment.date.addingTimeInterval(seconds(index)).formatted(date: .omitted, time: .shortened))")
+                        .font(SteddiTheme.body(15, highContrast: highContrast))
+                        .foregroundStyle(
+                            isLookingAgain
+                                ? SteddiTheme.textMuted(highContrast: highContrast)
+                                : SteddiTheme.textSecondary(highContrast: highContrast)
+                        )
+                        .lineLimit(1)
+                }
+            }
+
+            let indicators = routeIndicators(index)
+            if !indicators.isEmpty {
                 ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 8) { indicatorChips }
-                    VStack(spacing: 8) { indicatorChips }
+                    HStack(spacing: 8) { chips(indicators) }
+                    VStack(spacing: 8) { chips(indicators) }
                 }
                 .frame(maxWidth: .infinity)
             }
@@ -99,8 +159,8 @@ struct RoutePreviewView: View {
         ScrollViewReader { scroller in
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 10) {
-                    ForEach(Array(routes.enumerated()), id: \.offset) { index, route in
-                        routeChip(route, index: index)
+                    ForEach(routes.indices, id: \.self) { index in
+                        routeChip(index)
                     }
                 }
                 .padding(.horizontal, 4)
@@ -118,7 +178,7 @@ struct RoutePreviewView: View {
         VStack(spacing: 4) {
             Text(value)
                 .font(SteddiTheme.mono(36))
-                .foregroundStyle(SteddiTheme.textPrimary)
+                .foregroundStyle(isLookingAgain ? SteddiTheme.textMuted(highContrast: highContrast) : SteddiTheme.textPrimary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.5)
             Text(caption)
@@ -130,14 +190,14 @@ struct RoutePreviewView: View {
     }
 
     private var actionButtons: some View {
-        HStack(spacing: 12) {
+        OneToTwoRow(spacing: 12) {
             Button(action: onCancel) {
                 actionLabel("Cancel", weight: .medium)
             }
             .buttonStyle(.steddiGlass)
 
             Button {
-                onStart(selectedIndex)
+                onStart(pickedIndex)
             } label: {
                 actionLabel("Start", weight: .semibold)
             }
@@ -156,16 +216,28 @@ struct RoutePreviewView: View {
             .contentShape(Capsule())
     }
 
-    private var travelTime: NavTrip {
-        var readout = NavReadout()
-        readout.etaMinutes = Int(ceil(activeRoute.expectedTravelTime / 60))
-        return NavDisplay.trip(readout)
+    /// The planned time until the live one is there.
+    private func seconds(_ index: Int) -> TimeInterval {
+        choices.times.seconds(for: index) ?? routes[index].expectedTravelTime
+    }
+
+    private func minutes(_ index: Int) -> String {
+        NavigationAttributes.ContentState.duration(minutes: Int(ceil(seconds(index) / 60)))
+    }
+
+    private func lookAgain() {
+        guard preview.isOld(at: Date()), !isLookingAgain else { return }
+        isLookingAgain = true
+        Task {
+            if let kept = await onReturn(pickedIndex) { selectedIndex = kept }
+            isLookingAgain = false
+        }
     }
 
     // MARK: - Route Indicators
 
-    private var routeIndicators: [RoutePreviewIndicator] {
-        preview.labels(for: selectedIndex).map {
+    private func routeIndicators(_ index: Int) -> [RoutePreviewIndicator] {
+        preview.labels(for: index).map {
             RoutePreviewIndicator(
                 symbol: SteddiRoutePrefBadge.symbol(for: $0),
                 label: $0,
@@ -174,8 +246,8 @@ struct RoutePreviewView: View {
         }
     }
 
-    private var indicatorChips: some View {
-        ForEach(routeIndicators) { indicatorChip($0) }
+    private func chips(_ indicators: [RoutePreviewIndicator]) -> some View {
+        ForEach(indicators) { indicatorChip($0) }
     }
 
     private func indicatorChip(_ indicator: RoutePreviewIndicator) -> some View {
@@ -201,8 +273,8 @@ struct RoutePreviewView: View {
         )
     }
 
-    private func routeChip(_ route: FetchedRoute, index: Int) -> some View {
-        let isSelected = index == selectedIndex
+    private func routeChip(_ index: Int) -> some View {
+        let isSelected = index == pickedIndex
         return Button {
             selectedIndex = index
         } label: {
@@ -214,16 +286,16 @@ struct RoutePreviewView: View {
                             .foregroundStyle(SteddiTheme.warmRedText)
                             .accessibilityLabel("Passes through a no-go zone")
                     }
-                    Text(index == 0 ? "Primary" : "Alt \(index)")
-                        .font(SteddiTheme.body(12, highContrast: highContrast))
+                    Text(preview.choiceName(index))
+                        .font(SteddiTheme.body(13, highContrast: highContrast))
                         .lineLimit(1)
-                        .minimumScaleFactor(0.7)
                 }
-                Text(NavigationAttributes.ContentState.duration(minutes: Int(ceil(route.expectedTravelTime / 60))))
+                Text(minutes(index))
                     .font(SteddiTheme.mono(14))
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
             }
+            .frame(minWidth: 84, maxWidth: 190)
             .foregroundStyle(isSelected ? SteddiTheme.textPrimary : SteddiTheme.textMuted(highContrast: highContrast))
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
@@ -301,6 +373,44 @@ struct RoutePreviewLayout: Equatable {
             bottom: isSideCard ? insets.bottom + 32 : min(cardHeight, maxCardHeight) + 24,
             right: isSideCard ? cardWidth + cardMargins.trailing + 24 : insets.trailing + 32
         )
+    }
+}
+
+/// The lines and the live times of one set of routes.
+@MainActor
+final class RouteChoices {
+    let lines: [MKPolyline]
+    let times: CarPlayRoutePreview
+
+    init(_ preview: DrivePreview) {
+        lines = preview.routes.map(\.line)
+        times = CarPlayRoutePreview(preview: preview)
+    }
+}
+
+/// Two buttons side by side, the second twice as wide as the first.
+struct OneToTwoRow: Layout {
+    let spacing: CGFloat
+
+    private func widths(in width: CGFloat) -> [CGFloat] {
+        let first = max(0, (width - spacing) / 3)
+        return [first, first * 2]
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.replacingUnspecifiedDimensions(by: CGSize(width: 320, height: 52)).width
+        let heights = zip(subviews, widths(in: width)).map { view, width in
+            view.sizeThatFits(ProposedViewSize(width: width, height: nil)).height
+        }
+        return CGSize(width: width, height: heights.max() ?? 0)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX
+        for (view, width) in zip(subviews, widths(in: bounds.width)) {
+            view.place(at: CGPoint(x: x, y: bounds.minY), proposal: ProposedViewSize(width: width, height: bounds.height))
+            x += width + spacing
+        }
     }
 }
 
@@ -385,7 +495,11 @@ struct NavigationPreviewMap: UIViewRepresentable {
         view.map.addGestureRecognizer(
             UITapGestureRecognizer(target: coordinator, action: #selector(Coordinator.handleTap(_:)))
         )
-        view.onResize = { [weak coordinator] in coordinator?.fit(animated: false) }
+        coordinator.noticesMoves(of: view.map)
+        view.onResize = { [weak coordinator] in
+            coordinator?.isMoved = false
+            coordinator?.fit(animated: false)
+        }
         coordinator.map = view.map
         return view
     }
@@ -398,22 +512,34 @@ struct NavigationPreviewMap: UIViewRepresentable {
             let isFirst = coordinator.padding == nil
             coordinator.padding = padding
             view.map.layoutMargins = margins
-            coordinator.fit(animated: !isFirst)
+            if !coordinator.isMoved { coordinator.fit(animated: !isFirst) }
         }
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     @MainActor
-    final class Coordinator: NSObject, MKMapViewDelegate {
+    final class Coordinator: NSObject, MKMapViewDelegate, UIGestureRecognizerDelegate {
+        static let drawSeconds: TimeInterval = 0.6
+
         weak var map: MKMapView?
         var padding: UIEdgeInsets?
         var onSelect: ((Int) -> Void)?
+        /// The driver moved the map, so it stays where they put it.
+        var isMoved = false
         private var lines: [MKPolyline] = []
         private var selected = 0
+        private var puckCourse = PuckCourse()
+        private var drawnFrom: CFTimeInterval?
+        private var drawLink: CADisplayLink?
+        private let renderers = NSHashTable<RouteDrawRenderer>.weakObjects()
 
         func show(_ lines: [MKPolyline], selected: Int) {
             guard let map else { return }
+            let isNew = !self.lines.elementsEqual(lines) { $0 === $1 }
+            guard isNew || selected != self.selected else { return }
+            if isNew, SteddiMotion.shouldAnimate { startDrawing() }
+            let isReplaced = isNew && !self.lines.isEmpty
             map.removeOverlays(map.overlays)
             // Set before adding overlays: MapKit may ask for the renderer inside addOverlay.
             self.lines = lines
@@ -422,6 +548,62 @@ struct NavigationPreviewMap: UIViewRepresentable {
                 map.addOverlay(line, level: .aboveRoads)
             }
             if lines.indices.contains(selected) { map.addOverlay(lines[selected], level: .aboveRoads) }
+            if isReplaced {
+                isMoved = false
+                fit(animated: true)
+            }
+        }
+
+        private var drawn: CGFloat {
+            guard let drawnFrom else { return 1 }
+            return CGFloat(RouteDrawGeometry.easeOut((CACurrentMediaTime() - drawnFrom) / Self.drawSeconds))
+        }
+
+        private func startDrawing() {
+            drawLink?.invalidate()
+            drawnFrom = CACurrentMediaTime()
+            let link = CADisplayLink(target: DrawLinkProxy(self), selector: #selector(DrawLinkProxy.tick(_:)))
+            link.add(to: .main, forMode: .common)
+            drawLink = link
+        }
+
+        fileprivate func drawMore() {
+            let drawn = self.drawn
+            renderers.allObjects.forEach { $0.animationProgress = drawn }
+            guard drawn >= 1 else { return }
+            drawnFrom = nil
+            stopDrawing()
+        }
+
+        func stopDrawing() {
+            drawLink?.invalidate()
+            drawLink = nil
+        }
+
+        func noticesMoves(of map: MKMapView) {
+            let doubleTap = UITapGestureRecognizer(target: self, action: #selector(handleMove(_:)))
+            doubleTap.numberOfTapsRequired = 2
+            let moves: [UIGestureRecognizer] = [
+                UIPanGestureRecognizer(target: self, action: #selector(handleMove(_:))),
+                UIPinchGestureRecognizer(target: self, action: #selector(handleMove(_:))),
+                doubleTap,
+            ]
+            for move in moves {
+                move.delegate = self
+                move.cancelsTouchesInView = false
+                map.addGestureRecognizer(move)
+            }
+        }
+
+        @objc private func handleMove(_ recognizer: UIGestureRecognizer) {
+            if recognizer.state == .began || recognizer.state == .ended { isMoved = true }
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            true
         }
 
         func fit(animated: Bool) {
@@ -453,18 +635,58 @@ struct NavigationPreviewMap: UIViewRepresentable {
 
         func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
             guard let polyline = overlay as? MKPolyline else { return MKOverlayRenderer(overlay: overlay) }
-            let renderer = CasedPolylineRenderer(polyline: polyline)
+            let renderer = RouteDrawRenderer(polyline: polyline)
+            renderer.casingColor = .clear
+            renderer.animationProgress = drawn
+            renderers.add(renderer)
             if lines.indices.contains(selected), polyline === lines[selected] {
                 renderer.strokeColor = SteddiTheme.accentUIColor
                 renderer.lineWidth = 6
             } else {
                 renderer.strokeColor = SteddiTheme.accentUIColor.withAlphaComponent(0.5)
                 renderer.lineWidth = 5
-                renderer.casingColor = RouteCasing.current.withAlphaComponent(0.35)
             }
             renderer.lineCap = .round
             renderer.lineJoin = .round
             return renderer
         }
+
+        func mapView(_ mapView: MKMapView, viewFor annotation: MKAnnotation) -> MKAnnotationView? {
+            guard annotation is MKUserLocation else { return nil }
+            let view = mapView.dequeueReusableAnnotationView(withIdentifier: "SteddiPuck")
+                ?? MKAnnotationView(annotation: annotation, reuseIdentifier: "SteddiPuck")
+            view.image = SteddiMapContainer.makePuckImage()
+            view.canShowCallout = false
+            return view
+        }
+
+        func mapView(_ mapView: MKMapView, didUpdate userLocation: MKUserLocation) {
+            guard let fix = userLocation.location else { return }
+            puckCourse.note(fix)
+            turnPuck(on: mapView)
+        }
+
+        func mapViewDidChangeVisibleRegion(_ mapView: MKMapView) { turnPuck(on: mapView) }
+
+        private func turnPuck(on map: MKMapView) {
+            map.view(for: map.userLocation)?.transform = CGAffineTransform(
+                rotationAngle: puckCourse.turn(mapHeading: map.camera.heading)
+            )
+        }
+    }
+
+    static func dismantleUIView(_ view: SizedMapView, coordinator: Coordinator) { coordinator.stopDrawing() }
+}
+
+/// CADisplayLink retains its target; this breaks the cycle.
+@MainActor
+private final class DrawLinkProxy: NSObject {
+    private weak var coordinator: NavigationPreviewMap.Coordinator?
+
+    init(_ coordinator: NavigationPreviewMap.Coordinator) { self.coordinator = coordinator }
+
+    @objc func tick(_ link: CADisplayLink) {
+        guard let coordinator else { return link.invalidate() }
+        coordinator.drawMore()
     }
 }

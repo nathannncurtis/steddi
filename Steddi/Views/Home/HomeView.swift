@@ -234,6 +234,11 @@ struct HomeView: View {
                     },
                     onCancel: {
                         self.preview = nil
+                    },
+                    onReturn: { picked in
+                        guard let newer = await session.lookAgain(preview), self.preview != nil else { return nil }
+                        self.preview = newer
+                        return newer.index(of: preview.routes[picked])
                     }
                 )
             }
@@ -629,7 +634,7 @@ struct HomeView: View {
         guard preview.routes.indices.contains(index) else { return }
         var context = preview.context
         context.preferences = preview.preferences
-        session.begin(plan: preview.routes[index].adhocPlan, context: context)
+        session.begin(plan: preview.routes[index].adhocPlan, context: context, foundAt: preview.foundAt)
     }
 
     /// Mirrors the session's drive into what only this screen shows: map
@@ -1345,7 +1350,10 @@ struct HomeView: View {
                         .padding(.bottom, 10)
                 case .going(let direction):
                     let end = direction == .originToDestination ? commute.destination : commute.origin
-                    commuteDistanceRow(end?.name ?? "—", coord: end?.coordinate)
+                    commuteDistanceRow(end?.name ?? "—", coord: end?.coordinate, time: CommuteCardTime.text(
+                        for: commute, direction, from: locationService.currentLocation,
+                        checked: .shared, now: Date()
+                    ))
                         .padding(.bottom, 10)
                 case .ask:
                     if let destination = commute.destination {
@@ -1374,7 +1382,7 @@ struct HomeView: View {
 
     /// Distance display row within a commute card
     private func commuteDistanceRow(
-        _ text: String, icon: String? = "arrow.right", coord: CLLocationCoordinate2D? = nil
+        _ text: String, icon: String? = "arrow.right", coord: CLLocationCoordinate2D? = nil, time: String? = nil
     ) -> some View {
         HStack(spacing: 6) {
             if let icon {
@@ -1391,8 +1399,9 @@ struct HomeView: View {
 
             Spacer()
 
-            if let coord, let dist = formattedDistance(to: coord) {
-                Text(dist)
+            if let measure = time ?? coord.flatMap({ formattedDistance(to: $0) }) {
+                Text(measure)
+                    .lineLimit(1)
                     .font(SteddiTheme.mono(13))
                     .foregroundStyle(SteddiTheme.sageText)
             }

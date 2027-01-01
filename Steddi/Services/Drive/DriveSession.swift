@@ -30,6 +30,10 @@ final class DriveSession {
     static let startAccuracy: CLLocationAccuracy = 100
     /// How long a start waits for the driver to turn location on in Settings.
     static let settingsReturnSeconds: TimeInterval = 5 * 60
+    /// How long an open route choice waits for newer routes.
+    static let lookAgainSeconds: TimeInterval = 3
+    /// 11 mph: faster than anyone leaves a parking space.
+    static let underWayMPS = 4.9
     static let weakFixAccuracy: Double = 65
     static let snapshotSeconds: TimeInterval = 10
     static let timeRefreshSeconds: TimeInterval = 5 * 60
@@ -205,11 +209,60 @@ final class DriveSession {
     }
 
     /// Starts a route the driver picked on the preview screen.
-    func begin(plan: RoutePlan, context: DriveContext) {
+    func begin(plan: RoutePlan, context: DriveContext, foundAt: Date? = nil) {
         if phase == .arrived { end(.superseded) }
         guard phase == .idle, !isCalculatingRoute else { return }
-        beginFresh(plan, context)
+        let now = effects.now()
+        let fix = location.currentLocation.flatMap {
+            now.timeIntervalSince($0.timestamp) <= Self.maxFixAge && $0.horizontalAccuracy >= 0
+                && $0.horizontalAccuracy <= Self.startAccuracy ? $0 : nil
+        }
+        beginFresh(plan, context, offRouteGrace: Self.isUnderWayElsewhere(fix, plan: plan) ? 0 : nil)
         announce(plan)
+        guard let foundAt else { return }
+        let hasLeftStart = fix.flatMap { fix in
+            plan.polyline.first.map { DriveGeometry.meters(fix.coordinate, $0) > DrivePreview.leftStartMeters }
+        } ?? false
+        if now.timeIntervalSince(foundAt) >= DrivePreview.oldSeconds || hasLeftStart {
+            lastTimeRefreshAt = .distantPast
+        }
+    }
+
+    /// Already driving and clearly off the line, so there is nothing to wait for before finding a new one.
+    private static func isUnderWayElsewhere(_ fix: CLLocation?, plan: RoutePlan) -> Bool {
+        guard let fix, fix.speed > underWayMPS else { return false }
+        return NavigationEngine.isOutsideCorridor(
+            offLineMeters: CommuteRouteCheck.distance(from: fix.coordinate, to: plan.polyline),
+            accuracy: fix.horizontalAccuracy
+        )
+    }
+
+    /// Newer routes for a choice that has been open a while. Nil when they do not come soon.
+    func lookAgain(_ old: DrivePreview) async -> DrivePreview? {
+        guard phase == .idle else { return nil }
+        let newer = await TimeLimit.value(within: Self.lookAgainSeconds) { [weak self] () -> DrivePreview? in
+            guard let self, let fix = await self.freshFix(timeout: Self.lookAgainSeconds) else { return nil }
+            let zones = self.store.zones(for: old.context, routeID: nil)
+            guard case .route(let choice)? = await self.startRoute(
+                from: fix, context: old.context, preferences: old.preferences, zones: zones, alternates: true
+            ) else { return nil }
+            return self.makePreview(
+                choice, context: old.context, preferences: old.preferences, zones: zones, address: old.address
+            )
+        }
+        return phase == .idle ? newer : nil
+    }
+
+    private func makePreview(
+        _ choice: DriveRouteChoice.Start, context: DriveContext, preferences: RoutePreferences,
+        zones: ZoneAvoidanceService, address: String?
+    ) -> DrivePreview {
+        let routes = Array(choice.routes.prefix(3))
+        return DrivePreview(
+            routes: routes, context: context, preferences: preferences,
+            zoneEffects: DrivePreview.zoneEffects(on: routes, zones: zones, dodged: choice.dodged),
+            address: address, foundAt: effects.now()
+        )
     }
 
     private func resolveAndBegin(
@@ -233,14 +286,14 @@ final class DriveSession {
             let wantsPreview = preview == .always || (preview == .whenCommuteAsks && !start.skipsPreview)
             return await routeAndBegin(
                 context: start.context, preferences: start.preferences,
-                preview: wantsPreview, fresh: true, token: token
+                preview: wantsPreview, fresh: true, token: token, address: start.address
             )
 
-        case .place(let name, let coordinate, _):
+        case .place(let name, let coordinate, let address):
             return await routeAndBegin(
                 context: .place(name: name, coordinate: coordinate),
                 preferences: store.preferences(commuteID: nil),
-                preview: preview == .always, fresh: true, token: token
+                preview: preview == .always, fresh: true, token: token, address: address
             )
 
         case .trip(let id):
@@ -311,7 +364,8 @@ final class DriveSession {
         preferences: RoutePreferences,
         preview: Bool,
         fresh: Bool,
-        token: UUID
+        token: UUID,
+        address: String? = nil
     ) async -> DriveStartOutcome {
         guard context.destination != nil else { return .failed(.notFound) }
         guard let fix = await freshFix(timeout: 10) else { return .failed(.noLocation) }
@@ -334,10 +388,8 @@ final class DriveSession {
         context.preferences = preferences
 
         if preview {
-            let routes = Array(choice.routes.prefix(3))
-            return .needsPreview(DrivePreview(
-                routes: routes, context: context, preferences: preferences,
-                zoneEffects: DrivePreview.zoneEffects(on: routes, zones: zones, dodged: choice.dodged)
+            return .needsPreview(makePreview(
+                choice, context: context, preferences: preferences, zones: zones, address: address
             ))
         }
         begin(choice, context, fresh: fresh)
@@ -399,15 +451,17 @@ final class DriveSession {
         }
     }
 
-    private func beginFresh(_ plan: RoutePlan, _ context: DriveContext) {
+    private func beginFresh(_ plan: RoutePlan, _ context: DriveContext, offRouteGrace: TimeInterval? = nil) {
         recovery.reset(keepingBudget: false)
         if let commuteID = context.commuteID, let direction = context.direction {
             store.logCommuteStart(commuteID: commuteID, direction: direction)
         }
-        install(plan: plan, context: context, id: UUID(), startedAt: effects.now())
+        install(plan: plan, context: context, id: UUID(), startedAt: effects.now(), offRouteGrace: offRouteGrace)
     }
 
-    private func install(plan: RoutePlan, context: DriveContext, id: UUID, startedAt: Date) {
+    private func install(
+        plan: RoutePlan, context: DriveContext, id: UUID, startedAt: Date, offRouteGrace: TimeInterval? = nil
+    ) {
         let engine = makeEngine()
         engine.onOffRoute = { [weak self, weak engine] event in
             guard let self, let engine else { return }
@@ -424,7 +478,7 @@ final class DriveSession {
         drive?.usualSeconds = usual
         location.startUpdating()
         location.enableNavigationMode()
-        guide(engine, on: plan, isNewDrive: true)
+        guide(engine, on: plan, isNewDrive: true, offRouteGrace: offRouteGrace)
         lookForTurns(of: plan)
         wiring.wire(engine, savedRouteID: plan.savedRouteID)
         feedFloor = effects.now().addingTimeInterval(-5)
@@ -451,13 +505,16 @@ final class DriveSession {
 
     /// Puts the engine on a route. Mid-drive the same engine carries on, so the alerts already
     /// given and the pace seen so far stay.
-    private func guide(_ engine: NavigationEngine, on plan: RoutePlan, isNewDrive: Bool) {
+    private func guide(
+        _ engine: NavigationEngine, on plan: RoutePlan, isNewDrive: Bool, offRouteGrace: TimeInterval? = nil
+    ) {
         engine.startNavigation(
             polyline: plan.polyline,
             steps: plan.steps,
             expectedTravelTime: plan.expectedTravelTime,
             preservingAlerts: !isNewDrive,
             destination: drive?.context.destination,
+            offRouteGrace: offRouteGrace,
             checksSavedTime: plan.isSaved
         )
         routeToken = UUID()

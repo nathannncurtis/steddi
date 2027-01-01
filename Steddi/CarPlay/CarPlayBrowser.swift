@@ -55,7 +55,7 @@ struct CarPlayCommuteRow: Equatable {
         }
     }
 
-    private static func minutes(_ commute: Commute, _ direction: CommuteDirection) -> String? {
+    static func minutes(_ commute: Commute, _ direction: CommuteDirection, now: Date = Date()) -> String? {
         commute.preferredRoute(for: direction)?.typicalDurationSeconds.map {
             "about " + NavigationAttributes.ContentState.duration(minutes: NavigationAttributes.ContentState.minutes(seconds: $0))
         }

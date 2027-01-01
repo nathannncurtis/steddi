@@ -1,5 +1,6 @@
 import CoreLocation
 import Foundation
+import SwiftData
 import Testing
 @testable import Steddi
 
@@ -65,6 +66,36 @@ struct HomeCardTests {
         #expect(!fresh(after: 3_600, isAsking: true))
         #expect(!fresh(after: 3_600, waiting: true))
         #expect(!HomeAbsence.startsFresh(leftAt: nil, now: left, phase: .idle, isAsking: false, hasStartWaiting: false))
+    }
+
+    @Test("Near its start the commute card shows today's minutes, then the usual ones, and elsewhere miles")
+    func commuteMinutes() throws {
+        let container = try ModelContainer(
+            for: ModelStoreLocator.schema, configurations: ModelConfiguration(isStoredInMemoryOnly: true)
+        )
+        func place(_ name: String, east: Double) -> PinnedLocation {
+            let at = DriveTestRoad.point(east: east)
+            return PinnedLocation(name: name, latitude: at.latitude, longitude: at.longitude)
+        }
+        let commute = Commute(name: "Work run", origin: place("Home", east: 0), destination: place("Work", east: 20_000))
+        container.mainContext.insert(commute)
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let checked = CheckedCommute()
+        func text(east: Double, after seconds: TimeInterval = 0) -> String? {
+            CommuteCardTime.text(
+                for: commute, .originToDestination, from: DriveTestRoad.fix(east: east, at: now),
+                checked: checked, now: now.addingTimeInterval(seconds)
+            )
+        }
+        #expect(text(east: 0) == nil)
+        checked.note(commute: "Work run", destination: "Home", minutes: 30, at: now)
+        #expect(text(east: 0) == nil)
+        checked.note(commute: "Work run", destination: "Work", minutes: 34, at: now)
+        #expect(text(east: 0) == "34 min")
+        #expect(text(east: 0, after: 30 * 60) == "34 min")
+        #expect(text(east: 0, after: 30 * 60 + 1) == nil)
+        #expect(text(east: 2_500) == nil)
+        withExtendedLifetime(container) {}
     }
 
     @Test("The address fills in the name, and the first letter typed replaces it")
