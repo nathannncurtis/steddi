@@ -392,6 +392,7 @@ final class AnalyticsService {
     private nonisolated static func weekdayBars(_ ways: [[DriveSample]], calendar: Calendar) -> [WeekdayBar] {
         let bars = ways.enumerated().flatMap { index, drives -> [WeekdayBar] in
             Dictionary(grouping: drives) { calendar.component(.weekday, from: $0.startedAt) }
+                .filter { $0.value.count >= minDrivesPerDay }
                 .map { weekday, drives in
                     WeekdayBar(
                         weekday: weekday,
@@ -402,10 +403,7 @@ final class AnalyticsService {
                     )
                 }
         }
-        let days = Dictionary(grouping: bars, by: \.weekday).values.filter { day in
-            day.reduce(0) { $0 + $1.driveCount } >= minDrivesPerDay
-        }
-        guard days.count >= minDaysForWeekdayChart else { return [] }
+        guard Set(bars.map(\.weekday)).count >= minDaysForWeekdayChart else { return [] }
         return bars.sorted { ($0.weekday, $0.wayIndex) < ($1.weekday, $1.wayIndex) }
     }
 

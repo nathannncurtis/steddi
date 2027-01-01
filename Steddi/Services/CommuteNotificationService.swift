@@ -205,8 +205,19 @@ final class CommuteNotificationService {
 
     /// A commute was added, edited, paused or deleted.
     func commutesChanged() {
+        clearSilencedAlerts()
         scheduleBackgroundRefresh()
         Task { await refreshIdleCommuteETA() }
+    }
+
+    /// A reminder the driver asked for would still sound after the commute's alerts were turned off.
+    private func clearSilencedAlerts() {
+        let silenced = FetchDescriptor<Commute>(
+            predicate: #Predicate { !$0.isActive || !$0.notificationsEnabled }
+        )
+        for commute in (try? ModelContext(modelContainer).fetch(silenced)) ?? [] {
+            notificationCenter.clearAlerts(commuteId: commute.id)
+        }
     }
 
     func scheduleBackgroundRefresh() {
@@ -329,6 +340,7 @@ final class CommuteNotificationService {
         for alert in await alerts(now: now) {
             // An expired background task has already been reported as finished.
             if Task.isCancelled { return }
+            guard await isStillActive(alert.commuteId) else { continue }
             await notificationCenter.deliver(alert, now: now)
         }
     }
@@ -386,6 +398,7 @@ final class CommuteNotificationService {
         ) else { return nil }
         // Apple's best time to the same place says nothing about the saved route's usual time.
         let answer = await currentETA(for: snapshot)
+        guard await isStillActive(snapshot.commuteId) else { return nil }
         let current = answer.flatMap { $0.isPathAware || snapshot.savedRoute == nil ? $0.duration : nil }
         var usual: TimeInterval?
         if let start = snapshot.start, let end = snapshot.end {
@@ -453,7 +466,8 @@ final class CommuteNotificationService {
                     isAboutTraffic: advice.actionType != .harshWeather,
                     delayMinutes: advice.delayMinutes,
                     loudDelayMinutes: isLoud ? advice.delayMinutes : earlier?.loudDelayMinutes ?? 0,
-                    sounds: (earlier?.sounds ?? 0) + (isLoud ? 1 : 0)
+                    sounds: (earlier?.sounds ?? 0) + (isLoud ? 1 : 0),
+                    remindAt: earlier?.remindAt
                 )
             )
         }
@@ -504,7 +518,7 @@ final class CommuteNotificationService {
         let answer = await currentETA(for: snapshot)
         let seconds = answer?.duration ?? snapshot.typicalDurationSeconds
         guard let seconds, seconds > 0 else { return }
-        await idleETASink(IdleCommuteETA(
+        let eta = IdleCommuteETA(
             commuteName: snapshot.name,
             destinationName: snapshot.destinationName,
             etaMinutes: NavigationAttributes.ContentState.minutes(seconds: seconds),
@@ -515,7 +529,18 @@ final class CommuteNotificationService {
                     end: $0.closes.addingTimeInterval(Self.lateSeconds(for: $0))
                 )
             }
-        ))
+        )
+        // Deletes run on the main actor too, so none can fall between the check and the write.
+        await MainActor.run {
+            if isStillActive(snapshot.commuteId) { idleETASink(eta) }
+        }
+    }
+
+    /// The commute can be deleted or paused while the network is asked about it.
+    @MainActor
+    private func isStillActive(_ id: UUID) -> Bool {
+        let commute = FetchDescriptor<Commute>(predicate: #Predicate { $0.id == id && $0.isActive })
+        return ((try? ModelContext(modelContainer).fetchCount(commute)) ?? 0) > 0
     }
 
     private static func lateSeconds(for window: DepartureWindow) -> TimeInterval {

@@ -76,11 +76,11 @@ struct CommuteETAEntry: TimelineEntry {
     }
 
     /// A live drive is read again when it would turn stale: the app keeps the time it was written
-    /// current, but asks for a new timeline only when the minutes change.
+    /// current, but asks for a new timeline only when the minutes change. Between drives the app asks
+    /// for one whenever it has news, and iOS allows only 40 to 70 reloads a day.
     var nextRefresh: Date {
-        let usual = date.addingTimeInterval(15 * 60)
-        guard isLiveNavigating, let updated = etaUpdatedAt else { return usual }
-        return min(usual, updated.addingTimeInterval(navigatingStalenessWindow + 1))
+        guard isLiveNavigating, let updated = etaUpdatedAt else { return date.addingTimeInterval(60 * 60) }
+        return min(date.addingTimeInterval(15 * 60), updated.addingTimeInterval(navigatingStalenessWindow + 1))
     }
 
     private var showsSavedTime: Bool { isSavedTime && !isNavigating }
@@ -118,17 +118,20 @@ struct CommuteETAEntry: TimelineEntry {
         )
     }
 
-    /// This entry, one every five minutes until `end` so "leave now" stays true, and one just past
-    /// the moment the ETA stops being current.
+    /// This entry, one every five minutes while the ETA is current so "leave now" stays true, one just
+    /// past the moment it stops being current, and one at midnight, when it is from another day.
     func timeline(until end: Date) -> [CommuteETAEntry] {
         var dates: Set<Date> = [date]
-        for offset in stride(from: 0, to: end.timeIntervalSince(date), by: 5 * 60) {
-            dates.insert(date.addingTimeInterval(offset))
-        }
         if let updated = etaUpdatedAt {
             let window = isNavigating ? navigatingStalenessWindow : etaFreshnessWindow
             let crossing = updated.addingTimeInterval(window + 1)
+            for offset in stride(from: 0, to: min(end, crossing).timeIntervalSince(date), by: 5 * 60) {
+                dates.insert(date.addingTimeInterval(offset))
+            }
             if crossing > date { dates.insert(crossing) }
+        }
+        if let midnight = Calendar.current.dateInterval(of: .day, for: date)?.end, midnight < end {
+            dates.insert(midnight)
         }
         if !isNavigating, let leaving {
             for change in [leaving.start, leaving.end.addingTimeInterval(1)] where change > date && change < end {
@@ -152,7 +155,7 @@ struct CommuteETAProvider: TimelineProvider {
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<CommuteETAEntry>) -> Void) {
         let entry = currentEntry()
-        let end = entry.date.addingTimeInterval(15 * 60)
+        let end = entry.date.addingTimeInterval(60 * 60)
         completion(Timeline(entries: entry.timeline(until: end), policy: .after(entry.nextRefresh)))
     }
 
