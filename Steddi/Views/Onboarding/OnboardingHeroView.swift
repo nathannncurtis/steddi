@@ -212,7 +212,7 @@ struct OnboardingHeroMap: UIViewRepresentable {
                 return MKOverlayRenderer(overlay: overlay)
             }
             let r = RouteDrawRenderer(polyline: polyline)
-            r.strokeColor = SteddiTheme.accentUIColor
+            r.strokeColor = RouteLook.line(onDarkMap: true)
             r.lineWidth = 7
             r.animationProgress = CGFloat(timing.progress)
             renderer = r

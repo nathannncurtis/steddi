@@ -652,7 +652,7 @@ private struct RoutePreviewMap: UIViewRepresentable {
         func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
             guard let polyline = overlay as? MKPolyline else { return MKOverlayRenderer(overlay: overlay) }
             let renderer = MKPolylineRenderer(polyline: polyline)
-            renderer.strokeColor = SteddiTheme.accentUIColor
+            renderer.strokeColor = RouteLook.line(onDarkMap: mapView.isDark)
             renderer.lineWidth = 6
             renderer.lineCap = .round
             renderer.lineJoin = .round

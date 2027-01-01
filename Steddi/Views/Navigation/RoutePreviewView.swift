@@ -419,15 +419,10 @@ struct NavigationPreviewMap: UIViewRepresentable {
 
         func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
             guard let polyline = overlay as? MKPolyline else { return MKOverlayRenderer(overlay: overlay) }
-            let renderer = CasedPolylineRenderer(polyline: polyline)
-            if lines.indices.contains(selected), polyline === lines[selected] {
-                renderer.strokeColor = SteddiTheme.accentUIColor
-                renderer.lineWidth = 6
-            } else {
-                renderer.strokeColor = SteddiTheme.accentUIColor.withAlphaComponent(0.5)
-                renderer.lineWidth = 5
-                renderer.casingColor = RouteCasing.current.withAlphaComponent(0.35)
-            }
+            let isPicked = lines.indices.contains(selected) && polyline === lines[selected]
+            let renderer = RouteLineRenderer(polyline: polyline)
+            renderer.strokeColor = RouteLook.line(onDarkMap: mapView.isDark, isPicked: isPicked)
+            renderer.lineWidth = isPicked ? 6 : 5
             renderer.lineCap = .round
             renderer.lineJoin = .round
             return renderer
