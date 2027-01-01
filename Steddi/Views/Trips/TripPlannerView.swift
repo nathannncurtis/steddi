@@ -164,6 +164,7 @@ struct TripPlannerView: View {
         var region = mv.region
         region.span.latitudeDelta = min(region.span.latitudeDelta * factor, 180)
         region.span.longitudeDelta = min(region.span.longitudeDelta * factor, 360)
+        (mv.delegate as? TripPlannerMap.Coordinator)?.isPlaced = true
         mv.setRegion(region, animated: true)
     }
 
@@ -334,13 +335,6 @@ struct TripPlannerMap: UIViewRepresentable {
         mapView.showsScale = false
         mapView.showsUserLocation = true
 
-        if let center = initialCenter {
-            mapView.setRegion(
-                MKCoordinateRegion(center: center, latitudinalMeters: 8000, longitudinalMeters: 8000),
-                animated: false
-            )
-        }
-
         mapView.addSingleTap(context.coordinator, action: #selector(Coordinator.handleTap(_:)))
         context.coordinator.mapView = mapView
 
@@ -350,6 +344,14 @@ struct TripPlannerMap: UIViewRepresentable {
 
     func updateUIView(_ mapView: MKMapView, context: Context) {
         context.coordinator.onTapMap = onTapMap
+
+        if !context.coordinator.isPlaced, stops.isEmpty, let center = initialCenter {
+            context.coordinator.isPlaced = true
+            mapView.setRegion(
+                MKCoordinateRegion(center: center, latitudinalMeters: 8000, longitudinalMeters: 8000),
+                animated: false
+            )
+        }
 
         let stopAnnotations = mapView.annotations.compactMap { $0 as? StopAnnotation }
         mapView.removeAnnotations(stopAnnotations)
@@ -371,6 +373,13 @@ struct TripPlannerMap: UIViewRepresentable {
     class Coordinator: NSObject, MKMapViewDelegate {
         weak var mapView: MKMapView?
         var onTapMap: ((CLLocationCoordinate2D) -> Void)?
+        /// The map has gone to the driver, or the driver has moved it.
+        var isPlaced = false
+
+        func mapView(_ mapView: MKMapView, regionWillChangeAnimated animated: Bool) {
+            let touches = mapView.subviews.first?.gestureRecognizers ?? []
+            if touches.contains(where: { [.began, .changed, .ended].contains($0.state) }) { isPlaced = true }
+        }
 
         @objc func handleTap(_ gesture: UITapGestureRecognizer) {
             guard let mapView, gesture.state == .ended else { return }
