@@ -686,8 +686,11 @@ struct SteddiNavOverlay: View {
                 .fixedSize()
                 VStack(spacing: 0) {
                     minutesLeft(trip, screen)
-                    tripDetail(trip.arrival, isStrong: true, screen)
-                    tripDetail(trip.distance, isStrong: false, screen)
+                    tripDetail(trip.arrivalHere, isStrong: true, screen)
+                    HStack(spacing: 8) {
+                        tripDetail(trip.arrivalThere, isStrong: false, screen)
+                        tripDetail(trip.distance, isStrong: false, screen)
+                    }
                 }
             }
         }
