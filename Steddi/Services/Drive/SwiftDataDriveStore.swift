@@ -111,6 +111,8 @@ final class SwiftDataDriveStore: DriveDataStore {
         return CommuteRouteCheck.shouldOfferSave(points: points, commute: commute, direction: direction)
     }
 
+    func areCommutesPaused() -> Bool { Commute.areAllPaused(in: context) }
+
     func commuteName(id: UUID) -> String? {
         commute(id: id)?.name
     }

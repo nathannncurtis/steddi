@@ -36,7 +36,7 @@ struct CheckCommuteETAIntent: AppIntent {
         }
 
         guard !commutes.isEmpty else {
-            return respond("You haven't set up any commutes yet.")
+            return respond(Self.noCommuteReply(in: context))
         }
 
         // Models are tied to this context's thread, so everything is copied out before the first await.
@@ -114,6 +114,10 @@ struct CheckCommuteETAIntent: AppIntent {
         guard etaMinutes > 0 else { return nil }
         let arrival = arrivalTime.isEmpty ? "" : ", arriving around \(arrivalTime)"
         return "You're \(spokenDuration(minutes: etaMinutes)) from \(place)\(arrival)."
+    }
+
+    static func noCommuteReply(in context: ModelContext) -> String {
+        Commute.areAllPaused(in: context) ? DriveStartFailure.pausedMessage : "You haven't set up any commutes yet."
     }
 
     /// `start` is named when the driver's own position is not known and the commute's start stands in for it.

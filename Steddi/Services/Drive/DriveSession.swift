@@ -207,7 +207,7 @@ final class DriveSession {
             guard routingToken == token else { return .busy }
             guard let start = store.commuteStart(
                 id: id, direction: direction, location: fix, now: effects.now()
-            ) else { return .failed(.notFound) }
+            ) else { return .failed(id == nil && store.areCommutesPaused() ? .paused : .notFound) }
             if let question = start.question { return .needsDirection(question) }
             if let plan = start.savedPlan {
                 return await startSaved(

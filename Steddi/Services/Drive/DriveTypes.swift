@@ -154,6 +154,10 @@ enum DriveStartFailure: Equatable {
     /// Neither Apple nor the roads on the phone had one.
     case noRoute(PhoneRouteGap, to: String)
     case notFound
+    /// Every commute there is has been turned off.
+    case paused
+
+    static let pausedMessage = "Your commute is paused. Turn it on in Steddi."
 
     /// The same words on the phone, in the car and spoken.
     @MainActor
@@ -162,6 +166,7 @@ enum DriveStartFailure: Equatable {
         case .noLocation: return LocationProblem.current().message
         case .noRoute(let gap, let name): return gap.message(to: name)
         case .notFound: return "That destination is no longer available."
+        case .paused: return Self.pausedMessage
         }
     }
 }
@@ -349,6 +354,8 @@ protocol DriveDataStore: AnyObject {
     /// The no-go zones for a drive: the route's own rules when it is a saved one.
     func zones(for context: DriveContext, routeID: UUID?) -> ZoneAvoidanceService
     func commuteName(id: UUID) -> String?
+    /// True when there are commutes and none of them is on.
+    func areCommutesPaused() -> Bool
     /// Nil until enough days are known, and for a drive that did not begin near its usual start.
     func usualSeconds(
         commuteID: UUID, direction: CommuteDirection, routeID: UUID?,

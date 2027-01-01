@@ -192,6 +192,7 @@ final class FakeStore: DriveDataStore {
     var commuteRequests: [(id: UUID?, direction: CommuteDirection?, location: CLLocation?)] = []
     private(set) var departures: [(direction: CommuteDirection, start: Date)] = []
     var wantsRoute = false
+    var isPaused = false
     var zoneList: [ZoneSnapshot] = []
     var savedPlans: [UUID: RoutePlan] = [:]
     var legs: [TripLeg] = []
@@ -206,6 +207,7 @@ final class FakeStore: DriveDataStore {
         commuteRequests.append((id, direction, location))
         return commute
     }
+    func areCommutesPaused() -> Bool { isPaused }
     func logDeparture(commuteID: UUID, direction: CommuteDirection, startedAt start: Date) {
         departures.append((direction, start))
     }

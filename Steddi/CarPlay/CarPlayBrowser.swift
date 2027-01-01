@@ -128,10 +128,17 @@ final class CarPlayBrowser {
             }
             return item
         }
-        list.emptyViewTitleVariants = ["No commutes"]
-        list.emptyViewSubtitleVariants = ["Commutes you save in Steddi show here"]
+        let words = Self.emptyWords(in: container.mainContext)
+        list.emptyViewTitleVariants = [words.title]
+        list.emptyViewSubtitleVariants = [words.detail]
         list.updateSections(items.isEmpty ? [] : [CPListSection(items: Array(items))])
         interfaceController.pushTemplate(list, animated: true) { _, _ in }
+    }
+
+    static func emptyWords(in context: ModelContext) -> (title: String, detail: String) {
+        Commute.areAllPaused(in: context)
+            ? ("Your commute is paused", "Turn it on in Steddi.")
+            : ("No commutes", "Commutes you save in Steddi show here")
     }
 
     func showPlaces() {
@@ -283,6 +290,7 @@ final class CarPlayBrowser {
             let problem = access ?? .waiting
             return [problem.message, problem.shortMessage]
         case .noRoute: return [failure.message]
+        case .paused: return [failure.message, "Your commute is paused"]
         case .notFound: return [name.map { "\($0) is no longer saved." } ?? failure.message]
         }
     }

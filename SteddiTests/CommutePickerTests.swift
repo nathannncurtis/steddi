@@ -128,6 +128,23 @@ struct CommutePickerTests {
         #expect(picked([cabin, work], east: nil, now: try at(hour: 8)) == "Cabin")
     }
 
+    @Test("With every commute turned off, Siri and the car say it is paused, not missing")
+    @MainActor
+    func paused() throws {
+        let context = container.mainContext
+        #expect(CheckCommuteETAIntent.noCommuteReply(in: context) == "You haven't set up any commutes yet.")
+        #expect(CarPlayBrowser.emptyWords(in: context).title == "No commutes")
+        let work = commute("Work", from: 0, to: 10_000, age: 10, in: context)
+        work.isActive = false
+        try context.save()
+        #expect(CheckCommuteETAIntent.noCommuteReply(in: context) == "Your commute is paused. Turn it on in Steddi.")
+        #expect(CarPlayBrowser.emptyWords(in: context).title == "Your commute is paused")
+        let gym = commute("Gym", from: 0, to: 5_000, age: 10, in: context)
+        try context.save()
+        #expect(!Commute.areAllPaused(in: context))
+        gym.isActive = false
+    }
+
     @Test("Siri's start and the car's button mean the same commute")
     @MainActor
     func sameEverywhere() throws {

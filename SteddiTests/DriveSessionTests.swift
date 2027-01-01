@@ -258,6 +258,17 @@ struct DriveSessionTests {
         #expect(h.store.departures.first?.start == start)
     }
 
+    @Test("Starting a paused commute by voice says it is paused")
+    func pausedCommute() async {
+        let h = DriveHarness()
+        h.store.isPaused = true
+        h.commuteStarts.request(.firstActive, at: h.clock.now)
+        h.session.drainPendingStarts()
+        await h.session.pendingStartTask?.value
+        #expect(h.session.failedStart?.failure == .paused)
+        #expect(h.spoken == ["Your commute is paused. Turn it on in Steddi."])
+    }
+
     @Test("At work, the widget is asked for the time of the drive home, once")
     func wayBackAfterArrival() async {
         let h = DriveHarness()

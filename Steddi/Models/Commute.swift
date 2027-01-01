@@ -51,6 +51,14 @@ final class Commute {
         return (days + hours.map { "\($0 ?? -1)" }).joined(separator: ";")
     }
 
+    /// There are commutes, and the driver has turned every one off.
+    static func areAllPaused(in context: ModelContext) -> Bool {
+        let isOn = #Predicate<Commute> { $0.isActive }
+        guard let on = try? context.fetchCount(FetchDescriptor<Commute>(predicate: isOn)),
+              let all = try? context.fetchCount(FetchDescriptor<Commute>()) else { return false }
+        return on == 0 && all > 0
+    }
+
     /// All routes sorted by rank
     var orderedRoutes: [Route] {
         (routes ?? []).sorted { $0.rank < $1.rank }
