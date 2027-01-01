@@ -88,27 +88,24 @@ struct SteddiNavOverlay: View {
         )
     }
 
-    private func plan(_ moment: Moment, _ screen: NavScreen) -> NavPlan {
+    private func content(_ moment: Moment, _ screen: NavScreen) -> NavContent {
         let banner = moment.banner
         let title = NavDisplay.fitted(
             banner.title, road: banner.road, perLine: screen.titleCharacters, maxLines: screen.titleLines
         )
-        return NavLayout.plan(
-            NavContent(
-                titleLines: min(screen.titleLines, NavDisplay.lineCount(title, perLine: screen.titleCharacters)),
-                hasToward: banner.toward != nil,
-                hasNotice: banner.notice != nil,
-                hasNext: banner.next != nil,
-                hasTrip: tripContext != nil,
-                hasStreet: !moment.readout.roadName.isEmpty,
-                hasBadge: !moment.badges.isEmpty,
-                hasNowPlaying: moment.hasNowPlaying,
-                hasWeather: moment.hasWeather,
-                ahead: moment.aheadCard,
-                hasReroute: moment.suggestion != nil,
-                isFreeLook: moment.isFreeLook
-            ),
-            on: screen
+        return NavContent(
+            titleLines: min(screen.titleLines, NavDisplay.lineCount(title, perLine: screen.titleCharacters)),
+            hasToward: banner.toward != nil,
+            hasNotice: banner.notice != nil,
+            hasNext: banner.next != nil,
+            hasTrip: tripContext != nil,
+            hasStreet: !moment.readout.roadName.isEmpty,
+            hasBadge: !moment.badges.isEmpty,
+            hasNowPlaying: moment.hasNowPlaying,
+            hasWeather: moment.hasWeather,
+            ahead: moment.aheadCard,
+            hasReroute: moment.suggestion != nil,
+            isFreeLook: moment.isFreeLook
         )
     }
 
@@ -118,12 +115,13 @@ struct SteddiNavOverlay: View {
         let moment = currentMoment()
         GeometryReader { space in
             let screen = NavScreen.live(size: space.size)
-            let plan = self.plan(moment, screen)
+            let content = self.content(moment, screen)
+            let plan = NavLayout.plan(content, on: screen)
             Group {
                 if screen.isLandscape {
                     landscape(moment, plan, screen)
                 } else {
-                    portrait(moment, plan, screen)
+                    portrait(moment, content, plan, screen)
                 }
             }
             .animation(TransitionKit.standardEntrance, value: moment.ahead?.id)
@@ -187,7 +185,7 @@ struct SteddiNavOverlay: View {
 
     // MARK: - Portrait
 
-    private func portrait(_ moment: Moment, _ plan: NavPlan, _ screen: NavScreen) -> some View {
+    private func portrait(_ moment: Moment, _ content: NavContent, _ plan: NavPlan, _ screen: NavScreen) -> some View {
         VStack(spacing: 0) {
             GlassEffectContainer(spacing: 6) {
                 VStack(spacing: NavLayout.gap) {
@@ -209,33 +207,41 @@ struct SteddiNavOverlay: View {
             }
 
             GeometryReader { space in
-                let height = Double(space.size.height)
-                let shape = NavLayout.controls(
-                    height: height, button: screen.buttonSize, isFreeLook: moment.isFreeLook
-                )
-                controls(shape, isFreeLook: moment.isFreeLook, screen)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-                if NavLayout.fitsWeather(shape, height: height, isFreeLook: moment.isFreeLook, on: screen) {
+                let cards = NavLayout.cardsHeight(content, nameLines: plan.rerouteNameLines, on: screen)
+                    + (moment.isFreeLook ? NavLayout.pillHeight + 8 : 0)
+                let lift = plan.buttons == .column ? 0 : NavLayout.buttonsHeight(plan.buttons, on: screen) + 8
+                if NavLayout.fitsWeather(plan.buttons, height: Double(space.size.height), taken: cards, on: screen) {
                     weather(screen)
                 }
+                controls(plan.buttons, screen)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                cardStack(moment, plan, screen)
+                    .frame(width: NavLayout.cardWidth(beside: plan.buttons, on: screen), alignment: .leading)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                    .padding(.bottom, lift)
             }
-            .frame(minHeight: screen.buttonSize + (moment.isFreeLook ? NavLayout.pillHeight + 8 : 0))
             .padding(.vertical, NavLayout.controlGap / 2)
 
-            if let ahead = moment.ahead, let card = moment.aheadCard {
-                aheadCard(ahead, card, screen).padding(.bottom, 8)
-            }
-            if let suggestion = moment.suggestion {
-                rerouteCard(suggestion)
-                    .padding(.horizontal, -16)
-                    .padding(.bottom, 8)
-            }
             bottomBar(moment, screen)
                 .padding(.horizontal, -16)
-                .overlay(alignment: .top) { toastView(screen) }
         }
         .padding(.top, screen.top)
         .padding(.horizontal, 16)
+    }
+
+    /// Beside or above the round buttons, which stay where they are while cards come and go.
+    private func cardStack(_ moment: Moment, _ plan: NavPlan, _ screen: NavScreen) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            toastView(screen).frame(maxWidth: .infinity)
+            if let ahead = moment.ahead, let card = moment.aheadCard { aheadCard(ahead, card, screen) }
+            if let suggestion = moment.suggestion { rerouteCard(suggestion, plan) }
+            if moment.isFreeLook { recenterPill(screen) }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .overlay(alignment: .bottom) {
+            LeavingCardShield(isCardUp: moment.suggestion != nil)
+                .frame(height: NavLayout.cardsHeight(NavContent(hasReroute: true), on: screen))
+        }
     }
 
     // MARK: - Landscape
@@ -249,7 +255,7 @@ struct SteddiNavOverlay: View {
                     NavNextTurnView(next: next, screen: screen, highContrast: highContrast)
                 }
                 Spacer(minLength: 0)
-                controls(.row, isFreeLook: false, screen)
+                controls(.row, screen)
                 bottomBar(moment, screen)
                     .overlay(alignment: .top) { toastView(screen) }
             }
@@ -266,13 +272,17 @@ struct SteddiNavOverlay: View {
                 if moment.isFreeLook { recenterPill(screen).padding(.trailing, 56) }
                 if let ahead = moment.ahead, let card = moment.aheadCard { aheadCard(ahead, card, screen) }
                 if let suggestion = moment.suggestion {
-                    rerouteCard(suggestion).padding(.horizontal, -16)
+                    rerouteCard(suggestion, plan)
                 }
                 if plan.showsStreet {
                     street(moment.readout.roadName, screen).frame(maxWidth: .infinity)
                 }
             }
             .frame(maxWidth: 380)
+            .overlay(alignment: .bottom) {
+                LeavingCardShield(isCardUp: moment.suggestion != nil)
+                    .frame(height: NavLayout.cardsHeight(NavContent(hasReroute: true), on: screen))
+            }
             .frame(maxWidth: .infinity, alignment: .trailing)
         }
         .padding(.top, screen.top)
@@ -359,9 +369,11 @@ struct SteddiNavOverlay: View {
         .transition(.move(edge: .bottom).combined(with: .opacity))
     }
 
-    private func rerouteCard(_ suggestion: NavigationStateManager.RerouteSuggestionSnapshot) -> some View {
+    private func rerouteCard(
+        _ suggestion: NavigationStateManager.RerouteSuggestionSnapshot, _ plan: NavPlan
+    ) -> some View {
         RerouteCardView(
-            suggestion: suggestion, navState: navState, onSwitch: onSwitchRoute
+            suggestion: suggestion, navState: navState, nameLines: plan.rerouteNameLines, onSwitch: onSwitchRoute
         )
         .id(suggestion.routeID)
     }
@@ -369,50 +381,40 @@ struct SteddiNavOverlay: View {
     // MARK: - Round buttons
 
     @ViewBuilder
-    private func controls(_ shape: NavControlsShape, isFreeLook: Bool, _ screen: NavScreen) -> some View {
+    private func controls(_ shape: NavControlsShape, _ screen: NavScreen) -> some View {
         switch shape {
         case .column:
-            HStack(alignment: .bottom, spacing: 0) {
-                if isFreeLook { recenterPill(screen).padding(.leading, 56) }
-                Spacer(minLength: 0)
-                buttonGroup(screen) {
-                    VStack(spacing: NavLayout.controlGap) {
+            buttonGroup(screen) {
+                VStack(spacing: NavLayout.controlGap) {
+                    emergencyButton(screen.buttonSize)
+                    compass(screen.buttonSize)
+                    voiceButton(screen.buttonSize)
+                    viewButton(screen.buttonSize)
+                    reportButton(screen.buttonSize)
+                }
+            }
+        case .grid:
+            buttonGroup(screen) {
+                VStack(alignment: .trailing, spacing: NavLayout.controlGap) {
+                    HStack(spacing: NavLayout.controlGap) {
                         emergencyButton(screen.buttonSize)
                         compass(screen.buttonSize)
                         voiceButton(screen.buttonSize)
+                    }
+                    HStack(spacing: NavLayout.controlGap) {
                         viewButton(screen.buttonSize)
                         reportButton(screen.buttonSize)
                     }
                 }
             }
-        case .grid:
-            VStack(alignment: .trailing, spacing: 8) {
-                if isFreeLook { recenterPill(screen) }
-                buttonGroup(screen) {
-                    VStack(alignment: .trailing, spacing: NavLayout.controlGap) {
-                        HStack(spacing: NavLayout.controlGap) {
-                            emergencyButton(screen.buttonSize)
-                            compass(screen.buttonSize)
-                            voiceButton(screen.buttonSize)
-                        }
-                        HStack(spacing: NavLayout.controlGap) {
-                            viewButton(screen.buttonSize)
-                            reportButton(screen.buttonSize)
-                        }
-                    }
-                }
-            }
         case .row:
-            VStack(alignment: .trailing, spacing: 8) {
-                if isFreeLook { recenterPill(screen) }
-                buttonGroup(screen) {
-                    HStack(spacing: NavLayout.controlGap) {
-                        emergencyButton(screen.rowButtonSize)
-                        compass(screen.rowButtonSize)
-                        voiceButton(screen.rowButtonSize)
-                        viewButton(screen.rowButtonSize)
-                        reportButton(screen.rowButtonSize)
-                    }
+            buttonGroup(screen) {
+                HStack(spacing: NavLayout.controlGap) {
+                    emergencyButton(screen.rowButtonSize)
+                    compass(screen.rowButtonSize)
+                    voiceButton(screen.rowButtonSize)
+                    viewButton(screen.rowButtonSize)
+                    reportButton(screen.rowButtonSize)
                 }
             }
         }
@@ -633,7 +635,7 @@ struct SteddiNavOverlay: View {
         UIAccessibility.post(notification: .announcement, argument: new.text)
     }
 
-    /// Sits just above the bottom bar, never over the next turn.
+    /// Above the cards, or sideways just above the bottom bar: never over the next turn.
     @ViewBuilder
     private func toastView(_ screen: NavScreen) -> some View {
         if let toast {

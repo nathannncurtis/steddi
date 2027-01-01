@@ -1279,7 +1279,7 @@ struct NavigationStateManagerRerouteCadenceTests {
 // MARK: - Reroute Dismiss vs Auto-Dismiss Tests
 
 /// A countdown TIMEOUT is not a driver decision: it must clear the suggestion
-/// WITHOUT arming the 10-minute "Stay" suppression. A deliberate "Stay" tap
+/// WITHOUT arming the "Stay" suppression. A deliberate "Stay" tap
 /// must still arm it. These exercise the two distinct state-manager paths the
 /// reroute card now routes to (`expireRerouteSuggestion` vs `dismissRerouteSuggestion`).
 @Suite("NavigationStateManager reroute auto-dismiss")
@@ -1348,7 +1348,7 @@ struct NavigationStateManagerRerouteDismissTests {
         #expect(manager.suggestionExpiresAt == nil)
     }
 
-    @Test("Deliberate Stay clears the suggestion AND arms the 10-minute suppression")
+    @Test("Deliberate Stay clears the suggestion AND arms the suppression")
     func deliberateStaySuppresses() throws {
         let context = try makeContext()
         let route = makeRoute(in: context)
@@ -1359,7 +1359,7 @@ struct NavigationStateManagerRerouteDismissTests {
         manager.dismissRerouteSuggestion()
 
         #expect(manager.rerouteSuggestion == nil)
-        // The same route at the same savings is suppressed inside the cooldown.
+        // The same route at the same savings stays suppressed.
         #expect(manager.isRerouteSuppressed(routeID: route.id, savingsSeconds: 5 * 60) == true)
     }
 

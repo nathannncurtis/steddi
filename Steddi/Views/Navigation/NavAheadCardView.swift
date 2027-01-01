@@ -15,7 +15,7 @@ struct NavAheadCardView: View {
     }
 
     var body: some View {
-        HStack(spacing: 12) {
+        VStack(spacing: 8) {
             HStack(spacing: 12) {
                 Image(systemName: ahead.icon)
                     .font(.system(size: screen.points(.card), weight: .semibold))
@@ -36,19 +36,21 @@ struct NavAheadCardView: View {
             .foregroundStyle(foreground)
             .legibleOverMap()
             .lineLimit(card.isCompact ? NavLayout.aheadLines(card, on: screen) : 1)
-            .minimumScaleFactor(0.6)
+            .minimumScaleFactor(0.8)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(card.spoken)
 
             if card.canDismiss {
-                Button(action: onNotThere) {
+                Button {
+                    HapticService.shared.fire(.uiToggle)
+                    onNotThere()
+                } label: {
                     Text("Not there")
                         .font(SteddiTheme.body(screen.base(.card), highContrast: highContrast).weight(.semibold))
                         .foregroundStyle(SteddiTheme.textPrimary)
                         .lineLimit(1)
-                        .minimumScaleFactor(0.7)
-                        .padding(.horizontal, 14)
-                        .frame(minHeight: 44)
+                        .minimumScaleFactor(0.8)
+                        .frame(maxWidth: .infinity, minHeight: NavLayout.notThereHeight)
                         .background(SteddiTheme.surfacePrimary, in: Capsule())
                         .contentShape(Capsule())
                 }
@@ -60,6 +62,7 @@ struct NavAheadCardView: View {
         .padding(.vertical, card.isCompact ? 6 : 10)
         .mapGlassScrim(in: SteddiGlass.mediumShape)
         .steddiGlass(tint: ahead.color, interactive: false, in: SteddiGlass.mediumShape, fallbackStrokeOpacity: 0.35)
+        .ignoresEarlyTouches()
     }
 
     private var titleFont: Font {

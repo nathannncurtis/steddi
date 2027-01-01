@@ -76,10 +76,54 @@ final class NavigationStateManager {
         }
     }
 
+    /// The offered route the driver has taken, while the way over to it is looked up.
+    private(set) var switchingRouteID: UUID?
+
+    /// A road offered for the first time on this drive.
+    @ObservationIgnored
+    var onFirstOffer: ((RerouteSuggestionSnapshot) -> Void)?
+    /// False while no screen the driver can see would show the offer.
+    @ObservationIgnored
+    var isOfferInView: () -> Bool = { true }
+    @ObservationIgnored
+    var clock: () -> Date = Date.init
+    @ObservationIgnored
+    var stays = RouteStays()
+
+    /// An offer that is shown only while the road leaves room for a question.
+    private struct HeldOffer {
+        let suggestion: RerouteSuggestionSnapshot
+        var gate = RouteOfferGate()
+        /// Time on screen it has left.
+        var timeLeft: Duration
+    }
+
+    @ObservationIgnored
+    private var heldOffer: HeldOffer?
+
+    /// What the driver has been asked on this drive, and answered.
+    private struct OfferMemory {
+        /// When each road was last offered.
+        var offered: [UUID: Date] = [:]
+        /// The saving each road was turned down at.
+        var declined: [UUID: TimeInterval] = [:]
+        var unanswered: [UUID: Int] = [:]
+    }
+
+    @ObservationIgnored
+    private var offerMemory = OfferMemory()
+    @ObservationIgnored
+    private var activeWay: RouteStays.Way?
+
+    @ObservationIgnored
+    private var isOfferTouched = false
+    @ObservationIgnored
+    private var wasOfferTouched = false
+
     /// A reroute found on the phone is being checked against live traffic; one answer at a time.
     @ObservationIgnored
     var holdsSuggestions = false {
-        didSet { if holdsSuggestions { rerouteSuggestion = nil } }
+        didSet { if holdsSuggestions { withdrawOffer() } }
     }
 
     /// When the waiting suggestion ends, for every screen that shows it.
@@ -115,18 +159,6 @@ final class NavigationStateManager {
     @ObservationIgnored
     private var rerouteModelContext: ModelContext?
 
-    /// The route the driver most recently declined (tapped "Stay") plus when,
-    /// and the savings they rejected. The reroute loop suppresses re-suggesting
-    /// that same route during a cooldown window unless it becomes materially
-    /// better, so a dismissed card doesn't immediately nag again on the next
-    /// cycle. Cleared at session start/end.
-    @ObservationIgnored
-    private var dismissedRouteID: UUID?
-    @ObservationIgnored
-    private var dismissedAt: Date?
-    @ObservationIgnored
-    private var dismissedSavingsSeconds: TimeInterval = 0
-
     /// The route the driver was navigating when the off-route RECOVERY engine
     /// last committed a rejoin splice, plus when. After a splice the engine is
     /// restarted onto combined detour+tail geometry but the reroute loop's
@@ -151,11 +183,13 @@ final class NavigationStateManager {
     /// saved corridor and the loop's baseline is meaningful again).
     private static let rerouteRecoveryCooldown: TimeInterval = 300 // 5 min
 
-    /// How long a just-declined route stays suppressed after "Stay".
-    private static let rerouteDismissCooldown: TimeInterval = 600 // 10 min
-    /// A re-suggestion within the cooldown is only allowed if the new savings
-    /// beats what was rejected by at least this much — "materially better".
+    /// How much more than at the "Stay" a declined road has to save before it is offered again.
     private static let rerouteResuggestMargin: TimeInterval = 120 // 2 min
+    /// A road whose offer ran out this often, seen and untouched, counts as declined.
+    private static let unansweredOffersBeforeStay = 2
+    /// An offer whose time is up still takes a tap for this long.
+    static let offerGraceSeconds = 0.6
+    private static let longestTouchSeconds = 5.0
 
     /// Reroute-loop cadence. The FIRST evaluation runs after only the short
     /// settle delay (let GPS/EWMA warm up) so a faster alternate that exists
@@ -260,9 +294,12 @@ final class NavigationStateManager {
         direction: CommuteDirection? = nil,
         trip: Trip? = nil,
         destinationName: String? = nil,
-        routeID: UUID? = nil
+        routeID: UUID? = nil,
+        continuesDrive: Bool = false
     ) {
+        let asked = offerMemory
         stopObserving()
+        if continuesDrive { offerMemory = asked }
 
         isNavigating = true
         // New session — bump the generation so CarPlay re-presents nav even when
@@ -289,10 +326,19 @@ final class NavigationStateManager {
                 excludingRouteID: routeID
             )
             rerouteModelContext = commute.modelContext
+            if rerouteInputs != nil {
+                let way = RouteStays.Way(
+                    commuteID: commute.id, direction: direction,
+                    order: commute.drivableRoutes(for: direction).map(\.id)
+                )
+                activeWay = way
+                if let routeID { stays.forget(routeID, way: way) }
+            }
         } else {
             rerouteInputs = nil
             rerouteModelContext = nil
         }
+        if let routeID { offerMemory.declined[routeID] = nil }
 
         writeWidgetSession(commute: commute, direction: direction, destinationName: destinationName)
 
@@ -373,10 +419,10 @@ final class NavigationStateManager {
                     // suggestion is currently pending.
                     self.rerouteEvaluationCount += 1
 
-                    guard self.rerouteSuggestion == nil, !self.holdsSuggestions else { continue }
+                    guard self.mayOffer else { continue }
 
                     guard let engine = self.activeEngine,
-                          engine.isNavigating,
+                          engine.isNavigating, !engine.isOffRoute,
                           let currentCoord = engine.currentCoordinate else { continue }
 
                     // Use the Sendable snapshot captured at session start — NEVER
@@ -481,19 +527,28 @@ final class NavigationStateManager {
                        let liveEngine = self.activeEngine,
                        liveEngine === engine,
                        liveEngine.isNavigating,
-                       !self.hasArrived, !self.holdsSuggestions,
+                       !self.hasArrived, self.mayOffer, !liveEngine.isOffRoute,
                        let liveRoute = Self.fetchLiveRoute(id: result.routeID, in: self.rerouteModelContext) {
                         // Capture a Sendable VALUE snapshot NOW, while `liveRoute`
                         // is valid — including its display `name`. The card reads
                         // only this snapshot for the whole ~30s display window, so a
                         // mid-display deletion of the route can't trap a render. The
                         // live @Model is re-resolved by `routeID` at switch-tap time.
-                        self.rerouteSuggestion = RerouteSuggestionSnapshot(
+                        let line = snapshot.candidates.first { $0.id == result.routeID }
+                            .map { PolylineEncoder.decode($0.encodedPolyline, precision: 6) } ?? []
+                        self.offer(RerouteSuggestionSnapshot(
                             routeID: result.routeID,
                             routeName: liveRoute.name,
                             savingsMinutes: result.savingsMinutes,
-                            savingsPercentage: result.savingsPercentage
-                        )
+                            savingsPercentage: result.savingsPercentage,
+                            live: RerouteSuggestionSnapshot.LiveTimes(
+                                offered: result.seconds, current: baseline.duration, measuredAt: self.clock()
+                            ),
+                            splitAlong: RouteOfferGate.splitAlong(
+                                of: activePolyline, from: line,
+                                after: liveEngine.navPose?.distanceAlongRoute ?? 0
+                            )
+                        ))
                     }
                 }
             }
@@ -517,6 +572,21 @@ final class NavigationStateManager {
         let routeName: String?
         let savingsMinutes: Double
         let savingsPercentage: Double
+        var live: LiveTimes?
+        /// Distance along the driven route at which the offered one leaves it.
+        var splitAlong: Double?
+
+        /// The name to say or show, nil when the route has none.
+        var roadName: String? {
+            routeName.map { $0.trimmingCharacters(in: .whitespaces) }.flatMap { $0.isEmpty ? nil : $0 }
+        }
+
+        /// Live times from the car to the destination, and when they were taken.
+        struct LiveTimes: Sendable, Equatable {
+            let offered: TimeInterval
+            let current: TimeInterval
+            let measuredAt: Date
+        }
     }
 
     /// A plain, `Sendable` snapshot of one candidate route the reroute decision
@@ -538,34 +608,23 @@ final class NavigationStateManager {
         let candidates: [RerouteCandidate]
     }
 
-    /// A plain, `Sendable` value snapshot of the reroute-suppression state
-    /// (the "Stay" cooldown): which route was just declined, when, and the
-    /// savings that were rejected. Captured on the main actor immediately before
-    /// `bestReroute`'s candidate loop, so the post-`await` suppression decision
-    /// reads from THIS immutable value instead of touching the `@MainActor`
-    /// fields `dismissedRouteID`/`dismissedAt`/`dismissedSavingsSeconds` from a
-    /// background continuation — those fields are written on the main actor
-    /// (`dismissRerouteSuggestion`/`clearDismissedReroute`), so reading them off
-    /// the actor after the ETA fetch raced a concurrent decline. The cooldown
-    /// policy lives here as a pure function so the loop never re-enters the
-    /// actor to ask "is this suppressed?". Mirrors how `RerouteSnapshot`
-    /// detaches the `@Model` graph for the same cross-await safety reason.
+    /// The roads that are not to be offered now, as a value the reroute loop can read across its
+    /// awaits while the driver answers on the main actor.
     struct RerouteSuppression: Sendable {
-        let dismissedRouteID: UUID?
-        let dismissedAt: Date?
-        let dismissedSavingsSeconds: TimeInterval
+        /// The saving each road was turned down at on this drive.
+        let declined: [UUID: TimeInterval]
+        /// The saving each road turned down day after day has to reach first.
+        let quieted: [UUID: TimeInterval]
         /// The route abandoned at the last recovery splice, and when the splice
         /// committed. While inside the recovery cooldown the loop suppresses ALL
         /// reroute suggestions so it doesn't contest the recovery it just performed.
         let recoveryAbandonedRouteID: UUID?
         let recoverySplicedAt: Date?
 
-        /// Nothing declined or recovered — suppresses nothing. The state at session
-        /// start and after `clearDismissedReroute`; also the obvious test default.
+        /// Nothing declined or recovered — suppresses nothing.
         static let none = RerouteSuppression(
-            dismissedRouteID: nil,
-            dismissedAt: nil,
-            dismissedSavingsSeconds: 0,
+            declined: [:],
+            quieted: [:],
             recoveryAbandonedRouteID: nil,
             recoverySplicedAt: nil
         )
@@ -586,15 +645,14 @@ final class NavigationStateManager {
         /// - a recovery splice committed within the recovery cooldown (suppresses
         ///   every candidate — including the abandoned route the splice rejoins —
         ///   so the loop doesn't fight the recovery), OR
-        /// - this same route was just declined ("Stay") and is still inside its
-        ///   dismiss cooldown, unless the new savings beats the rejected savings by
-        ///   a material margin.
+        /// - this same route was declined on this drive, unless it now saves a material margin more, OR
+        /// - it was declined on enough days, unless it saves far more than it ever did.
         /// Pure (no actor access) — safe to call from the nonisolated loop.
         func isSuppressed(routeID: UUID, savingsSeconds: TimeInterval, now: Date) -> Bool {
             if isWithinRecoveryCooldown(now: now) { return true }
-            guard routeID == dismissedRouteID, let dismissedAt else { return false }
-            guard now.timeIntervalSince(dismissedAt) < NavigationStateManager.rerouteDismissCooldown else { return false }
-            return savingsSeconds < dismissedSavingsSeconds + NavigationStateManager.rerouteResuggestMargin
+            if let quiet = quieted[routeID], savingsSeconds < quiet { return true }
+            guard let refused = declined[routeID] else { return false }
+            return savingsSeconds < refused + NavigationStateManager.rerouteResuggestMargin
         }
     }
 
@@ -692,8 +750,7 @@ final class NavigationStateManager {
     /// `suppression` value snapshot captured on the main actor before this loop
     /// runs — NEVER by reaching back into the `@MainActor` suppression fields
     /// from this nonisolated continuation, which would race a concurrent decline
-    /// after the ETA `await`. `now` is injectable for tests; the cooldown is
-    /// measured from `now` against the snapshot's `dismissedAt`.
+    /// after the ETA `await`. `now` is injectable for tests.
     nonisolated static func bestReroute(
         candidates: [RerouteCandidate],
         currentCoord: CLLocationCoordinate2D,
@@ -703,9 +760,9 @@ final class NavigationStateManager {
         suppression: RerouteSuppression,
         now: Date = Date(),
         fetchETA: (CLLocationCoordinate2D, String) async throws -> RouteETA
-    ) async -> (routeID: UUID, savingsMinutes: Double, savingsPercentage: Double)? {
+    ) async -> (routeID: UUID, savingsMinutes: Double, savingsPercentage: Double, seconds: TimeInterval)? {
         let remainingETASeconds = baseline.duration
-        var bestSuggestion: (routeID: UUID, savingsMinutes: Double, savingsPercentage: Double)?
+        var bestSuggestion: (routeID: UUID, savingsMinutes: Double, savingsPercentage: Double, seconds: TimeInterval)?
         var bestSavings: TimeInterval = 0
 
         for candidate in candidates {
@@ -747,8 +804,8 @@ final class NavigationStateManager {
                 hardMinuteFloor: hardMinuteFloor
             )
 
-            // Don't re-surface a route the driver just declined ("Stay") until
-            // the cooldown lapses or it becomes materially faster than rejected.
+            // Don't re-surface a route the driver declined ("Stay") until it
+            // becomes materially faster than rejected.
             // Evaluated against the main-actor-captured snapshot, not the live
             // @MainActor fields — so this off-actor read can't race a decline.
             if suppression.isSuppressed(routeID: candidate.id, savingsSeconds: decision.savingsSeconds, now: now) {
@@ -760,7 +817,8 @@ final class NavigationStateManager {
                 bestSuggestion = (
                     routeID: candidate.id,
                     savingsMinutes: decision.savingsMinutes,
-                    savingsPercentage: remainingETASeconds > 0 ? decision.savingsSeconds / remainingETASeconds : 0
+                    savingsPercentage: remainingETASeconds > 0 ? decision.savingsSeconds / remainingETASeconds : 0,
+                    seconds: candidateETA.duration
                 )
             }
         }
@@ -885,45 +943,125 @@ final class NavigationStateManager {
         }
     }
 
-    /// The driver DELIBERATELY tapped "Stay". Clear the visible suggestion AND
-    /// remember the declined route + its rejected savings so the reroute loop
-    /// won't re-surface the same route on the next cycle within the cooldown
-    /// window unless it becomes materially better. UI should call this instead of
-    /// setting `rerouteSuggestion = nil` directly, so the decline is recorded.
-    func dismissRerouteSuggestion() {
-        if let suggestion = rerouteSuggestion {
-            // Read the snapshot's value-type `routeID` — never a live @Model, which
-            // may have been deleted while the card was displayed.
-            dismissedRouteID = suggestion.routeID
-            dismissedAt = Date()
-            dismissedSavingsSeconds = suggestion.savingsMinutes * 60.0
-        }
-        rerouteSuggestion = nil
+    // MARK: - Offers
+
+    private var mayOffer: Bool {
+        rerouteSuggestion == nil && heldOffer == nil && switchingRouteID == nil && !holdsSuggestions
     }
 
-    /// The reroute card's countdown elapsed with no driver input. This is NOT a
-    /// decision — a driver keeping eyes on the road for 30s hasn't rejected the
-    /// route — so clear ONLY the visible suggestion WITHOUT recording a decline.
-    /// No suppression cooldown is armed, so a genuinely-faster alternate isn't
-    /// hidden for 10 minutes after one unattended timeout; the loop is free to
-    /// re-surface it next cycle (still gated by the per-cycle re-suggest cadence).
-    /// Clearing the suggestion is required so the loop's `rerouteSuggestion == nil`
-    /// guard re-opens — otherwise a locally-hidden card would wedge it shut.
+    /// Asks about a faster route at the next moment that leaves room for a question.
+    func offer(_ suggestion: RerouteSuggestionSnapshot) {
+        guard mayOffer else { return }
+        heldOffer = HeldOffer(suggestion: suggestion, timeLeft: suggestionLifetime)
+        tendOffer()
+    }
+
+    /// Shows, hides or drops the waiting offer as the drive goes on.
+    func tendOffer() {
+        guard var held = heldOffer, switchingRouteID == nil, let engine = activeEngine else { return }
+        let now = clock()
+        let moment = RouteOfferGate.Moment(
+            engine: engine, splitAlong: held.suggestion.splitAlong, isInView: isOfferInView()
+        )
+        let isShown = rerouteSuggestion != nil
+        let verdict = held.gate.update(moment, isShown: isShown, now: now)
+        switch verdict {
+        case .show:
+            heldOffer = held
+            guard !isShown else { return }
+            let isFirst = offerMemory.offered[held.suggestion.routeID] == nil
+            offerMemory.offered[held.suggestion.routeID] = now
+            rerouteSuggestion = held.suggestion
+            if isFirst { onFirstOffer?(held.suggestion) }
+        case .hide:
+            if let suggestionExpiresAt {
+                let left = suggestionExpiresAt.timeIntervalSince(now)
+                guard left > 0 else {
+                    expireRerouteSuggestion()
+                    return
+                }
+                held.timeLeft = .seconds(left)
+            }
+            heldOffer = held
+            if isShown { rerouteSuggestion = nil }
+        case .drop:
+            withdrawOffer()
+        }
+    }
+
+    /// The offer no longer holds. That is no answer from the driver, so nothing is remembered.
+    func withdrawOffer() {
+        switchingRouteID = nil
+        heldOffer = nil
+        if rerouteSuggestion != nil { rerouteSuggestion = nil }
+    }
+
+    /// The driver DELIBERATELY tapped "Stay", which holds for the rest of the drive. UI calls this
+    /// instead of setting `rerouteSuggestion = nil`, so the decline is recorded.
+    func dismissRerouteSuggestion() {
+        if let suggestion = rerouteSuggestion {
+            let savings = suggestion.savingsMinutes * 60
+            offerMemory.declined[suggestion.routeID] = savings
+            if let activeWay {
+                stays.noteStay(on: suggestion.routeID, way: activeWay, savingsSeconds: savings, now: clock())
+            }
+        }
+        withdrawOffer()
+    }
+
+    /// The offer's time on screen ran out. Once is a driver watching the road, not an answer; a
+    /// second time, still untouched, counts as "Stay" for this drive.
     func expireRerouteSuggestion() {
-        rerouteSuggestion = nil
+        if let suggestion = rerouteSuggestion, !wasOfferTouched {
+            let count = (offerMemory.unanswered[suggestion.routeID] ?? 0) + 1
+            offerMemory.unanswered[suggestion.routeID] = count
+            if count >= Self.unansweredOffersBeforeStay {
+                offerMemory.declined[suggestion.routeID] = suggestion.savingsMinutes * 60
+            }
+        }
+        withdrawOffer()
+    }
+
+    /// The driver took the offer. It stays up, without running out, until the way over is known.
+    func beginSwitching(to routeID: UUID) {
+        switchingRouteID = routeID
+        suggestionExpiryTask?.cancel()
+    }
+
+    /// A finger on the card keeps it up until it lifts, so the tap counts.
+    func offerTouched(_ isDown: Bool) {
+        isOfferTouched = isDown
+        if isDown { wasOfferTouched = true }
+    }
+
+    /// Whether a route still saves enough to be taken, by the rule it was offered under.
+    func isStillWorth(_ seconds: TimeInterval, insteadOf current: TimeInterval) -> Bool {
+        RerouteEngine.evaluate(
+            remainingETASeconds: current, fallbackETASeconds: seconds,
+            basePercentage: rerouteInputs?.thresholdPercentage ?? RerouteDefaults.followsSettings,
+            hardMinuteFloor: rerouteInputs?.hardMinuteFloor
+        ).shouldReroute
     }
 
     /// With the phone locked no card is up to time out, and a waiting suggestion blocks later ones.
     private func scheduleSuggestionExpiry() {
         suggestionExpiryTask?.cancel()
         suggestionExpiryTask = nil
+        isOfferTouched = false
         guard rerouteSuggestion != nil else {
             suggestionExpiresAt = nil
             return
         }
-        suggestionExpiresAt = Date().addingTimeInterval(suggestionLifetime / Duration.seconds(1))
-        suggestionExpiryTask = Task { [weak self, suggestionLifetime] in
-            try? await Task.sleep(for: suggestionLifetime)
+        let lifetime = heldOffer?.timeLeft ?? suggestionLifetime
+        if heldOffer == nil || lifetime == suggestionLifetime { wasOfferTouched = false }
+        suggestionExpiresAt = clock().addingTimeInterval(lifetime / Duration.seconds(1))
+        suggestionExpiryTask = Task { [weak self] in
+            try? await Task.sleep(for: lifetime + .seconds(Self.offerGraceSeconds))
+            var held = 0.0
+            while !Task.isCancelled, held < Self.longestTouchSeconds, self?.isOfferTouched == true {
+                try? await Task.sleep(for: .milliseconds(100))
+                held += 0.1
+            }
             guard !Task.isCancelled else { return }
             self?.expireRerouteSuggestion()
         }
@@ -939,9 +1077,8 @@ final class NavigationStateManager {
     /// cooperative-pool thread.
     func rerouteSuppressionSnapshot() -> RerouteSuppression {
         RerouteSuppression(
-            dismissedRouteID: dismissedRouteID,
-            dismissedAt: dismissedAt,
-            dismissedSavingsSeconds: dismissedSavingsSeconds,
+            declined: offerMemory.declined,
+            quieted: activeWay.map { stays.quieted(on: $0, now: clock()) } ?? [:],
             recoveryAbandonedRouteID: recoveryAbandonedRouteID,
             recoverySplicedAt: recoverySplicedAt
         )
@@ -965,9 +1102,7 @@ final class NavigationStateManager {
         recoverySplicedAt = now
     }
 
-    /// Whether a candidate route is currently suppressed because the driver just
-    /// declined it. Suppressed while inside the cooldown window, unless the new
-    /// savings beats the rejected savings by a material margin.
+    /// Whether a candidate route is currently not to be offered.
     /// `internal` (not `private`) so the cooldown policy is unit-testable.
     /// Delegates to the same pure logic the reroute loop uses via its snapshot,
     /// so the live-state and snapshot paths can never drift.
@@ -976,9 +1111,8 @@ final class NavigationStateManager {
     }
 
     private func clearDismissedReroute() {
-        dismissedRouteID = nil
-        dismissedAt = nil
-        dismissedSavingsSeconds = 0
+        offerMemory = OfferMemory()
+        activeWay = nil
         recoveryAbandonedRouteID = nil
         recoverySplicedAt = nil
     }
@@ -1021,7 +1155,7 @@ final class NavigationStateManager {
         activeRouteID = nil
         rerouteInputs = nil
         rerouteModelContext = nil
-        rerouteSuggestion = nil
+        withdrawOffer()
         clearDismissedReroute()
     }
 

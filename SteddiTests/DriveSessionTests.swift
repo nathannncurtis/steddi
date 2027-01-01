@@ -552,7 +552,7 @@ struct DriveSessionTests {
         #expect(h.spoken.isEmpty)
         #expect(h.mirror.activeRouteCoords.count == h.session.drive?.plan.polyline.count)
         #expect(h.wiring.rewarmed == 1)
-        #expect(h.haptics == [.rerouteSuggestion])
+        #expect(h.haptics == [.alert])
         #expect(h.session.guidance == .onRoute)
         #expect(h.activity == ["start:Work"])
     }

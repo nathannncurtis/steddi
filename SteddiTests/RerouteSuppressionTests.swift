@@ -478,19 +478,21 @@ struct RerouteSuppressionTests {
         ))
     }
 
-    @Test("Suppression lapses after the cooldown window")
-    func suppressionLapsesAfterCooldown() {
+    @Test("Stay holds for the rest of the drive, and each road keeps its own answer")
+    func stayHoldsForTheDrive() {
         let manager = NavigationStateManager()
-        let r = route()
-        manager.rerouteSuggestion = NavigationStateManager.RerouteSuggestionSnapshot(
-            routeID: r.id, routeName: r.name, savingsMinutes: 6, savingsPercentage: 0.2)
-        manager.dismissRerouteSuggestion()
-
-        // 11 minutes later (> 10 min cooldown) — no longer suppressed.
-        #expect(!manager.isRerouteSuppressed(
-            routeID: r.id, savingsSeconds: 360,
-            now: Date().addingTimeInterval(660)
-        ))
+        let first = route("A")
+        let second = route("B")
+        for declined in [first, second] {
+            manager.rerouteSuggestion = NavigationStateManager.RerouteSuggestionSnapshot(
+                routeID: declined.id, routeName: declined.name, savingsMinutes: 6, savingsPercentage: 0.2)
+            manager.dismissRerouteSuggestion()
+        }
+        for declined in [first, second] {
+            #expect(manager.isRerouteSuppressed(
+                routeID: declined.id, savingsSeconds: 360, now: Date().addingTimeInterval(3_600)
+            ))
+        }
     }
 
     @Test("A materially better savings re-surfaces even within cooldown")
@@ -732,7 +734,7 @@ struct RerouteSuppressionAcrossAwaitTests {
 
         // Nothing declined yet -> snapshot suppresses nothing.
         let suppression = manager.rerouteSuppressionSnapshot()
-        #expect(suppression.dismissedRouteID == nil)
+        #expect(suppression.declined.isEmpty)
 
         let currentCoord = CLLocationCoordinate2D(latitude: 33.0, longitude: -117.0)
         let baseline = RouteETA(duration: 1200, isPathAware: true)

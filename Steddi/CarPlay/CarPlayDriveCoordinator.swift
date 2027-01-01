@@ -318,7 +318,7 @@ final class CarPlayDriveCoordinator {
            !acknowledgedCameras.contains(camera.alertID) {
             return CarPlayGuidance.cameraAlert(camera, limit: limit, unit: unit())
         }
-        if let suggestion = mirror.rerouteSuggestion {
+        if let suggestion = mirror.rerouteSuggestion, mirror.switchingRouteID == nil {
             return .fasterRoute(
                 routeID: suggestion.routeID, name: suggestion.routeName,
                 minutes: max(1, Int(suggestion.savingsMinutes.rounded()))
@@ -351,7 +351,6 @@ final class CarPlayDriveCoordinator {
             acknowledgedCameras.insert(id)
         case .fasterRoute(let routeID, _, _):
             session.switchRoute(to: routeID)
-            mirror.rerouteSuggestion = nil
         case .arrived:
             arrivedName = nil
         }

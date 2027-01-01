@@ -212,6 +212,7 @@ final class NavigationEngine {
     ///   - destination: the real destination when it is not the polyline's last point.
     ///   - spans: where each stretch of the polyline came from.
     ///   - checksSavedTime: false when `expectedTravelTime` just came from Apple.
+    ///   - startingAlong: where on the polyline the car is, for a route picked up partway.
     func startNavigation(
         polyline: [CLLocationCoordinate2D],
         steps: [NavStep],
@@ -220,12 +221,14 @@ final class NavigationEngine {
         destination: CLLocationCoordinate2D? = nil,
         offRouteGrace: TimeInterval? = nil,
         spans: [RouteSpan]? = nil,
-        checksSavedTime: Bool = true
+        checksSavedTime: Bool = true,
+        startingAlong: Double? = nil
     ) {
         begin(
             polyline: polyline, steps: steps, expectedTravelTime: expectedTravelTime,
             preservingAlerts: preservingAlerts, destination: destination,
-            offRouteGrace: offRouteGrace, spans: spans, checksSavedTime: checksSavedTime
+            offRouteGrace: offRouteGrace, spans: spans, checksSavedTime: checksSavedTime,
+            startingAlong: startingAlong
         )
     }
 
@@ -237,7 +240,8 @@ final class NavigationEngine {
         destination: CLLocationCoordinate2D?,
         offRouteGrace: TimeInterval?,
         spans: [RouteSpan]?,
-        checksSavedTime: Bool
+        checksSavedTime: Bool,
+        startingAlong: Double? = nil
     ) {
         let newRoute = GuidanceRoute(polyline: polyline, steps: steps, expectedTravelTime: expectedTravelTime, spans: spans)
         route = newRoute
@@ -296,8 +300,10 @@ final class NavigationEngine {
         guidanceState = .onRoute
         maneuversShown.removeAll()
         lostPromptKeys.removeAll()
+        let pose = navPose
         navPose = nil
         snappedCoordinate = nil
+        if let startingAlong { placeCar(at: startingAlong, as: pose) }
 
         speech.onPromptLost = { [weak self] key in _ = self?.lostPromptKeys.insert(key) }
         speech.onSpeechResumed = { [weak self] in self?.rearmLostPrompts() }
@@ -311,16 +317,29 @@ final class NavigationEngine {
             Task { await TunnelDetectionService.shared.prefetch(for: polyline, routeKey: routeKey) }
         }
 
-        roadName = newRoute.road(at: 0)
+        roadName = newRoute.road(at: startingAlong ?? 0)
         missedLimitLookups = 0
         if !preservingAlerts {
             speedLimitMph = nil
             speedLimitIsEstimated = false
         }
-        let remaining = tripETA.remaining(along: 0)
-        publishDistanceAndETA(along: 0, eta: remaining)
+        let along = startingAlong ?? 0
+        publishDistanceAndETA(along: along, eta: tripETA.remaining(along: along))
         publishBanner()
         startTicking()
+    }
+
+    /// The car is already partway along the new route, so nothing starts from its first meter.
+    private func placeCar(at along: Double, as pose: NavPose?) {
+        guard let projection = projector?.projection(atDistance: along) else { return }
+        let time = pose?.fixTimestamp ?? clock()
+        let speed = pose?.speedMPS ?? 0
+        publishPose(
+            projection, speed: speed, time: time, course: pose?.courseDegrees, accuracy: pose?.horizontalAccuracy
+        )
+        lastAlong = along
+        lastGood = (along, speed, time)
+        progress.update(route: route, along: along, speed: nil, time: time, mayAdvance: true)
     }
 
     /// Stable cache key for a route's tunnel geometry.
@@ -468,6 +487,11 @@ final class NavigationEngine {
     /// new route's first maneuver is announced after it, from the next fix.
     func announceRerouting(_ text: String = "Rerouting") {
         speech.announce(SpeechRequest(priority: .rerouteStatus, body: text))
+    }
+
+    /// Something worth knowing that never cuts off a turn, and goes unsaid if it has to wait long.
+    func mention(_ text: String) {
+        speech.announce(SpeechRequest(priority: .roadAlert, body: text))
     }
 
     /// A fresher estimate of the time left from the current position replaces the plan's.

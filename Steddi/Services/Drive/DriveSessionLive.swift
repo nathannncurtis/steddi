@@ -232,7 +232,10 @@ extension DriveSession {
         location: LocationService,
         offline: OfflineCacheService
     ) -> DriveSession {
-        DriveSession(Dependencies(
+        NavigationStateManager.shared.isOfferInView = {
+            NavigationStateManager.shared.isCarPlayActive || UIApplication.shared.applicationState == .active
+        }
+        return DriveSession(Dependencies(
             location: location,
             fetcher: MKRouteFetcher(),
             store: SwiftDataDriveStore(container: container, offline: offline),

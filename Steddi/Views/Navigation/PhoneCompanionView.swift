@@ -71,8 +71,10 @@ struct PhoneCompanionView: View {
                             suggestion: suggestion, navState: navState, onSwitch: onSwitchRoute
                         )
                         .id(suggestion.routeID)
+                        .padding(.horizontal, 16)
                     }
                 }
+                .animation(TransitionKit.standardEntrance, value: navState.rerouteSuggestion)
                 .frame(maxWidth: 420)
                 .padding(.bottom, 100)
             }

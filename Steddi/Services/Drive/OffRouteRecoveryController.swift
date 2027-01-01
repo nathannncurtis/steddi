@@ -149,7 +149,7 @@ final class OffRouteRecoveryController {
             nextAttemptAt = now().addingTimeInterval(wait)
             if !announcedFailure {
                 announcedFailure = true
-                haptic(.rerouteSuggestion)
+                haptic(.alert)
                 speak(Self.failureLine)
             }
         case .dropped:
@@ -162,6 +162,13 @@ final class OffRouteRecoveryController {
     }
 
     // MARK: - Saved route
+
+    /// The way onto another saved route, for a driver who asked for it. Nothing here counts as a
+    /// deviation, and only a way that joins that route is an answer.
+    func wayOver(_ input: Input) async -> RoutePlan? {
+        guard case .spliced(let plan, _) = await recoverOntoSavedRoute(input) else { return nil }
+        return plan
+    }
 
     private func recoverOntoSavedRoute(_ input: Input) async -> Outcome {
         await recoverOntoSavedRoute(input, from: Self.leadOrigin(event: input.event, position: input.position()))

@@ -69,9 +69,9 @@ struct NavLayoutTests {
     @Test("The weather gives way when the round buttons need its corner", arguments: NavLayoutTests.screens)
     func weatherCorner(screen: NavScreen) {
         let room = NavLayout.weatherHeight(on: screen)
-        #expect(!NavLayout.fitsWeather(.row, height: 1_000, isFreeLook: false, on: screen))
-        #expect(NavLayout.fitsWeather(.column, height: room, isFreeLook: false, on: screen))
-        #expect(!NavLayout.fitsWeather(.column, height: room, isFreeLook: true, on: screen))
+        #expect(!NavLayout.fitsWeather(.row, height: 1_000, taken: 0, on: screen))
+        #expect(NavLayout.fitsWeather(.column, height: room, taken: 0, on: screen))
+        #expect(!NavLayout.fitsWeather(.column, height: room, taken: 56, on: screen))
     }
 
     @Test("The trip arrival card never covers the banner and stays on the screen", arguments: NavLayoutTests.screens)
@@ -112,12 +112,17 @@ struct NavLayoutTests {
         #expect(plan.showsNext || plan.showsNextAside)
     }
 
-    @Test("At the default size on a tall phone everything shows")
+    @Test("At the default size everything shows on a large phone, and on a tall one all but the trip's rows")
     func everythingShows() {
-        let screen = Self.phones[1]
-        let plan = NavLayout.plan(Self.full(screen), on: screen)
-        #expect(plan.showsNext && plan.showsToward && plan.showsTrip && plan.showsStreet)
-        #expect(plan.showsBadge && plan.showsNowPlaying)
+        let large = NavLayout.plan(Self.full(Self.phones[2]), on: Self.phones[2])
+        #expect(large.showsNext && large.showsToward && large.showsTrip && large.showsStreet)
+        #expect(large.showsBadge && large.showsNowPlaying)
+
+        var commute = Self.full(Self.phones[1])
+        commute.titleLines = 2
+        commute.hasTrip = false
+        let tall = NavLayout.plan(commute, on: Self.phones[1])
+        #expect(tall.showsNext && tall.showsToward && tall.showsStreet && tall.showsBadge && tall.showsNowPlaying)
     }
 
     @Test("On a small phone a card takes the music bar's place, not the next turn's")
@@ -139,13 +144,26 @@ struct NavLayoutTests {
         (300.0, NavControlsShape.column), (288, .column), (287, .grid), (108, .grid), (107, .row), (48, .row)
     ])
     func controls(height: Double, shape: NavControlsShape) {
-        #expect(NavLayout.controls(height: height, button: 48, isFreeLook: false) == shape)
+        #expect(NavLayout.controls(height: height, button: 48) == shape)
     }
 
-    @Test("Recenter gets its own room when the buttons are folded")
-    func recenterRoom() {
-        #expect(NavLayout.controls(height: 120, button: 48, isFreeLook: true) == .row)
-        #expect(NavLayout.controls(height: 170, button: 48, isFreeLook: true) == .grid)
+    @Test("The round buttons keep their shape whatever comes and goes", arguments: NavLayoutTests.screens)
+    func buttonsStay(screen: NavScreen) {
+        let resting = NavLayout.plan(NavContent(), on: screen).buttons
+        var content = Self.full(screen)
+        content.ahead = Self.camera
+        content.hasReroute = true
+        content.isFreeLook = true
+        #expect(NavLayout.plan(content, on: screen).buttons == resting)
+    }
+
+    @Test("On a normal phone the cards stand beside one column of buttons, about 300 points wide")
+    func cardsBesideButtons() {
+        let screen = Self.phones[1]
+        #expect(NavLayout.buttons(on: screen) == .column)
+        #expect(NavLayout.cardWidth(beside: .column, on: screen) == 301)
+        #expect(NavLayout.buttons(on: Self.phones[0]) == .grid)
+        #expect(NavLayout.cardWidth(beside: .grid, on: Self.phones[0]) == 343)
     }
 
     @Test("Every control is at least 44 points and all five fit across the banner", arguments: NavLayoutTests.screens)
@@ -237,6 +255,6 @@ struct NavLayoutTests {
         let view = NavAheadCardView(
             card: card, ahead: .camera(alert), screen: Self.phones[0], highContrast: false, onNotThere: {}
         )
-        #expect(size(view.frame(width: 343)).height >= 60)
+        #expect(size(view.frame(width: 283)).height >= 60 + NavLayout.notThereHeight)
     }
 }

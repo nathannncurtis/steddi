@@ -128,6 +128,9 @@ struct NavPlan: Equatable {
     var showsNowPlaying = false
     /// Landscape only: in portrait it sits beside the round buttons, see `fitsWeather`.
     var showsWeather = false
+    /// How the round buttons stand. Portrait only: sideways they are always a row.
+    var buttons = NavControlsShape.row
+    var rerouteNameLines = 2
     /// Height of the fullest column, the controls at their smallest.
     var used: Double = 0
 }
@@ -140,20 +143,32 @@ enum NavLayout {
     static let gap = 6.0
     static let controlGap = 12.0
     static let pillHeight = 48.0
+    static let notThereHeight = 44.0
+    private static let nowPlayingHeight = 60.0
 
     static func plan(_ content: NavContent, on screen: NavScreen) -> NavPlan {
         var plan = NavPlan()
         plan.titleLines = max(1, content.titleLines)
-        let cards = cardsHeight(content, on: screen)
+        plan.buttons = screen.isLandscape ? .row : buttons(on: screen)
         let pill = content.isFreeLook ? pillHeight + 8 : 0
         let edges = screen.top + screen.bottom
-        let bottom = screen.buttonSize + controlGap + barHeight(on: screen) + (screen.isLandscape ? gap : pill + cards)
+        let sideways = screen.buttonSize + controlGap + barHeight(on: screen) + gap
+        if screen.isLandscape, edges + cardsHeight(content, on: screen) + pill > screen.height { plan.rerouteNameLines = 1 }
 
         var column = Column(used: 0, limit: screen.height)
         while true {
+            let cards = cardsHeight(content, nameLines: plan.rerouteNameLines, on: screen)
+            let bottom = screen.isLandscape ? sideways : controlGap + barHeight(on: screen)
+                + trayHeight(plan.buttons, cards: cards + pill, on: screen)
             column.used = edges + bannerHeight(content, titleLines: plan.titleLines, on: screen) + bottom
-            if column.used <= screen.height || plan.titleLines == 1 { break }
-            plan.titleLines -= 1
+            if column.used <= screen.height { break }
+            if !screen.isLandscape, content.hasReroute, plan.rerouteNameLines > 1 {
+                plan.rerouteNameLines = 1
+            } else if plan.titleLines > 1 {
+                plan.titleLines -= 1
+            } else {
+                break
+            }
         }
 
         plan.showsNext = content.hasNext && column.take(nextHeight(on: screen))
@@ -162,11 +177,12 @@ enum NavLayout {
             plan.showsTrip = content.hasTrip && column.take(tripHeight(on: screen))
             plan.showsStreet = content.hasStreet && column.take(streetHeight(on: screen))
             plan.showsBadge = content.hasBadge && column.take(badgeHeight(on: screen))
-            plan.showsNowPlaying = content.hasNowPlaying && column.take(60)
+            plan.showsNowPlaying = content.hasNowPlaying && column.take(nowPlayingHeight)
             plan.used = column.used
             return plan
         }
 
+        let cards = cardsHeight(content, nameLines: plan.rerouteNameLines, on: screen)
         var aside = Column(used: edges + cards + pill, limit: screen.height)
         plan.showsNextAside = content.hasNext && !plan.showsNext && aside.take(nextHeight(on: screen))
         plan.showsTrip = content.hasTrip && aside.take(tripHeight(on: screen))
@@ -189,16 +205,45 @@ enum NavLayout {
     }
 
     /// The five round buttons take a column when there is room and fold up when there is not.
-    static func controls(height: Double, button: Double, isFreeLook: Bool) -> NavControlsShape {
+    static func controls(height: Double, button: Double) -> NavControlsShape {
         if height >= 5 * button + 4 * controlGap { return .column }
-        let pill = isFreeLook ? pillHeight + 8 : 0
-        return height >= 2 * button + controlGap + pill ? .grid : .row
+        return height >= 2 * button + controlGap ? .grid : .row
     }
 
-    /// In portrait the weather takes the corner across from the round buttons, above the Recenter button.
-    static func fitsWeather(_ shape: NavControlsShape, height: Double, isFreeLook: Bool, on screen: NavScreen) -> Bool {
-        guard shape != .row else { return false }
-        return height >= weatherHeight(on: screen) + (isFreeLook ? pillHeight + 8 : 0)
+    /// The shape the round buttons keep for the whole drive, whatever comes and goes around them. It
+    /// leaves room for a two-line banner with the rows most drives have, and for every card at once.
+    static func buttons(on screen: NavScreen) -> NavControlsShape {
+        let around = screen.top + screen.bottom + controlGap + barHeight(on: screen)
+        let usual = around + bannerHeight(NavContent(), titleLines: 2, on: screen)
+            + nextHeight(on: screen) + streetHeight(on: screen) + nowPlayingHeight
+        let tightest = around + bannerHeight(NavContent(), titleLines: 1, on: screen)
+        let cards = 2 * screen.line(.card) + 20 + 8 + rerouteHeight(nameLines: 1, on: screen)
+        let shape = controls(height: screen.height - usual, button: screen.buttonSize)
+        let shapes: [NavControlsShape] = shape == .column ? [.column, .grid] : shape == .grid ? [.grid] : []
+        return shapes.first { tightest + trayHeight($0, cards: cards, on: screen) <= screen.height } ?? .row
+    }
+
+    static func buttonsHeight(_ shape: NavControlsShape, on screen: NavScreen) -> Double {
+        switch shape {
+        case .column: return 5 * screen.buttonSize + 4 * controlGap
+        case .grid: return 2 * screen.buttonSize + controlGap
+        case .row: return screen.rowButtonSize
+        }
+    }
+
+    /// The round buttons with the cards: beside a column, above anything wider.
+    private static func trayHeight(_ shape: NavControlsShape, cards: Double, on screen: NavScreen) -> Double {
+        let buttons = buttonsHeight(shape, on: screen)
+        return shape == .column ? max(buttons, cards) : buttons + cards
+    }
+
+    static func cardWidth(beside shape: NavControlsShape, on screen: NavScreen) -> Double {
+        shape == .column ? screen.bannerWidth - screen.buttonSize - controlGap : screen.bannerWidth
+    }
+
+    /// In portrait the weather takes the corner across from the round buttons, above the cards.
+    static func fitsWeather(_ shape: NavControlsShape, height: Double, taken: Double, on screen: NavScreen) -> Bool {
+        shape != .row && height >= weatherHeight(on: screen) + taken
     }
 
     static func bannerHeight(_ content: NavContent, titleLines: Int, on screen: NavScreen) -> Double {
@@ -210,16 +255,21 @@ enum NavLayout {
         return 2 * screen.bannerPadding + body + notice
     }
 
-    static func cardsHeight(_ content: NavContent, on screen: NavScreen) -> Double {
+    static func cardsHeight(_ content: NavContent, nameLines: Int = 2, on screen: NavScreen) -> Double {
         var height = 0.0
         if let ahead = content.ahead {
             let lines = Double(aheadLines(ahead, on: screen))
             height += lines * screen.line(.card) + (ahead.isCompact ? 20 : 24) + 8
+            if ahead.canDismiss { height += notThereHeight + 8 }
         }
         if content.hasReroute {
-            height += 2 * screen.line(.card) + screen.line(.savings) + rerouteButtonHeight(on: screen) + 52 + 8
+            height += rerouteHeight(nameLines: nameLines, on: screen)
         }
         return height
+    }
+
+    private static func rerouteHeight(nameLines: Int, on screen: NavScreen) -> Double {
+        Double(nameLines) * screen.line(.savings) + screen.line(.card) + rerouteButtonHeight(on: screen) + 52 + 8
     }
 
     /// Beside the wide banner of large text, a one-line card would cut its own distance off.
@@ -227,7 +277,7 @@ enum NavLayout {
         guard card.isCompact else { return 2 }
         let column = screen.isLandscape
             ? min(380, screen.width - screen.leading - screen.trailing - screen.bannerWidth - 12)
-            : screen.width - 32
+            : cardWidth(beside: buttons(on: screen), on: screen)
         let room = column - 28 - screen.points(.card) * 1.4 - 12
         let text = Double("\(card.title), \(card.distance)".count) * screen.points(.card) * 0.55
         return text * 0.65 <= room ? 1 : 2
