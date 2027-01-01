@@ -71,12 +71,15 @@ enum SpokenText {
 
             if let shield = expandShield(core) {
                 out.append(shield + trailing)
+            } else if key == "dr", isUpperOrCapitalized, startsName(words, at: index), !nextIsNotAName(words, after: index) {
+                out.append("Doctor" + trailing)
             } else if let full = suffixes[key], isUpperOrCapitalized, index > 0,
                       key != "st" || isLast || nextIsNotAName(words, after: index) {
                 out.append(full + trailing)
             } else if key == "st", isUpperOrCapitalized {
                 out.append("Saint" + trailing)
-            } else if let direction = compass[key], core == core.uppercased(), index > 0 {
+            } else if let direction = compass[key], core == core.uppercased(), words.count > 1,
+                      !isLetteredStreet(words, at: index) {
                 out.append(direction + trailing)
             } else {
                 out.append(word)
@@ -93,6 +96,25 @@ enum SpokenText {
         return next.first?.isLowercase == true
     }
 
+    private static func startsName(_ words: [String], at index: Int) -> Bool {
+        guard index > 0 else { return true }
+        let previous = words[index - 1]
+        return previous.first?.isLowercase == true || (compass[previous.lowercased()] != nil && previous == previous.uppercased())
+    }
+
+    private static func isStreetType(_ words: [String], at index: Int) -> Bool {
+        guard words.indices.contains(index) else { return false }
+        let word = words[index].lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".,;"))
+        return suffixes[word] != nil || suffixes.values.contains { $0.lowercased() == word }
+    }
+
+    /// "E Street" and "Avenue N" are named by a letter; "N Court St" and "5th Ave N" are directions.
+    private static func isLetteredStreet(_ words: [String], at index: Int) -> Bool {
+        if isStreetType(words, at: index + 1), !isStreetType(words, at: index + 2), startsName(words, at: index) { return true }
+        return index > 0 && isStreetType(words, at: index - 1) && startsName(words, at: index - 1)
+            && (index + 1 >= words.count || words[index + 1].first?.isLowercase == true)
+    }
+
     private static func expandShield(_ word: String) -> String? {
         guard let dash = word.firstIndex(of: "-") else { return nil }
         let prefix = String(word[..<dash])
@@ -104,6 +126,7 @@ enum SpokenText {
         case "I": return "I \(number)"
         case "US": return "U S \(number)"
         case "SR": return "State Route \(number)"
+        case "CR": return "County Road \(number)"
         default: return "Highway \(number)"
         }
     }

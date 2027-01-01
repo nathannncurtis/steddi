@@ -101,6 +101,21 @@ struct SpokenDistanceTests {
         #expect(SpokenText.normalize("Keep left onto US-101 toward Pine Blvd") == "Keep left onto U S 101 toward Pine Boulevard")
         #expect(SpokenText.normalize("Make a U-turn") == "Make a U-turn")
     }
+
+    @Test("Doctors, lettered streets, leading directions and county roads are read as on the sign", arguments: [
+        ("Turn left onto Dr Abel Stone Ave", "Turn left onto Doctor Abel Stone Avenue"),
+        ("Turn left onto Cedar Dr", "Turn left onto Cedar Drive"),
+        ("Turn left onto Cedar Dr toward Lakeside", "Turn left onto Cedar Drive toward Lakeside"),
+        ("Turn right onto E St", "Turn right onto E Street"),
+        ("Turn right onto Avenue N", "Turn right onto Avenue N"),
+        ("Turn right onto N Court St", "Turn right onto North Court Street"),
+        ("Turn right onto 5th Ave N", "Turn right onto 5th Avenue North"),
+        ("N Pine St", "North Pine Street"),
+        ("Turn left onto CR-12", "Turn left onto County Road 12"),
+    ])
+    func namesAsOnTheSign(text: String, spoken: String) {
+        #expect(SpokenText.normalize(text) == spoken)
+    }
 }
 
 // MARK: - Fakes
