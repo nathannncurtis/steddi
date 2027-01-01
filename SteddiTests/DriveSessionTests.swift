@@ -475,8 +475,78 @@ struct DriveSessionTests {
         h.arrive(lengthMeters: 1_000)
         h.drive(from: 1_010, to: 1_700)
         #expect(h.session.phase == .arrived)
+        #expect(h.fetcher.calls.isEmpty)
         h.drive(from: 1_713, to: 1_820)
         #expect(h.session.phase == .idle)
+    }
+
+    /// Drives 1,000 m to a place and 153 m past its entrance, with a way around the block to be found.
+    private func missedEntrance(stopping: Bool = false) async -> DriveHarness {
+        let h = DriveHarness()
+        h.placeFreshFix()
+        _ = await h.session.start(.place(
+            name: "Bakery", coordinate: DriveTestRoad.point(east: 1_000), address: nil
+        ))
+        h.drive(from: 0, to: 950)
+        h.arrive(lengthMeters: 1_000)
+        if stopping { h.stand(at: 1_005, seconds: 12, every: 1) }
+        h.guidanceSpeech.clear()
+        h.fetcher.respond = { origin, _ in
+            let corners = [
+                origin, DriveTestRoad.point(east: 1_500), DriveTestRoad.point(east: 1_500, north: 200),
+                DriveTestRoad.point(east: 1_000, north: 200), DriveTestRoad.point(east: 1_000),
+            ]
+            let streets = ["", "Turn left onto North Street", "Turn left onto West Street",
+                           "Turn left onto South Street", "Arrive at your destination"]
+            return [FetchedRoute(
+                polyline: corners,
+                steps: zip(streets, corners).enumerated().map { index, step in
+                    NavStep(
+                        instruction: step.0, distance: index == 0 ? 0 : 250, coordinate: step.1,
+                        maneuverSymbol: index == 4 ? "flag.fill" : "arrow.turn.up.left"
+                    )
+                },
+                expectedTravelTime: 120, distance: 1_200, name: "North Street", mkRoute: nil
+            )]
+        }
+        h.drive(from: 1_010, to: 1_160)
+        await h.session.wayBackTask?.value
+        return h
+    }
+
+    @Test("Past the entrance of a new place: the way back is given, and it arrives again at the door")
+    func wayBack() async {
+        let h = await missedEntrance()
+        #expect(h.fetcher.calls.count == 2)
+        #expect(h.session.phase == .active)
+        #expect(h.activity.last == "start:Bakery")
+        h.drive(from: 1_166, to: 1_320)
+        #expect(h.guidanceSpeech.texts.first?.hasPrefix("To get back, in ") == true)
+        #expect(h.guidanceSpeech.texts.first?.hasSuffix(" turn left onto North Street") == true)
+        #expect(h.guidanceSpeech.texts.dropFirst().allSatisfy { !$0.contains("To get back") })
+
+        h.stand(at: 1_060, seconds: 12, every: 1)
+        #expect(h.session.phase == .arrived)
+        h.drive(from: 1_070, to: 1_300)
+        #expect(h.session.phase == .arrived)
+        #expect(h.fetcher.calls.count == 2)
+    }
+
+    @Test("The way back is ignored: half a mile on, the drive closes as one that arrived")
+    func wayBackIgnored() async {
+        let h = await missedEntrance()
+        h.drive(from: 1_166, to: 1_830)
+        #expect(h.session.phase == .idle)
+        #expect(h.records.count == 1)
+        #expect(h.records.first?.completed == true)
+        #expect(h.spoken.isEmpty)
+    }
+
+    @Test("Stopped at the door and driving on is a drop-off, not a missed entrance")
+    func noWayBackAfterStopping() async {
+        let h = await missedEntrance(stopping: true)
+        #expect(h.fetcher.calls.count == 1)
+        #expect(h.session.phase == .arrived)
     }
 
     @Test("Stopped at a light one street short: the arrival goes away when the car drives on, and comes again at the door")

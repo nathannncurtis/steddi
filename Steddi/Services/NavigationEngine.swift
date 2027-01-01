@@ -202,6 +202,7 @@ final class NavigationEngine {
     @ObservationIgnored private var etaAtLastFix: TimeInterval = 0
     @ObservationIgnored private var lastAlong: Double?
     @ObservationIgnored private var lastGood: (along: Double, speed: Double, time: Date)?
+    @ObservationIgnored private var promptLead: String?
     @ObservationIgnored private var standingSince: Date?
     @ObservationIgnored private var lastRolledAt: Date?
     @ObservationIgnored private var lastPreciseAt: Date?
@@ -427,6 +428,7 @@ final class NavigationEngine {
         arrivalSide = .none
         marksDestination = false
         standingSince = nil
+        promptLead = nil
         routePolylineCoordinates = []
         projector = nil
         totalRouteDistance = 0
@@ -513,6 +515,11 @@ final class NavigationEngine {
         speech.announce(SpeechRequest(priority: .rerouteStatus, body: text))
     }
 
+    /// Said once, before the next maneuver prompt.
+    func leadNextPrompt(with words: String) {
+        promptLead = words
+    }
+
     /// A fresher estimate of the time left from the current position replaces the plan's.
     func refreshRemainingTravelTime(_ seconds: TimeInterval) {
         guard isNavigating, seconds > 0, let along = lastAlong else { return }
@@ -550,6 +557,12 @@ final class NavigationEngine {
     func arriveQuietly() {
         setQuiet(true)
         if isNavigating, !hasArrived { settleArrival() }
+    }
+
+    /// The car stands at the door, whichever way it came.
+    func arriveHere() {
+        guard isNavigating, !hasArrived else { return }
+        settleArrival()
     }
 
     /// The car drove on after all. Everything still ahead is shown and spoken again.
@@ -1164,7 +1177,10 @@ final class NavigationEngine {
         ))
         let arrivalID = route.maneuvers.last?.id
         for announcement in announcements where announcement.maneuverID != arrivalID || isArrivalNews {
-            speech.announce(announcement.request)
+            var request = announcement.request
+            request.lead = promptLead
+            promptLead = nil
+            speech.announce(request)
             HapticService.shared.fire(.turnApproaching, taps: announcement.hapticTaps)
         }
     }

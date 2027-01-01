@@ -265,6 +265,11 @@ final class OffRouteRecoveryController {
 
     // MARK: - Live route
 
+    /// Back to a door the car has driven past. A turn around is taken only when nothing else is found.
+    func wayToDoor(_ input: Input) async -> RoutePlan? {
+        await rerouteToDestination(input, alternates: true)
+    }
+
     private func rerouteToDestination(_ input: Input, alternates: Bool) async -> RoutePlan? {
         let origin = Self.leadOrigin(event: input.event, position: input.position())
         guard let first = await reroute(input, from: origin, alternates: alternates) else { return nil }

@@ -36,8 +36,11 @@ final class DriveSession {
     static let arrivedLeaveMeters: Double = 500
     /// This far away the car is not looking for the entrance any more, stopped or not.
     static let arrivedLostMeters: Double = 805
-    /// Past a trip stop by this much without stopping, the driver is not going to.
+    /// Past a trip stop by this much without stopping, the driver is not going to. Past a place, the
+    /// driver has missed the entrance.
     static let stopPassedMeters: Double = 152
+    static let wayBackSeconds: TimeInterval = 30
+    static let waysBack = 2
     static let feedSilenceSeconds: TimeInterval = 5
     static let turnLookupSeconds: TimeInterval = 10
     /// New turns are not swapped in this close to the next one.
@@ -108,6 +111,10 @@ final class DriveSession {
     @ObservationIgnored private var isCarConnected = false
     @ObservationIgnored private var hasStoppedNearDoor = false
     @ObservationIgnored private var arrivedMetersToDoor = 0.0
+    @ObservationIgnored private var waysBackGiven = 0
+    @ObservationIgnored private var hasLeftWayBack = false
+    @ObservationIgnored private var nextWayBackAt = Date.distantPast
+    @ObservationIgnored private(set) var wayBackTask: Task<Void, Never>?
     /// The stop is counted, and the question about the next leg waits until the car stands.
     @ObservationIgnored private var holdsNextLegChoice = false
     /// The trip's last stop is counted. What is left of the drive only shows it.
@@ -551,6 +558,7 @@ final class DriveSession {
                 tendRoute(engine)
                 activity.update(engine, usualDeltaMinutes(of: drive))
                 touchArchive()
+                tendWayBack()
             }
         case .arrived:
             engine.updateLocation(fix)
@@ -714,6 +722,11 @@ final class DriveSession {
             engine.clearOffRouteRecovery()
             return
         }
+        guard waysBackGiven == 0 else {
+            engine.clearOffRouteRecovery()
+            hasLeftWayBack = true
+            return
+        }
         recovery.eventFired(event)
         if recovery.isAttemptDue {
             launchRecovery(event, engine: engine)
@@ -840,7 +853,7 @@ final class DriveSession {
 
     private func handleArrival(on fix: CLLocation) {
         guard let drive else { return }
-        arrivedAt = effects.now()
+        arrivedAt = arrivedAt ?? effects.now()
         arrivedCoordinate = fix.coordinate
         arrivedMetersToDoor = parking?.metersToDoor ?? 0
         hasStoppedNearDoor = drive.engine.hasArrivedByStopping
@@ -867,7 +880,8 @@ final class DriveSession {
         guard phase == .arrived, !isWaitingParked, let parking else { return }
         let still = parking.standingSeconds(at: effects.now())
         let toDoor = parking.metersToDoor ?? 0
-        if still >= ParkingWatch.stoppedSeconds, toDoor <= ParkingWatch.stoppedMeters { hasStoppedNearDoor = true }
+        let nearDoor = isPlace ? ParkingWatch.atDoorMeters : ParkingWatch.stoppedMeters
+        if still >= ParkingWatch.stoppedSeconds, toDoor <= nearDoor { hasStoppedNearDoor = true }
         if still >= ParkingWatch.parkedSeconds { park() }
         if drive?.engine.hasArrivedByStopping == true, parking.lastDroveAt != nil, toDoor < arrivedMetersToDoor {
             driveOn()
@@ -875,7 +889,94 @@ final class DriveSession {
         }
         guard let position = parking.position, let arrivedCoordinate else { return }
         let limit = hasStoppedNearDoor ? Self.arrivedLeaveMeters : Self.arrivedLostMeters
-        if DriveGeometry.meters(position, arrivedCoordinate) > limit { end(.arrivedAndLeft) }
+        if DriveGeometry.meters(position, arrivedCoordinate) > limit {
+            end(.arrivedAndLeft)
+        } else if toDoor > Self.stopPassedMeters {
+            findWayBack()
+        }
+    }
+
+    // MARK: - Missed entrance
+
+    /// A single place, which the driver may not know. A commute's end needs no directions.
+    private var isPlace: Bool {
+        drive.map { $0.context.commuteID == nil && $0.context.tripID == nil } ?? false
+    }
+
+    private var isLookingForDoor: Bool {
+        guard isPlace, !hasStoppedNearDoor, !isParked, !hush.isOn else { return false }
+        return phase == .arrived || (phase == .active && waysBackGiven > 0)
+    }
+
+    private func findWayBack() {
+        guard let drive, isLookingForDoor, wayBackTask == nil, let fix = lastFix else { return }
+        guard waysBackGiven < Self.waysBack else {
+            end(.arrivedAndLeft)
+            return
+        }
+        guard effects.now() >= nextWayBackAt else { return }
+        nextWayBackAt = effects.now().addingTimeInterval(Self.wayBackSeconds)
+        let engine = drive.engine
+        let id = drive.id
+        let isStillLooking: () -> Bool = { [weak self] in
+            guard let self else { return false }
+            return self.drive?.id == id && self.isLookingForDoor
+        }
+        let input = OffRouteRecoveryController.Input(
+            event: OffRouteEvent(
+                coordinate: fix.coordinate, courseDegrees: fix.course >= 0 ? fix.course : nil,
+                speedMPS: max(0, fix.speed), distanceAlongRoute: engine.totalRouteDistance, currentStepIndex: 0
+            ),
+            plan: drive.plan,
+            steps: engine.steps,
+            expectedTravelTime: engine.originalExpectedTravelTime,
+            preferences: routePreferences(of: drive),
+            zones: drive.zones,
+            position: { [weak self] in self?.lastFix?.coordinate },
+            isLive: isStillLooking,
+            isOffRoute: { true },
+            wayBack: { nil }
+        )
+        wayBackTask = Task { @MainActor [weak self, recovery] in
+            let plan = await recovery.wayToDoor(input)
+            guard let self else { return }
+            self.wayBackTask = nil
+            if let plan, isStillLooking() { self.follow(wayBack: plan) }
+        }
+    }
+
+    private func follow(wayBack plan: RoutePlan) {
+        guard let engine = drive?.engine else { return }
+        waysBackGiven += 1
+        hasLeftWayBack = false
+        nextWayBackAt = effects.now().addingTimeInterval(Self.wayBackSeconds)
+        drive?.plan = plan
+        phase = .active
+        recorder.reopen()
+        guide(engine, on: plan, isNewDrive: false)
+        engine.leadNextPrompt(with: "To get back")
+        wiring.rewarm(engine)
+        observe()
+        mirror.activeRouteCoords = plan.polyline
+        showActivity()
+        persistSnapshot()
+    }
+
+    private func tendWayBack() {
+        guard phase == .active, waysBackGiven > 0, !hush.isOn, let engine = drive?.engine, let parking, let lastFix else { return }
+        let toDoor = parking.metersToDoor ?? 0
+        let now = effects.now()
+        if parking.standingSeconds(at: now) >= ParkingWatch.stoppedSeconds, toDoor <= ParkingWatch.atDoorMeters {
+            engine.arriveHere()
+            handleArrival(on: lastFix)
+            hasStoppedNearDoor = true
+        } else if toDoor > Self.arrivedLostMeters
+                    || now.timeIntervalSince(arrivedAt ?? now) >= Self.arrivedAutoEndSeconds {
+            end(.arrivedAndLeft)
+        } else if hasLeftWayBack {
+            hasLeftWayBack = false
+            findWayBack()
+        }
     }
 
     /// A trip stop the driver goes on from by hand. Nothing covers the map while the car still rolls.
@@ -1048,6 +1149,11 @@ final class DriveSession {
     private func forgetArrival() {
         arrivedAt = nil
         arrivedCoordinate = nil
+        waysBackGiven = 0
+        hasLeftWayBack = false
+        nextWayBackAt = .distantPast
+        wayBackTask?.cancel()
+        wayBackTask = nil
         isWaitingParked = false
         isParked = false
         hasStoppedNearDoor = false
@@ -1185,6 +1291,8 @@ final class DriveSession {
 
         let tripID = activeTripID ?? drive?.context.tripID
         let arrived = phase == .arrived
+        let reachedDoor = arrived || waysBackGiven > 0
+        if reachedDoor, !arrived { recorder.markArrived(at: effects.now()) }
         var isTripOver = isTripFinished || reason == .tripDeleted
         // The last stop of a trip, reached without a word.
         if arrived, !isTripOver, let tripID, drive?.context.tripID != nil {
@@ -1194,7 +1302,7 @@ final class DriveSession {
             }
         }
         let wasWaiting = isWaitingParked
-        let ended = saveDriveIfNeeded(completed: arrived)
+        let ended = saveDriveIfNeeded(completed: reachedDoor)
         wasEndedByDriver = reason == .userEnded
         // A drive that closes by itself leaves the question to the reminder.
         if !wasEndedByDriver { routeSaveOffer = nil }
@@ -1312,6 +1420,7 @@ final class DriveSession {
                 refreshRemainingTime()
             }
             checkParking(at: now)
+            tendWayBack()
         case .arrived:
             if let arrivedAt, now.timeIntervalSince(arrivedAt) >= Self.arrivedAutoEndSeconds {
                 end(.arrivedAndLeft)

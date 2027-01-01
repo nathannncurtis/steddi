@@ -24,6 +24,8 @@ struct ParkingWatch {
     static let standingSpeed = ArrivalDetector.stoppedSpeed
     static let stoppedSeconds = ArrivalDetector.parkedSeconds
     static let stoppedMeters = ArrivalDetector.parkedRadiusMeters
+    /// As far as a driver stops from the entrance of a place they have found.
+    static let atDoorMeters = 76.0
     /// Long enough to outlast most red lights.
     static let parkedSeconds: TimeInterval = 60
 
