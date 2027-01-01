@@ -2,44 +2,58 @@ import SwiftUI
 import AVFoundation
 
 struct VoicePicker: View {
-    @AppStorage("steddi.voiceIdentifier") private var selectedVoiceId: String = VoiceOption.ava.rawValue
-    @State private var catalogUnavailable = false
+    @AppStorage(VoiceGuidanceService.voiceKey) private var savedVoiceID: String = VoiceOption.ava.rawValue
+    /// Nil until the phone's voices are known.
+    @State private var installed: [VoiceOption]?
+    @State private var fallbackName: String?
 
     var body: some View {
         Group {
-            if catalogUnavailable {
+            switch installed {
+            case nil:
+                LabeledContent("Voice", value: VoiceOption(rawValue: savedVoiceID)?.displayName ?? "")
+            case let options? where options.isEmpty:
                 LabeledContent("Voice", value: "System default")
-            } else {
-                Picker("Voice", selection: $selectedVoiceId) {
-                    ForEach(VoiceOption.allCases) { option in
+            case let options? where options.count == 1:
+                LabeledContent("Voice", value: options[0].displayName)
+            case let options?:
+                Picker("Voice", selection: selection(among: options)) {
+                    ForEach(options) { option in
                         Text(option.displayName).tag(option.rawValue)
                     }
-                }
-                .onChange(of: selectedVoiceId) {
-                    if let option = VoiceOption(rawValue: selectedVoiceId) {
-                        VoiceGuidanceService.shared.voiceOption = option
-                        // Preview the voice
-                        VoiceGuidanceService.shared.speak(option.previewText)
+                    if heard(among: options) == nil {
+                        Text(fallbackName ?? "System default").tag(savedVoiceID)
                     }
                 }
             }
         }
         .task {
-            // speechVoices() XPCs to the TTS daemon on first use — hundreds of
-            // ms normally, and it can hang outright when the OS voice db is
-            // broken ("[VoiceDBClient] Error fetching voices"). This view is
-            // recreated every time voice guidance is toggled on in Settings,
-            // so probe the catalog off the main thread.
-            catalogUnavailable = await Task.detached(priority: .userInitiated) {
-                let voices = AVSpeechSynthesisVoice.speechVoices()
-                if voices.isEmpty { return true }
-                // "Using fallback voices" condition: the catalog is non-empty
-                // but none of our named options are actually installed, so all
-                // six names would resolve to the same fallback voice. Showing
-                // the picker would be misleading — fall back to system default.
-                let installed = Set(voices.map(\.identifier))
-                return VoiceOption.allCases.allSatisfy { !installed.contains($0.rawValue) }
+            let saved = VoiceOption(rawValue: savedVoiceID) ?? .ava
+            // speechVoices() asks another process on first use and can hang when the system's voice
+            // list is broken, so it stays off the main thread.
+            let found = await Task.detached(priority: .userInitiated) {
+                let options = VoiceOption.installed(among: Set(AVSpeechSynthesisVoice.speechVoices().map(\.identifier)))
+                let fallback = options.isEmpty || options.contains(saved) ? nil : saved.resolve()?.name
+                return (options, fallback)
             }.value
+            fallbackName = found.1
+            installed = found.0
         }
+    }
+
+    /// The listed voice the driver hears: the saved one, or the one that stands in for it.
+    private func heard(among options: [VoiceOption]) -> VoiceOption? {
+        options.first { $0.rawValue == savedVoiceID } ?? options.first { $0.displayName == fallbackName }
+    }
+
+    private func selection(among options: [VoiceOption]) -> Binding<String> {
+        Binding(
+            get: { heard(among: options)?.rawValue ?? savedVoiceID },
+            set: { id in
+                guard let option = VoiceOption(rawValue: id), options.contains(option) else { return }
+                VoiceGuidanceService.shared.voiceOption = option
+                VoiceGuidanceService.shared.playSample(VoiceOption.previewText)
+            }
+        )
     }
 }

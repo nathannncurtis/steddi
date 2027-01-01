@@ -38,6 +38,15 @@ struct VoiceOptionTests {
         #expect(Set(names).count == names.count)
     }
 
+    @Test("Only voices this phone has are offered, in whatever quality it has them")
+    func installedVoices() {
+        #expect(VoiceOption.installed(among: []).isEmpty)
+        #expect(VoiceOption.installed(among: [
+            "com.apple.voice.compact.en-US.Samantha", "com.apple.voice.enhanced.en-US.Zoe",
+            "com.apple.voice.compact.en-US.Aaron", "com.apple.voice.compact.en-GB.Daniel",
+        ]) == [.samantha, .zoe, .aaron])
+    }
+
     @Test("identifiers round-trip through rawValue")
     func rawValueRoundTrip() {
         for option in VoiceOption.allCases {
@@ -438,6 +447,19 @@ struct VoiceGuidanceOrderingTests {
         rig.service.whenQuiet(atMost: 4) { chimes += 1 }
         rig.timers.run(4)
         #expect(chimes == 3)
+    }
+
+    @Test("A new voice sample replaces the last one, and never a real direction")
+    func samples() {
+        let rig = VoiceRig()
+        rig.service.playSample("One")
+        rig.service.playSample("Two")
+        #expect(rig.output.texts == ["One", "Two"])
+        rig.service.announce(rig.turn(.maneuverEarly, key: "1-1"))
+        #expect(rig.output.texts.last == "Turn left onto Main Street")
+        rig.service.playSample("Three")
+        rig.output.finish()
+        #expect(rig.output.texts.count == 3)
     }
 
     @Test("The spoken distance is the one left when the sentence ends")

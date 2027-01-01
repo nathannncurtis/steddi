@@ -27,6 +27,7 @@ struct SpeechRequest {
     var validUntilAlong: Double? = nil
     /// Identifies a maneuver prompt so a lost one can be reported.
     var key: String? = nil
+    var isSample = false
 
     static let secondsPerCharacter = 0.07
     static let maxLookaheadSeconds = 4.0
@@ -99,8 +100,9 @@ struct SpeechArbiter {
             self.current = request
             return .speak
         }
-        if request.priority > current.priority, !request.priority.isAlert,
-           current.priority != .arrival || request.priority == .maneuverNow {
+        let outranks = request.priority > current.priority && !request.priority.isAlert
+            && (current.priority != .arrival || request.priority == .maneuverNow)
+        if outranks || (current.isSample && request.priority.isTurn) {
             self.current = request
             return .interrupt
         }

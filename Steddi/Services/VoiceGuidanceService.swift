@@ -23,23 +23,31 @@ enum VoiceOption: String, CaseIterable, Identifiable {
         }
     }
 
-    var previewText: String { "In 500 feet, turn right onto Main Street" }
+    static var previewText: String {
+        MeasurementUnit.current == .miles
+            ? "In 500 feet, turn right onto Main Street" : "In 150 meters, turn right onto Main Street"
+    }
+
+    /// Every quality this voice comes in, the best first asked for.
+    private var identifiers: [String] {
+        let enhanced = rawValue.replacingOccurrences(of: ".premium.", with: ".enhanced.")
+        let compact = enhanced.replacingOccurrences(of: ".enhanced.", with: ".compact.")
+        return [rawValue, enhanced, compact]
+    }
+
+    /// The voices this phone has, in some quality.
+    static func installed(among identifiers: Set<String>) -> [VoiceOption] {
+        allCases.filter { !identifiers.isDisjoint(with: $0.identifiers) }
+    }
 
     /// Resolve the best available voice for this option.
     /// Falls back to enhanced → compact → default language voice.
     /// Returns nil when the OS voice catalog is unavailable; a nil utterance
     /// voice makes AVSpeechSynthesizer use the system default.
     func resolve() -> AVSpeechSynthesisVoice? {
-        if let voice = AVSpeechSynthesisVoice(identifier: rawValue) { return voice }
-
-        // Try enhanced variant
-        let enhanced = rawValue.replacingOccurrences(of: ".premium.", with: ".enhanced.")
-        if let voice = AVSpeechSynthesisVoice(identifier: enhanced) { return voice }
-
-        // Try compact variant
-        let compact = rawValue.replacingOccurrences(of: ".premium.", with: ".compact.")
-            .replacingOccurrences(of: ".enhanced.", with: ".compact.")
-        if let voice = AVSpeechSynthesisVoice(identifier: compact) { return voice }
+        for identifier in identifiers {
+            if let voice = AVSpeechSynthesisVoice(identifier: identifier) { return voice }
+        }
 
         if let voice = AVSpeechSynthesisVoice(language: "en-US") { return voice }
         if let voice = AVSpeechSynthesisVoice(language: "en") { return voice }
@@ -235,6 +243,20 @@ final class VoiceGuidanceService: GuidanceSpeaking {
         case .queued(let replaced):
             if let replaced { onPromptLost?(replaced) }
         }
+    }
+
+    /// Reads a sentence in the chosen voice. It replaces an earlier sample and gives way to a real prompt.
+    func playSample(_ text: String) {
+        guard !calls.isOnCall else { return }
+        if let current = arbiter.current {
+            guard current.isSample else { return }
+            arbiter.drain().forEach { onPromptLost?($0) }
+            currentID = nil
+            output.stopSpeaking()
+        }
+        var sample = SpeechRequest(priority: .maneuverEarly, body: text)
+        sample.isSample = true
+        announce(sample)
     }
 
     func noteProgress(along: Double, speed: Double) {
