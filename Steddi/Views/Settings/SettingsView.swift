@@ -325,6 +325,12 @@ struct SettingsView: View {
                         Label("Map and weather data", systemImage: "map")
                     }
 
+                    if let report = CarPlayReport.shared.savedFile {
+                        ShareLink(item: report) {
+                            Label("Share CarPlay problem report", systemImage: "car")
+                        }
+                    }
+
                     Button {
                         showDonation = true
                     } label: {

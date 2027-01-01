@@ -1,0 +1,71 @@
+import Foundation
+import OSLog
+import UIKit
+
+/// What Steddi last sent to the car, saved when CarPlay stops showing its cards and buttons. CarPlay does not
+/// tell the app and leaves no crash file.
+@MainActor
+final class CarPlayReport {
+    static let shared = CarPlayReport()
+    nonisolated static let folder = URL.applicationSupportDirectory.appending(path: "CarPlayReport", directoryHint: .isDirectory)
+    private static let callsKept = 80
+
+    let file: URL
+    private var connectedAt: Date?
+    private var calls: [(at: Date, what: String)] = []
+    private(set) var saving: Task<Void, Never>?
+
+    init(folder: URL = CarPlayReport.folder) {
+        file = folder.appending(path: "Steddi CarPlay report.txt")
+    }
+
+    var savedFile: URL? { FileManager.default.fileExists(atPath: file.path) ? file : nil }
+
+    func connected() {
+        connectedAt = Date()
+        calls = []
+    }
+
+    /// Kinds of calls only, never a place or a street.
+    func note(_ call: String) {
+        calls.append((Date(), call))
+        if calls.count > Self.callsKept { calls.removeFirst(calls.count - Self.callsKept) }
+    }
+
+    func save(_ problem: String) {
+        let now = Date()
+        let app = Bundle.main.infoDictionary
+        let head = [
+            problem,
+            "Noticed: \(Self.time(now))",
+            "Connected: \(connectedAt.map(Self.time) ?? "unknown")",
+            "iOS \(UIDevice.current.systemVersion), Steddi \(app?["CFBundleShortVersionString"] ?? "?") (\(app?["CFBundleVersion"] ?? "?"))",
+            "",
+            "Sent to the car:",
+        ]
+        let sent = calls.map { "\(Self.time($0.at)) \($0.what)" }
+        let file = file
+        saving = Task.detached(priority: .utility) {
+            let log = Self.carPlayLog(since: now.addingTimeInterval(-120))
+            let text = (head + sent + ["", "CarPlay's log in Steddi:"] + log).joined(separator: "\n")
+            try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? Data(text.utf8).write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        }
+    }
+
+    nonisolated private static func carPlayLog(since start: Date) -> [String] {
+        do {
+            let store = try OSLogStore(scope: .currentProcessIdentifier)
+            let wanted = NSPredicate(format: "subsystem BEGINSWITH 'com.apple.carplay' OR subsystem CONTAINS 'xpc'")
+            return try store.getEntries(at: store.position(date: start), matching: wanted)
+                .suffix(200)
+                .map { "\(time($0.date)) \($0.composedMessage)" }
+        } catch {
+            return ["not readable: \(error.localizedDescription)"]
+        }
+    }
+
+    nonisolated private static func time(_ date: Date) -> String {
+        date.formatted(.iso8601.year().month().day().time(includingFractionalSeconds: true))
+    }
+}

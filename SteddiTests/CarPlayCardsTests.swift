@@ -13,14 +13,16 @@ private final class TestCar {
     private let window: UIWindow
     private var undoEntitlements: (() -> Void)?
 
-    init(takesDestinations: Bool = false) throws {
-        screen = CarPlayScreen(interfaceController: interface, map: CarPlayMapController())
+    init(takesDestinations: Bool = false, report: CarPlayReport? = nil) throws {
+        let report = report ?? CarPlayReport(folder: .temporaryDirectory.appending(path: UUID().uuidString))
+        screen = CarPlayScreen(interfaceController: interface, map: CarPlayMapController(), report: report)
         try #require(dlopen("/System/Library/PrivateFrameworks/CarPlaySupport.framework/CarPlaySupport", RTLD_NOW) != nil)
         let type = try Self.instanceType() as AnyObject
         let blank = try #require(type.perform(NSSelectorFromString("alloc"))?.takeUnretainedValue())
         let made = blank.perform(NSSelectorFromString("initWithBundleIdentifier:"), with: Bundle.main.bundleIdentifier)
         instance = try #require(made?.takeUnretainedValue() as? NSObject)
         objc_setAssociatedObject(instance, Self.takesDestinationsKey, takesDestinations, .OBJC_ASSOCIATION_RETAIN)
+        objc_setAssociatedObject(instance, Self.rootKey, screen.mapTemplate.value(forKey: "identifier"), .OBJC_ASSOCIATION_RETAIN)
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         window = UIWindow(windowScene: scene)
         window.frame = CGRect(x: 0, y: 0, width: 775, height: 291)
@@ -41,6 +43,11 @@ private final class TestCar {
         }
         await wait { isSet != nil }
         try #require(isSet == true, "the car never took the map")
+    }
+
+    /// What the car's side does when it meets an error: it lets go of the connection and keeps Steddi running.
+    func loseCarPlay() {
+        (instance.value(forKey: "interfaceControllerConnection") as? NSXPCConnection)?.invalidate()
     }
 
     func unplug() {
@@ -101,6 +108,7 @@ private final class TestCar {
         return object.value(forKey: key)
     }
 
+    private nonisolated static let rootKey = UnsafeRawPointer(UnsafeMutableRawPointer.allocate(byteCount: 1, alignment: 1))
     private nonisolated static let takesDestinationsKey = UnsafeRawPointer(UnsafeMutableRawPointer.allocate(byteCount: 1, alignment: 1))
 
     /// A subclass, so that nothing is added to CarPlay's own class.
@@ -119,6 +127,12 @@ private final class TestCar {
         let answer: @convention(block) (AnyObject, @convention(block) (AnyObject?) -> Void) -> Void = { _, reply in reply(nil) }
         let method = try #require(class_getInstanceMethod(parent, presented))
         class_addMethod(type, presented, imp_implementationWithBlock(answer), method_getTypeEncoding(method))
+        let list = NSSelectorFromString("getTemplatesWithReply:")
+        let templates: @convention(block) (AnyObject, @convention(block) (NSArray) -> Void) -> Void = { car, reply in
+            reply(objc_getAssociatedObject(car, Self.rootKey).map { [$0] as NSArray } ?? [])
+        }
+        let listed = try #require(class_getInstanceMethod(parent, list))
+        class_addMethod(type, list, imp_implementationWithBlock(templates), method_getTypeEncoding(listed))
         objc_registerClassPair(type)
         return type
     }
@@ -186,6 +200,30 @@ struct CarPlayCardsTests {
         #expect(car.arrival?.distanceRemaining.unit.symbol == "mi · 45 mph")
         #expect(car.arrival?.timeRemaining == 700)
         await car.expectCards("after an update")
+    }
+
+    @Test func savesAReportWhenCarPlayLetsGo() async throws {
+        let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let report = CarPlayReport(folder: folder)
+        let car = try TestCar(report: report)
+        defer { car.unplug() }
+        try await car.plugIn()
+        guide(car.screen, speed: CarPlaySpeed(mph: 45, unit: .miles))
+        await car.expectCards("guiding")
+        #expect(car.screen.checkCar())
+        #expect(report.savedFile == nil)
+
+        car.loseCarPlay()
+        await car.wait { car.interface.templates.isEmpty }
+        #expect(!car.screen.checkCar())
+        await report.saving?.value
+        let text = try String(contentsOf: #require(report.savedFile), encoding: .utf8)
+        print("REPORT\n\(text)")
+        #expect(text.contains("arrival with speed"))
+        #expect(text.contains("Connection in"), "CarPlay's own log is missing")
+        #expect(!text.contains("Library"))
+        #expect(!text.contains("Street"))
     }
 
     private func holdAndResume(_ reason: CarPlayPause) async throws {
