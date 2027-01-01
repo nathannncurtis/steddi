@@ -298,7 +298,7 @@ final class OffRouteRecoveryController {
         guard !far.turnsBack, !far.isLate, let farPlan = far.outcome.plan else { return near.outcome }
         if !near.turnsBack, let soon = nearPlan.expectedTravelTime, let later = farPlan.expectedTravelTime,
            later > soon + RecoveryRules.latePenaltySeconds { return near.outcome }
-        return far.outcome
+        return far.outcome.beginning(at: input.position() ?? input.event.coordinate, course: input.event.courseDegrees)
     }
 
     // MARK: - The driver's own road
@@ -569,6 +569,29 @@ extension OffRouteRecoveryController.Outcome {
     fileprivate var unlessFailed: Self? {
         if case .failed = self { return nil }
         return self
+    }
+
+    /// A line from farther ahead begins seconds away from the car, which would count as off the route
+    /// until it got there. The street in between is made part of it.
+    fileprivate func beginning(at car: CLLocationCoordinate2D, course: Double?) -> Self {
+        func led(_ plan: RoutePlan) -> RoutePlan {
+            guard let first = plan.polyline.first, let course else { return plan }
+            let meters = DriveGeometry.meters(car, first)
+            guard meters > 1, RouteGeometry.angularDifference(
+                RouteGeometry.bearing(from: car, to: first), course
+            ) <= 45 else { return plan }
+            var plan = plan
+            plan.polyline.insert(car, at: 0)
+            if let step = plan.steps.first { plan.steps[0] = step.lengthened(by: meters) }
+            plan.lastTollMeters = plan.lastTollMeters.map { $0 + meters }
+            return plan
+        }
+        switch self {
+        case .spliced(let plan, let routeID): return .spliced(led(plan), abandonedRouteID: routeID)
+        case .rerouted(let plan): return .rerouted(led(plan))
+        case .directToDestination(let plan): return .directToDestination(led(plan))
+        case .foundOnPhone, .failed, .dropped: return self
+        }
     }
 
     var plan: RoutePlan? {
