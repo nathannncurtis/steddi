@@ -1,6 +1,7 @@
 import Testing
 import Foundation
 import CoreLocation
+import MapKit
 @testable import Steddi
 
 /// An invented town on `DriveTestRoad`'s line. Main Street runs east; the way north to the depot is
@@ -69,6 +70,7 @@ struct OfflineStartTests {
         let h = DriveHarness()
         h.placeFreshFix()
         h.fetcher.fails = true
+        h.fetcher.error = URLError(.notConnectedToInternet)
         town?.save(in: h.savedRoads)
         return h
     }
@@ -78,7 +80,7 @@ struct OfflineStartTests {
     }
 
     private func gap(_ h: DriveHarness) -> PhoneRouteGap? {
-        guard case .noRoute(let gap, _)? = h.session.failedStart?.failure else { return nil }
+        guard case .noRoute(let gap, _, _)? = h.session.failedStart?.failure else { return nil }
         return gap
     }
 
@@ -232,6 +234,34 @@ struct OfflineStartTests {
         #expect(h.session.phase == .idle)
         #expect(!h.session.isCalculatingRoute)
         #expect(h.activity.isEmpty)
+    }
+
+    @Test("With a connection the signal is not blamed, and each reason has its own words")
+    func reasonWithSignal() async {
+        func message(_ error: Error) async -> String {
+            let h = offline(nil)
+            h.fetcher.error = error
+            _ = await h.session.start(toDepot())
+            return h.session.failedStart?.failure.message ?? ""
+        }
+        #expect(await message(MKError(.directionsNotFound)) == "Apple Maps found no road to Depot.")
+        #expect(await message(URLError(.networkConnectionLost)).contains("when you have a signal"))
+    }
+
+    @Test("What Apple Maps says decides between no road, busy and no signal")
+    func appleTrouble() {
+        #expect(AppleMapsTrouble(MKError(.directionsNotFound), isOnline: true) == .nothingFound)
+        #expect(AppleMapsTrouble(MKError(.loadingThrottled), isOnline: true) == .busy)
+        #expect(AppleMapsTrouble(MKError(.serverFailure), isOnline: true) == .busy)
+        #expect(AppleMapsTrouble(nil, isOnline: true) == .busy)
+        #expect(AppleMapsTrouble(nil, isOnline: false) == .offline)
+        #expect(AppleMapsTrouble(MKError(.serverFailure), isOnline: false) == .offline)
+        #expect(AppleMapsTrouble(URLError(.timedOut), isOnline: true) == .busy)
+        #expect(AppleMapsTrouble(URLError(.notConnectedToInternet), isOnline: true) == .offline)
+        for gap in [PhoneRouteGap.noRoadsHere, .notJoined, .tooSlow] {
+            #expect(gap.message(to: "Depot", after: .busy) == "No route to Depot right now. Try again in a moment.")
+            #expect(gap.message(to: "Depot", after: .offline).hasSuffix("Try again when you have a signal."))
+        }
     }
 
     @Test("Roads saved only at this end: it names the destination as the missing part")

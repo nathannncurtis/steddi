@@ -218,7 +218,7 @@ struct TripRoadTests {
 
     @Test("Search with no connection says so and offers matching saved places")
     func searchOffline() async {
-        let search = PlaceSearch { _, _ in throw TestFetchError() }
+        let search = PlaceSearch { _, _ in throw URLError(.notConnectedToInternet) }
         search.search("lib", near: nil) { [self.place("City Library"), self.place("Gym")] }
         #expect(search.status == .searching)
         #expect(search.message == nil)
@@ -238,9 +238,22 @@ struct TripRoadTests {
         #expect(search.message == "No results")
     }
 
+    @Test("Apple's search being busy is not blamed on the connection", arguments: [
+        MKError.Code.loadingThrottled, .serverFailure,
+    ])
+    func searchBusy(_ code: MKError.Code) async {
+        let search = PlaceSearch(isOnline: { true }) { _, _ in throw MKError(code) }
+        search.search("lib", near: nil) { [self.place("City Library"), self.place("Gym")] }
+        await search.task?.value
+        #expect(search.status == .busy)
+        #expect(search.results.map(\.name) == ["City Library"])
+        #expect(search.message?.contains("connection") == false)
+        #expect(search.message?.contains("Try again in a moment") == true)
+    }
+
     @Test("A connection that carries nothing ends the search too")
     func searchHangs() async {
-        let search = PlaceSearch { _, _ in
+        let search = PlaceSearch(isOnline: { false }) { _, _ in
             try await Task.sleep(for: .seconds(60))
             return []
         }

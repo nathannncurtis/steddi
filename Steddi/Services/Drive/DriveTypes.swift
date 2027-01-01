@@ -152,7 +152,7 @@ struct DriveDirectionQuestion: Identifiable, Equatable {
 enum DriveStartFailure: Equatable {
     case noLocation
     /// Neither Apple nor the roads on the phone had one.
-    case noRoute(PhoneRouteGap, to: String)
+    case noRoute(PhoneRouteGap, AppleMapsTrouble, to: String)
     case notFound
 
     /// The same words on the phone, in the car and spoken.
@@ -160,7 +160,7 @@ enum DriveStartFailure: Equatable {
     var message: String {
         switch self {
         case .noLocation: return LocationProblem.current().message
-        case .noRoute(let gap, let name): return gap.message(to: name)
+        case .noRoute(let gap, let trouble, let name): return gap.message(to: name, after: trouble)
         case .notFound: return "That destination is no longer available."
         }
     }

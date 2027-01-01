@@ -1,16 +1,17 @@
 import Foundation
 import CoreLocation
+import MapKit
 
 /// Finds the route a drive starts on: Apple's when it answers in time, else one found on the phone.
 @MainActor
 struct DriveStartRoutes {
     enum Answer {
         case route(DriveRouteChoice.Start)
-        case missing(PhoneRouteGap)
+        case missing(PhoneRouteGap, AppleMapsTrouble)
     }
 
     private enum Event {
-        case apple([FetchedRoute]?)
+        case apple(Result<[FetchedRoute], Error>?)
         case phone(PhoneRouteAnswer)
     }
 
@@ -21,6 +22,7 @@ struct DriveStartRoutes {
 
     let fetcher: RouteFetching
     let phone: PhoneRouteFinding
+    var isOnline: @MainActor () -> Bool = { NetworkReturns.shared.isOnline }
 
     func find(
         from fix: CLLocation,
@@ -33,18 +35,24 @@ struct DriveStartRoutes {
         let fetcher = self.fetcher
         let phone = self.phone
         let origin = fix.coordinate
-        let live = Task { () -> [FetchedRoute]? in
-            await TimeLimit.value(within: Self.appleSeconds) { () -> [FetchedRoute]? in
-                let routes = (try? await fetcher.routes(
-                    from: origin, to: destination, preferences: preferences, alternates: alternates
-                )) ?? []
-                return routes.isEmpty ? nil : routes
+        let live = Task { () -> Result<[FetchedRoute], Error>? in
+            await TimeLimit.value(within: Self.appleSeconds) { () -> Result<[FetchedRoute], Error>? in
+                do {
+                    let routes = try await fetcher.routes(
+                        from: origin, to: destination, preferences: preferences, alternates: alternates
+                    )
+                    return routes.isEmpty ? .failure(MKError(.directionsNotFound)) : .success(routes)
+                } catch {
+                    return .failure(error)
+                }
             }
         }
         func choose(_ routes: [FetchedRoute]) async -> Answer {
             .route(await choice(routes, from: origin, to: destination, preferences: preferences, zones: zones))
         }
-        if let routes = await TimeLimit.value(within: OffRouteRecoveryController.liveAnswerSeconds, of: { await live.value }) {
+        if let routes = await TimeLimit.value(within: OffRouteRecoveryController.liveAnswerSeconds, of: {
+            try? await live.value?.get()
+        }) {
             return await choose(routes)
         }
 
@@ -64,11 +72,11 @@ struct DriveStartRoutes {
             live.cancel()
             waits.forEach { $0.cancel() }
         }
-        var appleIsSilent = false
+        var trouble: AppleMapsTrouble?
         var gap: PhoneRouteGap?
         for await event in events {
             switch event {
-            case .apple(let routes?):
+            case .apple(.success(let routes)?):
                 return await choose(routes)
             case .phone(.found(let route)):
                 let fetched = route.fetched
@@ -76,14 +84,16 @@ struct DriveStartRoutes {
                     routes: [fetched], warning: zones.validate(fetched.zoneCandidate).warning,
                     phoneNotice: Self.notice(for: route)
                 ))
+            case .apple(.failure(let error)?):
+                trouble = AppleMapsTrouble(error, isOnline: isOnline())
             case .apple(nil):
-                appleIsSilent = true
+                trouble = AppleMapsTrouble(nil, isOnline: isOnline())
             case .phone(.missing(let found)):
                 gap = found
             }
-            if appleIsSilent, let gap { return .missing(gap) }
+            if let trouble, let gap { return .missing(gap, trouble) }
         }
-        return .missing(gap ?? .tooSlow)
+        return .missing(gap ?? .tooSlow, trouble ?? AppleMapsTrouble(nil, isOnline: isOnline()))
     }
 
     /// Way around a zone from Apple, unless the signal goes while it is being asked for.

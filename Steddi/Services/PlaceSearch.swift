@@ -10,14 +10,14 @@ import SwiftData
 @MainActor
 final class PlaceSearch {
     enum Status: Equatable {
-        case idle, searching, found, empty, unreachable
+        case idle, searching, found, empty, busy, unreachable
     }
 
     typealias Ask = @MainActor (String, CLLocationCoordinate2D?) async throws -> [GeocodingResult]
 
     private enum Answer: Sendable {
         case places([GeocodingResult])
-        case unreachable
+        case failed(AppleMapsTrouble)
     }
 
     static let timeLimit: TimeInterval = 6
@@ -28,18 +28,29 @@ final class PlaceSearch {
     @ObservationIgnored private(set) var task: Task<Void, Never>?
     @ObservationIgnored private let ask: Ask
 
-    init(ask: @escaping Ask = { try await GeocodingService().search(query: $0, proximity: $1) }) {
+    @ObservationIgnored private let isOnline: @MainActor () -> Bool
+
+    init(
+        isOnline: @escaping @MainActor () -> Bool = { NetworkReturns.shared.isOnline },
+        ask: @escaping Ask = { try await GeocodingService().search(query: $0, proximity: $1) }
+    ) {
         self.ask = ask
+        self.isOnline = isOnline
     }
 
     var message: String? {
         switch status {
         case .idle, .searching, .found: return nil
         case .empty: return "No results"
+        case .busy:
+            return "Apple's search is busy. Try again in a moment. " + savedPlacesNote
         case .unreachable:
-            return "Searching for new places needs a connection. "
-                + (results.isEmpty ? "No saved place matches." : "These are places you saved.")
+            return "Searching for new places needs a connection. " + savedPlacesNote
         }
+    }
+
+    private var savedPlacesNote: String {
+        results.isEmpty ? "No saved place matches." : "These are places you saved."
     }
 
     func clear() {
@@ -54,25 +65,27 @@ final class PlaceSearch {
         let query = text.trimmingCharacters(in: .whitespaces)
         guard !query.isEmpty else { return clear() }
         status = .searching
-        task = Task { [weak self, ask] in
+        task = Task { [weak self, ask, isOnline] in
             try? await Task.sleep(for: .milliseconds(200))
             guard !Task.isCancelled else { return }
             let answer = await TimeLimit.value(within: Self.timeLimit) { () -> Answer? in
                 do {
                     return .places(try await ask(query, near))
                 } catch {
-                    return (error as? MKError)?.code == .placemarkNotFound ? .places([]) : .unreachable
+                    let trouble = AppleMapsTrouble(error, isOnline: isOnline())
+                    return trouble == .nothingFound ? .places([]) : .failed(trouble)
                 }
             }
             guard let self, !Task.isCancelled else { return }
-            if case .places(let found)? = answer {
+            switch answer ?? .failed(AppleMapsTrouble(nil, isOnline: isOnline())) {
+            case .places(let found):
                 self.results = found
                 self.status = found.isEmpty ? .empty : .found
-            } else {
+            case .failed(let trouble):
                 self.results = kept().filter {
                     $0.name.localizedStandardContains(query) || $0.address.localizedStandardContains(query)
                 }
-                self.status = .unreachable
+                self.status = trouble == .offline ? .unreachable : .busy
             }
         }
     }

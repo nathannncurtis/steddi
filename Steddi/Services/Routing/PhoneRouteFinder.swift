@@ -29,7 +29,16 @@ enum PhoneRouteGap: Sendable, Equatable {
     case tooFar
     case tooSlow
 
-    func message(to name: String, unit: MeasurementUnit = .current) -> String {
+    /// Only a phone with no connection is told to look for a signal.
+    func message(to name: String, after trouble: AppleMapsTrouble, unit: MeasurementUnit = .current) -> String {
+        switch trouble {
+        case .nothingFound: return "Apple Maps found no road to \(name)."
+        case .busy: return "No route to \(name) right now. Try again in a moment."
+        case .offline: return offlineMessage(to: name, unit: unit)
+        }
+    }
+
+    private func offlineMessage(to name: String, unit: MeasurementUnit) -> String {
         func amount(_ meters: Double) -> String { SpokenText.stretchPhrase(meters: meters, unit: unit) }
         let reason: String
         switch self {

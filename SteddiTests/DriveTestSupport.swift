@@ -106,6 +106,7 @@ final class FakeFetcher: RouteFetching {
 
     private(set) var calls: [Call] = []
     var fails = false
+    var error: Error = TestFetchError()
     /// How long Apple takes to say anything, in real time.
     var delay: Duration?
     var onCall: (() -> Void)?
@@ -122,7 +123,7 @@ final class FakeFetcher: RouteFetching {
         calls.append(Call(origin: origin, destination: destination, alternates: alternates, preferences: preferences))
         onCall?()
         if let delay { try await Task.sleep(for: delay) }
-        if fails { throw TestFetchError() }
+        if fails { throw error }
         return respond(origin, destination)
     }
 

@@ -293,7 +293,8 @@ final class DriveSession {
         let choice: DriveRouteChoice.Start
         switch answer {
         case .route(let found): choice = found
-        case .missing(let gap)?: return .failed(.noRoute(gap, to: context.destinationName))
+        case .missing(let gap, let trouble)?:
+            return .failed(.noRoute(gap, trouble, to: context.destinationName))
         case nil: return .failed(.notFound)
         }
         var context = context

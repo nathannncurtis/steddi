@@ -67,6 +67,8 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         CommuteNotificationCenter.registerAllCategories()
         ArrivalNotificationService.shared.setupDelegate()
 
+        _ = NetworkReturns.shared
+
         // Finish any out-of-band tip (consumable) transactions so they don't sit
         // in the StoreKit queue and re-deliver on every launch.
         TipTransactionObserver.start()
