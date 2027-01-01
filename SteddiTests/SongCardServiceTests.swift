@@ -468,13 +468,80 @@ struct CarPlaySongCardTests {
         #expect(card.frame.maxX < controller.view.safeAreaInsets.left)
         let speedometer = try #require(controller.speedometer)
         #expect(!card.frame.intersects(speedometer.frame))
+        #expect(card.alpha == 1)
 
         controller.songCardRoom = .init()
-        #expect(card.isHidden)
+        #expect(card.alpha == 0)
         controller.songCardRoom = .init(isFree: true)
-        #expect(!card.isHidden)
+        #expect(card.alpha == 1)
         controller.stopNavigation()
         #expect(card.isHidden)
+    }
+
+    private func settle(until done: () -> Bool) async throws {
+        for _ in 0..<200 where !done() { try await Task.sleep(for: .milliseconds(50)) }
+    }
+
+    @Test("A song that starts after the car is connected is drawn, its bar moves by itself, and it leaves with the music")
+    func drawsSong() async throws {
+        let clock = TestClock()
+        let begun = clock.now
+        let cover = UIGraphicsImageRenderer(size: CGSize(width: 40, height: 40)).image { _ in }
+        var track: HeardAudio.Track?
+        let service = SongCardService(
+            heard: {
+                HeardAudio(
+                    source: track == nil ? .none : .appleMusic, isMusicPlaying: track != nil,
+                    isOtherAudio: track != nil, track: track
+                )
+            },
+            musicPosition: { 50 + clock.now.timeIntervalSince(begun) }, isSpotifyConnected: { false },
+            askSpotify: { nil }, loadArtwork: { _ in nil }, isWanted: { true }, now: { clock.now }
+        )
+        let slot = CarPlaySongCardSlot(songs: service, in: UIView(), now: { clock.now })
+        defer { slot.stop() }
+        slot.view.frame = CGRect(x: 0, y: 0, width: 220, height: SongCardLayout.height)
+        slot.start(isOnScreen: { true })
+        #expect(slot.view.card.isHidden)
+
+        track = HeardAudio.Track(title: "Night Drive", artist: "The Lanes", artwork: cover, duration: 200)
+        try await settle { !slot.view.card.isHidden }
+        #expect(!slot.view.card.isHidden)
+        #expect(slot.view.title.text == "Night Drive")
+        #expect(slot.view.artist.text == "The Lanes")
+        #expect(slot.view.artwork.image === cover)
+        #expect(slot.view.spotifyMark.isHidden)
+        #expect(slot.view.bar.progress == 0.25)
+
+        clock.advance(50)
+        try await settle { slot.view.bar.progress == 0.5 }
+        #expect(slot.view.bar.progress == 0.5)
+        slot.view.layoutIfNeeded()
+        #expect(abs(slot.view.bar.fill.frame.width - slot.view.bar.frame.width / 2) < 0.5)
+        #expect(slot.view.card.bounds.contains(slot.view.bar.frame))
+        #expect(slot.view.title.frame.minX > slot.view.artwork.frame.maxX)
+        #expect(slot.view.title.frame.maxY <= slot.view.artist.frame.minY)
+
+        track = nil
+        try await settle { slot.view.card.isHidden }
+        #expect(slot.view.card.isHidden)
+    }
+
+    @Test("A Spotify song carries Spotify's mark, clear of its name, and a live station has no bar")
+    func spotifyMark() {
+        let view = CarPlaySongCardView()
+        view.frame = CGRect(x: 0, y: 0, width: 220, height: SongCardLayout.height)
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        view.show(CardSong(
+            source: .spotify, title: "Long Road", artist: "", artwork: nil,
+            duration: 0, measuredElapsed: 0, measuredAt: now
+        ), at: now)
+        view.layoutIfNeeded()
+        #expect(!view.spotifyMark.isHidden)
+        #expect(view.bar.isHidden)
+        #expect(view.artwork.image != nil)
+        #expect(view.title.frame.maxX <= view.spotifyMark.frame.minX - 10.5)
+        #expect(view.card.bounds.contains(view.spotifyMark.frame))
     }
 
     @Test("The small dashboard map has no song card")

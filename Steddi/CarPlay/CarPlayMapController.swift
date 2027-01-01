@@ -18,7 +18,7 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
     private var previewLines: [MKPolyline] = []
     private var selectedPreview = 0
     private(set) var speedometer: UIView?
-    private(set) var weather: UIView?
+    private(set) var weather: CarPlayWeather?
 
     var engine: @MainActor () -> NavigationEngine? = { NavigationStateManager.shared.activeEngine }
     /// The car's own day or night setting.
@@ -80,7 +80,7 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
             if showsSpeed { addSpeedometer() }
             addWeather()
         }
-        if let songs { songCard = CarPlaySongCardSlot(songs: songs, in: self) }
+        if let songs { songCard = CarPlaySongCardSlot(songs: songs, in: view) }
         applyMapStyle()
 
         if isInNavigation {
@@ -154,7 +154,8 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
 
     private func addWeather() {
         let safe = view.safeAreaLayoutGuide
-        let chip = addReadout(CarPlayWeather())
+        let chip = CarPlayWeather()
+        view.addSubview(chip)
         NSLayoutConstraint.activate([
             chip.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 8),
             chip.topAnchor.constraint(equalTo: safe.topAnchor, constant: 8),

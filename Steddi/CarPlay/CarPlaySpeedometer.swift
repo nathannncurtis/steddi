@@ -21,13 +21,3 @@ struct CarPlaySpeedometer: View {
         .onReceive(NotificationCenter.default.publisher(for: .steddiDynamicThemeUpdated)) { _ in themeRevision += 1 }
     }
 }
-
-struct CarPlayWeather: View {
-    @State private var themeRevision = 0
-
-    var body: some View {
-        WeatherChip(highContrast: DisplayModeService.shared.useHighContrast)
-            .environment(\.glassRevision, themeRevision)
-            .onReceive(NotificationCenter.default.publisher(for: .steddiDynamicThemeUpdated)) { _ in themeRevision += 1 }
-    }
-}
