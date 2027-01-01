@@ -343,10 +343,13 @@ struct RoadConditionWordingTests {
 
     @Test("The map callout names the condition and says when it was reported")
     func callout() {
-        func annotation(_ kind: RoadConditionKind, daysAgo: Double, note: String? = nil) -> RoadConditionAnnotation {
+        func date(_ daysAgo: Int) -> Date {
+            Calendar.current.date(byAdding: .day, value: -daysAgo, to: Date()) ?? .distantPast
+        }
+        func annotation(_ kind: RoadConditionKind, daysAgo: Int, note: String? = nil) -> RoadConditionAnnotation {
             RoadConditionAnnotation(
                 id: UUID(), coordinate: downtown, kind: kind,
-                createdAt: Date().addingTimeInterval(-(daysAgo + 0.5) * day), note: note
+                createdAt: date(daysAgo), note: note
             )
         }
         #expect(annotation(.other, daysAgo: 0).title == "Road problem")
@@ -355,8 +358,8 @@ struct RoadConditionWordingTests {
         #expect(annotation(.pothole, daysAgo: 1).subtitle == "Reported 1 day ago")
         #expect(annotation(.pothole, daysAgo: 3, note: "Left lane").subtitle == "Reported 3 days ago · Left lane")
         let confirmed = RoadConditionAnnotation(
-            id: UUID(), coordinate: downtown, kind: .pothole, createdAt: Date().addingTimeInterval(-20 * day),
-            lastConfirmedAt: Date().addingTimeInterval(-2.5 * day), note: nil
+            id: UUID(), coordinate: downtown, kind: .pothole, createdAt: date(20),
+            lastConfirmedAt: date(2), note: nil
         )
         #expect(confirmed.subtitle == "Confirmed 2 days ago")
     }
