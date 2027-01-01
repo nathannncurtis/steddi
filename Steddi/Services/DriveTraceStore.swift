@@ -230,11 +230,21 @@ final class DriveTraceStore {
                 routeID: trace.routeID,
                 arrived: trace.arrivedAt != nil
             )
+            try setFirstTime(from: record, in: context)
         }
         try context.save()
         keepEvidence(of: trace, from: first.timestamp, to: last.timestamp)
         try? FileManager.default.removeItem(at: fileURL(id))
         return record
+    }
+
+    /// A route planned with no traffic answer has no time until it has been driven.
+    private func setFirstTime(from record: DriveRecord, in context: ModelContext) throws {
+        guard record.completed == true, let routeID = record.routeID,
+              let seconds = record.movingDurationSeconds, seconds > 0,
+              let route = try context.fetch(FetchDescriptor<Route>(predicate: #Predicate { $0.id == routeID })).first,
+              route.typicalDurationSeconds == nil else { return }
+        route.typicalDurationSeconds = seconds
     }
 
     private var evidenceDirectory: URL {

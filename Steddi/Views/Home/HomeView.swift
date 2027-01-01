@@ -117,6 +117,9 @@ struct HomeView: View {
     // Post-arrival → route planner handoff
     @State private var showRoutePlanner = false
     @State private var routePlannerCommute: Commute?
+    @State private var routePlannerDirection: CommuteDirection?
+    @State private var plannerSaved = false
+    @State private var saveReturn = RouteSaveReturn()
 
     // Donation milestone prompts
     @AppStorage("appInstalledAt") private var appInstalledAt: Double = 0
@@ -293,14 +296,17 @@ struct HomeView: View {
             }
         }
         .sheet(item: itemAfterEmergency($postArrivalDrive), onDismiss: {
-            session.clearRouteSaveOffer()
-            presentRoadConditionReconfirmIfNeeded()
+            // Emergency only covers the sheet, and it comes back.
+            guard postArrivalDrive == nil else { return }
+            if saveReturn.isPlanning { showRoutePlanner = true } else { finishRouteSave() }
         }) { drive in
             let commute = drive.associatedCommute
-            PostArrivalSheet(drive: drive, onEditRoute: {
+            PostArrivalSheet(drive: drive, builtLine: saveReturn.line(for: drive.id), onEditRoute: { line in
                 guard let commute else { return }
                 routePlannerCommute = commute
-                showRoutePlanner = true
+                routePlannerDirection = drive.direction
+                plannerSaved = false
+                saveReturn.plan(insteadOf: drive.id, line: line)
             })
             .presentationDetents([.large])
         }
@@ -308,9 +314,17 @@ struct HomeView: View {
             RoadConditionReconfirmSheet(conditions: reconfirmConditions)
                 .presentationDetents([.medium])
         }
-        .fullScreenCover(isPresented: afterEmergency($showRoutePlanner)) {
+        .fullScreenCover(isPresented: afterEmergency($showRoutePlanner), onDismiss: {
+            guard !showRoutePlanner, saveReturn.isPlanning else { return }
+            let driveID = saveReturn.plannerClosed(saved: plannerSaved, isDriving: session.drive != nil)
+            if let driveID, let drive = record(of: driveID) {
+                postArrivalDrive = drive
+            } else {
+                finishRouteSave()
+            }
+        }) {
             if let commute = routePlannerCommute {
-                RoutePlannerView(commute: commute)
+                RoutePlannerView(commute: commute, direction: routePlannerDirection, onSaved: { plannerSaved = true })
             }
         }
         .alert(
@@ -510,11 +524,18 @@ struct HomeView: View {
         }
     }
 
+    /// The driver saved a route or wants none, so the offer is over.
+    private func finishRouteSave() {
+        saveReturn = RouteSaveReturn()
+        session.clearRouteSaveOffer()
+        presentRoadConditionReconfirmIfNeeded()
+    }
+
     /// The offer from the drive that just ended, or the one a tapped notification names.
     /// True while the save-route sheet is up or coming.
     @discardableResult
     private func presentRouteSave() -> Bool {
-        guard postArrivalDrive == nil else { return true }
+        guard postArrivalDrive == nil, !saveReturn.isPlanning else { return true }
         guard session.phase == .idle || session.phase == .arrived else { return false }
         let tapped = PendingRouteSaveStore.shared.consume()
         guard let id = tapped ?? session.routeSaveOffer?.recordID, let drive = record(of: id) else { return false }

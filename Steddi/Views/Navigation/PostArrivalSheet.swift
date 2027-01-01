@@ -7,8 +7,11 @@ struct PostArrivalSheet: View {
     let recordedPoints: [GPSPoint]
     let commute: Commute?
     let direction: CommuteDirection?
-    let onEditRoute: () -> Void
+    /// Gets the line built so far, if there is one.
+    let onEditRoute: (MatchedRoute?) -> Void
     var drive: DriveRecord? = nil
+    /// The line from the last time this drive was looked at.
+    var builtLine: MatchedRoute? = nil
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
@@ -49,7 +52,9 @@ struct PostArrivalSheet: View {
             }
         }
         .preferredColorScheme(resolvedColorScheme)
-        .task { await matchTrace() }
+        .task {
+            if let builtLine { phase = .review(builtLine) } else { await matchTrace() }
+        }
         .alert(
             "Is this line right?",
             isPresented: Binding(get: { lineToConfirm != nil }, set: { if !$0 { lineToConfirm = nil } }),
@@ -242,6 +247,15 @@ struct PostArrivalSheet: View {
                     .padding(.top, 10)
             }
 
+            if let note = Self.replacesNote(commute: commute, direction: direction) {
+                Text(note)
+                    .font(SteddiTheme.body(13))
+                    .foregroundStyle(SteddiTheme.textSecondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 20)
+                    .padding(.top, 10)
+            }
+
             TextField("Route name (optional)", text: $routeName)
                 .focused($isNaming)
                 .font(SteddiTheme.body(15))
@@ -287,11 +301,7 @@ struct PostArrivalSheet: View {
 
     private var planButton: some View {
         Button {
-            dismiss()
-            // Small delay so sheet dismisses before presenting planner
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                onEditRoute()
-            }
+            planInstead()
         } label: {
             Text("Not quite — let me plan it")
                 .font(SteddiTheme.body(15))
@@ -299,6 +309,11 @@ struct PostArrivalSheet: View {
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 12)
         }
+    }
+
+    private func planInstead() {
+        if case .review(let matched) = phase { onEditRoute(matched) } else { onEditRoute(nil) }
+        dismiss()
     }
 
     // MARK: - Condition Report Step
@@ -410,10 +425,7 @@ struct PostArrivalSheet: View {
                 }
 
                 Button {
-                    dismiss()
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                        onEditRoute()
-                    }
+                    planInstead()
                 } label: {
                     Text("Plan it on the map")
                         .font(SteddiTheme.body(15))
@@ -489,8 +501,15 @@ struct PostArrivalSheet: View {
 }
 
 extension PostArrivalSheet {
+    /// Nil for the first route of a way, which takes no other route's place.
+    static func replacesNote(commute: Commute?, direction: CommuteDirection?) -> String? {
+        guard let commute, let direction, !commute.orderedRoutes(for: direction).isEmpty,
+              let place = commute.targetPlace(for: direction)?.name else { return nil }
+        return "Steddi will use this one to \(place) from now on. Your other routes move down."
+    }
+
     /// Offers a drive from history as the commute's route.
-    init(drive: DriveRecord, onEditRoute: @escaping () -> Void) {
+    init(drive: DriveRecord, builtLine: MatchedRoute? = nil, onEditRoute: @escaping (MatchedRoute?) -> Void) {
         let points = drive.rawGPSPoints
         let commute = drive.associatedCommute
         self.init(
@@ -499,7 +518,8 @@ extension PostArrivalSheet {
             direction: drive.direction
                 ?? commute.flatMap { CommuteRouteCheck.likelyDirection(of: points, commute: $0) },
             onEditRoute: onEditRoute,
-            drive: drive
+            drive: drive,
+            builtLine: builtLine
         )
     }
 }

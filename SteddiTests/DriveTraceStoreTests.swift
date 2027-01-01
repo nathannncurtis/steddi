@@ -47,6 +47,27 @@ struct DriveTraceStoreTests {
         #expect(try context.fetchCount(FetchDescriptor<DriveRecord>()) == 1)
     }
 
+    @Test("The first finished drive gives a route without a time its time, and a later one leaves it")
+    func firstDriveSetsTheTime() throws {
+        let context = try inMemoryContext()
+        let commute = roadCommute(in: context)
+        let route = addRoute(road.line, to: commute, in: context)
+        try context.save()
+        func drive(to end: Double? = nil) throws {
+            let store = DriveTraceStore(directory: temporaryDirectory())
+            store.begin(id: UUID(), commuteID: commute.id, direction: .originToDestination, routeID: route.id)
+            feed(end.map { road.drive(to: $0) } ?? road.drive(), to: store)
+            _ = try store.finish(in: context)
+        }
+        try drive(to: 5000)
+        #expect(route.typicalDurationSeconds == nil)
+        try drive()
+        #expect((route.typicalDurationSeconds ?? 0) > 60)
+        route.typicalDurationSeconds = 42
+        try drive()
+        #expect(route.typicalDurationSeconds == 42)
+    }
+
     @Test("A reroute keeps the trace but no longer counts for one route")
     func rerouteKeepsTrace() throws {
         let context = try inMemoryContext()

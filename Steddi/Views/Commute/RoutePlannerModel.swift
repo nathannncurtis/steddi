@@ -15,10 +15,17 @@ final class RoutePlannerModel {
     }
 
     typealias Router = @MainActor (Plan) async throws -> DirectionsRoute
+    /// The same route with today's traffic in its time; nil when Apple gives none.
+    typealias Timer = @MainActor (DirectionsRoute) async -> DirectionsRoute?
 
-    private(set) var direction: CommuteDirection = .originToDestination
+    private(set) var direction: CommuteDirection
     private(set) var waypoints: [CLLocationCoordinate2D] = []
+    /// The line on the map. While a new one loads this is still the one before it.
     private(set) var route: DirectionsRoute?
+    private(set) var isLineOld = false
+    /// The last time worked out, for the line on the map or the one before it.
+    private(set) var seconds: TimeInterval?
+    private(set) var hasLiveTime = false
     private(set) var isCalculating = false
     private(set) var message: String?
     private(set) var savedRoute: Route?
@@ -32,26 +39,44 @@ final class RoutePlannerModel {
 
     @ObservationIgnored let commute: Commute
     @ObservationIgnored private let router: Router
+    @ObservationIgnored private let timer: Timer
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var requestNumber = 0
     /// The last drawn line orders new points while its replacement is still loading.
     @ObservationIgnored private var orderingLine: [CLLocationCoordinate2D] = []
     @ObservationIgnored private var earlierWaypoints: [[CLLocationCoordinate2D]] = []
 
-    init(commute: Commute, router: @escaping Router = RoutePlannerModel.liveRoute) {
+    /// `direction` is the way just driven, when there is one.
+    init(
+        commute: Commute, direction: CommuteDirection? = nil,
+        timer: @escaping Timer = { await DirectionsService().withTrafficTime($0) },
+        router: @escaping Router = RoutePlannerModel.liveRoute
+    ) {
         self.commute = commute
+        self.direction = direction ?? Self.wayToPlan(for: commute)
+        self.timer = timer
         self.router = router
+    }
+
+    /// The way that has no route yet, when the other one does.
+    static func wayToPlan(for commute: Commute) -> CommuteDirection {
+        commute.preferredRoute(for: .originToDestination) != nil
+            && commute.preferredRoute(for: .destinationToOrigin) == nil
+            ? .destinationToOrigin : .originToDestination
     }
 
     var start: PinnedLocation? { commute.startPlace(for: direction) }
     var target: PinnedLocation? { commute.targetPlace(for: direction) }
     var canSave: Bool { route != nil && !isCalculating }
+    /// Saving for this way moves another route down.
+    var hasOtherRoutes: Bool { !commute.orderedRoutes(for: direction).isEmpty }
 
     func flipDirection() {
-        direction = direction == .originToDestination ? .destinationToOrigin : .originToDestination
+        direction = direction.opposite
         waypoints = []
         earlierWaypoints = []
         orderingLine = []
+        clearLine()
         calculate()
     }
 
@@ -72,11 +97,11 @@ final class RoutePlannerModel {
     func calculate() -> Task<Void, Never>? {
         task?.cancel()
         requestNumber += 1
-        route = nil
         message = nil
         remedy = nil
         guard let start, let target else {
             isCalculating = false
+            clearLine()
             let missing: CommuteEnd = commute.origin == nil ? .origin : .destination
             message = missing == .origin
                 ? "This commute has no origin. Pick one to plan a route."
@@ -86,9 +111,11 @@ final class RoutePlannerModel {
         }
 
         isCalculating = true
+        isLineOld = route != nil
         let number = requestNumber
         let direction = self.direction
         let router = self.router
+        let timer = self.timer
         let plan = Plan(
             origin: start.coordinate,
             destination: target.coordinate,
@@ -98,7 +125,9 @@ final class RoutePlannerModel {
         let running = Task { [weak self] in
             let result: DirectionsRoute?
             do { result = try await router(plan) } catch { result = nil }
-            self?.finish(number, with: result, direction: direction)
+            guard let line = self?.show(result, for: number, direction: direction) else { return }
+            let timed = await timer(line)
+            self?.finish(line, timed: timed, for: number)
         }
         task = running
         return running
@@ -113,7 +142,7 @@ final class RoutePlannerModel {
             encodedPolyline: route.encodedPolyline,
             name: name.isEmpty ? nil : name,
             distanceMeters: route.distance,
-            typicalDurationSeconds: route.duration,
+            typicalDurationSeconds: hasLiveTime ? route.duration : nil,
             source: .planned,
             direction: direction
         )
@@ -136,36 +165,60 @@ final class RoutePlannerModel {
         }
     }
 
-    private func finish(_ number: Int, with result: DirectionsRoute?, direction: CommuteDirection) {
-        guard number == requestNumber else { return }
-        isCalculating = false
+    /// Draws the new line, or says why there is none. Nil when there is nothing to time.
+    private func show(
+        _ result: DirectionsRoute?, for number: Int, direction: CommuteDirection
+    ) -> DirectionsRoute? {
+        guard number == requestNumber else { return nil }
         guard let result else {
-            message = waypoints.isEmpty
+            giveUp(waypoints.isEmpty
                 ? "Couldn't get a route. Check your connection and try again."
-                : "Couldn't get a route through your points. Check your connection, or undo the last point."
-            remedy = .retry
-            return
+                : "Couldn't get a route through your points. Check your connection, or undo the last point.")
+            return nil
         }
         let line = PolylineEncoder.decode(result.encodedPolyline, precision: 6)
         guard line.count >= 2, let first = line.first, let last = line.last else {
-            message = "Couldn't get a route. Check your connection and try again."
-            remedy = .retry
-            return
+            giveUp("Couldn't get a route. Check your connection and try again.")
+            return nil
         }
         switch CommuteRouteCheck.verdict(from: first, to: last, commute: commute, direction: direction) {
         case .complete, .tooShort:
             route = result
+            isLineOld = false
             orderingLine = line
+            return result
         case .startsElsewhere(let place):
             reportUnreachable(place, at: .start(of: direction))
         case .endsShort(let place, _):
             reportUnreachable(place, at: CommuteEnd.start(of: direction).other)
         }
+        return nil
+    }
+
+    private func finish(_ line: DirectionsRoute, timed: DirectionsRoute?, for number: Int) {
+        guard number == requestNumber else { return }
+        isCalculating = false
+        route = timed ?? line
+        seconds = (timed ?? line).duration
+        hasLiveTime = timed != nil
+    }
+
+    private func giveUp(_ message: String, remedy: Remedy = .retry) {
+        isCalculating = false
+        clearLine()
+        self.message = message
+        self.remedy = remedy
+    }
+
+    private func clearLine() {
+        route = nil
+        isLineOld = false
+        seconds = nil
+        hasLiveTime = false
     }
 
     private func reportUnreachable(_ place: String, at end: CommuteEnd) {
-        message = "No road reaches \(place). Pick a place closer to a road."
-        remedy = .pick(end)
+        giveUp("No road reaches \(place). Pick a place closer to a road.", remedy: .pick(end))
     }
 
     /// Fills the end the planner asked for, then plans with it.
@@ -184,6 +237,7 @@ final class RoutePlannerModel {
             remedy = .pick(end)
             return
         }
+        clearLine()
         calculate()
     }
 
@@ -217,7 +271,7 @@ final class RoutePlannerModel {
         // The via-point router knows nothing of toll or highway settings, so those plans go leg by leg.
         if !plan.waypoints.isEmpty, !plan.preferences.isActive,
            let through = try? await service.fetchViaRoute(points: points) {
-            return await service.withTrafficTime(through) ?? through
+            return through
         }
         var legs: [DirectionsRoute] = []
         for (from, to) in zip(points, points.dropFirst()) {
