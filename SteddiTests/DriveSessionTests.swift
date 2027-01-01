@@ -510,7 +510,7 @@ struct DriveSessionTests {
             ["osm-1", "report-1"].map {
                 SpeedCameraAlert(
                     alertID: $0, kind: .speedCamera,
-                    coordinate: DriveTestRoad.point(east: 900), distanceMeters: 200
+                    coordinate: DriveTestRoad.point(east: 900), distanceMeters: 140
                 )
             }
         }

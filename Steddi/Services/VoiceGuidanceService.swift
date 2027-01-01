@@ -147,6 +147,9 @@ final class VoiceGuidanceService: GuidanceSpeaking {
         }
     }
 
+    /// A prompt is being spoken right now.
+    var isSpeaking: Bool { arbiter.current != nil }
+
     // MARK: - Speaking
 
     /// Speak a status line or an alert. Text that names something "ahead" is an alert and waits for maneuver prompts.

@@ -834,7 +834,7 @@ struct NavigationEngineAlertPreservationTests {
             SpeedCameraAlert(
                 alertID: id, kind: .speedCamera,
                 coordinate: CLLocationCoordinate2D(latitude: 34.0, longitude: -118.48 + Double(index) * 0.0005),
-                distanceMeters: 120 + Double(index) * 46
+                distanceMeters: 120 + Double(index) * 10
             )
         }
         engine.speedCameraProvider = { _, _ in cameras }

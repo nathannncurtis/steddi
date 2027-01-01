@@ -43,6 +43,15 @@ struct SpeedCameraAlert: Equatable {
     /// Meters of road left to the camera.
     let distanceMeters: CLLocationDistance
     var alertClass: AlertClass = .speak
+    /// Other cameras at the same light, covered by this one alert.
+    var others: [String] = []
+    /// The light is watched for speed and for red at once.
+    var checksSpeedAndRed = false
+
+    var allIDs: [String] { [alertID] + others }
+
+    /// "Red light camera", or both kinds when they stand together.
+    var name: String { checksSpeedAndRed ? "Speed and red light cameras" : kind.spokenName }
 
     static func == (lhs: SpeedCameraAlert, rhs: SpeedCameraAlert) -> Bool {
         lhs.alertID == rhs.alertID
@@ -51,6 +60,8 @@ struct SpeedCameraAlert: Equatable {
             && lhs.coordinate.longitude == rhs.coordinate.longitude
             && lhs.distanceMeters == rhs.distanceMeters
             && lhs.alertClass == rhs.alertClass
+            && lhs.others == rhs.others
+            && lhs.checksSpeedAndRed == rhs.checksSpeedAndRed
     }
 }
 
@@ -85,6 +96,17 @@ final class SpeedCameraService {
     @ObservationIgnored private var placed: [PlacedCamera] = []
     /// When the next report ages out and `placed` has to be rebuilt.
     @ObservationIgnored private var nextExpiry: Date?
+    @ObservationIgnored private var lastReport: LastReport?
+
+    private struct LastReport {
+        let id: UUID
+        let kind: CameraReportKind
+        let coordinate: CLLocationCoordinate2D
+        let bearing: Double?
+        let time: Date
+        /// False when it only confirmed a report from an earlier drive.
+        let isNew: Bool
+    }
 
     init(
         transport: @escaping Transport = { try await URLSession.shared.data(for: $0) },
@@ -162,7 +184,8 @@ final class SpeedCameraService {
 
     // MARK: - Reports
 
-    /// Save a camera the driver reported. Reporting one that is already saved confirms it.
+    /// Save a camera the driver reported. Reporting one that is already saved confirms it, and
+    /// another kind right after the first corrects it at the place first meant.
     @discardableResult
     func reportCamera(
         kind: CameraReportKind,
@@ -171,7 +194,20 @@ final class SpeedCameraService {
         note: String? = nil
     ) -> CameraReport? {
         guard let context else { return nil }
-        let bearing = heading ?? routeBearing(at: coordinate)
+        let time = now()
+        var coordinate = coordinate
+        var bearing = heading ?? routeBearing(at: coordinate)
+        if let last = lastReport, last.kind != kind,
+           (0...SpeedCameraTuning.correctionSeconds).contains(time.timeIntervalSince(last.time)) {
+            coordinate = last.coordinate
+            bearing = last.bearing
+            if last.isNew, let wrong = fetchActiveReports().first(where: { $0.id == last.id }) { dismissReport(wrong) }
+        }
+        func remember(_ report: CameraReport, isNew: Bool) {
+            lastReport = LastReport(
+                id: report.id, kind: kind, coordinate: coordinate, bearing: bearing, time: time, isNew: isNew
+            )
+        }
         if let known = fetchActiveReports().first(where: {
             $0.kind == kind
                 && RouteGeometry.haversineDistance(from: $0.coordinate, to: coordinate)
@@ -180,6 +216,8 @@ final class SpeedCameraService {
         }) {
             if known.travelBearing == nil { known.travelBearing = bearing }
             confirmReport(known)
+            let isSame = lastReport?.id == known.id && lastReport?.isNew == true
+            remember(known, isNew: isSame)
             return known
         }
         let report = CameraReport(
@@ -188,8 +226,9 @@ final class SpeedCameraService {
             travelBearing: bearing,
             source: .userReport,
             note: note,
-            createdAt: now()
+            createdAt: time
         )
+        remember(report, isNew: true)
         context.insert(report)
         save(context)
         placeCameras()
@@ -218,6 +257,7 @@ final class SpeedCameraService {
 
     /// Gone: stop alerting now. The row is deleted by the next sweep past its window.
     func dismissReport(_ report: CameraReport) {
+        if lastReport?.id == report.id { lastReport = nil }
         report.status = .expired
         persistMutation(of: report)
     }
@@ -298,7 +338,9 @@ final class SpeedCameraService {
                 kind: camera.kind,
                 coordinate: camera.coordinate,
                 distanceMeters: ahead,
-                alertClass: .speak
+                alertClass: .speak,
+                others: camera.others,
+                checksSpeedAndRed: camera.kinds.isSuperset(of: PlacedCamera.pair)
             )
         }
     }
@@ -331,7 +373,7 @@ final class SpeedCameraService {
     }
 
     /// Keep cameras that stand on this road and check this direction. One junction is often
-    /// mapped as several cameras, so those of a kind that stand together count as one.
+    /// mapped as several cameras, so those that stand together count as one. A trap is its own alert.
     private nonisolated static func place(
         _ cameras: [KnownCamera],
         on polyline: [CLLocationCoordinate2D],
@@ -350,7 +392,8 @@ final class SpeedCameraService {
                    OSMSpeedLimitService.bearingDelta(facing, pass.bearing)
                     > SpeedCameraTuning.directionToleranceDegrees { continue }
                 found.append(PlacedCamera(
-                    id: camera.id, kind: camera.kind, coordinate: camera.coordinate, along: pass.along
+                    id: camera.id, kind: camera.kind, coordinate: camera.coordinate, along: pass.along,
+                    kinds: [camera.kind]
                 ))
             }
         }
@@ -358,10 +401,16 @@ final class SpeedCameraService {
 
         var groups: [PlacedCamera] = []
         for camera in found {
-            let isRepeat = groups.contains {
-                $0.kind == camera.kind && camera.along - $0.along <= SpeedCameraTuning.groupMeters
+            let known = groups.firstIndex {
+                ($0.kind == camera.kind || PlacedCamera.pair == [$0.kind, camera.kind])
+                    && camera.along - $0.along <= SpeedCameraTuning.groupMeters
             }
-            if !isRepeat { groups.append(camera) }
+            guard let known else {
+                groups.append(camera)
+                continue
+            }
+            groups[known].kinds.insert(camera.kind)
+            if camera.id != groups[known].id { groups[known].others.append(camera.id) }
         }
         return groups
     }
@@ -490,6 +539,10 @@ private struct PlacedCamera {
     let coordinate: CLLocationCoordinate2D
     /// Meters along the route.
     let along: Double
+    var kinds: Set<CameraReportKind>
+    var others: [String] = []
+
+    static let pair: Set<CameraReportKind> = [.speedCamera, .redLightCamera]
 }
 
 private struct Check {
@@ -532,11 +585,13 @@ enum SpeedCameraTuning {
     static let aroundRadiusMeters = 40
     /// A camera stands on the road if it is this close to its centerline.
     static let roadRadiusMeters: Double = 30
-    static let alertRadiusMeters: CLLocationDistance = 350
+    static let alertRadiusMeters: CLLocationDistance = CameraAlarm.warnMeters.upperBound
     /// Closer than this the camera is being passed.
     static let passedMeters: Double = 15
     static let groupMeters: Double = 60
     static let sameReportMeters: Double = 100
+    /// A second report of another kind within this time corrects the first.
+    static let correctionSeconds: TimeInterval = 30
     static let directionToleranceDegrees: Double = 60
     static let onRouteMeters: Double = 80
 }

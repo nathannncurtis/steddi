@@ -66,6 +66,7 @@ final class LiveEngineWiring: DriveEngineWiring {
     private var conditions: [RoadConditionSnapshot] = []
     private var speedLimitPrefetch: Task<Void, Never>?
     private var cameraPrefetch: Task<Void, Never>?
+    private let cameraSounds = CameraSoundPlayer()
 
     init(container: ModelContainer) {
         self.container = container
@@ -80,13 +81,13 @@ final class LiveEngineWiring: DriveEngineWiring {
         engine.speedCameraProvider = { coordinate, heading in
             SpeedCameraService.shared.camerasAhead(currentCoord: coordinate, heading: heading)
         }
-        engine.onSpeedCameraApproaching = { alert in
-            guard alert.alertClass == .speak || alert.alertClass == .tone else { return }
-            SpeedCameraAlertTone.shared.play()
-            HapticService.shared.fire(.speedCameraAlert)
-            if alert.alertClass == .speak {
-                VoiceGuidanceService.shared.speak("\(alert.kind.spokenName) ahead")
-            }
+        engine.onSpeedCameraApproaching = { [weak engine, cameraSounds] alert in
+            guard let engine, let car = engine.cameraCar,
+                  alert.alertClass == .speak || alert.alertClass == .tone else { return }
+            cameraSounds.play(
+                alert, car: car,
+                along: engine.guidanceState == .onRoute ? engine.navPose?.distanceAlongRoute : nil
+            )
         }
         engine.isFamiliarCamera = { CameraHistory().isFamiliar($0, bearing: $1, now: Date()) }
         engine.onSpeedCameraPassed = { CameraHistory().notePassed($0, bearing: $1, now: Date()) }
@@ -133,6 +134,7 @@ final class LiveEngineWiring: DriveEngineWiring {
         speedLimitPrefetch = nil
         cameraPrefetch?.cancel()
         cameraPrefetch = nil
+        cameraSounds.cancel()
     }
 }
 

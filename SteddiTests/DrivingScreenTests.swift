@@ -68,6 +68,68 @@ struct CameraAlarmTests {
         #expect(alarm.takePassed(ahead: [], speedMPS: 20).isEmpty)
     }
 
+    @Test("The warning comes twelve seconds ahead, and never nearer than 150 or farther than 500 meters", arguments: [
+        (30.0, 161.0), (45, 241), (80, 429), (5, 150), (110, 500),
+    ])
+    func warnsInTime(mph: Double, meters: Double) {
+        let alarm = CameraAlarm()
+        #expect(alarm.isDue(camera(meters - 1), speedMPS: mph / 2.23694))
+        #expect(!alarm.isDue(camera(meters + 1), speedMPS: mph / 2.23694))
+    }
+
+    @Test("A camera on screen stays there when the car slows down")
+    func staysDue() {
+        var alarm = CameraAlarm()
+        _ = alarm.see(camera(400), bearing: 0, car: car(75, limit: 65)) { _, _ in false }
+        #expect(alarm.isDue(camera(300), speedMPS: 0))
+    }
+
+    private func warning(mph: Double, limit: Double?, meters: Double) -> CameraSounds {
+        var sounds = CameraSounds()
+        sounds.add(CameraSounds.Warning(alert: camera(meters), car: car(mph, limit: limit), since: startDate()))
+        return sounds
+    }
+
+    @Test("The chime and the words wait for the turn instruction, and the words wait for the chime")
+    func soundsWaitForTurn() {
+        var sounds = warning(mph: 45, limit: 45, meters: 240)
+        func tick(_ seconds: Double, busy: Bool) -> [CameraSounds.Action] {
+            sounds.tick(now: startDate().addingTimeInterval(seconds), isVoiceBusy: busy)
+        }
+        #expect(tick(0, busy: true).isEmpty)
+        #expect(tick(3, busy: false) == [.chime])
+        #expect(tick(3.1, busy: false).isEmpty)
+        #expect(tick(3.4, busy: false) == [.words(alertID: "osm-1")])
+        #expect(sounds.isIdle)
+    }
+
+    @Test("When the voice ends too late only a driver over the limit still hears the chime", arguments: [
+        (45.0, []), (53, [CameraSounds.Action.chime]),
+    ] as [(Double, [CameraSounds.Action])])
+    func tooLate(mph: Double, expected: [CameraSounds.Action]) {
+        var sounds = warning(mph: mph, limit: 45, meters: 240)
+        let late = startDate().addingTimeInterval(8.5)
+        #expect(sounds.tick(now: startDate(), isVoiceBusy: true).isEmpty)
+        #expect(sounds.tick(now: late, isVoiceBusy: false) == expected)
+        #expect(sounds.isIdle)
+    }
+
+    @Test("From 30 percent over the chime does not wait for the voice, the words do")
+    func wellOverChimesAtOnce() {
+        var sounds = warning(mph: 60, limit: 45, meters: 320)
+        #expect(sounds.tick(now: startDate(), isVoiceBusy: true) == [.chime])
+        #expect(sounds.tick(now: startDate().addingTimeInterval(1), isVoiceBusy: true).isEmpty)
+        #expect(sounds.tick(now: startDate().addingTimeInterval(2), isVoiceBusy: false) == [.words(alertID: "osm-1")])
+    }
+
+    @Test("The words say how far the camera is")
+    @MainActor
+    func saysDistance() {
+        let request = CameraSoundPlayer.request(camera(160), car: car(30, limit: 30), along: 1_000)
+        #expect(request.text(at: 1_008) == "In 500 feet, speed camera ahead")
+        #expect(CameraSoundPlayer.request(camera(160), car: car(30, limit: 30), along: nil).text(at: 1_008) == "Speed camera ahead")
+    }
+
     @Test("A camera is known after three drives in its direction, and new again after 60 days")
     func history() throws {
         let name = "camera-history-\(UUID().uuidString)"
@@ -286,8 +348,8 @@ struct WeakGPSRoadTests {
             (mph: northMeters(coordinate) < 800 ? 45 : 25, isEstimated: false)
         }
         engine.speedCameraProvider = { coordinate, _ in
-            let ahead = 1_200 - northMeters(coordinate)
-            guard ahead > 15, ahead <= 350 else { return [] }
+            let ahead = 1_120 - northMeters(coordinate)
+            guard ahead > 15, ahead <= 500 else { return [] }
             return [SpeedCameraAlert(
                 alertID: "osm-1", kind: .speedCamera, coordinate: TestGeometry.origin, distanceMeters: ahead
             )]

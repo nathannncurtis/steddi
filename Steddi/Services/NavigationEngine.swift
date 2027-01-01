@@ -108,6 +108,9 @@ final class NavigationEngine {
     var onSpeedCameraPassed: ((String, Double) -> Void)? = nil
     @ObservationIgnored
     private var cameraAlarm = CameraAlarm()
+    /// The car as the cameras ahead were last judged by.
+    @ObservationIgnored
+    private(set) var cameraCar: CameraAlarm.Car?
 
     /// Smoothed travel bearing. nil until the first valid bearing, and held when none is available.
     var headingDegrees: Double? = nil
@@ -1039,10 +1042,11 @@ final class NavigationEngine {
         let car = CameraAlarm.Car(
             speedMPS: speed, limitMPS: speedLimitIsEstimated ? nil : speedLimitMph.map { $0 / 2.23694 }
         )
-        let ahead = found.map {
+        let ahead = found.filter { cameraAlarm.isDue($0, speedMPS: speed) }.map {
             cameraAlarm.see($0, bearing: bearing, car: car) { isFamiliarCamera?($0, $1) ?? false }
         }
         approachingCamera = ahead.first?.alert
+        cameraCar = car
         for (alert, isNew) in ahead where isNew { onSpeedCameraApproaching?(alert) }
         for camera in cameraAlarm.takePassed(ahead: found, speedMPS: speed) {
             onSpeedCameraPassed?(camera.id, camera.bearing)

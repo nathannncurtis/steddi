@@ -6,6 +6,9 @@ struct CameraAlarm {
     static let overShare = SpeedWarning.overShare
     /// Closer than this there is no time left for words.
     static let secondsForWords = 4.0
+    /// The warning comes this long before the camera, within the bounds below.
+    static let warnSeconds = 12.0
+    static let warnMeters = 150.0...500.0
     private static let passedMeters = 50.0
     private static let passedSeconds = 2.5
 
@@ -15,6 +18,7 @@ struct CameraAlarm {
         let limitMPS: Double?
 
         var isOver: Bool { limitMPS.map { speedMPS >= $0 * CameraAlarm.overShare } ?? false }
+        var isWellOver: Bool { limitMPS.map { speedMPS >= $0 * SpeedWarning.wellOverShare } ?? false }
     }
 
     private struct Sighting {
@@ -28,6 +32,13 @@ struct CameraAlarm {
     private var sightings: [String: Sighting] = [:]
     private var passed: Set<String> = []
 
+    /// Close enough to show. A camera once shown stays on screen when the car slows down.
+    func isDue(_ alert: SpeedCameraAlert, speedMPS: Double) -> Bool {
+        if alert.allIDs.contains(where: { sightings[$0] != nil }) { return true }
+        let reach = min(max(speedMPS * Self.warnSeconds, Self.warnMeters.lowerBound), Self.warnMeters.upperBound)
+        return alert.distanceMeters <= reach
+    }
+
     /// The driver just reported this one, so it shows without a sound.
     mutating func mark(_ id: String, bearing: Double) {
         sightings[id] = Sighting(alertClass: .speak, bearing: bearing)
@@ -40,7 +51,7 @@ struct CameraAlarm {
         let hasTime = alert.distanceMeters >= car.speedMPS * Self.secondsForWords
         var isNew = false
         var sighting: Sighting
-        if let known = sightings[alert.alertID] {
+        if let known = alert.allIDs.compactMap({ sightings[$0] }).first {
             sighting = known
             if known.isQuiet, car.isOver, hasTime {
                 sighting.alertClass = .speak
@@ -57,7 +68,7 @@ struct CameraAlarm {
             sighting = Sighting(alertClass: alertClass, bearing: bearing, isQuiet: isQuiet)
         }
         sighting.lastMeters = alert.distanceMeters
-        sightings[alert.alertID] = sighting
+        for id in alert.allIDs { sightings[id] = sighting }
         var shown = alert
         shown.alertClass = sighting.alertClass
         return (shown, isNew)
@@ -65,7 +76,7 @@ struct CameraAlarm {
 
     /// Cameras that were close and are no longer ahead, each with the bearing it was first seen at.
     mutating func takePassed(ahead: [SpeedCameraAlert], speedMPS: Double) -> [(id: String, bearing: Double)] {
-        let ahead = Set(ahead.map(\.alertID))
+        let ahead = Set(ahead.flatMap(\.allIDs))
         let reach = max(Self.passedMeters, speedMPS * Self.passedSeconds)
         var found: [(id: String, bearing: Double)] = []
         for (id, sighting) in sightings where !ahead.contains(id) && sighting.lastMeters <= reach {
