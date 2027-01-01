@@ -233,10 +233,10 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
                 [failed ? "The next route did not load. Try again." : next.map { "Next stop: \($0)" } ?? "Continue the trip?"]
             )
         case .camera(_, let title, let detail, _):
-            return ([title], [detail])
+            return (["\(title) ahead", title], [detail])
         case .fasterRoute(_, let name, let minutes):
             return (
-                ["Save \(NavigationAttributes.ContentState.duration(minutes: minutes))"],
+                ["Save about \(NavigationAttributes.ContentState.duration(minutes: minutes))"],
                 [name.map { $0.isEmpty ? "Faster route" : "Faster route: \($0)" } ?? "Faster route"]
             )
         case .arrived(_, let name):

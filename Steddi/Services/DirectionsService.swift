@@ -547,7 +547,7 @@ final class DirectionsService {
             return "Continue at the fork\(onto)"
         case "roundabout", "rotary":
             if let exit = step.maneuver.exit {
-                return "Enter the roundabout and take exit \(exit)"
+                return "At the roundabout, take the \(ManeuverText.ordinal(exit)) exit"
             }
             return "Enter the roundabout"
         case "exit roundabout", "exit rotary":

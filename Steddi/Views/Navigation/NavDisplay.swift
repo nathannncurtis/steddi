@@ -228,16 +228,16 @@ enum NavDisplay {
         }
         switch readout.guidance {
         case .rerouting:
-            return stateBanner("Rerouting", "Finding a new way", gps: gps)
+            return stateBanner("Rerouting", offRouteText(.rerouting, isWrongWay: false), gps: gps)
         case .offRoute:
-            let detail = readout.isWrongWay ? "You are driving away from your route" : "Follow the road for now"
-            return stateBanner("Off route", detail, gps: gps)
+            return stateBanner("Off route", offRouteText(.offRoute, isWrongWay: readout.isWrongWay), gps: gps)
         case .onRoute:
             break
         }
 
         let parts = parse(simplified ? DisplayModeService.simplifiedInstruction(readout.instruction) : readout.instruction)
-        var banner = NavBanner(symbol: readout.symbol, headline: readout.stepDistance)
+        let distance = readout.stepDistance == unit.formatNavDistance(meters: 0) ? "Now" : readout.stepDistance
+        var banner = NavBanner(symbol: readout.symbol, headline: distance)
         banner.title = parts.action
         banner.road = parts.road
         banner.exit = parts.exit
@@ -253,9 +253,15 @@ enum NavDisplay {
         }
         banner.next = nextTurn(readout, simplified: simplified, unit: unit)
         banner.spoken = spoken([
-            banner.notice, gps == .waiting ? "Waiting for GPS" : readout.stepDistance, readout.instruction
+            banner.notice, gps == .waiting ? "Waiting for GPS" : distance, readout.instruction
         ])
         return banner
+    }
+
+    /// The same words on the driving screen and the Lock Screen.
+    static func offRouteText(_ guidance: GuidanceState, isWrongWay: Bool) -> String {
+        if guidance == .rerouting { return "Finding a new way" }
+        return isWrongWay ? "You are driving away from your route" : "Follow the road for now"
     }
 
     private static func stateBanner(_ headline: String, _ title: String, gps: NavGPS) -> NavBanner {
@@ -331,7 +337,8 @@ enum NavDisplay {
 
     private static let shortForms = [
         "Street": "St", "Avenue": "Ave", "Boulevard": "Blvd", "Highway": "Hwy", "Parkway": "Pkwy",
-        "Expressway": "Expy", "Freeway": "Fwy", "Turnpike": "Tpke", "Road": "Rd", "Drive": "Dr", "Lane": "Ln"
+        "Expressway": "Expy", "Freeway": "Fwy", "Turnpike": "Tpke", "Road": "Rd", "Drive": "Dr", "Lane": "Ln",
+        "Court": "Ct", "Place": "Pl"
     ]
 
     static func abbreviated(_ text: String) -> String {
@@ -421,7 +428,7 @@ enum NavDisplay {
         let distance = unit.formatManeuverDistance(meters: alert.distanceMeters)
         let isCompact = hasRerouteCard || alert.alertClass == .iconOnly
         return NavAheadCard(
-            title: "\(alert.kind.displayName) ahead",
+            title: "\(alert.kind.spokenName) ahead",
             distance: distance,
             isCompact: isCompact,
             canDismiss: !isCompact && reportID(alertID: alert.alertID) != nil,
@@ -449,7 +456,7 @@ enum NavDisplay {
                 id: maneuver.id,
                 symbol: NavigationAttributes.shownSymbol(maneuver.symbol),
                 distance: maneuver.id == first.id ? stepDistance : unit.formatManeuverDistance(meters: maneuver.leadDistance),
-                text: maneuver.kind == .arrive ? "Arrive at destination" : maneuver.display,
+                text: maneuver.kind == .arrive ? "Arrive at your destination" : maneuver.display,
                 isArrival: maneuver.kind == .arrive
             )
         }

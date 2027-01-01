@@ -32,6 +32,14 @@ struct NavBannerTests {
         #expect(!banner.isDimmed && banner.notice == nil && banner.next == nil)
     }
 
+    @Test("At the corner the card says Now instead of no distance at all")
+    func atTheCorner() {
+        let banner = NavDisplay.banner(driving("Turn right onto Main St", distance: "0 ft"), unit: .miles)
+        #expect(banner.headline == "Now")
+        #expect(banner.spoken == "Now. Turn right onto Main St")
+        #expect(NavDisplay.banner(driving("Turn right", distance: "50 ft"), unit: .miles).headline == "50 ft")
+    }
+
     @Test("Off route and rerouting replace the old turn", arguments: [GuidanceState.offRoute, .rerouting])
     func offRoute(state: GuidanceState) {
         var readout = driving("Turn right onto Main St")
@@ -69,10 +77,10 @@ struct NavBannerTests {
 
     @Test("A no-go zone ahead is named on the banner, and lost GPS is named first")
     func zoneWarning() {
-        let named = NavDisplay.banner(driving("Turn right"), zoneWarning: "Passes through School")
-        #expect(named.notice == "Passes through School")
+        let named = NavDisplay.banner(driving("Turn right"), zoneWarning: "Your route goes through School")
+        #expect(named.notice == "Your route goes through School")
         #expect(named.noticeSymbol == "exclamationmark.triangle.fill")
-        let lost = NavDisplay.banner(driving("Turn right"), gps: .lost, zoneWarning: "Passes through School")
+        let lost = NavDisplay.banner(driving("Turn right"), gps: .lost, zoneWarning: "Your route goes through School")
         #expect(lost.notice == "GPS signal lost")
         #expect(lost.noticeSymbol == "location.slash.fill")
     }
@@ -329,7 +337,7 @@ struct NavControlsDisplayTests {
 
     @Test("The condition card says what is ahead, in the words that are spoken, and how far", arguments: [
         (RoadConditionKind.pothole, "Pothole ahead"), (.construction, "Construction ahead"),
-        (.roughSurface, "Rough road ahead"), (.debris, "Debris ahead"), (.other, "Road condition ahead")
+        (.roughSurface, "Rough road ahead"), (.debris, "Debris ahead"), (.other, "Road problem ahead")
     ])
     func conditionCard(kind: RoadConditionKind, title: String) throws {
         let ahead = try #require(NavDisplay.ahead(
@@ -428,7 +436,7 @@ struct NavControlsDisplayTests {
     @Test("Minutes against the usual time")
     func delta() {
         #expect(NavigationAttributes.ContentState.delta(minutes: 6) == "6 min over usual")
-        #expect(NavigationAttributes.ContentState.delta(minutes: 0) == "on time")
+        #expect(NavigationAttributes.ContentState.delta(minutes: 0) == "about usual")
         #expect(NavigationAttributes.ContentState.delta(minutes: -3) == "3 min under usual")
         #expect(NavigationAttributes.ContentState.delta(minutes: 75) == "1 hr 15 min over usual")
     }

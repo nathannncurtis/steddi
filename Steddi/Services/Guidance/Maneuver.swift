@@ -109,6 +109,15 @@ struct Maneuver {
 /// Reads kind, side and road out of instruction text. Every producer's wording passes through here once.
 enum ManeuverText {
 
+    static func ordinal(_ number: Int) -> String {
+        switch number {
+        case 1: return "1st"
+        case 2: return "2nd"
+        case 3: return "3rd"
+        default: return "\(number)th"
+        }
+    }
+
     static func isNotice(_ instruction: String) -> Bool {
         instruction.lowercased().hasPrefix("prepare to park")
     }

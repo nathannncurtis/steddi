@@ -255,6 +255,15 @@ struct DriveSessionTests {
         #expect(unknown.usualDelta == nil)
     }
 
+    @Test("Minutes over the usual time stay put on the edge between two numbers")
+    func usualTimeIsSteady() {
+        #expect(DriveSession.usualDelta(seconds: 205, shown: nil) == 3)
+        #expect(DriveSession.usualDelta(seconds: 215, shown: 3) == 3)
+        #expect(DriveSession.usualDelta(seconds: 205, shown: 4) == 4)
+        #expect(DriveSession.usualDelta(seconds: 225, shown: 3) == 4)
+        #expect(DriveSession.usualDelta(seconds: 60, shown: 3) == 1)
+    }
+
     @Test("Reopened mid-commute: the usual time is looked up from where the drive began")
     func resumedDriveKeepsItsStart() async throws {
         let first = await startedHarness()
@@ -328,8 +337,8 @@ struct DriveSessionTests {
         let outcome = await h.session.start(outbound)
         #expect(outcome.didStart)
         #expect(h.session.drive?.plan.isSaved == true)
-        #expect(h.session.zoneWarning == "Passes through School")
-        #expect(h.spoken == ["Passes through School."])
+        #expect(h.session.zoneWarning == "Your route goes through School")
+        #expect(h.spoken == ["Your route goes through School."])
     }
 
     @Test("A no-go zone stays named until it is behind the car")
@@ -340,10 +349,10 @@ struct DriveSessionTests {
         h.fetcher.fails = true
         _ = await h.session.start(outbound)
         h.drive(from: 0, to: 700)
-        #expect(h.session.zoneWarning == "Passes through School")
+        #expect(h.session.zoneWarning == "Your route goes through School")
         h.drive(from: 713, to: 1_300)
         #expect(h.session.zoneWarning == nil)
-        #expect(h.spoken == ["Passes through School."])
+        #expect(h.spoken == ["Your route goes through School."])
     }
 
     @Test("A new route after a missed turn that still enters the zone says so once and shows it")
@@ -355,8 +364,8 @@ struct DriveSessionTests {
         _ = await h.session.start(outbound)
         h.fetcher.fails = false
         await missTurn(h)
-        #expect(h.session.zoneWarning == "Passes through School")
-        #expect(h.spoken == ["Passes through School.", "Passes through School."])
+        #expect(h.session.zoneWarning == "Your route goes through School")
+        #expect(h.spoken == ["Your route goes through School.", "Your route goes through School."])
     }
 
     @Test("Every road Apple offers crosses the zone: a detour is built past it and driven")

@@ -333,19 +333,10 @@ struct RoadTurnBuilder {
             }.count
         }
         let onto = signs(out).onto
-        let text = "At the roundabout, take the \(Self.ordinal(passed + 1)) exit" + Self.onto(onto)
+        let text = "At the roundabout, take the \(ManeuverText.ordinal(passed + 1)) exit" + Self.onto(onto)
         var draft = self.draft(.roundabout, i, onto: onto, text: text)
         draft.to = out
         return (draft, out + 1)
-    }
-
-    private static func ordinal(_ number: Int) -> String {
-        switch number {
-        case 1: return "1st"
-        case 2: return "2nd"
-        case 3: return "3rd"
-        default: return "\(number)th"
-        }
     }
 
     // MARK: - Ways onward

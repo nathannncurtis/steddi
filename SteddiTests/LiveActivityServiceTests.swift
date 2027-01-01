@@ -352,6 +352,21 @@ struct LiveActivityDisplayTests {
         #expect(NavigationAttributes.ContentState.duration(minutes: 95) == "1 hr 35 min")
     }
 
+    @Test("Off the route the card says what the driving screen says")
+    func offRouteText() {
+        var offRoute = state(.offRoute)
+        #expect(offRoute.display(isStale: false).detail == "Finding a new way")
+        offRoute.offRouteText = NavDisplay.offRouteText(.offRoute, isWrongWay: false)
+        #expect(offRoute.display(isStale: false).detail == "Follow the road for now")
+    }
+
+    @Test("At a stop of a trip the card names the stop")
+    func stopReached() {
+        let display = state(.stopReached).display(isStale: false)
+        #expect(display.headline == "Arrived at Office" && display.compact == "Arrived")
+        #expect(state(.navigating).display(isStale: true).compact == "Stopped")
+    }
+
     @Test("A stale or off-route drive shows no turn, distance or ETA", arguments: [true, false])
     func untrustedStates(isStale: Bool) {
         let display = state(isStale ? .navigating : .offRoute).display(isStale: isStale)

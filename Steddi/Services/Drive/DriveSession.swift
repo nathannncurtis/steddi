@@ -42,6 +42,8 @@ final class DriveSession {
     static let resumeDoorMeters: Double = 244
     static let arrivedAutoEndSeconds: TimeInterval = 10 * 60
     static let arrivedLeaveMeters: Double = 150
+    /// "3 min over usual" stays until the drive is this far from it, so it does not flip back and forth.
+    static let usualDeltaChangeSeconds: TimeInterval = 45
     static let feedSilenceSeconds: TimeInterval = 5
     static let turnLookupSeconds: TimeInterval = 10
     /// New turns are not swapped in this close to the next one.
@@ -102,6 +104,7 @@ final class DriveSession {
     @ObservationIgnored private var lastFixStamp: Date?
     @ObservationIgnored private var lastFixSeenAt: Date?
     @ObservationIgnored private var wasUnderWay = false
+    @ObservationIgnored private var shownUsualDelta: Int?
     @ObservationIgnored private var arrivedAt: Date?
     @ObservationIgnored private var arrivedCoordinate: CLLocationCoordinate2D?
     @ObservationIgnored private var routingToken: UUID?
@@ -405,6 +408,7 @@ final class DriveSession {
         lastTouchAt = nil
         arrivedAt = nil
         wasUnderWay = false
+        shownUsualDelta = nil
 
         observe()
         activity.start(
@@ -464,8 +468,14 @@ final class DriveSession {
     private func usualDeltaMinutes(of drive: ActiveDrive) -> Int? {
         guard let usual = drive.usualSeconds, drive.engine.etaSeconds > 0 else { return nil }
         let driven = drive.underWayAt.map { effects.now().timeIntervalSince($0) } ?? 0
-        let expected = driven + drive.engine.etaSeconds
-        return Int(((expected - usual) / 60).rounded())
+        let over = driven + drive.engine.etaSeconds - usual
+        shownUsualDelta = Self.usualDelta(seconds: over, shown: shownUsualDelta)
+        return shownUsualDelta
+    }
+
+    static func usualDelta(seconds: TimeInterval, shown: Int?) -> Int {
+        if let shown, abs(seconds - Double(shown) * 60) < usualDeltaChangeSeconds { return shown }
+        return Int((seconds / 60).rounded())
     }
 
     private func observe() {

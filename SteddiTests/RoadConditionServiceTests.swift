@@ -316,12 +316,12 @@ struct RoadConditionWordingTests {
 
     @Test("The still-there question reads as a sentence for every kind", arguments: [
         (RoadConditionKind.pothole, "a pothole"), (.construction, "construction"),
-        (.roughSurface, "a rough surface"), (.debris, "debris"), (.other, "a road problem")
+        (.roughSurface, "a rough road"), (.debris, "debris"), (.other, "a road problem")
     ])
     func stillThere(kind: RoadConditionKind, phrase: String) {
-        #expect(kind.stillTherePrompt(routeName: nil) == "You passed \(phrase) — still there?")
-        #expect(kind.stillTherePrompt(routeName: "  ") == "You passed \(phrase) — still there?")
-        #expect(kind.stillTherePrompt(routeName: "Mine") == "You passed \(phrase) on “Mine” — still there?")
+        #expect(kind.stillTherePrompt(routeName: nil) == "You passed \(phrase). Is it still there?")
+        #expect(kind.stillTherePrompt(routeName: "  ") == "You passed \(phrase). Is it still there?")
+        #expect(kind.stillTherePrompt(routeName: "Mine") == "You passed \(phrase) on “Mine”. Is it still there?")
     }
 
     @Test("The map callout names the condition and says when it was reported")

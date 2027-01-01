@@ -482,7 +482,7 @@ struct CarPlayDriveCoordinatorTests {
         car.refresh()
         #expect(surface.limit == "~35 mph")
         #expect(surface.alert == .camera(
-            id: "osm-1", title: "Speed Camera", detail: "In 0.4 mi, limit ~35 mph", icon: "camera.fill"
+            id: "osm-1", title: "Speed camera", detail: "In 0.4 mi, limit ~35 mph", icon: "camera.fill"
         ))
 
         surface.clearLog()

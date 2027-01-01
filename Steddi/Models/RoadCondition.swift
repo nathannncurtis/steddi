@@ -84,7 +84,7 @@ enum RoadConditionKind: String, CaseIterable, Identifiable, Codable {
         switch self {
         case .pothole:      return "Pothole"
         case .construction: return "Construction"
-        case .roughSurface: return "Rough Surface"
+        case .roughSurface: return "Rough Road"
         case .debris:       return "Debris"
         case .other:        return "Other"
         }
@@ -139,7 +139,7 @@ enum RoadConditionKind: String, CaseIterable, Identifiable, Codable {
         case .construction: return "Construction"
         case .roughSurface: return "Rough road"
         case .debris:       return "Debris"
-        case .other:        return "Road condition"
+        case .other:        return "Road problem"
         }
     }
 
@@ -148,7 +148,7 @@ enum RoadConditionKind: String, CaseIterable, Identifiable, Codable {
         switch self {
         case .pothole:      return "a pothole"
         case .construction: return "construction"
-        case .roughSurface: return "a rough surface"
+        case .roughSurface: return "a rough road"
         case .debris:       return "debris"
         case .other:        return "a road problem"
         }
@@ -157,7 +157,7 @@ enum RoadConditionKind: String, CaseIterable, Identifiable, Codable {
     /// The route name is the driver's own label, so it is quoted: "Mine" is not a road.
     func stillTherePrompt(routeName: String?) -> String {
         let name = routeName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return "You passed \(passedPhrase)\(name.isEmpty ? "" : " on “\(name)”") — still there?"
+        return "You passed \(passedPhrase)\(name.isEmpty ? "" : " on “\(name)”"). Is it still there?"
     }
 
     /// Higher fires first when multiple conditions are in range at once.

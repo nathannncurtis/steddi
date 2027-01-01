@@ -2,7 +2,7 @@ import ActivityKit
 import Foundation
 import WidgetKit
 
-/// Trip context attached to a navigation Live Activity, for "Leg 2 of 5".
+/// Trip context attached to a navigation Live Activity, for "Stop 2 of 5".
 struct TripActivityContext {
     let tripName: String
     let legIndex: Int    // 1-based
@@ -51,6 +51,8 @@ final class LiveActivityService {
     }
 
     nonisolated static let staleAfter: TimeInterval = 60
+    /// Half a mile.
+    nonisolated static let nearTurnMeters = 805.0
     nonisolated static let minimumTextInterval: TimeInterval = 5
     nonisolated static let staleRenewal: TimeInterval = 20
     nonisolated static let arrivalLinger: TimeInterval = 5 * 60
@@ -267,7 +269,9 @@ final class LiveActivityService {
             || state.instruction != old.instruction
             || state.maneuverSymbol != old.maneuverSymbol
             || state.destinationName != old.destinationName
-            || state.legIndex != old.legIndex {
+            || state.legIndex != old.legIndex
+            || state.offRouteText != old.offRouteText
+            || state.isTurnNear != old.isTurnNear {
             return true
         }
         if state != old, now().timeIntervalSince(lastPush.at) >= Self.minimumTextInterval {
@@ -321,10 +325,12 @@ final class LiveActivityService {
             state.phase = .arrived
         } else if isOffRoute {
             state.phase = .offRoute
+            state.offRouteText = NavDisplay.offRouteText(engine.guidanceState, isWrongWay: engine.isWrongWay)
         }
         if !engine.instruction.isEmpty { state.instruction = engine.instruction }
         if !engine.stepDistance.isEmpty {
             state.stepDistance = Self.glanceDistance(meters: engine.stepDistanceRaw)
+            if engine.stepDistanceRaw <= Self.nearTurnMeters { state.isTurnNear = true }
         }
         state.maneuverSymbol = engine.maneuverType
         state.nextManeuverSymbol = engine.followOnManeuverSymbol

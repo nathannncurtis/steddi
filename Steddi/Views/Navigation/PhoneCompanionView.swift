@@ -163,9 +163,9 @@ struct PhoneCompanionView: View {
         let trip = NavDisplay.trip(readout)
         return VStack(spacing: 8) {
             HStack(spacing: 0) {
-                stat("\(trip.value) \(trip.unit)", label: "left", isStrong: true, screen)
+                stat("\(trip.value) \(trip.unit)", label: "time left", isStrong: true, screen)
                 divider
-                stat(trip.distance, label: "remaining", isStrong: false, screen)
+                stat(trip.distance, label: "distance left", isStrong: false, screen)
                 divider
                 stat(trip.arrival.replacingOccurrences(of: " (", with: "\n("), label: "arrival", isStrong: true, screen)
             }

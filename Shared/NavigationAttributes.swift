@@ -37,6 +37,9 @@ struct NavigationAttributes: ActivityAttributes {
         var usualDeltaMinutes: Int? = nil
         var suggestion: Suggestion? = nil
         var quiet: Bool? = nil
+        var isTurnNear: Bool? = nil
+        /// What the driving screen says while off the route.
+        var offRouteText: String? = nil
     }
 }
 
@@ -63,6 +66,8 @@ extension NavigationAttributes.ContentState {
         var road: String? = nil
         var leg: String? = nil
         var delta: String? = nil
+        /// The turn is near enough for its street to matter more than the arrival time.
+        var isTurnNear = false
     }
 
     func display(isStale: Bool) -> Display {
@@ -75,19 +80,19 @@ extension NavigationAttributes.ContentState {
         if isStale {
             return Display(
                 symbol: "location.slash.fill", headline: "Not updating",
-                detail: "Tap to open Steddi", compact: "Paused", leg: legText
+                detail: "Tap to open Steddi", compact: "Stopped", leg: legText
             )
         }
         switch phase {
         case .stopReached:
             return Display(
-                symbol: "mappin.circle.fill", headline: "Stop reached",
-                detail: destinationName, compact: "Stop", leg: legText
+                symbol: "mappin.circle.fill", headline: "Arrived at \(destinationName)",
+                detail: tripName ?? "", compact: "Arrived", leg: legText
             )
         case .offRoute:
             return Display(
                 symbol: "arrow.triangle.2.circlepath", headline: "Off route",
-                detail: "Finding a new way to \(destinationName)", compact: "Off route", leg: legText
+                detail: offRouteText ?? "Finding a new way", compact: "Off route", leg: legText
             )
         case .navigating, .arrived:
             return Display(
@@ -101,7 +106,8 @@ extension NavigationAttributes.ContentState {
                 arrival: arrivalTime.isEmpty ? nil : "Arrive \(arrivalTime)",
                 road: roadName.isEmpty ? nil : roadName,
                 leg: legText,
-                delta: usualDeltaMinutes.map(Self.delta(minutes:))
+                delta: usualDeltaMinutes.map(Self.delta(minutes:)),
+                isTurnNear: isTurnNear == true
             )
         }
     }
@@ -112,11 +118,11 @@ extension NavigationAttributes.ContentState {
 
     private var legText: String? {
         guard let legIndex, let totalLegs else { return nil }
-        return "Leg \(legIndex) of \(totalLegs)"
+        return "Stop \(legIndex) of \(totalLegs)"
     }
 
     static func delta(minutes: Int) -> String {
-        if minutes == 0 { return "on time" }
+        if minutes == 0 { return "about usual" }
         return minutes > 0 ? "\(duration(minutes: minutes)) over usual" : "\(duration(minutes: -minutes)) under usual"
     }
 

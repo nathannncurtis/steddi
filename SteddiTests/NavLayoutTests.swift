@@ -29,7 +29,7 @@ struct NavLayoutTests {
     }
 
     private static let camera = NavAheadCard(
-        title: "Red Light Camera ahead", distance: "500 ft", isCompact: true, canDismiss: false, spoken: ""
+        title: "Red light camera ahead", distance: "500 ft", isCompact: true, canDismiss: false, spoken: ""
     )
 
     private static func full(_ screen: NavScreen) -> NavContent {
@@ -230,7 +230,7 @@ struct NavLayoutTests {
     @Test("Not there is a full-size target")
     @MainActor
     func cameraCardSize() {
-        let card = NavAheadCard(title: "Speed Camera ahead", distance: "500 ft", isCompact: false, canDismiss: true, spoken: "")
+        let card = NavAheadCard(title: "Speed camera ahead", distance: "500 ft", isCompact: false, canDismiss: true, spoken: "")
         let alert = SpeedCameraAlert(
             alertID: "osm-1", kind: .speedCamera, coordinate: TestGeometry.origin, distanceMeters: 150
         )

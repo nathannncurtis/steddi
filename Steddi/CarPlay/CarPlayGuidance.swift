@@ -221,7 +221,7 @@ enum CarPlayGuidance {
         let distance = "In \(unit.formatManeuverDistance(meters: camera.distanceMeters))"
         return .camera(
             id: camera.alertID,
-            title: camera.kind.displayName,
+            title: camera.kind.spokenName,
             detail: limit.map { "\(distance), limit \($0)" } ?? distance,
             icon: camera.kind.icon
         )

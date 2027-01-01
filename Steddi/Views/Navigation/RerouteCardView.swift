@@ -35,6 +35,8 @@ struct RerouteCardView: View {
     private var onCard: Color { SteddiTheme.rerouteCardForeground(glassAvailable: glassAvailable) }
     private var highContrast: Bool { DisplayModeService.shared.useHighContrast }
 
+    private var savedTime: String { NavigationAttributes.ContentState.duration(minutes: timeSavingsMinutes) }
+
     private var secondsRemaining: Int {
         Self.secondsRemaining(until: expiresAt, now: now)
     }
@@ -71,7 +73,7 @@ struct RerouteCardView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Faster route available")
                         .font(SteddiTheme.body(screen.base(.card), highContrast: highContrast).weight(.semibold))
-                    Text("Save ~\(NavigationAttributes.ContentState.duration(minutes: timeSavingsMinutes)) (\(percentageSavings)%)")
+                    Text("Save about \(savedTime) (\(percentageSavings)%)")
                         .font(SteddiTheme.heading(screen.base(.savings)))
                     if !routeName.isEmpty {
                         Text(routeName)
@@ -143,7 +145,7 @@ struct RerouteCardView: View {
         }
         .frame(width: side, height: side)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Closes in \(secondsRemaining) seconds")
+        .accessibilityLabel("Closes in \(secondsRemaining) \(secondsRemaining == 1 ? "second" : "seconds")")
     }
 
     private func hide() {
@@ -158,7 +160,7 @@ extension RerouteCardView {
         onSwitch: ((UUID) -> Void)?
     ) {
         self.init(
-            routeName: suggestion.routeName ?? "Faster route",
+            routeName: suggestion.routeName ?? "",
             timeSavingsMinutes: max(1, Int(suggestion.savingsMinutes.rounded())),
             percentageSavings: Int(suggestion.savingsPercentage * 100),
             onSwitch: {
