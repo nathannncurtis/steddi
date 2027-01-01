@@ -287,7 +287,7 @@ final class ThemeEngine {
               !isTunnelDetected, !tunnel.isMoving(at: time), isCalm?() == false else { return false }
         let since = holdingSince ?? time
         holdingSince = since
-        return time.timeIntervalSince(since) < Tuning.longestHold
+        return abs(time.timeIntervalSince(since)) < Tuning.longestHold
     }
 
     /// `lightText` keeps the words light or dark whatever the surface asks for.
@@ -595,11 +595,12 @@ private struct Ramp {
 
     func value(at time: Date) -> Double {
         guard isMoving(at: time) else { return target }
-        return from + (target - from) * max(0, time.timeIntervalSince(start)) / duration
+        return from + (target - from) * time.timeIntervalSince(start) / duration
     }
 
+    /// A clock set back ends the move. Otherwise it would stand still until the old time comes round again.
     func isMoving(at time: Date) -> Bool {
-        time.timeIntervalSince(start) < duration
+        (0..<duration).contains(time.timeIntervalSince(start))
     }
 }
 
