@@ -1100,7 +1100,9 @@ final class DriveSession {
             destinationName: drive.context.destinationName,
             destinationLatitude: drive.context.destination?.latitude,
             destinationLongitude: drive.context.destination?.longitude,
-            lacksLiveTraffic: lacksLiveTraffic
+            lacksLiveTraffic: lacksLiveTraffic,
+            avoidsTolls: drive.context.preferences?.avoidsTolls,
+            avoidsHighways: drive.context.preferences?.avoidsHighways
         ))
     }
 
@@ -1156,11 +1158,15 @@ final class DriveSession {
         if let latitude = snapshot.destinationLatitude, let longitude = snapshot.destinationLongitude {
             destination = CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
         }
+        var preferences: RoutePreferences?
+        if let tolls = snapshot.avoidsTolls, let highways = snapshot.avoidsHighways {
+            preferences = RoutePreferences(avoidsTolls: tolls, avoidsHighways: highways)
+        }
         let context = DriveContext(
             commuteID: snapshot.commuteID, direction: direction,
             tripID: tripID, leg: leg?.context.leg,
             destinationName: snapshot.destinationName,
-            destination: destination ?? polyline.last, origin: nil, preferences: nil
+            destination: destination ?? polyline.last, origin: nil, preferences: preferences
         )
 
         recorder.resume(id: snapshot.driveID)

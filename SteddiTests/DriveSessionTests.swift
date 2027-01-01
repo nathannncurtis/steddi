@@ -269,6 +269,23 @@ struct DriveSessionTests {
         #expect(abs(start.longitude - DriveTestRoad.point(east: 0).longitude) < 0.0001)
     }
 
+    @Test("A drive that avoids tolls still does after it is reopened")
+    func resumedDriveKeepsItsChoices() {
+        let first = DriveHarness()
+        first.placeFreshFix()
+        var context = first.commuteContext()
+        context.preferences = RoutePreferences(avoidsTolls: true, avoidsHighways: false)
+        first.session.begin(plan: DriveTestRoad.savedPlan(), context: context)
+        first.drive(from: 0, to: 780)
+
+        let relaunched = DriveHarness(relaunching: first)
+        relaunched.clock.now = first.clock.now.addingTimeInterval(60)
+        relaunched.placeFreshFix(east: 780)
+        relaunched.session.resumeInterruptedDrive()
+        #expect(relaunched.session.drive?.context.preferences?.avoidsTolls == true)
+        #expect(relaunched.session.drive?.context.preferences?.avoidsHighways == false)
+    }
+
     @Test("A request nobody picked up for five minutes is not started late")
     func staleRequestIsDropped() {
         let h = DriveHarness()

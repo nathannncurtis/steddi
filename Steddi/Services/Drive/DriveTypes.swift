@@ -273,6 +273,9 @@ struct DriveSnapshot: Codable {
     var destinationLongitude: Double?
     /// The time in it has no live traffic. Missing from snapshots saved by older versions.
     var lacksLiveTraffic: Bool?
+    /// The choices made for this drive. Nil when it goes by the saved settings, and in older snapshots.
+    var avoidsTolls: Bool?
+    var avoidsHighways: Bool?
 }
 
 @MainActor
