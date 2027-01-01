@@ -10,7 +10,15 @@ final class HomeMapState {
     private(set) var isAway = false
     @ObservationIgnored fileprivate var onRecenter: (@MainActor () -> Void)?
 
+    @ObservationIgnored fileprivate var onMark: (@MainActor (CLLocationCoordinate2D?) -> Void)?
+
     func recenter() { onRecenter?() }
+
+    /// Marks a spot and keeps it in view above the form that names it.
+    func mark(_ coordinate: CLLocationCoordinate2D) { onMark?(coordinate) }
+
+    /// Takes the mark away and puts the map back.
+    func unmark() { onMark?(nil) }
 
     /// During a drive the camera is not MapKit's to follow, and the driving screen has its own recenter.
     func trackingChanged(to mode: MKUserTrackingMode, isDriving: Bool) {
@@ -55,6 +63,7 @@ struct SteddiMapView: UIViewControllerRepresentable {
         vc.onLongPress = onLongPress
         vc.home = home
         home?.onRecenter = { [weak vc] in vc?.recenter() }
+        home?.onMark = { [weak vc] in vc?.mark($0) }
         vc.view.insetsLayoutMarginsFromSafeArea = false
         return vc
     }
@@ -100,6 +109,8 @@ class SteddiMapContainer: UIViewController, UIGestureRecognizerDelegate {
     private var cover = MapCover()
     private var coversDrive = false
     private var puckCourse = PuckCourse()
+    private var spot: MKPointAnnotation?
+    private var mapBeforeSpot: (camera: MKMapCamera, follows: Bool)?
 
     weak var navigationEngine: NavigationEngine?
 
@@ -354,6 +365,43 @@ class SteddiMapContainer: UIViewController, UIGestureRecognizerDelegate {
         mapView.setUserTrackingMode(.follow, animated: SteddiMotion.shouldAnimate)
     }
 
+    func mark(_ coordinate: CLLocationCoordinate2D?) {
+        guard mapView != nil else { return }
+        if let spot { mapView.removeAnnotation(spot) }
+        spot = nil
+        guard let coordinate else {
+            if let before = mapBeforeSpot, !isInNavigation, !coversDrive {
+                if before.follows { recenter() } else {
+                    mapView.setCamera(before.camera, animated: SteddiMotion.shouldAnimate)
+                }
+            }
+            mapBeforeSpot = nil
+            return
+        }
+        let added = MKPointAnnotation()
+        added.coordinate = coordinate
+        spot = added
+        mapView.addAnnotation(added)
+
+        guard let camera = mapView.camera.copy() as? MKMapCamera else { return }
+        mapBeforeSpot = (mapView.camera, mapView.userTrackingMode != .none)
+        let point = mapView.convert(coordinate, toPointTo: mapView)
+        let wanted = CGPoint(x: point.x, y: Self.heightAboveForm(of: point.y, in: mapView.bounds.size))
+        guard wanted != point else { return }
+        let under = MKMapPoint(mapView.convert(wanted, toCoordinateFrom: mapView))
+        let from = MKMapPoint(coordinate), middle = MKMapPoint(camera.centerCoordinate)
+        camera.centerCoordinate = MKMapPoint(
+            x: middle.x + from.x - under.x, y: middle.y + from.y - under.y
+        ).coordinate
+        mapView.setCamera(camera, animated: SteddiMotion.shouldAnimate)
+    }
+
+    /// The form takes the lower half of an upright phone, and all of one held sideways.
+    static func heightAboveForm(of y: CGFloat, in size: CGSize) -> CGFloat {
+        guard size.height > size.width else { return y }
+        return min(max(y, size.height * 0.2), size.height * 0.4)
+    }
+
     func startNavigation(route: [CLLocationCoordinate2D]) {
         follower?.start(route: route, is3D: currentIs3D)
     }
@@ -398,6 +446,14 @@ extension SteddiMapContainer: MKMapViewDelegate {
                 )
             view.annotation = annotation
             return view
+        }
+
+        if annotation === spot {
+            let marker = MKMarkerAnnotationView(annotation: annotation, reuseIdentifier: nil)
+            marker.markerTintColor = SteddiTheme.accentUIColor
+            marker.glyphImage = UIImage(systemName: "mappin")
+            marker.displayPriority = .required
+            return marker
         }
 
         guard annotation is MKUserLocation else { return nil }

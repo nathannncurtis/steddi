@@ -33,6 +33,8 @@ struct HomeView: View {
     @Environment(DriveSession.self) private var session
 
     @State private var cameToFront = Date()
+    /// When the app left the screen. Nil once something outside it has asked for a screen.
+    @State private var leftAt: Date?
     @State private var cardTurns = CommuteCardTurns()
     /// The commute that was tapped while its card was still finding out which way.
     @State private var heldCommuteID: UUID?
@@ -86,20 +88,28 @@ struct HomeView: View {
     /// What the driving screen and the upright home panel cover of the map.
     @State private var driveCover = MapCover()
     @State private var panelHeight: CGFloat = 0
+    /// The card that was just saved, outlined until it has been seen.
+    @State private var newCard: HomeCard?
+    /// What the drive being looked for was asked with, so its card can show that it is working.
+    @State private var askedFor: DriveStartRequest?
+    @State private var routeBoxShownAt: Date?
     /// Where the room above the keyboard ends, in screen points.
     @State private var keyboardTop: CGFloat = .infinity
     @State private var safeArea = EdgeInsets(top: 54, leading: 0, bottom: 34, trailing: 0)
     /// Two whole cards and the top of a third.
     @ScaledMetric(relativeTo: .body) private var scaledListHeight: CGFloat = 176
 
-    private static let sidePanelWidth: CGFloat = 324
+    private static let sidePanelWidth: CGFloat = 280
+    private static let widestSideInset: CGFloat = 44
+    /// Clears the notch or island; a phone without one needs nothing.
+    private var sideInset: CGFloat { min(safeArea.leading, Self.widestSideInset) }
     private static let panelRowHeight: CGFloat = 60
     private var panelListHeight: CGFloat { min(max(scaledListHeight, 176), 280) }
 
     private var mapCover: MapCover {
         if session.isDriving { return driveCover }
         return isLandscape
-            ? MapCover(leading: Self.sidePanelWidth) : MapCover(bottom: panelHeight + safeArea.bottom)
+            ? MapCover(leading: Self.sidePanelWidth + sideInset) : MapCover(bottom: panelHeight + safeArea.bottom)
     }
 
     @State private var emergency = DriveEmergencyScreen.shared
@@ -237,8 +247,8 @@ struct HomeView: View {
         }) {
             DonationView()
         }
-        .sheet(isPresented: afterEmergency($showAddLocation)) {
-            AddLocationSheet(coordinate: longPressCoordinate)
+        .sheet(isPresented: afterEmergency($showAddLocation), onDismiss: { homeMap.unmark() }) {
+            AddLocationSheet(coordinate: longPressCoordinate, looksUpAddress: true)
                 .presentationDetents([.medium])
         }
         .sheet(isPresented: afterEmergency($showAddPlaceFlow)) {
@@ -374,16 +384,82 @@ struct HomeView: View {
             .onGeometryChange(for: EdgeInsets.self) { $0.safeAreaInsets } action: { safeArea = $0 }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
                 cameToFront = Date()
+                startFreshIfLongAway()
                 search.closeIfUntouched()
                 startAfterSettings()
                 findCar()
             }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
+                leftAt = Date()
+            }
             .onChange(of: locationService.accessProblem) { _, _ in startAfterSettings() }
+            .onChange(of: HomeCards(
+                commutes: Set(commutes.map(\.id)), places: Set(pinnedLocations.map(\.id)), trips: Set(trips.map(\.id))
+            )) { old, new in
+                if let added = new.added(to: old) { showNewCard(added) }
+            }
+            .task(id: seenNewCard) {
+                guard seenNewCard != nil else { return }
+                try? await Task.sleep(for: .seconds(HomeCards.outlineSeconds))
+                if !Task.isCancelled { newCard = nil }
+            }
+            .task(id: isCalculatingRoute) { await showRouteBox(isCalculatingRoute) }
             .task(id: search.touchedAt) {
                 guard search.isOpen else { return }
                 try? await Task.sleep(for: .seconds(HomeSearch.keepSeconds + 1))
                 if !Task.isCancelled { search.closeIfUntouched() }
             }
+    }
+
+    private func startFreshIfLongAway() {
+        defer { leftAt = nil }
+        guard HomeAbsence.startsFresh(
+            leftAt: leftAt, now: Date(), phase: session.phase, isAsking: isFormUp || isAsking,
+            hasStartWaiting: pendingCommuteStart.pending != nil || pendingUIRoute.pending != nil
+        ) else { return }
+        search.close()
+        preview = nil
+        sheetTab = .commutes
+        homeMap.recenter()
+    }
+
+    /// A question or an alert is waiting for an answer.
+    private var isAsking: Bool {
+        session.directionQuestion != nil || session.failedStart != nil || session.awaitingNextLeg || showDirectionPicker
+            || problem != nil || placeDeletion != nil || tripDeletion != nil || showRoadConditionReconfirm
+            || showRoutePlanner || showMilestoneDonation || emergency.visit != nil
+    }
+
+    /// Over the home panel, so a card outlined now would not be seen.
+    private var isFormUp: Bool {
+        showAddLocation || showAddPlaceFlow || showTripPlanner || openedList != nil
+            || showSettings || postArrivalDrive != nil
+    }
+
+    private var seenNewCard: HomeCard? { isFormUp ? nil : newCard }
+
+    private func showNewCard(_ card: HomeCard) {
+        guard session.phase == .idle, preview == nil else { return }
+        // The places of a commute or trip may arrive after it.
+        if case .place = card, let newCard, newCard.tab != .places { return }
+        search.close()
+        withAnimation(TransitionKit.quickFade) { sheetTab = card.tab }
+        newCard = card
+    }
+
+    private func showRouteBox(_ isLooking: Bool) async {
+        if isLooking {
+            guard routeBoxShownAt == nil else { return }
+            try? await Task.sleep(for: .seconds(RouteWait.boxDelay))
+            if !Task.isCancelled { routeBoxShownAt = Date() }
+        } else if let shownAt = routeBoxShownAt {
+            try? await Task.sleep(for: .seconds(RouteWait.remaining(shownAt: shownAt, now: Date())))
+            if !Task.isCancelled { routeBoxShownAt = nil }
+        }
+    }
+
+    private func isWorking(_ card: HomeCard, place: PinnedLocation? = nil) -> Bool {
+        isCalculatingRoute && (askedFor.map { card.started($0, place: place) } ?? false)
     }
 
     /// A parked phone may send no new position by itself, and the commute cards wait for one.
@@ -416,6 +492,8 @@ struct HomeView: View {
                 cover: mapCover,
                 onLongPress: { coord in
                     guard opensPlaceForm else { return }
+                    HapticService.shared.fire(.uiToggle)
+                    homeMap.mark(coord)
                     longPressCoordinate = coord
                     showAddLocation = true
                 }
@@ -459,18 +537,24 @@ struct HomeView: View {
             }
 
             // Home UI — hides during navigation
-            if !isNavigating && !isCalculatingRoute {
-                if isLandscape {
-                    landscapeLayout
-                } else {
-                    portraitLayout
+            if !isNavigating {
+                Group {
+                    if isLandscape {
+                        landscapeLayout
+                    } else {
+                        portraitLayout
+                    }
                 }
+                .disabled(isCalculatingRoute)
+                Color.black.opacity(isCalculatingRoute ? 0.35 : 0)
+                    .allowsHitTesting(isCalculatingRoute)
+                    .animation(TransitionKit.quickFade, value: isCalculatingRoute)
             }
 
             // Loading overlay — centered in the ZStack rather than pinned to the
             // bottom alignment guide. Wrapping just the overlay keeps the rest of
             // the bottom-aligned content (sheet, controls) in place.
-            if isCalculatingRoute {
+            if routeBoxShownAt != nil, isCalculatingRoute || !isNavigating {
                 routeLoadingOverlay
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
             }
@@ -509,6 +593,8 @@ struct HomeView: View {
     // MARK: - Navigation
 
     private func run(_ request: DriveStartRequest, preview policy: DrivePreviewPolicy) {
+        newCard = nil
+        askedFor = request
         Task {
             switch await session.start(request, preview: policy) {
             case .needsPreview(let routes):
@@ -687,6 +773,35 @@ struct HomeView: View {
         .accessibilityHint("Share your location or call for help.")
     }
 
+    /// Without a position the map is not where the car is, and nothing else on this screen says so.
+    @ViewBuilder
+    private var weatherOrLocationOff: some View {
+        switch locationService.accessProblem {
+        case .off, .restricted, .notAsked:
+            Button(action: turnLocationOn) {
+                Label("Location is off", systemImage: "location.slash.fill")
+                    .font(SteddiTheme.body(15, highContrast: highContrast).weight(.semibold))
+                    .foregroundStyle(SteddiTheme.textPrimary)
+                    .legibleOverMap()
+                    .lineLimit(1)
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 44)
+                    .mapGlassScrim(in: SteddiGlass.mediumShape)
+                    .steddiGlass(tint: nil, interactive: true, in: SteddiGlass.mediumShape)
+            }
+        case .approximate, .waiting, nil:
+            WeatherChip(highContrast: highContrast)
+        }
+    }
+
+    private func turnLocationOn() {
+        if locationService.wasNeverAsked {
+            locationService.requestPermission()
+        } else if let settings = URL(string: UIApplication.openSettingsURLString) {
+            UIApplication.shared.open(settings)
+        }
+    }
+
     private var showsRecenter: Bool {
         homeMap.isAway && !search.isOpen && locationService.currentLocation != nil
     }
@@ -719,7 +834,7 @@ struct HomeView: View {
                     searchView
                 } else {
                     topBar
-                    WeatherChip(highContrast: highContrast)
+                    weatherOrLocationOff
                         .padding(.leading, 16)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -855,8 +970,8 @@ struct HomeView: View {
                         .frame(maxHeight: .infinity)
                 }
             }
-            .frame(width: 280)
-            .padding(.leading, 44) // shift content right to clear notch
+            .frame(width: Self.sidePanelWidth)
+            .padding(.leading, sideInset)
             .background(
                 SteddiTheme.surfacePrimary
                     .clipShape(UnevenRoundedRectangle(topLeadingRadius: 0, bottomLeadingRadius: 0, bottomTrailingRadius: SteddiTheme.radiusLarge, topTrailingRadius: SteddiTheme.radiusLarge))
@@ -864,7 +979,7 @@ struct HomeView: View {
             )
 
             VStack(spacing: 10) {
-                WeatherChip(highContrast: highContrast)
+                weatherOrLocationOff
                     .padding(.top, 8)
                     .padding(.trailing, 16)
                     .frame(maxWidth: .infinity, alignment: .trailing)
@@ -981,6 +1096,7 @@ struct HomeView: View {
         }
         .id(sheetTab)
         .transition(.opacity)
+        .simultaneousGesture(TapGesture().onEnded { newCard = nil })
     }
 
     /// In the middle of the panel, scrolling only where large text makes it too tall.
@@ -1045,6 +1161,7 @@ struct HomeView: View {
                     VStack(spacing: 8) {
                         ForEach(Array(commutes.enumerated()), id: \.element.id) { index, commute in
                             commuteRows(commute)
+                                .outlined(seenNewCard == .commute(commute.id))
                                 .opacity(commuteCardsAppeared ? 1 : 0)
                                 .offset(x: commuteCardsAppeared ? 0 : -24)
                                 .animation(TransitionKit.cardStagger(index: index), value: commuteCardsAppeared)
@@ -1053,6 +1170,8 @@ struct HomeView: View {
                     .padding(.horizontal, 16)
                     .padding(.vertical, 12)
                 }
+                .onScrollPhaseChange { _, phase in if phase == .interacting { newCard = nil } }
+                .modifier(ScrollsToNewCard(card: seenNewCard))
                 .onAppear {
                     guard !commuteCardsAppeared else { return }
                     if SteddiMotion.shouldAnimate {
@@ -1087,6 +1206,7 @@ struct HomeView: View {
     /// Routes that only change what this screen shows. Starts are the session's.
     private func consumePresentationRoute() {
         guard let route = pendingUIRoute.consumePresentation() else { return }
+        leftAt = nil
         switch route {
         case .showPlaces:
             withAnimation(TransitionKit.quickFade) { sheetTab = .places }
@@ -1187,22 +1307,32 @@ struct HomeView: View {
         } label: {
             VStack(spacing: 0) {
                 // Commute name header + ETA summary
-                HStack {
+                HStack(spacing: 6) {
                     Text(commute.name)
-                        .font(SteddiTheme.heading(15))
-                        .foregroundStyle(SteddiTheme.textPrimary)
+                        .font(SteddiTheme.body(13))
+                        .foregroundStyle(SteddiTheme.textSecondary)
+                        .lineLimit(1)
+                    if !commute.isActive {
+                        Text("Paused")
+                            .font(.caption)
+                            .foregroundStyle(SteddiTheme.textMuted(highContrast: highContrast))
+                    }
                     Spacer()
-                    if heldCommuteID == commute.id {
+                    if heldCommuteID == commute.id || isWorking(.commute(commute.id)) {
                         ProgressView().controlSize(.mini)
-                    } else {
+                    } else if state == .missingPlace {
                         Image(systemName: "chevron.right")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(SteddiTheme.textMuted)
+                    } else {
+                        Image(systemName: "location.fill")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(SteddiTheme.accent)
                     }
                 }
                 .padding(.horizontal, 14)
                 .padding(.top, 12)
-                .padding(.bottom, 6)
+                .padding(.bottom, 2)
 
                 switch state {
                 case .missingPlace:
@@ -1254,9 +1384,10 @@ struct HomeView: View {
             }
 
             Text(text)
-                .font(SteddiTheme.body(13))
-                .foregroundStyle(SteddiTheme.textSecondary)
+                .font(SteddiTheme.heading(16))
+                .foregroundStyle(SteddiTheme.textPrimary)
                 .lineLimit(1)
+                .minimumScaleFactor(0.75)
 
             Spacer()
 
@@ -1289,6 +1420,7 @@ struct HomeView: View {
                                 etaMinutes: nil,
                                 delayMinutes: nil,
                                 category: location.resolvedCategory,
+                                isWorking: isWorking(.place(location.id), place: location),
                                 onTap: {
                                     navigateTo(
                                         name: location.name,
@@ -1298,6 +1430,7 @@ struct HomeView: View {
                                 },
                                 trailingMenu: { placeCardMenu(location) }
                             )
+                            .outlined(seenNewCard == .place(location.id))
                             .listRowBackground(Color.clear)
                             .listRowSeparator(.hidden)
                             .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
@@ -1306,6 +1439,8 @@ struct HomeView: View {
                     }
                     .listStyle(.plain)
                     .scrollContentBackground(.hidden)
+                    .onScrollPhaseChange { _, phase in if phase == .interacting { newCard = nil } }
+                    .modifier(ScrollsToNewCard(card: seenNewCard))
 
                     panelRow { addPlaceMenu(compact: true) }
                 }
@@ -1458,11 +1593,14 @@ struct HomeView: View {
                     VStack(spacing: 8) {
                         ForEach(activeTrips) { trip in
                             tripCard(trip)
+                                .outlined(seenNewCard == .trip(trip.id))
                         }
                     }
                     .padding(.horizontal, 16)
                     .padding(.vertical, 12)
                 }
+                .onScrollPhaseChange { _, phase in if phase == .interacting { newCard = nil } }
+                .modifier(ScrollsToNewCard(card: seenNewCard))
                 panelRow {
                     listLink("New Trip", icon: "plus") { showTripPlanner = true }
                     listLink("All Trips", icon: "list.bullet") { openedList = .trips }
@@ -1476,6 +1614,7 @@ struct HomeView: View {
         TripCardView(
             trip: trip,
             distanceToNextStop: trip.currentStop.flatMap { formattedDistance(to: $0.coordinate) },
+            isWorking: isWorking(.trip(trip.id)),
             onTap: { startTrip(trip) },
             onEdit: { openedList = .trip(trip.id) },
             onArchive: { trip.isArchived = true },
@@ -1589,16 +1728,10 @@ struct HomeView: View {
                 .foregroundStyle(SteddiTheme.accent)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text("Resume \(trip.name)")
+                Text(trip.name)
                     .font(SteddiTheme.heading(14))
                     .foregroundStyle(SteddiTheme.textPrimary)
-                HStack(spacing: 4) {
-                    Text("Leg \(trip.currentStopIndex + 1) of \(trip.orderedStops.count)")
-                    if let last = trip.lastNavigatedAt {
-                        Text("·")
-                        Text(last.formatted(date: .abbreviated, time: .shortened))
-                    }
-                }
+                Text("Leg \(trip.currentStopIndex + 1) of \(trip.orderedStops.count)")
                 .font(SteddiTheme.body(12, highContrast: highContrast))
                 .foregroundStyle(SteddiTheme.textSecondary(highContrast: highContrast))
             }
@@ -1662,7 +1795,10 @@ struct HomeView: View {
             Text("Finding your route…")
                 .font(SteddiTheme.heading(16))
                 .foregroundStyle(SteddiTheme.textPrimary)
-            Button("Cancel") { _ = session.end(.userEnded) }
+            Button("Cancel") {
+                _ = session.end(.userEnded)
+                routeBoxShownAt = nil
+            }
                 .font(SteddiTheme.body(16))
                 .foregroundStyle(SteddiTheme.accent)
                 .frame(minWidth: 88, minHeight: 44)
@@ -2082,12 +2218,15 @@ private struct AddLocationSheet: View {
     var prefilledName: String? = nil
     /// Pre-selected category (e.g. inferred from a search result or save flow).
     var initialCategory: PlaceCategory = .other
+    /// A spot pressed on the map comes with neither a name nor an address.
+    var looksUpAddress = false
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
     @AppStorage(ThemeModeEx.defaultsKey) private var themeModeEx: String = ThemeModeEx.dynamic.rawValue
     @State private var draft = PlaceDraft()
     @State private var didSeed = false
+    @State private var foundAddress: String?
     @State private var saveFailed = false
 
     /// A presented sheet gets its own presentation context and does not reliably
@@ -2101,7 +2240,7 @@ private struct AddLocationSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section { TextField("Place name", text: $draft.name) }
+                Section { TextField("Place name", text: Binding(get: { draft.name }, set: { draft.type($0) })) }
                 Section("Category") {
                     categoryPicker
                 }
@@ -2111,14 +2250,9 @@ private struct AddLocationSheet: View {
                         category: draft.category
                     )
                 }
-                if let address = prefilledAddress, !address.isEmpty {
+                if let address, !address.isEmpty {
                     Section("Address") {
                         Text(address).foregroundStyle(.secondary)
-                    }
-                } else if let coord = coordinate {
-                    Section {
-                        HStack { Text("Latitude"); Spacer(); Text(String(format: "%.4f", coord.latitude)).foregroundStyle(.secondary) }
-                        HStack { Text("Longitude"); Spacer(); Text(String(format: "%.4f", coord.longitude)).foregroundStyle(.secondary) }
                     }
                 }
             }
@@ -2137,6 +2271,11 @@ private struct AddLocationSheet: View {
                 didSeed = true
                 draft = PlaceDraft(name: prefilledName ?? "", category: initialCategory)
             }
+            .task {
+                guard looksUpAddress, let coordinate, let found = await PlaceLookup.at(coordinate) else { return }
+                foundAddress = found.address
+                draft.fill(name: found.name)
+            }
             .alert("The place wasn't saved", isPresented: $saveFailed) {
                 Button("OK", role: .cancel) {}
             } message: {
@@ -2145,6 +2284,8 @@ private struct AddLocationSheet: View {
         }
         .preferredColorScheme(resolvedColorScheme)
     }
+
+    private var address: String? { prefilledAddress ?? foundAddress }
 
     private var categoryPicker: some View {
         Picker("Category", selection: Binding(get: { draft.category }, set: { draft.choose($0) })) {
@@ -2158,7 +2299,7 @@ private struct AddLocationSheet: View {
     private func save() {
         guard let coord = coordinate else { return }
         do {
-            try draft.save(at: coord, address: prefilledAddress, in: modelContext)
+            try draft.save(at: coord, address: address, in: modelContext)
             dismiss()
         } catch {
             saveFailed = true

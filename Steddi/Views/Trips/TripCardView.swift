@@ -7,6 +7,8 @@ struct TripCardView: View {
     let trip: Trip
     /// Formatted distance from the current location to the next stop.
     let distanceToNextStop: String?
+    /// A drive to the next stop is being looked for.
+    var isWorking = false
     let onTap: () -> Void
     var onEdit: () -> Void = {}
     var onArchive: () -> Void = {}
@@ -49,10 +51,13 @@ struct TripCardView: View {
                             in: Capsule()
                         )
 
-                    Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold))
-                        // Tappable affordance — promote under high contrast.
-                        .foregroundStyle(SteddiTheme.textMuted(highContrast: DisplayModeService.shared.useHighContrast))
+                    if isWorking {
+                        ProgressView().controlSize(.mini)
+                    } else {
+                        Image(systemName: "location.fill")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(SteddiTheme.accent)
+                    }
                 }
                 .padding(.horizontal, 14)
                 .padding(.top, 12)
@@ -99,7 +104,7 @@ struct TripCardView: View {
                     )
             }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.steddiPress)
         .contextMenu {
             Button { onEdit() } label: {
                 Label("Edit", systemImage: "pencil")
