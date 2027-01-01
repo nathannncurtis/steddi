@@ -759,6 +759,11 @@ extension CarPlayScreen: CPMapTemplateDelegate {
             self.shownAlert = nil
             if dismissalContext == .userDismissed { noteClosed(shownAlert.alert) }
         }
+        // CarPlay keeps naming this alert as the current one until this call has returned.
+        Task { @MainActor [weak self] in self?.alertLeft() }
+    }
+
+    private func alertLeft() {
         guard let next = waitingAlert else { return updateSongCardRoom() }
         waitingAlert = nil
         present(next)
