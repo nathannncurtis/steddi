@@ -151,6 +151,23 @@ struct NavLayoutTests {
         #expect(NavLayout.plan(content, on: screen).showsStreet)
     }
 
+    @Test("While a faster route is offered the music bar and the route label make room, also on a large phone")
+    func offerMakesRoom() {
+        var content = NavContent(hasStreet: true, hasBadge: true, hasNowPlaying: true)
+        let screen = Self.phones[2]
+        #expect(NavLayout.plan(content, on: screen).showsNowPlaying)
+        content.hasReroute = true
+        let plan = NavLayout.plan(content, on: screen)
+        #expect(!plan.showsNowPlaying && !plan.showsBadge && plan.showsStreet)
+    }
+
+    @Test("Sideways the cards start to the right of the car")
+    func cardsClearTheCar() {
+        for screen in [Self.phones[4], Self.phones[5]] {
+            #expect(screen.width - screen.trailing - NavLayout.sideColumnWidth > screen.width / 2)
+        }
+    }
+
     @Test("The round buttons fold up as room runs out", arguments: [
         (300.0, NavControlsShape.column), (288, .column), (287, .grid), (108, .grid), (107, .row), (48, .row)
     ])

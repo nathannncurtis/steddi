@@ -330,7 +330,7 @@ struct SteddiNavOverlay: View {
                         .frame(maxWidth: .infinity)
                 }
             }
-            .frame(maxWidth: 380)
+            .frame(maxWidth: NavLayout.sideColumnWidth)
             .overlay(alignment: .bottom) {
                 LeavingCardShield(isCardUp: moment.suggestion != nil)
                     .frame(height: NavLayout.cardsHeight(NavContent(hasReroute: true), on: screen))

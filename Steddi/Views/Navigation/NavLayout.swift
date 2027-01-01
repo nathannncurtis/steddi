@@ -145,6 +145,8 @@ enum NavControlsShape: Equatable {
 
 enum NavLayout {
     static let gap = 6.0
+    /// Sideways the cards start to the right of the car.
+    static let sideColumnWidth = 320.0
     static let controlGap = 12.0
     static let pillHeight = 48.0
     static let notThereHeight = 44.0
@@ -183,8 +185,9 @@ enum NavLayout {
         guard screen.isLandscape else {
             plan.showsTrip = content.hasTrip && column.take(tripHeight(on: screen))
             plan.showsStreet = content.hasStreet && column.take(streetHeight(on: screen))
-            plan.showsBadge = content.hasBadge && column.take(badgeHeight(on: screen))
-            plan.showsNowPlaying = content.hasNowPlaying && column.take(nowPlayingHeight)
+            // The card needs the room between the sign and the car.
+            plan.showsBadge = content.hasBadge && !content.hasReroute && column.take(badgeHeight(on: screen))
+            plan.showsNowPlaying = content.hasNowPlaying && !content.hasReroute && column.take(nowPlayingHeight)
             plan.used = column.used
             return plan
         }
@@ -194,7 +197,7 @@ enum NavLayout {
         plan.showsNextAside = content.hasNext && !plan.showsNext && aside.take(nextHeight(on: screen))
         plan.showsTrip = content.hasTrip && aside.take(tripHeight(on: screen))
         plan.showsStreet = content.hasStreet && aside.take(streetHeight(on: screen))
-        plan.showsBadge = content.hasBadge && aside.take(badgeHeight(on: screen))
+        plan.showsBadge = content.hasBadge && !content.hasReroute && aside.take(badgeHeight(on: screen))
         plan.showsWeather = content.hasWeather && aside.take(weatherHeight(on: screen) + 8)
         plan.used = max(column.used, aside.used)
         return plan
@@ -283,7 +286,7 @@ enum NavLayout {
     static func aheadLines(_ card: NavAheadCard, on screen: NavScreen) -> Int {
         guard card.isCompact else { return 2 }
         let column = screen.isLandscape
-            ? min(380, screen.width - screen.leading - screen.trailing - screen.bannerWidth - 12)
+            ? min(sideColumnWidth, screen.width - screen.leading - screen.trailing - screen.bannerWidth - 12)
             : cardWidth(beside: buttons(on: screen), on: screen)
         let room = column - 28 - screen.points(.card) * 1.4 - 12
         let text = Double(card.line.count) * screen.points(.card) * 0.55
