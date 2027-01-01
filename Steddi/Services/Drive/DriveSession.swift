@@ -38,6 +38,7 @@ final class DriveSession {
     static let underWayMPS = 4.9
     static let goodStartAccuracy: CLLocationAccuracy = 25
     static let goodStartSeconds: TimeInterval = 3
+    static let weakFixAccuracy: Double = 65
     static let snapshotSeconds: TimeInterval = 10
     static let resumeWindow: TimeInterval = 30 * 60
     static let arrivedAutoEndSeconds: TimeInterval = 10 * 60
