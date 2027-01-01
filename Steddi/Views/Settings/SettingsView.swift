@@ -5,6 +5,7 @@ struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
     @Environment(OfflineCacheService.self) private var downloads: OfflineCacheService?
+    @Environment(\.savedDataIsClosed) private var savedDataIsClosed
 
     @AppStorage("steddi.voiceGuidanceEnabled") private var voiceGuidanceEnabled: Bool = true
     @AppStorage("steddi.units") private var units: String = MeasurementUnit.miles.rawValue
@@ -302,11 +303,13 @@ struct SettingsView: View {
                         }
                         .foregroundStyle(SteddiTheme.warmRedText)
                     }
-                    .disabled(isErasing || NavigationStateManager.shared.isNavigating)
+                    .disabled(isErasing || savedDataIsClosed || NavigationStateManager.shared.isNavigating)
                 } header: {
                     Text("Danger Zone")
                 } footer: {
-                    Text(NavigationStateManager.shared.isNavigating
+                    Text(savedDataIsClosed
+                        ? "Your saved data can't be opened right now, so it can't be deleted."
+                        : NavigationStateManager.shared.isNavigating
                         ? "End your drive before deleting your data."
                         : "Removes your commutes, places, routes, trips, drives, no-go zones, reports, downloads\(Self.erasedConnections). Settings such as units and theme stay.")
                 }
@@ -317,6 +320,7 @@ struct SettingsView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Done") { dismiss() }
+                        .disabled(isErasing)
                 }
             }
             .sheet(isPresented: $showDonation) {
