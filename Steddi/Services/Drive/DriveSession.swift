@@ -188,7 +188,7 @@ final class DriveSession {
         if phase == .arrived { end(.superseded) }
         guard phase == .idle, !isCalculatingRoute else { return }
         beginFresh(plan, context)
-        warnOfZones(on: plan)
+        announce(plan)
     }
 
     private func resolveAndBegin(
@@ -300,10 +300,11 @@ final class DriveSession {
         var context = context
         context.preferences = preferences
 
-        // The preview screen draws Apple's routes. A detour and a route found on the phone are not among them.
-        if preview, !choice.isDetour, choice.phoneNotice == nil {
+        if preview {
+            let routes = Array(choice.routes.prefix(3))
             return .needsPreview(DrivePreview(
-                routes: Array(choice.routes.prefix(3)), context: context, preferences: preferences
+                routes: routes, context: context, preferences: preferences,
+                zoneEffects: DrivePreview.zoneEffects(on: routes, zones: zones, dodged: choice.dodged)
             ))
         }
         begin(choice, context, fresh: fresh)
@@ -313,8 +314,12 @@ final class DriveSession {
     private func begin(_ choice: DriveRouteChoice.Start, _ context: DriveContext, fresh: Bool) {
         let plan = choice.routes[0].adhocPlan
         begin(plan, context, fresh: fresh)
-        warnOfZones(on: plan, after: choice.phoneNotice)
-        if choice.phoneNotice != nil { beginLiveCheck() }
+        announce(plan)
+    }
+
+    private func announce(_ plan: RoutePlan) {
+        warnOfZones(on: plan, after: plan.phoneNotice)
+        if plan.phoneNotice != nil { beginLiveCheck() }
     }
 
     private func startRoute(

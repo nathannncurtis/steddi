@@ -77,6 +77,16 @@ final class CarPlayRoutePreview {
         }
     }
 
+    /// The distance, and what the driver's zones and settings have to do with the route. Longest first.
+    func details(for index: Int, unit: MeasurementUnit) -> [String] {
+        guard routes.indices.contains(index) else { return [] }
+        let distance = unit.formatNavDistance(meters: routes[index].distance)
+        let labels = preview.labels(for: index)
+        guard let first = labels.first else { return [distance] }
+        let variants = [([distance] + labels).joined(separator: ", "), "\(distance), \(first)", distance]
+        return labels.count > 1 ? variants : Array(variants.dropFirst())
+    }
+
     var startPlan: (plan: RoutePlan, context: DriveContext)? {
         guard let selectedRoute else { return nil }
         var context = preview.context

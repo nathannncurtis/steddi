@@ -213,14 +213,11 @@ struct HomeView: View {
             get: { preview != nil },
             set: { if !$0 { preview = nil } }
         ))) {
-            if let preview, let first = preview.routes.first?.mkRoute {
+            if let preview, !preview.routes.isEmpty {
                 RoutePreviewView(
-                    route: first,
-                    destinationName: preview.context.destinationName,
-                    alternateRoutes: preview.routes.dropFirst().compactMap(\.mkRoute),
-                    preferences: preview.preferences,
-                    onStart: { selected in
-                        beginPreviewed(selected, from: preview)
+                    preview: preview,
+                    onStart: { index in
+                        beginPreviewed(index, from: preview)
                     },
                     onCancel: {
                         self.preview = nil
@@ -491,13 +488,12 @@ struct HomeView: View {
         run(.trip(id: trip.id), preview: .never)
     }
 
-    private func beginPreviewed(_ selected: MKRoute, from preview: DrivePreview) {
-        let chosen = preview.routes.first { $0.mkRoute === selected } ?? preview.routes.first
+    private func beginPreviewed(_ index: Int, from preview: DrivePreview) {
         self.preview = nil
-        guard let chosen else { return }
+        guard preview.routes.indices.contains(index) else { return }
         var context = preview.context
         context.preferences = preview.preferences
-        session.begin(plan: chosen.adhocPlan, context: context)
+        session.begin(plan: preview.routes[index].adhocPlan, context: context)
     }
 
     /// Mirrors the session's drive into what only this screen shows: map

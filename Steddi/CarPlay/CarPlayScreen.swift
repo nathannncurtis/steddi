@@ -265,7 +265,7 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
             let summary = route.name.isEmpty ? "Route \(index + 1)" : "Via \(route.name)"
             let choice = CPRouteChoice(
                 summaryVariants: [summary],
-                additionalInformationVariants: [unit.formatNavDistance(meters: route.distance)],
+                additionalInformationVariants: preview.details(for: index, unit: unit),
                 selectionSummaryVariants: [summary]
             )
             choice.userInfo = index

@@ -79,10 +79,10 @@ struct DriveStartRoutes {
             case .apple(.success(let routes)?):
                 return await choose(routes)
             case .phone(.found(let route)):
-                let fetched = route.fetched
+                var fetched = route.fetched
+                fetched.phoneNotice = Self.notice(for: route)
                 return .route(DriveRouteChoice.Start(
-                    routes: [fetched], warning: zones.validate(fetched.zoneCandidate).warning,
-                    phoneNotice: Self.notice(for: route)
+                    routes: [fetched], warning: zones.validate(fetched.zoneCandidate).warning
                 ))
             case .apple(.failure(let error)?):
                 trouble = AppleMapsTrouble(error, isOnline: isOnline())

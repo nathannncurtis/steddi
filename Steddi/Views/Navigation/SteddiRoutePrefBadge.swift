@@ -78,6 +78,7 @@ struct SteddiRoutePrefBadge: View {
         case noTraffic: return "wifi.slash"
         case "Tolls": return "dollarsign.circle.fill"
         case "Highways": return "road.lanes"
+        case _ where label.hasPrefix("Passes through"): return "exclamationmark.triangle.fill"
         default: return "checkmark.shield.fill"
         }
     }

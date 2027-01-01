@@ -13,6 +13,8 @@ struct RoutePlan {
     var steps: [NavStep]
     var expectedTravelTime: TimeInterval?
     var mkRoute: MKRoute?
+    /// Set for a route found on the phone: what the driver should know about it.
+    var phoneNotice: String?
 
     var isSaved: Bool {
         if case .saved = kind { return true }
@@ -38,6 +40,8 @@ struct FetchedRoute {
     var distance: Double
     var name: String
     var mkRoute: MKRoute?
+    /// Set for a route found on the phone: what the driver should know about it.
+    var phoneNotice: String?
 
     var beginsWithUTurn: Bool {
         steps.prefix(2).contains { $0.instruction.lowercased().contains("u-turn") }
@@ -56,7 +60,8 @@ struct FetchedRoute {
     var adhocPlan: RoutePlan {
         RoutePlan(
             kind: .adhoc, polyline: polyline, steps: steps,
-            expectedTravelTime: expectedTravelTime > 0 ? expectedTravelTime : nil, mkRoute: mkRoute
+            expectedTravelTime: expectedTravelTime > 0 ? expectedTravelTime : nil, mkRoute: mkRoute,
+            phoneNotice: phoneNotice
         )
     }
 
@@ -130,9 +135,46 @@ enum DrivePreviewPolicy {
 }
 
 struct DrivePreview {
+    /// What the driver's no-go zones have to do with one route.
+    struct ZoneEffect: Equatable {
+        var through: String?
+        var around: String?
+    }
+
     var routes: [FetchedRoute]
     var context: DriveContext
     var preferences: RoutePreferences
+    /// One for each route.
+    var zoneEffects: [ZoneEffect] = []
+
+    /// `dodged` are the zones on the roads Apple offered before a way around them was built.
+    static func zoneEffects(
+        on routes: [FetchedRoute], zones: ZoneAvoidanceService, dodged: [ZoneSnapshot]
+    ) -> [ZoneEffect] {
+        let checks = routes.map { zones.validate($0.zoneCandidate) }
+        var seen = Set<UUID>()
+        let met = (dodged + checks.flatMap(\.violatedZones)).filter { seen.insert($0.id).inserted }
+        return checks.map { check in
+            let touched = Set((check.violatedZones + check.exemptZones).map(\.id))
+            return ZoneEffect(
+                through: check.warning,
+                around: RouteValidationResult.goesAround(met.filter { !touched.contains($0.id) })
+            )
+        }
+    }
+
+    func passesThroughZone(_ index: Int) -> Bool {
+        zoneEffects.indices.contains(index) && zoneEffects[index].through != nil
+    }
+
+    func labels(for index: Int) -> [String] {
+        guard routes.indices.contains(index) else { return [] }
+        let route = routes[index]
+        let zone = zoneEffects.indices.contains(index) ? zoneEffects[index] : ZoneEffect()
+        return [zone.through, zone.around].compactMap { $0 }
+            + (route.phoneNotice == nil ? [] : [SteddiRoutePrefBadge.noTraffic])
+            + preferences.labels(hasTolls: route.mkRoute?.hasTolls, hasHighways: route.mkRoute?.hasHighways)
+    }
 }
 
 /// Neither the driver's place nor the schedule says which way the commute goes.
@@ -395,11 +437,10 @@ enum DriveRouteChoice {
     struct Start {
         /// The route to drive, then the others that came back.
         var routes: [FetchedRoute]
-        var isDetour = false
+        /// Zones on the roads Apple offered, when a way around them had to be built.
+        var dodged: [ZoneSnapshot] = []
         /// Set when even the best route runs through a no-go zone.
         var warning: String?
-        /// Set for a route found on the phone: what the driver should know about it.
-        var phoneNotice: String?
     }
 
     @MainActor
@@ -415,7 +456,11 @@ enum DriveRouteChoice {
             routes.map(\.zoneCandidate), through: [origin, destination], detour: detour
         ) else { return Start(routes: routes) }
         if let detour = plan.detour {
-            return Start(routes: [FetchedRoute(detour)], isDetour: true, warning: plan.validation.warning)
+            return Start(
+                routes: [FetchedRoute(detour)],
+                dodged: routes.flatMap { zones.validate($0.zoneCandidate).violatedZones },
+                warning: plan.validation.warning
+            )
         }
         var ordered = routes
         ordered.insert(ordered.remove(at: plan.index), at: 0)

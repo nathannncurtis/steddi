@@ -175,6 +175,11 @@ struct RouteValidationResult: Sendable {
         isValid ? nil : "Passes through \(Self.names(violatedZones))"
     }
 
+    /// "Goes around School zone", or nil when there is none to go around.
+    static func goesAround(_ zones: [ZoneSnapshot]) -> String? {
+        zones.isEmpty ? nil : "Goes around \(names(zones))"
+    }
+
     /// "Starts or ends inside Home block", or nil when no zone was exempt.
     var exemptionNotice: String? {
         exemptZones.isEmpty ? nil : "Starts or ends inside \(Self.names(exemptZones))"

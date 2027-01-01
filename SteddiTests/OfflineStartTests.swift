@@ -121,11 +121,23 @@ struct OfflineStartTests {
         #expect(h.store.loggedStarts == 1)
     }
 
-    @Test("A commute that asks for a preview drives off at once, as there is only one route to show")
-    func previewIsSkipped() async {
+    @Test("Tapping a place with no signal still shows the route first; Start then drives it and says there is no live traffic")
+    func previewOfPhoneRoute() async {
         let h = offline()
         let outcome = await h.session.start(toDepot(), preview: .always)
-        #expect(outcome.didStart)
+        guard case .needsPreview(let preview) = outcome else {
+            Issue.record("expected the route screen")
+            return
+        }
+        #expect(h.session.phase == .idle)
+        #expect(h.spoken.isEmpty)
+        #expect(preview.labels(for: 0) == ["No live traffic"])
+        #expect(CarPlayRoutePreview(preview: preview).details(for: 0, unit: .miles).first?.hasSuffix("No live traffic") == true)
+
+        h.session.begin(plan: preview.routes[0].adhocPlan, context: preview.context)
+        #expect(h.session.phase == .active)
+        #expect(h.session.lacksLiveTraffic)
+        #expect(h.spoken == ["No live traffic. This route comes from the roads saved on your phone."])
     }
 
     private func leg(to destination: CLLocationCoordinate2D) -> TripLeg {
