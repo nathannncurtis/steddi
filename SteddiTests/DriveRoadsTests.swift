@@ -99,13 +99,13 @@ struct DriveRoadsTests {
 
     @Test("The road the car is surely on can be told to a dispatcher; a parking lot's lane cannot", arguments: [
         ("secondary", "Prairie Road"), ("service", nil)
-    ])
+    ] as [(String, String?)])
     func roadForHelp(kind: String, expected: String?) async throws {
-        let ends = [RoadFixture.at(0, 0), RoadFixture.at(3000, 0)]
-        let nodes = ends.enumerated().map { index, place in
+        let places = [0.0, 1000, 2000, 3000].map { RoadFixture.at($0, 0) }
+        let nodes = places.enumerated().map { index, place in
             #"{"type":"node","id":\#(index + 1),"lat":\#(place.latitude),"lon":\#(place.longitude)}"#
         }
-        let way = #"{"type":"way","id":1,"nodes":[1,2],"tags":{"highway":"\#(kind)","name":"Prairie Road"}}"#
+        let way = #"{"type":"way","id":1,"nodes":[1,2,3,4],"tags":{"highway":"\#(kind)","name":"Prairie Road"}}"#
         let json = #"{"elements":[\#((nodes + [way]).joined(separator: ","))]}"#
         let roads = try JSONDecoder().decode(OverpassGraphResponse.self, from: Data(json.utf8))
         let h = DriveHarness()
