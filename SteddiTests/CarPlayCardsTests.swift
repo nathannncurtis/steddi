@@ -87,6 +87,22 @@ final class CarPlayCardHost: NSObject {
         tree(name)
     }
 
+    /// Nil when the turn card and the arrival card are both on the screen.
+    var missing: String? {
+        let card = value("navigationCardViewController") as? UIViewController
+        func flag(_ key: String, _ object: NSObject?) -> Bool { Self.value(key, of: object) as? Bool ?? true }
+        func onScreen(_ view: UIView?) -> Bool {
+            guard let view, view.window != nil, view.bounds.width > 50, view.bounds.height > 20, view.alpha > 0.5 else { return false }
+            return window.bounds.contains(view.convert(view.bounds, to: window))
+        }
+        var gone: [String] = []
+        if flag("etaViewHidden", controller) || !onScreen(value("navigationETAView") as? UIView) { gone.append("arrival card") }
+        let turns = Self.value("currentManeuversCardView", of: card) as? UIView
+        let held = Self.value("currentPausedCardView", of: card) as? UIView
+        if flag("navigationCardHidden", card) || !(onScreen(turns) || onScreen(held)) { gone.append("turn card") }
+        return gone.isEmpty ? nil : gone.joined(separator: " and ") + " missing: " + summary
+    }
+
     var summary: String {
         let card = value("navigationCardViewController") as? UIViewController
         var parts: [String] = ["CARDS"]
@@ -307,10 +323,10 @@ struct CarPlayCardsTests {
     }
     @Test func paused() async throws { _ = try await drive("paused", speed: speed(52), pausedFirst: true) }
 
-    private func begin() async throws -> (CarPlayScreen, CarPlayCardHost) {
+    private func begin(overWire: Bool = false) async throws -> (CarPlayScreen, CarPlayCardHost) {
         let interface = (CPInterfaceController.self as NSObject.Type).init() as! CPInterfaceController
         let screen = CarPlayScreen(interfaceController: interface, map: CarPlayMapController())
-        let host = try #require(CarPlayCardHost(template: screen.mapTemplate))
+        let host = try #require(CarPlayCardHost(template: screen.mapTemplate, overWire: overWire))
         await host.settle(0.5)
         screen.showIdle()
         screen.beginTrip(to: "Library", destination: far, route: [near, far])
@@ -348,6 +364,7 @@ struct CarPlayCardsTests {
         await host.settle(2)
         host.picture(name + "-later")
         print("\(name) later \(host.summary)")
+        #expect(host.missing == nil)
     }
 
     @Test func wirePlain() async throws { try await wire("wire-plain", nil) }
@@ -355,19 +372,65 @@ struct CarPlayCardsTests {
     @Test func wireRed() async throws { try await wire("wire-red", speed(80, .wellOver)) }
 
     private func pauseAndResume(_ name: String, _ reason: CarPlayPause) async throws {
-        let (screen, host) = try await begin()
+        let (screen, host) = try await begin(overWire: true)
         guide(screen)
         screen.pause(reason)
         await host.settle(3)
         host.picture(name + "-held")
+        #expect(host.missing == nil)
         print("\(name) held \(host.summary)")
         screen.resume([turn(3, "Turn right onto Elm Street")], maneuver: estimate(500, 30), trip: estimate(19_000, 1400, trip: true), speed: speed(20))
         await host.settle(3)
         host.picture(name + "-resumed")
+        #expect(host.missing == nil)
         print("\(name) resumed \(host.summary)")
     }
 
     @Test func loadingThenOn() async throws { try await pauseAndResume("loading", .loadingLeg("Museum")) }
     @Test func offRouteThenOn() async throws { try await pauseAndResume("offroute", .offRoute) }
     @Test func lostThenOn() async throws { try await pauseAndResume("lost", .noPosition(LocationProblem.approximate)) }
+
+    /// A whole drive through the same objects as in the car: session, guidance, coordinator, screen and connection.
+    private func realDrive(_ name: String, connectsLate: Bool = false, lostAtFirst: Bool = false) async throws {
+        let h = DriveHarness()
+        h.useSavedCommute(lengthMeters: 10_000)
+        let interface = (CPInterfaceController.self as NSObject.Type).init() as! CPInterfaceController
+        let screen = CarPlayScreen(interfaceController: interface, map: CarPlayMapController())
+        let host = try #require(CarPlayCardHost(template: screen.mapTemplate, overWire: true))
+        await host.settle(0.5)
+        var isLost = lostAtFirst
+        let clock = h.clock
+        let car = CarPlayDriveCoordinator(
+            session: h.session, mirror: h.mirror, surface: screen, locationProblem: { isLost ? .approximate : nil },
+            unit: { .miles }, now: { clock.now }, sleep: { _ in }
+        )
+        if !connectsLate { car.start() }
+        h.placeFreshFix()
+        _ = await h.session.start(.commute(id: nil, direction: .originToDestination))
+        h.drive(from: 0, to: 60)
+        if connectsLate { car.start() }
+        car.refresh()
+        await host.settle(2)
+        host.picture(name + "-start")
+        print("\(name) start \(host.summary)")
+        #expect(host.missing == nil)
+        isLost = false
+        var east = 65.0
+        for step in 1...40 {
+            h.drive(from: east, to: east + 5, speed: 10 + Double(step % 12))
+            east += 20
+            car.refresh()
+            await host.settle(0.1)
+        }
+        await host.settle(2)
+        host.picture(name + "-driving")
+        print("\(name) driving \(host.summary)")
+        #expect(host.missing == nil)
+        car.stop()
+        await host.settle(1)
+    }
+
+    @Test func carConnectedFirst() async throws { try await realDrive("real-first") }
+    @Test func carConnectedLate() async throws { try await realDrive("real-late", connectsLate: true) }
+    @Test func startedWithoutPosition() async throws { try await realDrive("real-lost", lostAtFirst: true) }
 }
