@@ -981,7 +981,12 @@ final class NavigationEngine {
             return
         }
         let ahead = provider(probe, bearing)
-        approachingCamera = ahead.first
+        // Standing still, GPS scatter must not move the number.
+        let isHeld = approachingCamera.map { held in
+            smoothedSpeed < GuidanceProgress.holdSpeed && ahead.first?.alertID == held.alertID
+                && abs((ahead.first?.distanceMeters ?? 0) - held.distanceMeters) < GuidanceProgress.holdReleaseMeters
+        } ?? false
+        if !isHeld { approachingCamera = ahead.first }
         for alert in ahead where alertedCameraIDs.insert(alert.alertID).inserted {
             onSpeedCameraApproaching?(alert)
         }

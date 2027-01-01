@@ -61,12 +61,13 @@ final class CarPlayDriveCoordinator {
     private var arrivedName: String?
 
     private var alert: CarPlayAlert?
-    private var acknowledgedCameras: Set<String> = []
+    private var cameraPanel = CarPlayCameraPanel()
     private var continuedNotice: UUID?
     private var phonePreview: UUID?
 
     private(set) var arrivalTask: Task<Void, Never>?
     private(set) var findingTask: Task<Void, Never>?
+    private(set) var cameraTask: Task<Void, Never>?
     private var showsFinding = false
 
     init(
@@ -105,6 +106,7 @@ final class CarPlayDriveCoordinator {
         isRunning = false
         arrivalTask?.cancel()
         findingTask?.cancel()
+        cameraTask?.cancel()
         if stage != .idle { surface?.cancelTrip() }
         stage = .idle
         surface = nil
@@ -224,8 +226,8 @@ final class CarPlayDriveCoordinator {
 
         let next = CarPlayGuidance.maneuvers(from: engine)
         // The car needs a maneuver at all times, so an empty list keeps the last one.
-        guard let target = engine.currentManeuver, let shown = next.first else { return }
-        let toTurn = max(0, target.along - (engine.navPose?.distanceAlongRoute ?? 0))
+        guard engine.currentManeuver != nil, let shown = next.first else { return }
+        let toTurn = engine.stepDistanceRaw
         let maneuver = CarPlayEstimate(
             meters: toTurn,
             seconds: CarPlayGuidance.secondsToManeuver(
@@ -341,7 +343,7 @@ final class CarPlayDriveCoordinator {
         paused = nil
         stops = nil
         arrivedName = nil
-        acknowledgedCameras = []
+        cameraPanel = CarPlayCameraPanel()
         if limit != nil {
             limit = nil
             surface?.showSpeedLimit(nil)
@@ -362,9 +364,12 @@ final class CarPlayDriveCoordinator {
         if case .arrival(let id) = stage {
             return arrivedName.map { .arrived(driveID: id, name: $0) }
         }
-        guard case .guiding = stage, session.phase == .active, let engine = session.drive?.engine else { return nil }
-        if let camera = engine.approachingCamera, camera.alertClass != .iconOnly,
-           !acknowledgedCameras.contains(camera.alertID) {
+        guard case .guiding(let id) = stage, session.phase == .active, let engine = session.drive?.engine else { return nil }
+        let isOver = !engine.speedLimitIsEstimated && engine.speedLimitMph.map { engine.currentSpeedMph > $0 } == true
+        if let camera = cameraPanel.camera(
+            engine.approachingCamera.flatMap { $0.alertClass == .iconOnly ? nil : $0 },
+            isOver: isOver, answered: mirror.answeredCameras.ids(on: id), now: now()
+        ) {
             return CarPlayGuidance.cameraAlert(camera, limit: limit, unit: unit())
         }
         if let suggestion = mirror.rerouteSuggestion {
@@ -387,6 +392,18 @@ final class CarPlayDriveCoordinator {
         }
         if old != nil { surface?.dismissAlert() }
         if let wanted { surface?.present(wanted) }
+        closeCameraLater()
+    }
+
+    /// Standing in a jam nothing else changes, so nothing else would take the panel down.
+    private func closeCameraLater() {
+        cameraTask?.cancel()
+        guard case .camera? = alert else { return }
+        cameraTask = Task { @MainActor [weak self] in
+            await self?.sleep(.seconds(CarPlayCameraPanel.seconds))
+            guard let self, !Task.isCancelled else { return }
+            self.refresh()
+        }
     }
 
     func alertAccepted(_ answered: CarPlayAlert) {
@@ -397,7 +414,7 @@ final class CarPlayDriveCoordinator {
             continuedNotice = noticeID
             session.continueTrip()
         case .camera(let id, _, _, _):
-            acknowledgedCameras.insert(id)
+            noteAnswered(id)
         case .fasterRoute(let routeID, _, _):
             session.switchRoute(to: routeID)
             mirror.rerouteSuggestion = nil
@@ -405,6 +422,11 @@ final class CarPlayDriveCoordinator {
             arrivedName = nil
         }
         refresh()
+    }
+
+    private func noteAnswered(_ camera: String) {
+        guard case .guiding(let drive) = stage else { return }
+        mirror.answeredCameras.insert(camera, on: drive)
     }
 
     /// Closed without an answer. A stop still needs one, so it asks again; for the rest closing means no.
@@ -425,7 +447,7 @@ final class CarPlayDriveCoordinator {
         case .nextLeg:
             end(.userEnded)
         case .camera(let id, _, _, _):
-            acknowledgedCameras.insert(id)
+            noteAnswered(id)
         case .fasterRoute:
             mirror.dismissRerouteSuggestion()
         case .arrived:

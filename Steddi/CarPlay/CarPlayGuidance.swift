@@ -82,6 +82,9 @@ enum CarPlayPause: Equatable {
         case .noPosition(let problem): return problem.shortMessage
         }
     }
+
+    /// The turn card has room for what to do about it; the split view's button does not.
+    var explanation: String { self == .offRoute ? "Off route. Follow the road for now" : text }
 }
 
 enum CarPlayAlert: Equatable {
@@ -242,7 +245,7 @@ enum CarPlayGuidance {
         return .camera(
             id: camera.alertID,
             title: camera.kind.displayName,
-            detail: limit.map { "\(distance), limit \($0)" } ?? distance,
+            detail: limit.flatMap { camera.kind == .redLightCamera ? nil : "\(distance), limit \($0)" } ?? distance,
             icon: camera.kind.icon
         )
     }
