@@ -173,6 +173,7 @@ enum NavLayout {
         plan.showsStreet = content.hasStreet && aside.take(streetHeight(on: screen))
         plan.showsBadge = content.hasBadge && aside.take(badgeHeight(on: screen))
         plan.showsWeather = content.hasWeather && aside.take(weatherHeight(on: screen) + 8)
+        plan.showsNowPlaying = content.hasNowPlaying && aside.take(nowPlayingAsideHeight)
         plan.used = max(column.used, aside.used)
         return plan
     }
@@ -234,6 +235,9 @@ enum NavLayout {
     }
 
     static func rerouteButtonHeight(on screen: NavScreen) -> Double { max(52, screen.line(.button) + 24) }
+
+    /// The low version of the bar.
+    static let nowPlayingAsideHeight: Double = 44 + 8
 
     private static func nextHeight(on screen: NavScreen) -> Double { 2 * screen.line(.detail) + 16 + gap }
     private static func towardHeight(on screen: NavScreen) -> Double { screen.line(.detail) + 4 }
