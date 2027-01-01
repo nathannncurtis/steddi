@@ -41,13 +41,13 @@ struct ThresholdExplainerView: View {
 
                     RerouteExamplesView(settings: settings)
                         .padding(12)
-                        .background(SteddiTheme.surfaceSecondary, in: RoundedRectangle(cornerRadius: 10))
+                        .background(SteddiTheme.surfaceSecondary, in: RoundedRectangle(cornerRadius: SteddiTheme.radiusSmall))
 
                     Text("The percentage adjusts as you drive. Near your destination a new route has to save a bigger share of the time left. On a long drive a smaller share is enough. In the last 3 minutes Steddi leaves you alone.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                 }
-                .padding(20)
+                .padding(SteddiTheme.pageMargin)
             }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

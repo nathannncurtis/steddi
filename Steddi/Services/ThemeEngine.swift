@@ -103,7 +103,7 @@ final class ThemeEngine {
             guard baseMode != oldValue else { return }
             UserDefaults.standard.set(baseMode.rawValue, forKey: ThemeModeEx.defaultsKey)
             ThemeModeEx.syncLegacyShadow(baseMode)
-            updateThemeState()
+            updateThemeState(byHand: true)
             NotificationCenter.default.post(name: .steddiThemeModeChanged, object: nil)
         }
     }
@@ -112,7 +112,7 @@ final class ThemeEngine {
         didSet {
             guard dynamicComponents != oldValue else { return }
             dynamicComponents.save()
-            updateThemeState()
+            updateThemeState(byHand: true)
         }
     }
 
@@ -125,6 +125,9 @@ final class ThemeEngine {
     private(set) var currentTemperatureF: Double?
     private(set) var localNorm: TemperatureNorm?
     private(set) var isTunnelDetected = false
+    /// During a drive, whether now is a good moment to flip between light and dark. Nil without a drive.
+    @ObservationIgnored var isCalm: (@MainActor () -> Bool?)?
+    @ObservationIgnored private var holdingSince: Date?
 
     // MARK: Eased values
 
@@ -138,17 +141,21 @@ final class ThemeEngine {
     @ObservationIgnored private var scheduleCount = 0
     private let schedule: Scheduler
     private let locationProvider: () -> CLLocationCoordinate2D?
+    private let rememberedPlace: () -> CLLocationCoordinate2D?
     private let now: () -> Date
     private let normsProvider = LocalNormsProvider()
 
     init(
         locationProvider: (() -> CLLocationCoordinate2D?)? = nil,
+        rememberedPlace: (() -> CLLocationCoordinate2D?)? = nil,
         now: @escaping () -> Date = { Date() },
         schedule: Scheduler? = nil
     ) {
         if let locationProvider {
             self.locationProvider = locationProvider
+            self.rememberedPlace = rememberedPlace ?? { nil }
         } else {
+            self.rememberedPlace = rememberedPlace ?? { SunPlace.load()?.coordinate }
             // A new manager's cached location is almost always nil, so the live feed's last fix goes first.
             let manager = CLLocationManager()
             self.locationProvider = { LastKnownLocation.current ?? manager.location?.coordinate }
@@ -169,8 +176,8 @@ final class ThemeEngine {
 
     func setWeather(condition: WeatherConditionSnapshot, coefficients: WeatherThemeCoefficients) {
         guard condition != weatherCondition || coefficients != weatherCoefficients else { return }
-        // The first observation is what it already looks like outside, so there is nothing to ease from.
-        let duration = weatherCondition.kind == .unknown ? 0 : Tuning.weatherSeconds
+        // The first observation is what it already looks like outside, so it comes in quickly.
+        let duration = weatherCondition.kind == .unknown ? Tuning.firstWeatherSeconds : Tuning.weatherSeconds
         weatherCondition = condition
         weatherCoefficients = coefficients
         let time = now()
@@ -215,26 +222,40 @@ final class ThemeEngine {
     // MARK: - State computation
 
     /// Work out the colors for right now, publish them if they changed, and plan the next look.
-    func updateThemeState() {
+    func updateThemeState() { updateThemeState(byHand: false) }
+
+    private func updateThemeState(byHand: Bool) {
         let coordinate = locationProvider()
         let timestamp = now()
-        let elevation = coordinate.map { Self.computeSolarElevation(at: $0, timestamp: timestamp) }
+        let elevation = (coordinate ?? rememberedPlace()).map {
+            Self.computeSolarElevation(at: $0, timestamp: timestamp)
+        }
 
-        let newState = Self.composeState(
-            mode: baseMode,
-            components: dynamicComponents,
-            solarElevation: elevation,
-            fallbackHour: Self.fractionalHour(of: timestamp),
-            weatherCondition: weatherCondition,
-            weatherCoefficients: WeatherThemeCoefficients(
-                greyPull: greyPull.value(at: timestamp),
-                brightnessShift: brightnessShift.value(at: timestamp)
-            ),
-            temperatureF: temperature?.value(at: timestamp),
-            localNorm: localNorm ?? coordinate.map { normsProvider.getNormForToday(at: $0) },
-            tunnelProgress: tunnel.value(at: timestamp),
-            isTunnelDetected: isTunnelDetected
-        )
+        func compose(lightText: Bool? = nil) -> ThemeState {
+            Self.composeState(
+                mode: baseMode,
+                components: dynamicComponents,
+                solarElevation: elevation,
+                fallbackHour: Self.fractionalHour(of: timestamp),
+                weatherCondition: weatherCondition,
+                weatherCoefficients: WeatherThemeCoefficients(
+                    greyPull: greyPull.value(at: timestamp),
+                    brightnessShift: brightnessShift.value(at: timestamp)
+                ),
+                temperatureF: temperature?.value(at: timestamp),
+                localNorm: localNorm ?? coordinate.map { normsProvider.getNormForToday(at: $0) },
+                tunnelProgress: tunnel.value(at: timestamp),
+                isTunnelDetected: isTunnelDetected,
+                lightText: lightText
+            )
+        }
+
+        var newState = compose()
+        if !byHand, holdsFlip(to: newState, at: timestamp) {
+            newState = compose(lightText: currentState.prefersDarkChrome)
+        } else {
+            holdingSince = nil
+        }
 
         if newState != currentState {
             let chromeFlipped = newState.prefersDarkChrome != currentState.prefersDarkChrome
@@ -250,6 +271,16 @@ final class ThemeEngine {
         scheduleNextUpdate(solarElevation: elevation, at: timestamp)
     }
 
+    /// The page colors drift on while a flip waits; only the words, the map and the clock keep their side.
+    private func holdsFlip(to next: ThemeState, at time: Date) -> Bool {
+        guard next.prefersDarkChrome != currentState.prefersDarkChrome,
+              !isTunnelDetected, !tunnel.isMoving(at: time), isCalm?() == false else { return false }
+        let since = holdingSince ?? time
+        holdingSince = since
+        return time.timeIntervalSince(since) < Tuning.longestHold
+    }
+
+    /// `lightText` keeps the words light or dark whatever the surface asks for.
     nonisolated static func composeState(
         mode: ThemeModeEx,
         components: DynamicThemeComponents,
@@ -260,7 +291,8 @@ final class ThemeEngine {
         temperatureF: Double? = nil,
         localNorm: TemperatureNorm? = nil,
         tunnelProgress: Double = 0,
-        isTunnelDetected: Bool = false
+        isTunnelDetected: Bool = false,
+        lightText: Bool? = nil
     ) -> ThemeState {
         let dayProgress: Double
         if let solarElevation {
@@ -286,8 +318,9 @@ final class ThemeEngine {
 
         var greyPull: Double = 0
         if mode == .dynamic && components.weatherResponse {
-            progress = min(1, max(0, progress + weatherCoefficients.brightnessShift))
-            greyPull = min(1, max(0, weatherCoefficients.greyPull))
+            // Clouds change the daylight, and at night there is none.
+            greyPull = min(1, max(0, weatherCoefficients.greyPull)) * progress
+            progress = min(1, max(0, progress * (1 + weatherCoefficients.brightnessShift)))
         }
 
         var palette = ThemePalette.blend(progress: progress, throughGrey: throughGrey)
@@ -316,7 +349,9 @@ final class ThemeEngine {
             palette.surfaceElevated = palette.surfaceElevated.offset(by: warmthVector)
         }
 
-        var state = ThemeState(palette: withReadableText(palette))
+        let isLight = lightText ?? wantsLightText(on: palette.surfacePrimary)
+        var state = ThemeState(palette: withReadableText(palette, isLight: isLight))
+        state.prefersDarkChrome = isLight
         state.warmthVector = warmthVector
         state.solarElevationNorm = dayProgress
         state.weatherCondition = weatherCondition
@@ -333,14 +368,13 @@ final class ThemeEngine {
 
     /// Text cannot be blended like the surfaces: dark text turning light passes through the
     /// surface color. Take the light or the dark set, then push each tier until it reads.
-    private nonisolated static func withReadableText(_ blended: ThemePalette) -> ThemePalette {
-        let isLight = wantsLightText(on: blended.surfacePrimary)
+    private nonisolated static func withReadableText(_ blended: ThemePalette, isLight: Bool) -> ThemePalette {
         var base = ThemePalette.light
         if isLight {
             let dark = ContrastRatio.relativeLuminance(ThemePalette.dark.surfacePrimary)
             let grey = ContrastRatio.relativeLuminance(ThemePalette.grey.surfacePrimary)
             let surface = ContrastRatio.relativeLuminance(blended.surfacePrimary)
-            base = ThemePalette.lerp(.dark, .grey, (surface - dark) / (grey - dark))
+            base = ThemePalette.lerp(.dark, .grey, min(1, max(0, (surface - dark) / (grey - dark))))
         }
 
         func readable(_ text: RGBColor) -> RGBColor {
@@ -387,12 +421,18 @@ final class ThemeEngine {
         let utcHour = Double(utcCal.component(.hour, from: timestamp))
             + Double(utcCal.component(.minute, from: timestamp)) / 60.0
             + Double(utcCal.component(.second, from: timestamp)) / 3600.0
-        var localSolarHour = (utcHour + coordinate.longitude / 15.0).truncatingRemainder(dividingBy: 24.0)
+        var localSolarHour = (utcHour + coordinate.longitude / 15.0 + sundialMinutes(dayOfYear: dayOfYear) / 60).truncatingRemainder(dividingBy: 24.0)
         if localSolarHour < 0 { localSolarHour += 24.0 }
 
         let hourAngleRad = (localSolarHour - 12.0) * 15.0 * .pi / 180.0
         let sinElevation = sin(latRad) * sin(decRad) + cos(latRad) * cos(decRad) * cos(hourAngleRad)
         return asin(min(1, max(-1, sinElevation))) * 180.0 / .pi
+    }
+
+    /// How far the sun runs ahead of the clock: +16 minutes in early November, −14 in mid-February.
+    nonisolated static func sundialMinutes(dayOfYear: Double) -> Double {
+        let angle = 2.0 * .pi * (dayOfYear - 81) / 364
+        return 9.87 * sin(2 * angle) - 7.53 * cos(angle) - 1.5 * sin(angle)
     }
 
     /// The −6° to +4° band is about 45 minutes of sunrise or sunset at mid latitudes.
@@ -455,6 +495,8 @@ final class ThemeEngine {
         } else if greyPull.isMoving(at: time) || brightnessShift.isMoving(at: time)
                     || temperature?.isMoving(at: time) == true {
             interval = Tuning.weatherTick
+        } else if holdingSince != nil {
+            interval = Tuning.holdTick
         } else if isDynamicTheming, dynamicComponents.solarCycle, isTwilight(solarElevation) {
             interval = 10
         } else {
@@ -493,11 +535,12 @@ final class ThemeEngine {
 
     /// Colors for the first frame, before the engine exists.
     nonisolated private static func bootstrapState() -> ThemeState {
-        composeState(
+        let now = Date()
+        return composeState(
             mode: ThemeModeEx.current(),
             components: DynamicThemeComponents.load(),
-            solarElevation: nil,
-            fallbackHour: fractionalHour(of: Date())
+            solarElevation: SunPlace.load().map { computeSolarElevation(at: $0.coordinate, timestamp: now) },
+            fallbackHour: fractionalHour(of: now)
         )
     }
 
@@ -511,9 +554,12 @@ final class ThemeEngine {
         static let tunnelEntrySeconds: TimeInterval = 1
         static let tunnelExitSeconds: TimeInterval = 5
         static let weatherSeconds: TimeInterval = 8
+        static let firstWeatherSeconds: TimeInterval = 1.5
         static let temperatureSeconds: TimeInterval = 12
-        static let tunnelTick: TimeInterval = 0.2
-        static let weatherTick: TimeInterval = 1
+        static let tunnelTick: TimeInterval = 0.1
+        static let weatherTick: TimeInterval = 0.2
+        static let longestHold: TimeInterval = 180
+        static let holdTick: TimeInterval = 1
     }
 }
 

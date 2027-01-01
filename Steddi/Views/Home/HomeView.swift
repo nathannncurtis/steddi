@@ -3,6 +3,30 @@ import SwiftData
 import MapKit
 import CoreLocation
 
+/// Home's top row in portrait. Setup's last animation lands on its search field.
+enum HomeTopBar {
+    static let statusBar: CGFloat = 54
+    static let inset: CGFloat = 8
+    static let margin: CGFloat = 16
+    static let gap: CGFloat = 12
+    static let button: CGFloat = 44
+
+    /// From the top edge of the screen.
+    static let fieldTop = statusBar + inset
+    static let buttonsWidth = 2 * (button + gap)
+}
+
+/// The Grey theme has a light map and a white clock on top of it.
+private struct StatusBarFade: View {
+    var body: some View {
+        LinearGradient(colors: [.black.opacity(0.5), .black.opacity(0)], startPoint: .top, endPoint: .bottom)
+            .frame(height: 76)
+            .frame(maxHeight: .infinity, alignment: .top)
+            .ignoresSafeArea()
+            .allowsHitTesting(false)
+    }
+}
+
 struct HomeView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(LocationService.self) private var locationService
@@ -16,6 +40,8 @@ struct HomeView: View {
 
     // Accent color — triggers re-render of entire home + children when changed
     @AppStorage("accentColor") private var accentColor = "lavender"
+
+    @AppStorage(ThemeModeEx.defaultsKey) private var themeModeEx = ThemeModeEx.dynamic.rawValue
 
     // Bottom sheet tab
     @State private var sheetTab: SheetTab = .commutes
@@ -363,6 +389,7 @@ struct HomeView: View {
                 engine: session.drive?.engine,
                 roadConditions: activeRoadConditions,
                 home: homeMap,
+                opensAt: locationService.currentLocation?.coordinate,
                 onLongPress: { coord in
                     guard !session.isDriving else { return }
                     longPressCoordinate = coord
@@ -370,6 +397,8 @@ struct HomeView: View {
                 }
             )
             .ignoresSafeArea() // map fills everything, UI floats on top
+
+            if themeModeEx == ThemeModeEx.grey.rawValue { StatusBarFade() }
 
             if let drive = session.drive, !showsCompanion {
                 SteddiNavOverlay(
@@ -560,7 +589,7 @@ struct HomeView: View {
     private var topBar: some View {
         // Search pill + gear grouped as one floating glass cluster over the map.
         GlassEffectContainer(spacing: 12) {
-            HStack(spacing: 12) {
+            HStack(spacing: HomeTopBar.gap) {
                 Button {
                     showSearch = true
                 } label: {
@@ -600,7 +629,7 @@ struct HomeView: View {
                         // under Increase Contrast.
                         .foregroundStyle(SteddiTheme.textSecondary(highContrast: highContrast))
                         .legibleOverMap()
-                        .frame(width: 44, height: 44)
+                        .frame(width: HomeTopBar.button, height: HomeTopBar.button)
                         // Over-map scrim behind the glass — the same nav-chrome
                         // hardening the adjacent search pill carries (theme-aware:
                         // near-opaque dark in dark theme). Without it the neutral
@@ -613,11 +642,11 @@ struct HomeView: View {
                 .accessibilityLabel("Settings")
 
                 emergencyButton
-                    .buttonStyle(MapCircleButtonStyle(diameter: 44, font: .body.weight(.medium)))
+                    .buttonStyle(MapCircleButtonStyle(diameter: HomeTopBar.button, font: .body.weight(.medium)))
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 8)
+        .padding(.horizontal, HomeTopBar.margin)
+        .padding(.top, HomeTopBar.inset)
     }
 
     private var emergencyButton: some View {
@@ -667,7 +696,7 @@ struct HomeView: View {
                 }
                 Spacer()
             }
-            .padding(.top, isLandscape ? 0 : 54) // keep UI below status bar in portrait only
+            .padding(.top, isLandscape ? 0 : HomeTopBar.statusBar) // keep UI below status bar in portrait only
 
             VStack(spacing: 10) {
                 if showsRecenter {
@@ -936,7 +965,7 @@ struct HomeView: View {
         }
         .background(SteddiTheme.surfacePrimary)
         .clipShape(UnevenRoundedRectangle(topLeadingRadius: SteddiTheme.radiusLarge, topTrailingRadius: SteddiTheme.radiusLarge))
-        .shadow(color: .black.opacity(0.3), radius: 20, y: -5)
+        .floatingShadow(rising: true)
         .overlay(alignment: .bottom) {
             // Solid color strip below the clipped sheet to fill the safe area gap
             SteddiTheme.surfacePrimary
@@ -959,7 +988,7 @@ struct HomeView: View {
                     Text("No commutes yet")
                         .font(SteddiTheme.heading(16))
                         .foregroundStyle(SteddiTheme.textPrimary)
-                    Text("Create a commute to get started")
+                    Text("Add the drive you make most.")
                         .font(SteddiTheme.body(14))
                         .foregroundStyle(SteddiTheme.textSecondary)
                     Button {
@@ -1567,7 +1596,7 @@ struct HomeView: View {
                     RoundedRectangle(cornerRadius: SteddiTheme.radiusMedium)
                         .stroke(SteddiTheme.accent.opacity(0.2), lineWidth: 1)
                 )
-                .shadow(color: .black.opacity(0.25), radius: 10, y: 4)
+                .floatingShadow()
         }
         .padding(.horizontal, 16)
     }
@@ -1578,7 +1607,7 @@ struct HomeView: View {
         VStack(spacing: 16) {
             ProgressView()
                 .tint(SteddiTheme.accent)
-            Text("Finding your route...")
+            Text("Finding your route…")
                 .font(SteddiTheme.heading(16))
                 .foregroundStyle(SteddiTheme.textPrimary)
             Button("Cancel") { _ = session.end(.userEnded) }
@@ -1590,7 +1619,7 @@ struct HomeView: View {
         .background {
             RoundedRectangle(cornerRadius: SteddiTheme.radiusCard)
                 .fill(SteddiTheme.surfacePrimary.opacity(0.95))
-                .shadow(color: .black.opacity(0.3), radius: 16)
+                .floatingShadow()
         }
     }
 
@@ -1876,7 +1905,7 @@ private struct ExpandedSearchView: View {
                     RoundedRectangle(cornerRadius: SteddiTheme.radiusMedium)
                         .fill(SteddiTheme.surfacePrimary.opacity(0.95))
                         .overlay(RoundedRectangle(cornerRadius: SteddiTheme.radiusMedium).stroke(SteddiTheme.accent.opacity(0.08), lineWidth: 1))
-                        .shadow(color: .black.opacity(0.3), radius: 12, y: 4)
+                        .floatingShadow()
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 6)
@@ -1902,7 +1931,7 @@ private struct ExpandedSearchView: View {
                         RoundedRectangle(cornerRadius: SteddiTheme.radiusMedium)
                             .fill(SteddiTheme.surfacePrimary.opacity(0.95))
                             .overlay(RoundedRectangle(cornerRadius: SteddiTheme.radiusMedium).stroke(SteddiTheme.accent.opacity(0.08), lineWidth: 1))
-                            .shadow(color: .black.opacity(0.3), radius: 12, y: 4)
+                            .floatingShadow()
                     }
                     .padding(.top, 24)
             }
@@ -1961,7 +1990,7 @@ private struct AddLocationSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            SteddiForm {
                 Section { TextField("Location name", text: $name) }
                 Section("Category") {
                     categoryPicker

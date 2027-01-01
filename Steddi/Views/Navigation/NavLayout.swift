@@ -239,8 +239,8 @@ enum NavLayout {
     private static func towardHeight(on screen: NavScreen) -> Double { screen.line(.detail) + 4 }
     private static func tripHeight(on screen: NavScreen) -> Double { screen.line(.street) + 18 + gap }
     private static func streetHeight(on screen: NavScreen) -> Double { screen.line(.street) + 14 + 8 }
-    static func weatherHeight(on screen: NavScreen) -> Double { screen.line(.street) + 26 }
-    private static func badgeHeight(on screen: NavScreen) -> Double { screen.line(.street) + 12 + 8 }
+    static func weatherHeight(on screen: NavScreen) -> Double { screen.line(.street) + 14 }
+    private static func badgeHeight(on screen: NavScreen) -> Double { screen.line(.street) + 14 + 8 }
 
     private static func barHeight(on screen: NavScreen) -> Double {
         let trip = screen.line(.eta) + 2 * screen.line(.trip) + 4

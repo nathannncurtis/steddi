@@ -104,20 +104,19 @@ enum RoadConditionKind: String, CaseIterable, Identifiable, Codable {
         switch self {
         case .pothole:      return SteddiTheme.warmRed
         case .construction: return SteddiTheme.warningAmber
-        case .roughSurface: return SteddiTheme.accent
+        case .roughSurface: return SteddiTheme.warningAmber
         case .debris:       return SteddiTheme.warningAmber
-        case .other:        return SteddiTheme.accent
+        case .other:        return SteddiTheme.warningAmber
         }
     }
 
-    /// The raw brand hue for accent kinds: `onAccent` on the text-safe `accent` is only about 3:1 in light.
     var selectedChipFill: Color {
         switch self {
         case .pothole:      return SteddiTheme.warmRed
         case .construction: return SteddiTheme.warningAmber
-        case .roughSurface: return SteddiTheme.accentBrand
+        case .roughSurface: return SteddiTheme.warningAmber
         case .debris:       return SteddiTheme.warningAmber
-        case .other:        return SteddiTheme.accentBrand
+        case .other:        return SteddiTheme.warningAmber
         }
     }
 
@@ -127,8 +126,8 @@ enum RoadConditionKind: String, CaseIterable, Identifiable, Codable {
         case .pothole:      return SteddiTheme.contrastingForeground(on: SteddiTheme.warmRedRGB)
         case .construction: return SteddiTheme.contrastingForeground(on: SteddiTheme.warningAmberRGB)
         case .debris:       return SteddiTheme.contrastingForeground(on: SteddiTheme.warningAmberRGB)
-        case .roughSurface: return SteddiTheme.onAccent
-        case .other:        return SteddiTheme.onAccent
+        case .roughSurface: return SteddiTheme.contrastingForeground(on: SteddiTheme.warningAmberRGB)
+        case .other:        return SteddiTheme.contrastingForeground(on: SteddiTheme.warningAmberRGB)
         }
     }
 

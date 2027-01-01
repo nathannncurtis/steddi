@@ -81,6 +81,8 @@ final class LocationService {
 
     private let delegate: LocationDelegate
     private let refreshWeather: @MainActor (CLLocation) -> Void
+    private let refreshColors: @MainActor () -> Void
+    @ObservationIgnored private var sunPlace: SunPlace?
     private let locationManager: CLLocationManager
     private let access: LocationAccess
     @ObservationIgnored private var isNavigationMode = false
@@ -102,9 +104,11 @@ final class LocationService {
 
     init(
         refreshWeather: @escaping @MainActor (CLLocation) -> Void = LocationService.fetchWeather,
+        refreshColors: @escaping @MainActor () -> Void = { ThemeEngine.shared.updateThemeState() },
         access: LocationAccess? = nil
     ) {
         self.refreshWeather = refreshWeather
+        self.refreshColors = refreshColors
         let manager = CLLocationManager()
         locationManager = manager
         self.access = access ?? .live(manager)
@@ -280,7 +284,17 @@ final class LocationService {
         LastKnownLocation.update(newest.coordinate)
         Self.latestFix.withLock { $0 = newest }
         if let driven = fixes.last(where: Self.showsDirection) { Self.latestDrivenFix.withLock { $0 = driven } }
+        rememberForSunset(newest.coordinate)
         refreshWeather(newest)
+    }
+
+    /// Once per launch and again after a long way, because whole degrees are all the sun needs.
+    private func rememberForSunset(_ coordinate: CLLocationCoordinate2D) {
+        let place = SunPlace(coordinate)
+        guard place != sunPlace else { return }
+        sunPlace = place
+        place.save()
+        refreshColors()
     }
 
     static func fetchWeather(at location: CLLocation) {

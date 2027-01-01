@@ -62,6 +62,7 @@ struct SpotifySettingsRows: View {
             Button("Disconnect Spotify", role: .destructive) {
                 couldNotDisconnect = !account.disconnect()
             }
+            .foregroundStyle(SteddiTheme.warmRedText)
         } else {
             Button(account.isConnecting ? "Connecting" : "Connect Spotify") {
                 Task { await account.connect(with: webAuthenticationSession) }

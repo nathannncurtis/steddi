@@ -34,7 +34,7 @@ struct SavedDataNotice: View {
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity)
         .padding(.vertical, 16)
-        .padding(.horizontal, 20)
+        .padding(.horizontal, SteddiTheme.pageMargin)
         .accessibilityElement(children: .combine)
     }
 }

@@ -1,27 +1,41 @@
 import MapKit
 import UIKit
 
-/// Contrasting outline under a route line, so any accent stays legible on any tile.
-enum RouteCasing {
-    /// Extra width of the casing over the line, in points, split across both sides.
-    static let extraWidth: CGFloat = 3
+/// One look for a route on every map: the driver's color, with the traffic showing through.
+enum RouteLook {
+    static let alpha = 0.75
+    /// The routes that were not picked.
+    static let otherAlpha = 0.45
+    /// A light map's roads, where a pale color would get lost.
+    private static let lightRoad = RGBColor(1, 1, 1)
 
-    static func color(for style: UIUserInterfaceStyle) -> UIColor {
-        style == .dark
-            ? UIColor(white: 0.0, alpha: 0.55)
-            : UIColor(white: 1.0, alpha: 0.9)
+    static func color(_ accent: RGBColor, onDarkMap: Bool) -> RGBColor {
+        guard !onDarkMap else { return accent }
+        func stands(_ color: RGBColor) -> Bool {
+            let seen = RGBColor.lerp(lightRoad, color, alpha)
+            return ContrastRatio.ratio(seen, lightRoad) >= ContrastRatio.aaLarge
+        }
+        let steps = stride(from: 0.0, through: 1, by: 0.02).lazy.map { ContrastRatio.darken(accent, by: $0) }
+        return steps.first(where: stands) ?? accent
     }
 
-    static var current: UIColor {
-        color(for: SteddiTheme.currentThemeMode.mapInterfaceStyle)
+    static func line(onDarkMap: Bool, isPicked: Bool = true) -> UIColor {
+        color(SteddiTheme.currentAccentOption.rgb, onDarkMap: onDarkMap).uiColor
+            .withAlphaComponent(isPicked ? alpha : otherAlpha)
+    }
+}
+
+extension MKMapView {
+    /// The map's own style, which can differ from the page around it.
+    var isDark: Bool {
+        let own = overrideUserInterfaceStyle
+        return (own == .unspecified ? traitCollection.userInterfaceStyle : own) == .dark
     }
 }
 
 /// Shared drawing for route lines. MapKit calls `draw` on several queues at once, so nothing
 /// here writes to the renderer while drawing.
 class RouteLineRenderer: MKPolylineRenderer {
-    var casingColor: UIColor = RouteCasing.current
-
     /// Line width in map points. MapKit's own width doubles between tile levels, so a line that
     /// follows a moving camera is sized from the camera instead.
     var groundWidth: CGFloat? {
@@ -137,25 +151,12 @@ class RouteLineRenderer: MKPolylineRenderer {
         context.strokePath()
     }
 
-    fileprivate func casingWidth(for width: CGFloat) -> CGFloat {
-        width * (lineWidth + RouteCasing.extraWidth) / max(lineWidth, 0.1)
-    }
-
-    fileprivate func drawWholeLine(_ mapRect: MKMapRect, zoomScale: MKZoomScale, in context: CGContext) {
-        let width = strokeWidth(in: context, zoomScale: zoomScale)
-        let casing = casingWidth(for: width)
-        guard let path = visiblePath(
-            from: 0, to: Double(coords.count - 1), in: mapRect, margin: casing, zoomScale: zoomScale
-        ) else { return }
-        stroke(path, color: casingColor, width: casing, in: context)
-        stroke(path, color: lineColor, width: width, in: context)
-    }
-}
-
-/// A route line with a casing, for previews and alternates.
-final class CasedPolylineRenderer: RouteLineRenderer {
     override func draw(_ mapRect: MKMapRect, zoomScale: MKZoomScale, in context: CGContext) {
-        drawWholeLine(mapRect, zoomScale: zoomScale, in: context)
+        let width = strokeWidth(in: context, zoomScale: zoomScale)
+        guard let path = visiblePath(
+            from: 0, to: Double(coords.count - 1), in: mapRect, margin: width, zoomScale: zoomScale
+        ) else { return }
+        stroke(path, color: lineColor, width: width, in: context)
     }
 }
 
@@ -224,7 +225,7 @@ class RouteDrawRenderer: RouteLineRenderer {
     override func draw(_ mapRect: MKMapRect, zoomScale: MKZoomScale, in context: CGContext) {
         let progress = animationProgress
         guard progress < 1 else {
-            drawWholeLine(mapRect, zoomScale: zoomScale, in: context)
+            super.draw(mapRect, zoomScale: zoomScale, in: context)
             return
         }
 
@@ -238,16 +239,12 @@ class RouteDrawRenderer: RouteLineRenderer {
         let path = CGMutablePath()
         path.addLines(between: visible.map { point(for: MKMapPoint($0)) })
         let width = strokeWidth(in: context, zoomScale: zoomScale)
-        stroke(path, color: casingColor, width: casingWidth(for: width), in: context)
         stroke(path, color: lineColor, width: width, in: context)
     }
 }
 
-/// The active route: one even highlight on the road ahead, see-through enough for MapKit's traffic
-/// colors. The driven part is gone.
+/// The active route: one even highlight on the road ahead. The driven part is gone.
 final class NavRouteRenderer: RouteDrawRenderer {
-    static let highlightAlpha: CGFloat = 0.75
-
     /// Meters driven from the start of the line. Moves on one renderer for the whole drive, so
     /// the line is never taken down and rebuilt.
     var traveledDistance: Double = 0 {
@@ -279,6 +276,6 @@ final class NavRouteRenderer: RouteDrawRenderer {
         guard let ahead = visiblePath(from: split, to: end, in: mapRect, margin: width, zoomScale: zoomScale) else {
             return
         }
-        stroke(ahead, color: lineColor.withAlphaComponent(Self.highlightAlpha), width: width, in: context)
+        stroke(ahead, color: lineColor, width: width, in: context)
     }
 }

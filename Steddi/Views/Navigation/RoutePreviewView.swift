@@ -186,7 +186,7 @@ struct RoutePreviewView: View {
         let isActive = indicator.tone == .active
         return HStack(spacing: 6) {
             Image(systemName: indicator.symbol)
-                .font(.system(size: 12, weight: .semibold))
+                .font(SteddiTheme.text(12, .semibold))
             Text(indicator.label)
                 .font(SteddiTheme.body(13, highContrast: highContrast))
                 .lineLimit(1)
@@ -230,11 +230,11 @@ struct RoutePreviewView: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
             .background(
-                RoundedRectangle(cornerRadius: 12)
+                RoundedRectangle(cornerRadius: SteddiTheme.radiusButton)
                     .fill(isSelected ? SteddiTheme.accentSubtle : SteddiTheme.surfaceSecondary)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 12)
+                RoundedRectangle(cornerRadius: SteddiTheme.radiusButton)
                     .stroke(isSelected ? SteddiTheme.accent.opacity(0.3) : .clear, lineWidth: 1)
             )
         }
@@ -328,7 +328,7 @@ enum RoutePreviewLines {
 
 /// Holds a map and reports each time it has a new size. Fitting a line before that has no effect or a wrong one.
 final class SizedMapView: UIView {
-    let map = MKMapView()
+    let map: MKMapView = ThemedMapView(frame: .zero)
     var onResize: (() -> Void)?
     private var fittedSize = CGSize.zero
 
@@ -366,7 +366,6 @@ struct NavigationPreviewMap: UIViewRepresentable {
         view.map.showsUserLocation = true
         view.map.showsCompass = false
         view.map.showsScale = false
-        view.map.overrideUserInterfaceStyle = SteddiTheme.currentThemeMode.mapInterfaceStyle
         view.map.addGestureRecognizer(
             UITapGestureRecognizer(target: coordinator, action: #selector(Coordinator.handleTap(_:)))
         )
@@ -433,15 +432,10 @@ struct NavigationPreviewMap: UIViewRepresentable {
 
         func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
             guard let polyline = overlay as? MKPolyline else { return MKOverlayRenderer(overlay: overlay) }
-            let renderer = CasedPolylineRenderer(polyline: polyline)
-            if lines.indices.contains(selected), polyline === lines[selected] {
-                renderer.strokeColor = SteddiTheme.accentUIColor
-                renderer.lineWidth = 6
-            } else {
-                renderer.strokeColor = SteddiTheme.accentUIColor.withAlphaComponent(0.5)
-                renderer.lineWidth = 5
-                renderer.casingColor = RouteCasing.current.withAlphaComponent(0.35)
-            }
+            let isPicked = lines.indices.contains(selected) && polyline === lines[selected]
+            let renderer = RouteLineRenderer(polyline: polyline)
+            renderer.strokeColor = RouteLook.line(onDarkMap: mapView.isDark, isPicked: isPicked)
+            renderer.lineWidth = isPicked ? 6 : 5
             renderer.lineCap = .round
             renderer.lineJoin = .round
             return renderer

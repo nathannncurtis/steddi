@@ -121,7 +121,7 @@ struct CommuteNotificationsSettingsView: View {
                 .font(.body)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
-                .padding(.horizontal, 24)
+                .padding(.horizontal, SteddiTheme.pageMargin)
 
             Spacer()
 
@@ -139,11 +139,10 @@ struct CommuteNotificationsSettingsView: View {
             } label: {
                 Text("Enable Notifications")
                     .font(.body.weight(.semibold))
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 14)
+                    .frame(maxWidth: .infinity, minHeight: SteddiTheme.mainButtonHeight)
             }
             .buttonStyle(.steddiPrimary)
-            .padding(.horizontal, 24)
+            .padding(.horizontal, SteddiTheme.pageMargin)
 
             Button("Not now") {
                 showPermissionExplainer = false

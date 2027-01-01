@@ -245,9 +245,10 @@ struct EmergencyView: View {
     private var textTitle: String {
         switch (coordinate == nil, emergencyContact.isEmpty) {
         case (true, true): return "Text for Help"
-        case (true, false): return "Text Contact for Help"
+        case (true, false): return "Text \(contactStore.contact.name ?? "Contact") for Help"
         case (false, true): return "Text My Location"
-        case (false, false): return "Text My Location to Contact"
+        case (false, false):
+            return contactStore.contact.name.map { "Text \($0) My Location" } ?? "Text My Location to Contact"
         }
     }
 
@@ -293,9 +294,13 @@ struct EmergencyView: View {
                 Button {
                     call(emergencyContact)
                 } label: {
-                    secondaryLabel("Call \(emergencyContact)", icon: "phone.fill")
+                    secondaryLabel(
+                        "Call \(contactStore.contact.name ?? emergencyContact)", icon: "phone.fill",
+                        detail: contactStore.contact.detail
+                    )
                 }
-                .accessibilityLabel("Call your emergency contact")
+                .accessibilityLabel("Call \(contactStore.contact.name ?? "your emergency contact")")
+                .accessibilityValue(contactStore.contact.detail ?? "")
 
                 Button {
                     showContactSetup = true
@@ -303,7 +308,7 @@ struct EmergencyView: View {
                     Image(systemName: "pencil")
                         .foregroundStyle(SteddiTheme.accent)
                         .frame(width: 52, height: 60)
-                        .background(SteddiTheme.surfaceSecondary, in: RoundedRectangle(cornerRadius: 14))
+                        .background(SteddiTheme.surfaceSecondary, in: RoundedRectangle(cornerRadius: SteddiTheme.radiusButton))
                 }
                 .accessibilityLabel("Change emergency contact")
             }
@@ -387,13 +392,24 @@ struct EmergencyView: View {
             .padding(.vertical, 16)
     }
 
-    private func secondaryLabel(_ title: String, icon: String) -> some View {
-        Label(title, systemImage: icon)
+    private func secondaryLabel(_ title: String, icon: String, detail: String? = nil) -> some View {
+        Label {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                if let detail {
+                    Text(detail)
+                        .font(.footnote)
+                        .foregroundStyle(SteddiTheme.textSecondary)
+                }
+            }
+        } icon: {
+            Image(systemName: icon)
+        }
             .font(.body.weight(.medium))
             .foregroundStyle(SteddiTheme.textPrimary)
             .frame(maxWidth: .infinity, minHeight: 28)
             .padding(.vertical, 16)
-            .background(SteddiTheme.surfaceSecondary, in: RoundedRectangle(cornerRadius: 14))
+            .background(SteddiTheme.surfaceSecondary, in: RoundedRectangle(cornerRadius: SteddiTheme.radiusButton))
     }
 
     // MARK: - Actions
@@ -443,9 +459,16 @@ struct EmergencyContactView: View {
     private var emergencyContact: String { contactStore.phone }
 
     var body: some View {
-        Form {
+        SteddiForm {
             Section {
-                TextField("Phone number", text: Binding(get: { contactStore.phone }, set: { contactStore.save($0) }))
+                if let name = contactStore.contact.name {
+                    LabeledContent(name, value: contactStore.contact.label ?? "")
+                }
+                TextField("Phone number", text: Binding(
+                    get: { contactStore.phone },
+                    // The field also reports the number it already shows, which must not drop the name.
+                    set: { if $0 != contactStore.phone { contactStore.save($0) } }
+                ))
                     .keyboardType(.phonePad)
                     .textContentType(.telephoneNumber)
                 Button {
@@ -466,6 +489,7 @@ struct EmergencyContactView: View {
             if !emergencyContact.isEmpty {
                 Section {
                     Button("Remove Contact", role: .destructive) { contactStore.save("") }
+                        .foregroundStyle(SteddiTheme.warmRedText)
                 }
             }
         }
@@ -473,9 +497,9 @@ struct EmergencyContactView: View {
         .navigationTitle("Emergency Contact")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showPicker) {
-            OnboardingContactPicker { phone in
+            OnboardingContactPicker { contact in
                 showPicker = false
-                if let phone { contactStore.save(phone) }
+                if let contact { contactStore.save(contact) }
             }
             .ignoresSafeArea()
         }

@@ -74,6 +74,80 @@ struct NowPlayingServiceTests {
     }
 }
 
+@Suite("Permission for Apple Music")
+@MainActor
+struct MusicAccessTests {
+    @MainActor private final class Phone {
+        var status = MPMediaLibraryAuthorizationStatus.notDetermined
+        var answer = MPMediaLibraryAuthorizationStatus.authorized
+        var isWanted = true
+        var playerUses = 0
+
+        var access: MusicAccess {
+            MusicAccess(
+                status: { self.status }, ask: { self.status = self.answer }, isWanted: { self.isWanted },
+                player: {
+                    self.playerUses += 1
+                    return MPMusicPlayerController.systemMusicPlayer
+                }
+            )
+        }
+    }
+
+    private func drive(_ service: NowPlayingService) {
+        service.registerCommands()
+        service.startObserving()
+        _ = service.heard()
+        _ = service.musicPosition
+        service.togglePlayPause()
+        service.beginSeeking(forward: true)
+        service.endSeeking()
+        service.stopObserving()
+    }
+
+    @Test("A drive never brings up the question about Apple Music")
+    func driveNeverAsks() {
+        let phone = Phone()
+        drive(NowPlayingService(access: phone.access))
+        #expect(phone.playerUses == 0)
+        phone.status = .denied
+        drive(NowPlayingService(access: phone.access))
+        #expect(phone.playerUses == 0)
+    }
+
+    @Test("With the song switched off, Apple Music is left alone")
+    func switchedOff() {
+        let phone = Phone()
+        phone.status = .authorized
+        phone.isWanted = false
+        drive(NowPlayingService(access: phone.access))
+        #expect(phone.playerUses == 0)
+    }
+
+    @Test("After a yes, the songs are followed, also by a screen that was already open")
+    func saidYes() async {
+        let phone = Phone()
+        let service = NowPlayingService(access: phone.access)
+        service.startObserving()
+        #expect(AppleMusicStep(service.musicStatus) == .ask)
+        await service.askForMusic()
+        #expect(AppleMusicStep(service.musicStatus) == .done)
+        #expect(phone.playerUses == 1)
+        service.stopObserving()
+    }
+
+    @Test("After a no, the row in Settings leads to iPhone Settings")
+    func saidNo() async {
+        let phone = Phone()
+        phone.answer = .denied
+        let service = NowPlayingService(access: phone.access)
+        await service.askForMusic()
+        #expect(AppleMusicStep(service.musicStatus) == .openSettings)
+        #expect(AppleMusicStep(.restricted) == .openSettings)
+        #expect(phone.playerUses == 0)
+    }
+}
+
 @Suite("Whose audio is playing")
 struct NowPlayingJudgeTests {
     private let start = Date(timeIntervalSince1970: 1_780_000_000)

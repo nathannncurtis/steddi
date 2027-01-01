@@ -175,8 +175,8 @@ struct NoGoZoneEditorView: View {
             modeButton(.namedRoad, "Road", "signpost.right.fill")
         }
         .padding(10)
-        .mapGlassScrim(in: RoundedRectangle(cornerRadius: 14))
-        .steddiGlass(in: RoundedRectangle(cornerRadius: 14))
+        .mapGlassScrim(in: RoundedRectangle(cornerRadius: SteddiTheme.radiusButton))
+        .steddiGlass(in: RoundedRectangle(cornerRadius: SteddiTheme.radiusButton))
         .padding(.horizontal, 16)
         .padding(.top, 10)
         .fixedSize(horizontal: false, vertical: true)
@@ -214,7 +214,7 @@ struct NoGoZoneEditorView: View {
         .mapGlassScrim(in: bottomCardShape)
         .steddiGlass(in: bottomCardShape)
         .clipShape(bottomCardShape)
-        .shadow(color: .black.opacity(0.3), radius: 16, y: -4)
+        .floatingShadow(rising: true)
     }
 
     private var cardRows: some View {
@@ -242,7 +242,7 @@ struct NoGoZoneEditorView: View {
                     .focused($focus, equals: .name)
                     .font(SteddiTheme.body(15))
                     .padding(10)
-                    .background(SteddiTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 10))
+                    .background(SteddiTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: SteddiTheme.radiusSmall))
             }
 
             timeWindowControls
@@ -275,26 +275,25 @@ struct NoGoZoneEditorView: View {
                 .focused($focus, equals: .road)
                 .font(SteddiTheme.body(15))
                 .padding(10)
-                .background(SteddiTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 10))
+                .background(SteddiTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: SteddiTheme.radiusSmall))
             HStack(spacing: 10) {
                 TextField("From (e.g. 'Main St')", text: $roadStart)
                     .focused($focus, equals: .from)
                     .font(SteddiTheme.body(14))
                     .padding(10)
-                    .background(SteddiTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 10))
+                    .background(SteddiTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: SteddiTheme.radiusSmall))
                 TextField("To (e.g. 'Route 17')", text: $roadEnd)
                     .focused($focus, equals: .to)
                     .font(SteddiTheme.body(14))
                     .padding(10)
-                    .background(SteddiTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 10))
+                    .background(SteddiTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: SteddiTheme.radiusSmall))
             }
             Button {
                 resolveNamedRoad()
             } label: {
                 Text("Find road")
                     .font(SteddiTheme.body(15).weight(.semibold))
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 10)
+                    .frame(maxWidth: .infinity, minHeight: SteddiTheme.mainButtonHeight)
             }
             .buttonStyle(.steddiPrimary)
             .disabled(roadName.isEmpty || roadStart.isEmpty || roadEnd.isEmpty || isSnapping)
@@ -345,9 +344,8 @@ struct NoGoZoneEditorView: View {
             Text(title)
                 .font(SteddiTheme.body(15).weight(.medium))
                 .foregroundStyle(isEnabled ? SteddiTheme.textPrimary : SteddiTheme.textMuted)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 10)
-                .background(SteddiTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 10))
+                .frame(maxWidth: .infinity, minHeight: SteddiTheme.mainButtonHeight)
+                .background(SteddiTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: SteddiTheme.radiusSmall))
         }
         .disabled(!isEnabled)
     }
@@ -412,8 +410,8 @@ struct NoGoZoneEditorView: View {
                 }
             }
             .padding(12)
-            .mapGlassScrim(in: RoundedRectangle(cornerRadius: 12))
-            .steddiGlass(in: RoundedRectangle(cornerRadius: 12))
+            .mapGlassScrim(in: RoundedRectangle(cornerRadius: SteddiTheme.radiusButton))
+            .steddiGlass(in: RoundedRectangle(cornerRadius: SteddiTheme.radiusButton))
             .padding(.horizontal, 16)
             .padding(.top, 8)
 
@@ -424,8 +422,8 @@ struct NoGoZoneEditorView: View {
                     .font(.callout)
                     .foregroundStyle(SteddiTheme.textPrimary)
                     .padding(.horizontal, 16).padding(.vertical, 10)
-                    .mapGlassScrim(in: RoundedRectangle(cornerRadius: 12))
-                    .steddiGlass(in: RoundedRectangle(cornerRadius: 12))
+                    .mapGlassScrim(in: RoundedRectangle(cornerRadius: SteddiTheme.radiusButton))
+                    .steddiGlass(in: RoundedRectangle(cornerRadius: SteddiTheme.radiusButton))
                     .padding(.horizontal, 16)
                     .padding(.top, 4)
             }
@@ -455,8 +453,8 @@ struct NoGoZoneEditorView: View {
                     }
                 }
                 .frame(maxHeight: 200)
-                .mapGlassScrim(in: RoundedRectangle(cornerRadius: 12))
-                .steddiGlass(in: RoundedRectangle(cornerRadius: 12))
+                .mapGlassScrim(in: RoundedRectangle(cornerRadius: SteddiTheme.radiusButton))
+                .steddiGlass(in: RoundedRectangle(cornerRadius: SteddiTheme.radiusButton))
                 .padding(.horizontal, 16)
                 .padding(.top, 4)
             }

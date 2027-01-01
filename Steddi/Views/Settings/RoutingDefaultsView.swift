@@ -25,7 +25,7 @@ struct RoutingDefaultsView: View {
     }
 
     var body: some View {
-        List {
+        SteddiList {
             Section {
                 Toggle("Avoid tolls", isOn: $avoidsTolls)
                 Toggle("Avoid highways", isOn: $avoidsHighways)

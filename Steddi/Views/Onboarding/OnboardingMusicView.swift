@@ -1,9 +1,10 @@
 import SwiftUI
 
-/// The music beat of onboarding: optionally connect Spotify.
+/// The music beat of onboarding: optionally show Apple Music songs and connect Spotify.
 struct OnboardingMusicView: View {
     @Bindable var coordinator: OnboardingCoordinator
     var account: SpotifyAccount = .shared
+    var music: NowPlayingService = .shared
 
     @Environment(\.webAuthenticationSession) private var webAuthenticationSession
 
@@ -14,26 +15,41 @@ struct OnboardingMusicView: View {
                                 onSurface: OnboardingShowcaseFrost.surface).color
     }
 
+    private var musicStep: AppleMusicStep { AppleMusicStep(music.musicStatus) }
+    private var isReady: Bool { isConnected || musicStep == .done }
+
+    private var message: String {
+        switch (musicStep, isConnected) {
+        case (.done, true): return "The song you play in Apple Music or Spotify shows on the map while you drive."
+        case (.done, false): return "Your Apple Music songs show on the map while you drive. You can connect Spotify too."
+        case (_, true): return "The song you play in Spotify shows on the map while you drive."
+        case (.openSettings, false): return "Apple Music is off. You can turn it on later in Settings, and connect Spotify here."
+        case (.ask, false): return "Steddi can show your song while you drive, also in CarPlay. You can do this later in Settings."
+        }
+    }
+
     var body: some View {
         VStack(spacing: 20) {
-            Image(systemName: isConnected ? "checkmark.circle.fill" : "music.note")
+            Image(systemName: isReady ? "checkmark.circle.fill" : "music.note")
                 .font(.system(size: 64))
                 .foregroundStyle(glyphAccent)
                 .accessibilityHidden(true)
 
             VStack(spacing: 10) {
-                Text(isConnected ? "Spotify connected" : "Your music on the map")
+                Text(isReady ? "Your music is on the map" : "Your music on the map")
                     .font(.title2.weight(.bold))
                     .multilineTextAlignment(.center)
                     .foregroundStyle(SteddiTheme.onboardingTextPrimary)
 
-                Text(isConnected
-                     ? "The song you play shows on the map while you drive."
-                     : "Steddi can show your song while you drive, also in CarPlay. Apple Music works already. Connect Spotify here, or later in Settings.")
+                Text(message)
                     .font(.body)
                     .foregroundStyle(SteddiTheme.onboardingTextSecondary)
                     .multilineTextAlignment(.center)
                     .minimumScaleFactor(0.7)
+            }
+
+            if musicStep == .ask {
+                choice("Show Apple Music songs") { await music.askForMusic() }
             }
 
             SpotifyLogo(height: 32)
@@ -48,28 +64,34 @@ struct OnboardingMusicView: View {
             }
 
             if !isConnected {
-                Button {
-                    HapticService.shared.fire(.uiToggle)
-                    Task { await account.connect(with: webAuthenticationSession) }
-                } label: {
-                    Text(account.isConnecting ? "Connecting" : "Connect Spotify")
-                        .font(.headline)
-                        .foregroundStyle(coordinator.selectedAccent.contrastingGlyph)
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                        .contentShape(Capsule())
+                choice(account.isConnecting ? "Connecting" : "Connect Spotify") {
+                    await account.connect(with: webAuthenticationSession)
                 }
-                .buttonStyle(.plain)
-                .steddiGlass(
-                    tint: coordinator.selectedAccent.color,
-                    interactive: true,
-                    in: Capsule(),
-                    fallbackFill: coordinator.selectedAccent.color,
-                    fallbackProminent: true
-                )
                 .disabled(account.isConnecting)
             }
         }
         .padding(28)
         .dynamicTypeSize(...DynamicTypeSize.accessibility3)
+    }
+
+    private func choice(_ title: String, action: @escaping @MainActor () async -> Void) -> some View {
+        Button {
+            HapticService.shared.fire(.uiToggle)
+            Task { await action() }
+        } label: {
+            Text(title)
+                .font(.headline)
+                .foregroundStyle(coordinator.selectedAccent.contrastingGlyph)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .steddiGlass(
+            tint: coordinator.selectedAccent.color,
+            interactive: true,
+            in: Capsule(),
+            fallbackFill: coordinator.selectedAccent.color,
+            fallbackProminent: true
+        )
     }
 }

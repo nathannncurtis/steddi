@@ -65,9 +65,8 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         // the full set, so the two registrants can never clobber each other via
         // interleaved read-modify-writes against the shared global set. We
         // deliberately do NOT request notification permission here — per the
-        // onboarding spec it is never asked at first launch; the
-        // arrival/SAVE_ROUTE prompt is deferred to the first arrival (HomeView),
-        // mirroring the in-context location/commute flows.
+        // onboarding spec it is never asked at first launch, but with the
+        // first commute.
         CommuteNotificationCenter.registerAllCategories()
         ArrivalNotificationService.shared.setupDelegate()
 
@@ -131,6 +130,14 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
             NavigationStateManager.shared.reconcileWidgetSessionAtLaunch()
 
             driveSession.attach()
+            var moment = CalmMoment()
+            ThemeEngine.shared.isCalm = { [driveSession] in
+                guard let engine = driveSession.drive?.engine, engine.isNavigating else { return nil }
+                return moment.isCalm(
+                    turn: engine.currentStepIndex, metersToTurn: engine.stepDistanceRaw,
+                    speedMPS: engine.currentSpeedMph / 2.23694, at: Date()
+                )
+            }
             tripRoads.registerBackgroundTask()
         }
 

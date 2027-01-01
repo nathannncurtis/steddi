@@ -30,12 +30,15 @@ struct SteddiMapView: UIViewControllerRepresentable {
     /// Active conditions for the displayed route, rendered as map badges.
     var roadConditions: [RoadCondition] = []
     var home: HomeMapState?
+    /// Where the map is when it first appears. Without it, the map flies in once there is a position.
+    var opensAt: CLLocationCoordinate2D?
     let onLongPress: (CLLocationCoordinate2D) -> Void
 
     func makeUIViewController(context: Context) -> SteddiMapContainer {
         let vc = SteddiMapContainer()
         vc.onLongPress = onLongPress
         vc.home = home
+        vc.opensAt = opensAt
         home?.onRecenter = { [weak vc] in vc?.recenter() }
         vc.view.insetsLayoutMarginsFromSafeArea = false
         return vc
@@ -75,6 +78,7 @@ class SteddiMapContainer: UIViewController, UIGestureRecognizerDelegate {
 
     private var mapView: MKMapView!
     var home: HomeMapState?
+    var opensAt: CLLocationCoordinate2D?
     private(set) var follower: NavMapFollower?
     var isInNavigation: Bool { follower?.isActive ?? false }
     private var currentIs3D = true
@@ -139,18 +143,14 @@ class SteddiMapContainer: UIViewController, UIGestureRecognizerDelegate {
 
         // Show user location with custom puck (handled in delegate)
         mapView.showsUserLocation = true
+        mapView.tintColor = .systemBlue
 
         // Hide ornaments that clash with Steddi UI
         mapView.showsCompass = false
         mapView.showsScale = false
 
         // Match the bottom sheet color so there's no visible gap below the sheet
-        let sheetColor = UIColor { traits in
-            traits.userInterfaceStyle == .dark
-                ? UIColor(red: 0.11, green: 0.10, blue: 0.09, alpha: 1)
-                : UIColor(red: 0.98, green: 0.97, blue: 0.96, alpha: 1)
-        }
-        view.backgroundColor = sheetColor
+        view.backgroundColor = UIColor(SteddiTheme.surfacePrimary)
 
         view.addSubview(mapView)
 
@@ -179,6 +179,11 @@ class SteddiMapContainer: UIViewController, UIGestureRecognizerDelegate {
         NotificationCenter.default.addObserver(self, selector: #selector(appDidEnterBackground), name: UIApplication.didEnterBackgroundNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(appWillEnterForeground), name: UIApplication.willEnterForegroundNotification, object: nil)
 
+        if let opensAt {
+            mapView.setRegion(
+                MKCoordinateRegion(center: opensAt, latitudinalMeters: 1500, longitudinalMeters: 1500), animated: false
+            )
+        }
         mapView.setUserTrackingMode(.follow, animated: false)
 
         let follower = NavMapFollower(map: mapView, tracesRoute: true, publishesState: true)

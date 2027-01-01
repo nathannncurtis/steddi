@@ -137,7 +137,8 @@ struct DataEraserTests {
         let personal = [
             CommuteNotificationCenter.cooldownKey(commuteId: commute.id),
             CommuteETABaseline.key(commuteId: commute.id, direction: .originToDestination),
-            PendingRouteSaveStore.key
+            PendingRouteSaveStore.key,
+            SunPlace.key
         ]
         personal.forEach { fixture.defaults.set("value", forKey: $0) }
         fixture.vault.value = "555-010-0199"

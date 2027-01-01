@@ -66,7 +66,7 @@ struct TripEditorView: View {
     }
 
     private var editor: some View {
-        Form {
+        SteddiForm {
             Section("Trip") {
                 TextField("Trip name", text: $trip.name)
 
@@ -120,6 +120,7 @@ struct TripEditorView: View {
                 Button("Delete Trip", role: .destructive) {
                     deletion = TripEditing.deletionRequest(for: trip, isDriving: isDriving)
                 }
+                .foregroundStyle(SteddiTheme.warmRedText)
             }
         }
         .navigationTitle(trip.name)
@@ -232,7 +233,7 @@ struct TripStopEditorView: View {
     @State private var showPlacePicker = false
 
     var body: some View {
-        Form {
+        SteddiForm {
             Section("Stop") {
                 TextField("Name", text: $stop.name)
                 Button {
@@ -265,6 +266,7 @@ struct TripStopEditorView: View {
                             route.modelContext?.delete(route)
                         }
                         .font(.caption)
+                        .foregroundStyle(SteddiTheme.warmRedText)
                     }
                 } else {
                     Text("No saved route — live routing is used for this leg")

@@ -304,7 +304,9 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
         guard let line = overlay as? MKPolyline,
               let index = previewLines.firstIndex(where: { $0 === line }) else { return nil }
         let renderer = MKPolylineRenderer(polyline: line)
-        renderer.strokeColor = index == selectedPreview ? SteddiTheme.accentUIColor : .systemGray
+        renderer.strokeColor = index == selectedPreview
+            ? RouteLook.line(onDarkMap: mapView?.isDark ?? true)
+            : UIColor.systemGray.withAlphaComponent(RouteLook.otherAlpha)
         renderer.lineWidth = index == selectedPreview ? 8 : 5
         return renderer
     }

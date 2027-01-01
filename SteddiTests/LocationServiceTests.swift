@@ -32,7 +32,7 @@ struct LocationServiceTests {
             of: driven(8), near: CLLocationCoordinate2D(latitude: 40.002, longitude: -100)
         ) == nil)
     }
-    private let service = LocationService(refreshWeather: { _ in })
+    private let service = LocationService(refreshWeather: { _ in }, refreshColors: {})
 
     @Test("Outside a drive, Emergency gets the phone's best position, and only while it is open")
     func emergencyAccuracy() {
@@ -168,7 +168,7 @@ struct LocationServiceTests {
     @Test("Precise Location off: a start asks for it first, and goes ahead when it is allowed")
     func asksForPreciseLocation() async {
         let access = Access()
-        let service = LocationService(refreshWeather: { _ in }, access: access.asLocationAccess)
+        let service = LocationService(refreshWeather: { _ in }, refreshColors: {}, access: access.asLocationAccess)
         service.ingest([fix(at: Date())])
         let position = await service.freshLocation(timeout: 0)
         #expect(position != nil)
@@ -180,7 +180,7 @@ struct LocationServiceTests {
     func preciseLocationRefused() async {
         let access = Access()
         access.allowsPrecise = false
-        let service = LocationService(refreshWeather: { _ in }, access: access.asLocationAccess)
+        let service = LocationService(refreshWeather: { _ in }, refreshColors: {}, access: access.asLocationAccess)
         let began = Date()
         let first = await service.freshLocation(timeout: 30)
         let second = await service.freshLocation(timeout: 30)
@@ -193,7 +193,7 @@ struct LocationServiceTests {
     func noPreciseQuestionWithoutAccess() async {
         let access = Access()
         access.status = .denied
-        let service = LocationService(refreshWeather: { _ in }, access: access.asLocationAccess)
+        let service = LocationService(refreshWeather: { _ in }, refreshColors: {}, access: access.asLocationAccess)
         let position = await service.freshLocation(timeout: 0)
         #expect(position == nil)
         #expect(access.questions == 0)

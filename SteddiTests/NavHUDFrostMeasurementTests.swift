@@ -267,18 +267,9 @@ struct NavHUDFrostMeasurementTests {
     /// floor plus headroom).
     private let bannerGlyphMargin: Double = 4.0
 
-    /// Every camera-kind surface color the banner tints its glass with. The
-    /// mobile-trap kind tracks the LIVE accent, so it's enumerated across every
-    /// accent — the banner must clear AA for whichever accent is selected.
+    /// Every camera-kind surface color the banner tints its glass with.
     private var cameraKinds: [(name: String, rgb: RGBColor)] {
-        var kinds: [(String, RGBColor)] = [
-            ("speedCamera/amber", SteddiTheme.warningAmberRGB),
-            ("redLightCamera/warmRed", SteddiTheme.warmRedRGB),
-        ]
-        for accent in SteddiTheme.AccentOption.allCases {
-            kinds.append(("mobileSpeedTrap/\(accent.rawValue)", accent.rgb))
-        }
-        return kinds
+        CameraReportKind.allCases.map { ($0.rawValue, $0.kindRGB) }
     }
 
     /// The DARK-theme banner surface MODEL — independent of the live theme so the

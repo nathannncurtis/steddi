@@ -22,7 +22,7 @@ struct PlaceIconPickerView: View {
                 } label: {
                     VStack(spacing: 4) {
                         Image(systemName: option.symbol)
-                            .font(.system(size: 20, weight: .semibold))
+                            .font(SteddiTheme.text(20, .semibold))
                             .foregroundStyle(isSelected ? SteddiTheme.onAccent : SteddiTheme.accent)
                             .frame(width: 44, height: 44)
                             .background(

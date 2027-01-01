@@ -5,8 +5,6 @@ struct CarPlaySpeedometer: View {
     let engine: @MainActor () -> NavigationEngine?
     let location: @MainActor () -> LocationService?
 
-    @State private var themeRevision = 0
-
     var body: some View {
         // The car is often connected before a drive exists, so this looks again every second and keeps its size.
         TimelineView(.periodic(from: .now, by: 1)) { _ in
@@ -14,20 +12,14 @@ struct CarPlaySpeedometer: View {
             NavSpeedometer(
                 readout: engine.map { NavReadout(engine: $0, session: nil) } ?? NavReadout(),
                 gps: engine.map { NavGPS.current(engine: $0, location: location()) } ?? .waiting, size: 60,
-                highContrast: DisplayModeService.shared.useHighContrast
+                highContrast: DisplayModeService.shared.useHighContrast, card: .car
             )
         }
-        .environment(\.glassRevision, themeRevision)
-        .onReceive(NotificationCenter.default.publisher(for: .steddiDynamicThemeUpdated)) { _ in themeRevision += 1 }
     }
 }
 
 struct CarPlayWeather: View {
-    @State private var themeRevision = 0
-
     var body: some View {
-        WeatherChip(highContrast: DisplayModeService.shared.useHighContrast)
-            .environment(\.glassRevision, themeRevision)
-            .onReceive(NotificationCenter.default.publisher(for: .steddiDynamicThemeUpdated)) { _ in themeRevision += 1 }
+        WeatherChip(highContrast: DisplayModeService.shared.useHighContrast, card: .car)
     }
 }

@@ -65,7 +65,7 @@ struct SteddiRoutePrefBadge: View {
         }
         .legibleOverMap()
         .padding(.horizontal, 12)
-        .padding(.vertical, 6)
+        .padding(.vertical, 7)
         .mapGlassScrim(in: Capsule())
         .steddiGlass(tint: nil, interactive: false, in: Capsule(), fallbackStrokeOpacity: 0.25)
         .overlay(

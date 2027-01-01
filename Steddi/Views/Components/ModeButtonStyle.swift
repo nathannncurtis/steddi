@@ -23,7 +23,7 @@ struct ModeButtonStyle: ButtonStyle {
             .padding(.vertical, 9)
             .frame(maxWidth: .infinity)
             .background(
-                RoundedRectangle(cornerRadius: 10)
+                RoundedRectangle(cornerRadius: SteddiTheme.radiusSmall)
                     .fill(isSelected ? SteddiTheme.accentBrand : SteddiTheme.surfaceElevated)
             )
             .opacity(configuration.isPressed ? 0.7 : 1)
