@@ -515,6 +515,21 @@ struct CarPlayDriveCoordinatorTests {
         #expect(failed)
     }
 
+    @Test("The next-stop question closed without an answer is asked again")
+    func closeNextStop() async throws {
+        let (h, car) = await atFirstStop()
+        let alert = try #require(surface.alert)
+        surface.clearLog()
+        car.alertClosed(alert)
+        #expect(surface.log.contains("alert"))
+        #expect(h.session.awaitingNextLeg)
+
+        car.alertAccepted(alert)
+        surface.clearLog()
+        car.alertClosed(alert)
+        #expect(!surface.log.contains("alert"))
+    }
+
     @Test("Ending the trip at a stop pauses it")
     func endTripAtStop() async throws {
         let (h, car) = await atFirstStop()
@@ -559,6 +574,19 @@ struct CarPlayDriveCoordinatorTests {
         suggest(h, faster)
         car.refresh()
         car.alertDeclined(try #require(surface.alert))
+        #expect(h.mirror.rerouteSuggestion == nil)
+        #expect(h.mirror.isRerouteSuppressed(routeID: faster, savingsSeconds: 360))
+    }
+
+    @Test("Closing the faster route without an answer counts as staying")
+    func closeFasterRoute() async throws {
+        let h = await started()
+        let car = coordinator(h)
+        car.start()
+        let faster = UUID()
+        suggest(h, faster)
+        car.refresh()
+        car.alertClosed(try #require(surface.alert))
         #expect(h.mirror.rerouteSuggestion == nil)
         #expect(h.mirror.isRerouteSuppressed(routeID: faster, savingsSeconds: 360))
     }

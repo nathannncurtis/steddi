@@ -3,12 +3,15 @@ import CoreLocation
 
 /// One maneuver as CarPlay needs it.
 struct CarPlayManeuver: Equatable {
+    /// Below zero for "Continue on", which asks for nothing.
     let id: Int
     /// Longest first; the car picks the longest that fits.
     let instructions: [String]
     let symbol: String
     let leadMeters: Double
     let leadSeconds: TimeInterval
+
+    var isCruise: Bool { id < 0 }
 }
 
 struct CarPlayEstimate: Equatable {

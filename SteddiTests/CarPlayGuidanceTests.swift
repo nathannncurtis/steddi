@@ -48,7 +48,7 @@ struct CarPlayGuidanceTests {
         #expect(shown.count == 1)
         #expect(shown.first?.instructions.first == "Continue on Highway 9")
         #expect(shown.first?.symbol == "arrow.up")
-        #expect(shown.first?.id != 3)
+        #expect(shown.first?.isCruise == true)
     }
 
     @Test("A turn comes with the one after it only when that follows at once")
@@ -58,6 +58,7 @@ struct CarPlayGuidanceTests {
         let far = maneuver("Take exit 12", kind: .exit, side: .right, id: 2, along: 40_000)
         let shown = CarPlayGuidance.maneuvers(from: [first, close], cruising: nil)
         #expect(shown.map(\.id) == [1, 2])
+        #expect(!shown.contains(where: \.isCruise))
         #expect(shown.first?.leadMeters == 500)
         #expect(shown.first?.leadSeconds == 40)
         #expect(CarPlayGuidance.maneuvers(from: [first, far], cruising: nil).map(\.id) == [1])
@@ -109,6 +110,54 @@ struct CarPlayGuidanceTests {
                 #expect(NavigationEngine.minutesLeft(until: arrival, now: now) == 36)
             }
         }
+    }
+
+    @Test("End asks once in the car, and ignores a tap that was meant for the map arrows")
+    func endButton() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        var button = CarPlayEndButton()
+        func tap(_ seconds: Double, arrived: Bool = false) -> Bool {
+            button.tap(at: now.addingTimeInterval(seconds), hasArrived: arrived)
+        }
+        button.arrowsClosed(at: now)
+        let late = tap(1)
+        #expect(!late)
+        #expect(button.title == "End")
+        let first = tap(2)
+        #expect(!first)
+        #expect(button.title == "End?")
+        let second = tap(4)
+        #expect(second)
+
+        let again = tap(10)
+        #expect(!again)
+        button.disarm()
+        #expect(button.title == "End")
+        let arrived = tap(20, arrived: true)
+        #expect(arrived)
+    }
+
+    @Test("The buttons that start a drive hide only on the move, and come back at a stop")
+    func idleBar() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        var bar = CarPlayIdleBar()
+        func drive(_ mph: Double, _ seconds: ClosedRange<Int>) {
+            for second in seconds { bar.update(mph: mph, at: now.addingTimeInterval(Double(second))) }
+        }
+        drive(0, 0...100)
+        #expect(!bar.hides)
+        drive(25, 101...130)
+        #expect(!bar.hides)
+        drive(25, 131...131)
+        #expect(bar.hides)
+        drive(10, 132...200)
+        #expect(bar.hides)
+        drive(0, 201...205)
+        #expect(bar.hides)
+        drive(0, 206...206)
+        #expect(!bar.hides)
+        drive(25, 207...210)
+        #expect(!bar.hides)
     }
 
     @Test("A failed start says why: trying again is offered only for a real wait")

@@ -132,6 +132,8 @@ final class CarPlayDriveCoordinator {
 
     // MARK: - Commands from the car
 
+    var hasArrived: Bool { session.phase == .arrived }
+
     func endTapped() {
         end(.userEnded)
     }
@@ -403,6 +405,17 @@ final class CarPlayDriveCoordinator {
             arrivedName = nil
         }
         refresh()
+    }
+
+    /// Closed without an answer. A stop still needs one, so it asks again; for the rest closing means no.
+    func alertClosed(_ closed: CarPlayAlert) {
+        guard closed.key == alert?.key else { return }
+        if case .nextLeg = closed {
+            alert = nil
+            refresh()
+        } else {
+            alertDeclined(closed)
+        }
     }
 
     func alertDeclined(_ answered: CarPlayAlert) {
