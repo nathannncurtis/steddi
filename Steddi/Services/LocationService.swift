@@ -94,9 +94,11 @@ final class LocationService {
         didSet { if !isNavigationMode { locationManager.desiredAccuracy = restingAccuracy } }
     }
     private var restingAccuracy: CLLocationAccuracy {
-        wantsBestPosition ? kCLLocationAccuracyBest : kCLLocationAccuracyHundredMeters
+        wantsBestPosition || freshRequests > 0 ? kCLLocationAccuracyBest : kCLLocationAccuracyHundredMeters
     }
     var desiredAccuracy: CLLocationAccuracy { locationManager.desiredAccuracy }
+    /// Callers waiting for a good position. One that is done must not lower the accuracy for the others.
+    @ObservationIgnored private var freshRequests = 0
     @ObservationIgnored private var hasAskedPermission = false
     @ObservationIgnored private var askedForFullAccuracyAt: Date?
 
@@ -126,7 +128,16 @@ final class LocationService {
         delegate.onLocations = { [weak self] locations in
             self?.ingest(locations)
         }
-        delegate.onAuthChange = { [weak self] in self?.readAccess() }
+        delegate.onAuthChange = { [weak self] in self?.accessChanged() }
+    }
+
+    /// Location turned on again, maybe mid-drive, has to bring the positions back.
+    private func accessChanged() {
+        let wasAllowed = isAllowed
+        readAccess()
+        guard isAllowed, !wasAllowed, updatingSince != nil else { return }
+        updatingSince = Date()
+        locationManager.startUpdatingLocation()
     }
 
     private func readAccess() {
@@ -161,6 +172,8 @@ final class LocationService {
         locationManager.desiredAccuracy = kCLLocationAccuracyBestForNavigation
         locationManager.allowsBackgroundLocationUpdates = true
         askForRelaunch()
+        // Only updates started while background updates are allowed keep the app running behind a locked phone.
+        startUpdating()
         Task { await askForFullAccuracy() }
     }
 
@@ -236,8 +249,10 @@ final class LocationService {
         timeout: TimeInterval = 10
     ) async -> CLLocation? {
         startUpdating()
-        if !isNavigationMode { locationManager.desiredAccuracy = kCLLocationAccuracyBest }
+        freshRequests += 1
+        if !isNavigationMode { locationManager.desiredAccuracy = restingAccuracy }
         defer {
+            freshRequests -= 1
             if !isNavigationMode { locationManager.desiredAccuracy = restingAccuracy }
         }
 
@@ -371,6 +386,9 @@ private final class LocationDelegate: NSObject, CLLocationManagerDelegate {
     nonisolated func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         MainActor.assumeIsolated { onLocations?(locations) }
     }
+
+    /// Core Location requires this method, and goes on trying by itself.
+    nonisolated func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {}
 
     nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         MainActor.assumeIsolated { onAuthChange?() }
