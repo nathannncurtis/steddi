@@ -107,6 +107,17 @@ struct CarPlayDriveCoordinatorTests {
 
     // MARK: - Connecting
 
+    @Test("At a red light the car shows the same steady distance to the turn as the phone")
+    func steadyAtALight() async {
+        let h = await started()
+        h.drive(from: 0, to: 500)
+        let car = coordinator(h)
+        car.start()
+        h.engine.stepDistanceRaw = 91
+        car.refresh()
+        #expect(surface.maneuverMeters == 91)
+    }
+
     @Test("Plugged in mid-drive: the turn ahead and the distance to it show at once")
     func connectMidDrive() async throws {
         let h = await started()
@@ -117,9 +128,8 @@ struct CarPlayDriveCoordinatorTests {
         #expect(surface.count("begin:Work") == 1)
         #expect(surface.maneuvers == CarPlayGuidance.maneuvers(from: h.engine))
         #expect(surface.maneuvers.first?.instructions.first == h.engine.instruction)
-        let along = try #require(h.engine.currentManeuver?.along)
-        let pose = try #require(h.engine.navPose?.distanceAlongRoute)
-        #expect(surface.maneuverMeters == along - pose)
+        #expect(h.engine.stepDistanceRaw > 0)
+        #expect(surface.maneuverMeters == h.engine.stepDistanceRaw)
         #expect(surface.tripMeters == h.engine.distanceRemainingMeters)
     }
 
@@ -377,6 +387,36 @@ struct CarPlayDriveCoordinatorTests {
             return
         }
         #expect(eta == "1 hr 35 min")
+    }
+
+    @Test("The split view's button names the place it starts to")
+    func dashboardNamesThePlace() {
+        let h = DriveHarness()
+        let toWork = CarPlayCommuteRow.Choice(
+            direction: .originToDestination, title: "To Work", detail: "about 32 min"
+        )
+        let buttons = CarPlayDashboardDelegate.buttons(
+            for: h.session, accent: "sage", locationProblem: nil, commute: toWork
+        )
+        #expect(buttons.kind == .shortcuts(toWork))
+    }
+
+    @Test("The full screen gets what the split view found once, while it is fresh and the car is still there")
+    func foundStart() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        func leave() {
+            CarPlayFoundStart.leave(CarPlayFoundStart(
+                name: "Work", outcome: .failed(.noLocation), place: DriveTestRoad.fix(east: 0, at: now), foundAt: now
+            ))
+        }
+        let here = DriveTestRoad.fix(east: 20, at: now)
+        leave()
+        #expect(CarPlayFoundStart.take(at: here, now: now.addingTimeInterval(5))?.name == "Work")
+        #expect(CarPlayFoundStart.take(at: here, now: now.addingTimeInterval(5)) == nil)
+        leave()
+        #expect(CarPlayFoundStart.take(at: here, now: now.addingTimeInterval(121)) == nil)
+        leave()
+        #expect(CarPlayFoundStart.take(at: DriveTestRoad.fix(east: 200, at: now), now: now) == nil)
     }
 
     // MARK: - Ending
@@ -642,5 +682,122 @@ struct CarPlayDriveCoordinatorTests {
             Issue.record("expected the waiting faster route to return")
             return
         }
+    }
+
+    private func camera(_ id: String = "osm-1", at meters: Double = 200) -> SpeedCameraAlert {
+        SpeedCameraAlert(
+            alertID: id, kind: .speedCamera, coordinate: DriveTestRoad.point(east: 1_000), distanceMeters: meters
+        )
+    }
+
+    @Test("Standing in a jam before a camera, the panel closes after 20 seconds")
+    func cameraPanelCloses() async {
+        let h = await started()
+        h.drive(from: 0, to: 260)
+        let car = coordinator(h)
+        car.start()
+        h.engine.speedLimitMph = nil
+        h.engine.approachingCamera = camera()
+        car.refresh()
+        #expect(surface.alert != nil)
+        h.clock.advance(21)
+        car.refresh()
+        #expect(surface.alert == nil)
+    }
+
+    @Test("A camera answered with OK does not return after the car's connection dropped")
+    func answeredCameraStaysAnswered() async throws {
+        let h = await started()
+        h.drive(from: 0, to: 260)
+        let first = coordinator(h)
+        first.start()
+        h.engine.approachingCamera = camera()
+        first.refresh()
+        first.alertAccepted(try #require(surface.alert))
+        surface.dismissAlert()
+        first.stop()
+
+        let second = coordinator(h)
+        second.start()
+        #expect(surface.alert == nil)
+        h.engine.approachingCamera = camera("osm-2")
+        second.refresh()
+        #expect(surface.alert != nil)
+    }
+}
+
+@Suite("How long a camera warning covers the car's map")
+struct CarPlayCameraPanelTests {
+
+    private let start = Date(timeIntervalSince1970: 1_800_000_000)
+
+    private func camera(_ meters: Double, kind: CameraReportKind = .speedCamera) -> SpeedCameraAlert {
+        SpeedCameraAlert(
+            alertID: "osm-1", kind: kind, coordinate: DriveTestRoad.point(east: 1_000), distanceMeters: meters
+        )
+    }
+
+    private func shows(
+        _ panel: inout CarPlayCameraPanel, _ seen: SpeedCameraAlert?, isOver: Bool = false,
+        answered: Set<String> = [], after seconds: TimeInterval
+    ) -> Bool {
+        panel.camera(seen, isOver: isOver, answered: answered, now: start.addingTimeInterval(seconds)) != nil
+    }
+
+    @Test("Over the limit it stays until the camera is passed")
+    func staysWhileOver() {
+        var panel = CarPlayCameraPanel()
+        let early = shows(&panel, camera(250), isOver: true, after: 0)
+        let late = shows(&panel, camera(150), isOver: true, after: 60)
+        let passed = shows(&panel, nil, isOver: true, after: 61)
+        #expect(early && late && !passed)
+    }
+
+    @Test("Going over the limit again brings it back once")
+    func comesBackOnce() {
+        var panel = CarPlayCameraPanel()
+        _ = shows(&panel, camera(250), after: 0)
+        let closed = shows(&panel, camera(240), after: 20)
+        let back = shows(&panel, camera(200), isOver: true, after: 30)
+        let closedAgain = shows(&panel, camera(190), after: 51)
+        let third = shows(&panel, camera(180), isOver: true, after: 60)
+        #expect(!closed && back && !closedAgain && !third)
+    }
+
+    @Test("A red light camera has no limit to be over, so it always closes")
+    func redLight() {
+        var panel = CarPlayCameraPanel()
+        let early = shows(&panel, camera(250, kind: .redLightCamera), isOver: true, after: 0)
+        let late = shows(&panel, camera(240, kind: .redLightCamera), isOver: true, after: 20)
+        #expect(early && !late)
+    }
+
+    @Test("Right at the edge of the range it does not come and go")
+    func edge() {
+        var panel = CarPlayCameraPanel()
+        _ = shows(&panel, camera(349), after: 0)
+        let gone = shows(&panel, nil, after: 2)
+        let again = shows(&panel, camera(349), after: 4)
+        let later = shows(&panel, nil, after: 30)
+        #expect(gone && again && !later)
+    }
+
+    @Test("Closed with OK, it stays away")
+    func answered() {
+        var panel = CarPlayCameraPanel()
+        _ = shows(&panel, camera(250), after: 0)
+        let after = shows(&panel, camera(240), isOver: true, answered: ["osm-1"], after: 5)
+        #expect(!after)
+    }
+
+    @Test("A new drive forgets the cameras answered on the last one")
+    func newDrive() {
+        var answered = AnsweredCameras()
+        let first = UUID(), second = UUID()
+        answered.insert("osm-1", on: first)
+        #expect(answered.ids(on: first) == ["osm-1"])
+        #expect(answered.ids(on: second).isEmpty)
+        answered.insert("osm-2", on: second)
+        #expect(answered.ids(on: second) == ["osm-2"])
     }
 }

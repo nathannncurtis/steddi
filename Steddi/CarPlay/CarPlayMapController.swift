@@ -15,8 +15,10 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
     private var hasReceivedLocation = false
     private var course: Double = 0
     private let panTouch = NSObject()
-    private var previewLines: [MKPolyline] = []
+    private(set) var previewLines: [MKPolyline] = []
+    private(set) var openedAt: CLLocationCoordinate2D?
     private var selectedPreview = 0
+    private(set) var followsInPreview = false
     private var idleLookAt: TimeInterval?
     private(set) var speedometer: UIView?
     private(set) var weather: CarPlayWeather?
@@ -36,6 +38,8 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
         return true
     }()
     var location: @MainActor () -> LocationService? = { nil }
+    /// Where the phone last was, for a map that opens before its own first position.
+    var lastPosition: @MainActor () -> CLLocation? = { nil }
     /// Nil on the small dashboard map, which has no song card.
     var songs: SongCardService?
     private(set) var songCard: CarPlaySongCardSlot?
@@ -47,8 +51,8 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
     var isOnScreen: @MainActor () -> Bool = { true }
     /// Called with true when the driver looks away from the car, false when the map follows it again.
     var onFreeLookChanged: (@MainActor (Bool) -> Void)?
-    /// Meters per second with every position while no drive runs.
-    var onIdleSpeed: (@MainActor (Double) -> Void)?
+    /// Every position while no drive runs.
+    var onIdlePosition: (@MainActor (CLLocation) -> Void)?
 
     deinit {
         NotificationCenter.default.removeObserver(self)
@@ -93,6 +97,9 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
             startSongs()
             follower.start(route: pendingRoute)
         } else {
+            if let fix = lastPosition(), Date().timeIntervalSince(fix.timestamp) < CarPlayBrowser.maxLocationAge {
+                openMap(at: fix.coordinate)
+            }
             map.setUserTrackingMode(.follow, animated: false)
         }
 
@@ -249,6 +256,9 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
 
     func showPreview(routes: [[CLLocationCoordinate2D]], selected: Int) {
         guard let mapView, !isInNavigation else { return }
+        // The live minutes arrive a moment later and change nothing on the map.
+        guard previewLines.count != routes.count || selectedPreview != selected
+            || zip(previewLines, routes).contains(where: { $0.pointCount != $1.count }) else { return }
         mapView.removeOverlays(previewLines)
         previewLines = routes.map { MKPolyline(coordinates: $0, count: $0.count) }
         selectedPreview = selected
@@ -260,7 +270,7 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
         mapView.addOverlay(previewLines[selected], level: .aboveRoads)
 
         let area = previewLines.reduce(MKMapRect.null) { $0.union($1.boundingMapRect) }
-        guard !area.isNull else { return }
+        guard !area.isNull, !followsInPreview else { return }
         let inset = view.safeAreaInsets
         mapView.setUserTrackingMode(.none, animated: false)
         mapView.setVisibleMapRect(
@@ -272,10 +282,18 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
         )
     }
 
+    /// The car drives off with the routes still on screen.
+    func followPreview() {
+        guard !previewLines.isEmpty, !followsInPreview else { return }
+        followsInPreview = true
+        mapView?.setUserTrackingMode(.follow, animated: true)
+    }
+
     func clearPreview() {
         guard !previewLines.isEmpty else { return }
         mapView?.removeOverlays(previewLines)
         previewLines = []
+        followsInPreview = false
         idleLookAt = nil
         if !isInNavigation { mapView?.setUserTrackingMode(.follow, animated: true) }
     }
@@ -420,15 +438,21 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
             course = location.course
             if !isInNavigation, let view = mapView.view(for: userLocation) { turn(view, on: mapView) }
         }
-        if let speed = userLocation.location?.speed, speed >= 0, !isInNavigation {
-            onIdleSpeed?(speed)
-            followAgain(speedMPS: speed)
+        if let location = userLocation.location, !isInNavigation {
+            onIdlePosition?(location)
+            if location.speed >= 0 { followAgain(speedMPS: location.speed) }
         }
         guard !hasReceivedLocation, !isInNavigation, previewLines.isEmpty else { return }
         hasReceivedLocation = true
         if let coordinate = userLocation.location?.coordinate, CLLocationCoordinate2DIsValid(coordinate) {
-            let region = MKCoordinateRegion(center: coordinate, latitudinalMeters: 2000, longitudinalMeters: 2000)
-            mapView.setRegion(region, animated: true)
+            openMap(at: coordinate)
         }
+    }
+
+    private func openMap(at place: CLLocationCoordinate2D) {
+        openedAt = place
+        mapView?.setRegion(
+            MKCoordinateRegion(center: place, latitudinalMeters: 2000, longitudinalMeters: 2000), animated: false
+        )
     }
 }

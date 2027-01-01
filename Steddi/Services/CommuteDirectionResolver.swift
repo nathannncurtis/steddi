@@ -50,6 +50,26 @@ struct CommuteDirectionResolver {
         return distances.toDestination >= distances.toOrigin ? .originToDestination : .destinationToOrigin
     }
 
+    enum Pick {
+        case one(Commute)
+        /// Several fit equally well, so only the driver can say.
+        case several
+    }
+
+    /// The commute a single button starts: the one with an end here, then the one whose schedule is on now, then
+    /// the first in `commutes` that can start.
+    static func pick(from commutes: [Commute], currentLocation: CLLocation?, now: Date = Date()) -> Pick? {
+        let startable = commutes.filter { !$0.needsPlace }
+        guard let first = startable.first else { return nil }
+        let here = startable.filter { commute in
+            currentLocation.flatMap { directionLeavingNearbyEnd(commute: commute, from: $0) } != nil
+        }
+        if here.count == 1 { return .one(here[0]) }
+        let due = (here.isEmpty ? startable : here).filter { scheduledDirection(commute: $0, now: now) != nil }
+        if due.count == 1 { return .one(due[0]) }
+        return here.isEmpty && due.isEmpty ? .one(first) : .several
+    }
+
     private static func directionLeavingNearbyEnd(commute: Commute, from location: CLLocation) -> CommuteDirection? {
         guard let (toOrigin, toDestination) = endDistances(commute: commute, from: location) else { return nil }
         let near = min(toOrigin, toDestination), far = max(toOrigin, toDestination)

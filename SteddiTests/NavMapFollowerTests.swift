@@ -304,6 +304,41 @@ struct CarPlayMapControllerTests {
         #expect(controller.follower?.zoom == 1)
     }
 
+    @Test("With no drive running the car's map opens where the phone last was, if that is recent")
+    func opensAtLastPosition() {
+        let place = TestGrid.at(0, 0)
+        func opened(secondsAgo: TimeInterval) -> Double {
+            let controller = CarPlayMapController()
+            controller.engine = { nil }
+            controller.lastPosition = {
+                CLLocation(
+                    coordinate: place, altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5,
+                    timestamp: Date().addingTimeInterval(-secondsAgo)
+                )
+            }
+            controller.loadViewIfNeeded()
+            return controller.openedAt.map { TestGrid.meters($0, place) } ?? .infinity
+        }
+        #expect(opened(secondsAgo: 10) < 1)
+        #expect(opened(secondsAgo: 300) == .infinity)
+    }
+
+    @Test("The live minutes do not move the route card's map, and driving off makes it follow the car")
+    func previewKeepsStill() throws {
+        let controller = makeController()
+        controller.engine = { nil }
+        let routes = [[TestGrid.at(0, 0), TestGrid.at(0, 500)], [TestGrid.at(0, 0), TestGrid.at(500, 500)]]
+        controller.showPreview(routes: routes, selected: 0)
+        let first = try #require(controller.previewLines.first)
+        controller.showPreview(routes: routes, selected: 0)
+        #expect(controller.previewLines.first === first)
+        #expect(!controller.followsInPreview)
+        controller.followPreview()
+        #expect(controller.followsInPreview)
+        controller.clearPreview()
+        #expect(!controller.followsInPreview)
+    }
+
     @Test("Before iOS 27 the car's map shows the speed, only during a drive, and the small dashboard map never does")
     func speedometer() throws {
         #expect(makeController().speedometer == nil)

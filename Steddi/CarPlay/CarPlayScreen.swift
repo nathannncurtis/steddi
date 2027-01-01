@@ -14,6 +14,8 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
     weak var coordinator: CarPlayDriveCoordinator?
     var onCommutes: (() -> Void)?
     var onPlaces: (() -> Void)?
+    /// Every position while no drive runs.
+    var onPosition: (() -> Void)?
     var onStartPreviewed: ((RoutePlan, DriveContext) -> Void)?
 
     private let interfaceController: CPInterfaceController
@@ -33,6 +35,7 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
     private var previewTrip: CPTrip?
     /// Set while the preview is the one open on the phone.
     private var phonePreview: UUID?
+    private var previewCancel: (() -> Void)?
 
     private var end = CarPlayEndButton()
     private var disarmTask: Task<Void, Never>?
@@ -54,8 +57,12 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
             guard let self, !isFreeLook, self.isPanning else { return }
             self.mapTemplate.dismissPanningInterface(animated: true)
         }
-        map.onIdleSpeed = { [weak self] mps in
+        map.onIdlePosition = { [weak self] location in
             guard let self else { return }
+            self.onPosition?()
+            guard location.speed >= 0 else { return }
+            self.followPreview(location)
+            let mps = location.speed
             let hid = self.idleBar.hides
             self.idleBar.update(mph: mps * 2.23694, at: Date())
             if self.idleBar.hides != hid, self.mode == .idle { self.applyButtons() }
@@ -79,7 +86,7 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
         preview?.cancel()
         map.stopNavigation()
         map.onFreeLookChanged = nil
-        map.onIdleSpeed = nil
+        map.onIdlePosition = nil
         mapTemplate.mapDelegate = nil
     }
 
@@ -129,11 +136,11 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
 
     func updateTrip(_ estimate: CarPlayEstimate, speed: CarPlaySpeed?) {
         guard let trip else { return }
-        mapTemplate.update(Self.estimates(estimate, speed: speed), for: trip, with: .green)
+        mapTemplate.update(Self.estimates(estimate, speed: speed), for: trip, with: .default)
     }
 
     func pause(_ reason: CarPlayPause) {
-        let text = reason.text
+        let text = reason.explanation
         let color = Self.cardColor.uiColor
         switch reason {
         case .rerouting: navigation?.pauseTrip(for: .rerouting, description: text, turnCardColor: color)
@@ -239,7 +246,7 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
                 [failed ? "The next route did not load. Try again." : next.map { "Next stop: \($0)" } ?? "Continue the trip?"]
             )
         case .camera(_, let title, let detail, _):
-            return ([title], [detail])
+            return (["\(title) ahead", title], [detail, detail.components(separatedBy: ", ")[0]])
         case .fasterRoute(_, let name, let minutes):
             return (
                 ["Save \(NavigationAttributes.ContentState.duration(minutes: minutes))"],
@@ -253,7 +260,7 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
     private func navigationAlert(_ alert: CarPlayAlert) -> CPNavigationAlert {
         let parts: (accept: String, decline: String?, icon: String)
         switch alert {
-        case .nextLeg: parts = ("Continue", "End Trip", NavigationAttributes.arrivalSymbol)
+        case .nextLeg: parts = ("Continue", "Pause Trip", NavigationAttributes.arrivalSymbol)
         case .camera(_, _, _, let symbol): parts = ("OK", nil, symbol)
         case .fasterRoute: parts = ("Switch", "Stay", "arrow.triangle.branch")
         case .arrived: parts = ("OK", nil, NavigationAttributes.arrivalSymbol)
@@ -299,8 +306,10 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
         if phonePreview == id { closePreview() }
     }
 
-    func showPreview(_ drivePreview: DrivePreview) {
+    /// `onCancel` brings back the list the place was picked from.
+    func showPreview(_ drivePreview: DrivePreview, onCancel: (() -> Void)? = nil) {
         showPreview(drivePreview, selected: 0)
+        previewCancel = onCancel
     }
 
     private func showPreview(_ drivePreview: DrivePreview, selected: Int) {
@@ -310,6 +319,7 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
         preview.select(selected)
         let name = drivePreview.context.destinationName
         let unit = MeasurementUnit.current
+        let times = drivePreview.routes.prefix(3).map(\.expectedTravelTime)
         // CarPlay selects the first choice, so the chosen route leads.
         let order = Self.choiceOrder(count: drivePreview.routes.count, selected: selected)
         let choices = order.map { index in
@@ -317,7 +327,9 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
             let summary = route.name.isEmpty ? "Route \(index + 1)" : "Via \(route.name)"
             let choice = CPRouteChoice(
                 summaryVariants: [summary],
-                additionalInformationVariants: [unit.formatNavDistance(meters: route.distance)],
+                additionalInformationVariants: [CarPlayRoutePreview.detail(
+                    index, seconds: times, distance: unit.formatNavDistance(meters: route.distance)
+                )],
                 selectionSummaryVariants: [summary]
             )
             choice.userInfo = index
@@ -359,10 +371,22 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
         map.showPreview(routes: preview.routes.map(\.polyline), selected: preview.selectedIndex)
     }
 
+    /// Driving off without pressing Start: the map follows the car, and far from the route the card closes.
+    private func followPreview(_ location: CLLocation) {
+        guard mode == .preview, let preview, location.speed > CarPlayRoutePreview.movingSpeedMPS else { return }
+        if CarPlayRoutePreview.hasLeft(preview.routes.map(\.polyline), at: location.coordinate) {
+            previewCancel = nil
+            previewCancelled()
+        } else {
+            map.followPreview()
+        }
+    }
+
     private func previewCancelled() {
-        let id = phonePreview
+        let (id, goBack) = (phonePreview, previewCancel)
         closePreview()
         if let id { coordinator?.phonePreviewCancelled(id) }
+        goBack?()
     }
 
     private func closePreview() {
@@ -371,6 +395,7 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
         self.preview = nil
         previewTrip = nil
         phonePreview = nil
+        previewCancel = nil
         mapTemplate.hideTripPreviews()
         map.clearPreview()
         mode = .idle
