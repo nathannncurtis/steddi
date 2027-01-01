@@ -17,7 +17,8 @@ enum OSMTagParsing {
             value = Double(raw).map { $0 * mphPerKmh }
         }
 
-        guard let value, value > 0 else { return nil }
+        // Anyone can edit the map, and a number like 1e300 cannot be shown on a sign.
+        guard let value, value > 0, value < 200 else { return nil }
         return value
     }
 
@@ -156,7 +157,8 @@ enum OSMTagParsing {
         let total = lanes.flatMap(Int.init) ?? 0
         if oneway != .both { return max(0, total) }
         let own = (traveling == .forward ? lanesForward : lanesBackward).flatMap(Int.init)
-        return max(0, own ?? total / 2)
+        let other = (traveling == .forward ? lanesBackward : lanesForward).flatMap(Int.init)
+        return max(0, own ?? (total > 0 ? other.map { total - max(0, $0) } : nil) ?? total / 2)
     }
 
     struct LaneTurns: Sendable, Equatable {
