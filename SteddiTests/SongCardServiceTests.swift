@@ -639,7 +639,19 @@ struct SongCardLayoutTests {
         let cards = UIEdgeInsets(top: 4, left: 275, bottom: 4, right: 4)
         let noCards = UIEdgeInsets(top: 4, left: 53, bottom: 4, right: 4)
         #expect(SongCardLayout.placement(in: bounds, safeArea: cards, room: .init()) == nil)
-        #expect(SongCardLayout.placement(in: bounds, safeArea: noCards, room: Self.free) == nil)
+        let small = CGRect(x: 0, y: 0, width: 480, height: 270)
+        #expect(SongCardLayout.placement(in: small, safeArea: noCards, room: Self.free) == nil)
+    }
+
+    @Test("A wide car screen has room for the song whatever the safe area says", arguments: [
+        UIEdgeInsets.zero, UIEdgeInsets(top: 4, left: 53, bottom: 4, right: 4),
+        UIEdgeInsets(top: 44, left: 275, bottom: 4, right: 44)
+    ])
+    func unreliableSafeArea(safeArea: UIEdgeInsets) throws {
+        let bounds = CGRect(x: 0, y: 0, width: 775, height: 291)
+        let frame = try #require(SongCardLayout.placement(in: bounds, safeArea: safeArea, room: Self.followOn)?.frame)
+        #expect(frame.minX == 53 && frame.maxX == 273)
+        #expect(frame.minY > 116 && frame.maxY < 231)
     }
 }
 

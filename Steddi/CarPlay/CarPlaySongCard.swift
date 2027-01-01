@@ -28,17 +28,32 @@ enum SongCardLayout {
     static let widest: CGFloat = 220
     static let narrowestWithArtwork: CGFloat = 190
     static let narrowest: CGFloat = 150
+    /// Measured on a car's screen: where CarPlay's cards end on any screen at least this wide.
+    static let wideScreen: CGFloat = 640
+    static let wideColumn: CGFloat = 275
+
+    static func hasSidebarOnRight(in bounds: CGRect, safeArea: UIEdgeInsets) -> Bool {
+        guard safeArea.right >= 40 else { return false }
+        return bounds.width < wideScreen || (sidebar + narrowest..<wideColumn - 20).contains(safeArea.left)
+    }
+
+    /// Where CarPlay's cards end. Some cars leave them out of the safe area.
+    static func columnEnd(in bounds: CGRect, safeArea: UIEdgeInsets) -> CGFloat {
+        bounds.width >= wideScreen && safeArea.left < sidebar + narrowest ? wideColumn : safeArea.left
+    }
 
     /// Nil when the card would touch one of CarPlay's own.
     static func placement(in bounds: CGRect, safeArea: UIEdgeInsets, room: Room) -> Placement? {
         guard room.isFree else { return nil }
         // The sidebar is on the driver's side, so it can be on the right.
-        let left = safeArea.right >= 40 ? edge : sidebar
-        let right = safeArea.left - 2
+        let left = hasSidebarOnRight(in: bounds, safeArea: safeArea) ? edge : sidebar
+        let right = columnEnd(in: bounds, safeArea: safeArea) - 2
         let width = min(widest, right - left)
         guard width >= narrowest else { return nil }
 
-        let turnCardEnd = bounds.minY + safeArea.top + turnCard + (room.hasFollowOnTurn ? followOnTurn : 0)
+        // The bar with the End button counts in the safe area but does not push the cards down on a wide screen.
+        let top = bounds.width >= wideScreen && bounds.height >= 280 ? min(safeArea.top, 12) : safeArea.top
+        let turnCardEnd = bounds.minY + top + turnCard + (room.hasFollowOnTurn ? followOnTurn : 0)
         let bottom = bounds.maxY - safeArea.bottom - arrivalCard - gap
         guard bottom - height >= turnCardEnd + gap else { return nil }
         return Placement(
