@@ -32,6 +32,23 @@ struct DriveTrace {
         kept.motion.removeAll { $0.timestamp > parkedAt }
         return kept
     }
+
+    mutating func moveTimes(by seconds: TimeInterval) {
+        points = points.map { $0.moved(by: seconds) }
+        coarse = coarse.map { $0.moved(by: seconds) }
+        for index in motion.indices { motion[index].timestamp.addTimeInterval(seconds) }
+        arrivedAt = arrivedAt?.addingTimeInterval(seconds)
+        parkedAt = parkedAt?.addingTimeInterval(seconds)
+    }
+}
+
+private extension GPSPoint {
+    func moved(by seconds: TimeInterval) -> GPSPoint {
+        GPSPoint(
+            latitude: latitude, longitude: longitude, altitude: altitude, horizontalAccuracy: horizontalAccuracy,
+            timestamp: timestamp.addingTimeInterval(seconds), speed: speed
+        )
+    }
 }
 
 /// What a drive recorded besides its good fixes, kept for building its road line later.
@@ -71,6 +88,8 @@ final class DriveTraceStore {
         var place: DrivePlace?
         var coarse: GPSPoint?
         var motion: RoadMotion?
+        /// The phone's clock was set back, and every time before this line moves by as much.
+        var clockChange: TimeInterval?
     }
 
     init(directory: URL? = nil, motionSource: (any DriveMotionSource)? = nil) {
@@ -140,17 +159,26 @@ final class DriveTraceStore {
         }
     }
 
+    /// Keeps the recording in order when the phone's clock is set back, with the next entry a second later.
+    private func noteClock(from last: Date?, to time: Date) {
+        guard let change = ClockChange.seconds(from: last, to: time) else { return }
+        current?.moveTimes(by: change - 1)
+        write(Entry(clockChange: change - 1))
+    }
+
     func append(_ location: CLLocation) {
-        guard let trace = current, trace.arrivedAt == nil,
+        guard current != nil, current?.arrivedAt == nil,
               location.horizontalAccuracy >= 0, location.horizontalAccuracy <= Self.coarseAccuracy else { return }
         let point = GPSPoint(from: location)
         if location.horizontalAccuracy > Self.maximumAccuracy {
-            if let last = trace.coarse.last, location.timestamp <= last.timestamp { return }
+            noteClock(from: current?.coarse.last?.timestamp, to: location.timestamp)
+            if let last = current?.coarse.last, location.timestamp <= last.timestamp { return }
             current?.coarse.append(point)
             write(Entry(coarse: point))
             return
         }
-        if let last = trace.points.last, location.timestamp <= last.timestamp { return }
+        noteClock(from: current?.points.last?.timestamp, to: location.timestamp)
+        if let last = current?.points.last, location.timestamp <= last.timestamp { return }
         current?.points.append(point)
         write(Entry(point: point))
     }
@@ -158,8 +186,9 @@ final class DriveTraceStore {
     /// One second of turning and standing still, kept through the whole drive so that a stretch
     /// without GPS can be rebuilt from how the car moved.
     func append(_ sample: RoadMotion) {
-        guard let trace = current, trace.arrivedAt == nil else { return }
-        if let last = trace.motion.last, sample.timestamp <= last.timestamp { return }
+        guard current != nil, current?.arrivedAt == nil else { return }
+        noteClock(from: current?.motion.last?.timestamp, to: sample.timestamp)
+        if let last = current?.motion.last, sample.timestamp <= last.timestamp { return }
         current?.motion.append(sample)
         write(Entry(motion: sample))
     }
@@ -336,6 +365,7 @@ final class DriveTraceStore {
         var trace = DriveTrace(header: header, routeID: header.routeID)
         for line in lines.dropFirst() {
             guard let entry = try? decoder.decode(Entry.self, from: Data(line)) else { continue }
+            if let change = entry.clockChange { trace.moveTimes(by: change) }
             if let point = entry.point { trace.points.append(point) }
             if let coarse = entry.coarse { trace.coarse.append(coarse) }
             if let motion = entry.motion { trace.motion.append(motion) }
