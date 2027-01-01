@@ -244,6 +244,44 @@ struct ArrivalReplayTests {
         engine.stopNavigation()
     }
 
+    @Test("Parked indoors with positions that often carry no speed, the drive still ends")
+    func speedlessFixesDoNotCountAsMoving() {
+        let (engine, _, clock) = DriveReplay.makeEngine()
+        engine.startNavigation(polyline: street, steps: [])
+        let replay = DriveReplay(polyline: street)
+        DriveReplay.feed(replay.fixes(speed: 10, to: 850), to: engine, clock: clock)
+        let parked = RouteGeometry.offsetCoordinate(replay.coordinate(at: 850), distanceMeters: 60, bearingDegrees: 90)
+        for second in 1...30 {
+            let time = clock.now.addingTimeInterval(1)
+            DriveReplay.feed([DriveReplay.fix(parked, speed: second % 3 == 0 ? 0 : -1, course: -1, time: time)], to: engine, clock: clock)
+        }
+        #expect(engine.hasArrived)
+        engine.stopNavigation()
+    }
+
+    @Test("Away from the route, scatter without a speed is not leaving it, and real movement is")
+    func speedlessScatterIsNotADeviation() {
+        @MainActor func reports(step: (Int) -> Double, accuracy: Double) -> Int {
+            let line = TestGeometry.path(legs: [(0, 3000)])
+            let (engine, _, clock) = DriveReplay.makeEngine()
+            var count = 0
+            engine.onOffRoute = { _ in count += 1 }
+            engine.startNavigation(polyline: line, steps: [])
+            let replay = DriveReplay(polyline: line)
+            DriveReplay.feed(replay.fixes(speed: 10, to: 600), to: engine, clock: clock)
+            let lot = RouteGeometry.offsetCoordinate(replay.coordinate(at: 600), distanceMeters: 120, bearingDegrees: 90)
+            for second in 1...20 {
+                let point = RouteGeometry.offsetCoordinate(lot, distanceMeters: step(second), bearingDegrees: 90)
+                let fix = DriveReplay.fix(point, speed: -1, course: -1, time: clock.now.addingTimeInterval(1), accuracy: accuracy)
+                DriveReplay.feed([fix], to: engine, clock: clock)
+            }
+            engine.stopNavigation()
+            return count
+        }
+        #expect(reports(step: { $0 % 2 == 0 ? 0 : 15 }, accuracy: 25) == 0)
+        #expect(reports(step: { Double($0) * 12 }, accuracy: 5) == 1)
+    }
+
     @Test("Fixes after arrival change nothing and say nothing more")
     func arrivalFiresOnce() {
         let (engine, speech, clock) = DriveReplay.makeEngine()

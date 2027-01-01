@@ -10,7 +10,7 @@ struct ArrivalDetector {
         let totalDistance: Double
         /// Distance from the fix to the route line.
         let offLine: Double
-        /// Ground speed in m/s, nil when the fix has none.
+        /// Ground speed in m/s, nil when it is not known.
         let speed: Double?
         let time: Date
         let routeEnd: CLLocationCoordinate2D
@@ -28,6 +28,7 @@ struct ArrivalDetector {
 
     private var closestApproach = Double.greatestFiniteMagnitude
     private var stoppedSince: Date?
+    private var lastTime: Date?
 
     /// Straight-line distance to the nearer of the route end and the destination pin.
     static func distanceToDestination(from coordinate: CLLocationCoordinate2D, routeEnd: CLLocationCoordinate2D, pin: CLLocationCoordinate2D?) -> Double {
@@ -41,6 +42,8 @@ struct ArrivalDetector {
     }
 
     mutating func hasArrived(_ input: Input) -> Bool {
+        let elapsed = lastTime.map { max(0, input.time.timeIntervalSince($0)) } ?? 0
+        lastTime = input.time
         guard Self.inFinalZone(along: input.along, totalDistance: input.totalDistance) else {
             closestApproach = .greatestFiniteMagnitude
             stoppedSince = nil
@@ -51,10 +54,11 @@ struct ArrivalDetector {
         let nearest = min(toEnd, toPin ?? .greatestFiniteMagnitude)
         let atEnd = input.along >= input.totalDistance - 5
 
-        if let speed = input.speed, speed < Self.stoppedSpeed {
-            if stoppedSince == nil { stoppedSince = input.time }
+        if let speed = input.speed {
+            stoppedSince = speed < Self.stoppedSpeed ? stoppedSince ?? input.time : nil
         } else {
-            stoppedSince = nil
+            // Neither stopped nor moving as far as anyone can tell: the wait pauses.
+            stoppedSince = stoppedSince?.addingTimeInterval(elapsed)
         }
         let stoppedFor = stoppedSince.map { input.time.timeIntervalSince($0) } ?? 0
 

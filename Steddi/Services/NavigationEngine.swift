@@ -174,6 +174,7 @@ final class NavigationEngine {
     @ObservationIgnored private var lastFixReceivedAt: Date?
     @ObservationIgnored private var etaAtLastFix: TimeInterval = 0
     @ObservationIgnored private var lastAlong: Double?
+    @ObservationIgnored private var lastPreciseFix: CLLocation?
     @ObservationIgnored private var lastGood: (along: Double, speed: Double, time: Date)?
     @ObservationIgnored private var smoothedSpeed: Double = 0
     @ObservationIgnored private var missedLimitLookups = 0
@@ -280,6 +281,7 @@ final class NavigationEngine {
         lastFixTime = nil
         lastFixReceivedAt = nil
         lastAlong = nil
+        lastPreciseFix = nil
         lastGood = nil
         offRouteSeconds = nil
         wrongWaySeconds = 0
@@ -411,6 +413,7 @@ final class NavigationEngine {
         lastFixTime = nil
         lastFixReceivedAt = nil
         lastAlong = nil
+        lastPreciseFix = nil
         lastGood = nil
         smoothedSpeed = 0
         offRouteSeconds = nil
@@ -550,6 +553,8 @@ final class NavigationEngine {
             smoothedSpeed += (clamped - smoothedSpeed) * weight
         }
         let course: Double? = location.course >= 0 && location.courseAccuracy >= 0 ? location.course : nil
+        let movement = speed ?? lastPreciseFix.flatMap { Self.speed(from: $0, to: location) }
+        lastPreciseFix = location
 
         let projection = projector?.project(
             location.coordinate, course: course, speed: speedMPS,
@@ -565,7 +570,8 @@ final class NavigationEngine {
         var holdGuidance = false
         if let projection, !hasArrived {
             holdGuidance = evaluateRouteState(
-                projection, location: location, road: road, speed: speed, course: course, time: fixTime, dt: dt
+                projection, location: location, road: road, speed: speed, movement: movement, course: course,
+                time: fixTime, dt: dt
             )
         }
         if holdGuidance || isOffRoute, let spot = placement(on: road, of: location) {
@@ -591,7 +597,7 @@ final class NavigationEngine {
         guard let projection, !hasArrived else { return }
         let along = projection.distanceAlongRoute
 
-        if checkArrival(location: location, projection: projection, speed: speed, time: fixTime) {
+        if checkArrival(location: location, projection: projection, speed: movement, time: fixTime) {
             return
         }
 
@@ -740,6 +746,17 @@ final class NavigationEngine {
         )
     }
 
+    /// Ground speed between two positions. Nil when they are too far apart in time, or when the
+    /// step between them could be scatter.
+    nonisolated static func speed(from last: CLLocation, to fix: CLLocation) -> Double? {
+        let seconds = fix.timestamp.timeIntervalSince(last.timestamp)
+        guard seconds > 0.2, seconds <= 10 else { return nil }
+        let meters = fix.distance(from: last)
+        let speed = meters / seconds
+        let isCertain = speed < ArrivalDetector.stoppedSpeed || meters > max(fix.horizontalAccuracy, last.horizontalAccuracy)
+        return isCertain ? speed : nil
+    }
+
     private static func reportedSpeed(of location: CLLocation) -> Double? {
         location.speed >= 0 && location.speedAccuracy >= 0 ? min(location.speed, 60) : nil
     }
@@ -809,6 +826,7 @@ final class NavigationEngine {
         location: CLLocation,
         road: RoadReading,
         speed: Double?,
+        movement: Double?,
         course: Double?,
         time: Date,
         dt: Double
@@ -896,7 +914,7 @@ final class NavigationEngine {
             }
         } else if !deviating || inGrace {
             offRouteSeconds = nil
-        } else if speed == nil || v >= 2 {
+        } else if let movement, movement >= 2 {
             // Standing still off the line is parking, not a deviation: the count neither grows nor resets.
             let elapsed = offRouteSeconds.map { $0 + dt } ?? 0
             offRouteSeconds = elapsed
