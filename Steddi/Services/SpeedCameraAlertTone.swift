@@ -102,6 +102,11 @@ final class SpeedCameraAlertTone: NSObject {
         self.player = player
     }
 
+    /// The system's audio service started over, and no player from before it works.
+    static func dropPlayers() {
+        for tone in [shared, nearTurn, atTurn] { tone.player = nil }
+    }
+
     private func ended(_ id: ObjectIdentifier) {
         if let player, ObjectIdentifier(player) == id { self.player = nil }
         releaseDuck()

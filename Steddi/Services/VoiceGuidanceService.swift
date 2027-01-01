@@ -545,6 +545,15 @@ final class VoiceGuidanceService: GuidanceSpeaking {
             guard reason == .newDeviceAvailable || reason == .oldDeviceUnavailable else { return }
             Task { @MainActor in self?.routeChanged() }
         })
+        observers.append(center.addObserver(
+            forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                SpeedCameraAlertTone.dropPlayers()
+                self?.interruptionBegan()
+                self?.interruptionEnded()
+            }
+        })
     }
 
     #if DEBUG

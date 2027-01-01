@@ -157,6 +157,14 @@ final class SynthesizerSpeechOutput: NSObject, SpeechOutput, AVSpeechSynthesizer
     override init() {
         super.init()
         speaker.open(delegate: self)
+        NotificationCenter.default.addObserver(
+            forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                self.speaker.open(delegate: self)
+            }
+        }
     }
 
     func choose(_ option: VoiceOption, then: (@MainActor () -> Void)?) {
