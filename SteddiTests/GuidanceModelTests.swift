@@ -283,7 +283,7 @@ struct OSRMStepAdapterTests {
             }
             if along >= 440, along <= 1700 {
                 #expect(!engine.instruction.contains("left onto Main"))
-                let ahead = engine.instruction + " " + engine.followOnInstruction
+                let ahead = engine.instruction + " " + (engine.upcomingManeuvers.first?.display ?? "")
                 #expect(ahead.contains("right onto Oak"))
             }
             if along >= 1500, along <= 1700 {

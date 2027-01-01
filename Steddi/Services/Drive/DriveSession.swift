@@ -1157,6 +1157,7 @@ final class DriveSession {
            drive.engine.currentSpeedMph != 0 {
             drive.engine.currentSpeedMph = 0
         }
+        if locationHealth == .lost || locationHealth == .denied { drive.engine.forgetRoadAhead() }
         switch phase {
         case .active:
             mirror.tendOffer()

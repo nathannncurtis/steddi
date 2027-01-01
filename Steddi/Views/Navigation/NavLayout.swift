@@ -286,6 +286,11 @@ enum NavLayout {
     static func rerouteButtonHeight(on screen: NavScreen) -> Double { max(52, screen.line(.button) + 24) }
 
     private static func nextHeight(on screen: NavScreen) -> Double { 2 * screen.line(.detail) + 16 + gap }
+    /// The second of two quick turns has to be seen at a glance, in the same row as the small line.
+    static func closeTurnIcon(on screen: NavScreen) -> Double {
+        max(32, min(32 * screen.iconScale, closeTurnHeight(on: screen)))
+    }
+    static func closeTurnHeight(on screen: NavScreen) -> Double { max(36, 2 * screen.line(.detail)) }
     private static func towardHeight(on screen: NavScreen) -> Double { screen.line(.detail) + 4 }
     private static func tripHeight(on screen: NavScreen) -> Double { screen.line(.street) + 18 + gap }
     private static func streetHeight(on screen: NavScreen) -> Double { screen.line(.street) + 14 + 8 }

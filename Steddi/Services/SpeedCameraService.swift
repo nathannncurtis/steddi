@@ -6,11 +6,15 @@ import os
 
 private let speedCameraLog = Logger(subsystem: "to.nathancurtis.steddi", category: "SpeedCamera")
 
-/// How an alert reaches the driver. The service decides; the caller plays it.
+/// How an alert reaches the driver.
 enum AlertClass: Equatable, Sendable {
     /// The full callout: voice, plus the tone where the kind has one.
     case speak
+    /// Tone and buzz without words.
     case tone
+    /// The full card without a sound.
+    case cardOnly
+    /// A small card without a sound.
     case iconOnly
 }
 

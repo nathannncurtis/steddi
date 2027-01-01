@@ -34,6 +34,8 @@ struct Announcement {
     /// Past this position the prompt is no longer true.
     let validUntilAlong: Double
     let hapticTaps: Int
+    /// The driver has now heard of this maneuver, so the screen shows it too.
+    var namesManeuver = false
 
     var key: String { "\(maneuverID)-\(tier.rawValue)" }
 
@@ -73,6 +75,9 @@ struct GuidanceAnnouncer {
 
     static let longStretchMeters = 8000.0
     static let secondsPerCharacter = 0.07
+
+    /// A maneuver this soon after another is named with it.
+    static func joinedGap(speed: Double) -> Double { max(150, speed * 8) }
 
     var policy: GuidancePolicy = FullGuidancePolicy()
 
@@ -154,6 +159,7 @@ struct GuidanceAnnouncer {
 
         let orienting = orientationPending
         orientationPending = false
+        var isOrientation = false
         var tier: PromptTier?
         if distance <= limits.now {
             tier = .now
@@ -163,6 +169,7 @@ struct GuidanceAnnouncer {
             tier = .early
         } else if orienting {
             tier = .early
+            isOrientation = true
         }
         guard let tier, !hasFired(target.id, atOrAbove: tier) else { return out }
         if level == .nowOnly, tier != .now { return out }
@@ -188,7 +195,7 @@ struct GuidanceAnnouncer {
         var body = target.kind == .arrive ? Self.arrivalAhead(target) : target.spoken
         if tier >= .near, input.targetIndex + 1 < maneuvers.count {
             let next = maneuvers[input.targetIndex + 1]
-            if next.along - target.along <= max(150, input.speed * 8) {
+            if next.along - target.along <= Self.joinedGap(speed: input.speed) {
                 body += ", then \(SpokenText.midSentence(next.spoken))"
                 chained.insert(next.id)
             }
@@ -199,7 +206,8 @@ struct GuidanceAnnouncer {
             body: body,
             distanceToAlong: tier == .now ? nil : target.along,
             validUntilAlong: tier == .now ? target.along + 20 : target.along - limits.now,
-            hapticTaps: target.kind == .arrive ? 0 : (tier == .now ? 2 : (tier == .near ? 1 : 0))
+            hapticTaps: target.kind == .arrive ? 0 : (tier == .now ? 2 : (tier == .near ? 1 : 0)),
+            namesManeuver: !isOrientation
         ))
         return out
     }

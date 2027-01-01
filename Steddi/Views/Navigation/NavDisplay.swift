@@ -46,6 +46,7 @@ struct NavReadout {
     var followOnSymbol = ""
     /// Meters between the next maneuver and the one after it, when both are on screen.
     var followOnGap: Double?
+    var followOnIsClose = false
     var guidance: GuidanceState = .onRoute
     var isWrongWay = false
     var hasArrived = false
@@ -56,6 +57,8 @@ struct NavReadout {
     var speedMph: Double = 0
     var limitMph: Double?
     var limitIsEstimated = false
+    /// When the speed was measured.
+    var measuredAt: Date?
 
     init() {}
 
@@ -69,6 +72,7 @@ struct NavReadout {
         followOnGap = NavDisplay.followOnGap(
             instruction: engine.instruction, followOn: engine.followOnInstruction, upcoming: engine.upcomingManeuvers
         )
+        followOnIsClose = engine.followOnIsClose
         guidance = NavDisplay.guidance(engine: engine.guidanceState, session: session)
         isWrongWay = engine.isWrongWay
         hasArrived = engine.hasArrived
@@ -79,6 +83,7 @@ struct NavReadout {
         speedMph = engine.currentSpeedMph
         limitMph = engine.hasArrived ? nil : engine.speedLimitMph
         limitIsEstimated = engine.speedLimitIsEstimated
+        measuredAt = engine.navPose?.fixTimestamp
     }
 
     @MainActor
@@ -111,6 +116,13 @@ struct NavNextTurn: Equatable {
     var symbol: String
     var text: String
     var spoken: String
+    /// Set when the two turns are so close that the second needs to be seen along with the first.
+    var close: Close?
+
+    struct Close: Equatable {
+        var distance: String
+        var action: String
+    }
 }
 
 struct NavBanner: Equatable {
@@ -278,9 +290,11 @@ enum NavDisplay {
                 action = "Exit \(exit), \(action)"
             }
         }
-        let lead = readout.followOnGap.map { "Then in \(unit.formatManeuverDistance(meters: $0))" } ?? "Then"
+        let gap = readout.followOnGap.map { unit.formatManeuverDistance(meters: $0) }
+        let lead = gap.map { "Then in \($0)" } ?? "Then"
         return NavNextTurn(
-            symbol: readout.followOnSymbol, text: "\(lead): \(action)", spoken: "\(lead), \(readout.followOn)"
+            symbol: readout.followOnSymbol, text: "\(lead): \(action)", spoken: "\(lead), \(readout.followOn)",
+            close: readout.followOnIsClose ? gap.map { NavNextTurn.Close(distance: $0, action: action) } : nil
         )
     }
 
@@ -424,7 +438,7 @@ enum NavDisplay {
             title: "\(alert.kind.displayName) ahead",
             distance: distance,
             isCompact: isCompact,
-            canDismiss: !isCompact && reportID(alertID: alert.alertID) != nil,
+            canDismiss: !hasRerouteCard && reportID(alertID: alert.alertID) != nil,
             spoken: "\(alert.kind.spokenName) ahead, \(distance)"
         )
     }
@@ -476,22 +490,76 @@ struct SpeedWarning: Equatable {
     static let wellOverShare = 1.3
     private static let slack = 0.04
 
+    /// Slowing for a lower limit takes a while, and the driver sees the new number at once.
+    static let slowingSeconds: TimeInterval = 8
+    static let slowingSecondsToLowLimit: TimeInterval = 4
+    static let lowLimitMph = 25.0
+    static let reactionSeconds: TimeInterval = 3
+    static let slowingMph = 2.0
+
+    private struct Reading: Equatable {
+        let time: Date
+        let speed: Double
+    }
+
+    private struct Drop: Equatable {
+        let time: Date
+        let seconds: TimeInterval
+        var slowest: Double
+    }
+
     private(set) var level = Level.none
     private var limit: Double?
+    /// The last few seconds of speed, oldest first.
+    private var readings: [Reading] = []
+    /// Set while the driver may still be slowing down for a limit that just went down.
+    private var drop: Drop?
 
-    mutating func update(speedMph: Double, limitMph: Double?, isEstimated: Bool) {
+    mutating func update(speedMph: Double, limitMph: Double?, isEstimated: Bool, at time: Date = Date()) {
         guard let limitMph, limitMph > 0, !isEstimated else {
             self = SpeedWarning()
             return
         }
+        note(speedMph, at: time)
         if limit != limitMph {
+            let hasDropped = limit.map { limitMph < $0 } ?? false
             limit = limitMph
-            level = .none
+            if !hasDropped {
+                drop = nil
+                level = .none
+            } else if level != .wellOver {
+                drop = Drop(
+                    time: time,
+                    seconds: limitMph <= Self.lowLimitMph ? Self.slowingSecondsToLowLimit : Self.slowingSeconds,
+                    slowest: speedMph
+                )
+                level = .none
+            }
         }
         let share = speedMph / limitMph
         let over = Self.overShare - (level == .none ? 0 : Self.slack)
         let wellOver = Self.wellOverShare - (level == .wellOver ? Self.slack : 0)
-        level = share >= wellOver ? .wellOver : share >= over ? .over : .none
+        let waits = isStillSlowing(speedMph, at: time)
+        level = share >= wellOver && !waits ? .wellOver : share >= over ? .over : .none
+    }
+
+    private mutating func note(_ speed: Double, at time: Date) {
+        if let last = readings.last, time < last.time { readings = [] }
+        readings.append(Reading(time: time, speed: speed))
+        while readings.count > 1, time.timeIntervalSince(readings[1].time) >= Self.reactionSeconds {
+            readings.removeFirst()
+        }
+    }
+
+    private mutating func isStillSlowing(_ speed: Double, at time: Date) -> Bool {
+        guard var current = drop else { return false }
+        current.slowest = min(current.slowest, speed)
+        let elapsed = time.timeIntervalSince(current.time)
+        let hasSlowed = (readings.first?.speed ?? speed) - speed >= Self.slowingMph
+        let isStill = elapsed < current.seconds && speed - current.slowest < Self.slowingMph
+            && (elapsed < Self.reactionSeconds || hasSlowed)
+        drop = isStill ? current : nil
+        return isStill
     }
 }
 
@@ -557,7 +625,8 @@ struct ReportSpot {
 
     @MainActor
     init?(engine: NavigationEngine) {
-        guard let coordinate = engine.currentCoordinate else { return nil }
+        // With weak GPS the position is a guess, and a report outlives it.
+        guard !engine.isGPSWeak, let coordinate = engine.currentCoordinate else { return nil }
         self.init(coordinate: coordinate, heading: engine.headingDegrees)
     }
 

@@ -81,13 +81,15 @@ final class LiveEngineWiring: DriveEngineWiring {
             SpeedCameraService.shared.camerasAhead(currentCoord: coordinate, heading: heading)
         }
         engine.onSpeedCameraApproaching = { alert in
-            guard alert.alertClass != .iconOnly else { return }
+            guard alert.alertClass == .speak || alert.alertClass == .tone else { return }
             SpeedCameraAlertTone.shared.play()
             HapticService.shared.fire(.speedCameraAlert)
             if alert.alertClass == .speak {
                 VoiceGuidanceService.shared.speak("\(alert.kind.spokenName) ahead")
             }
         }
+        engine.isFamiliarCamera = { CameraHistory().isFamiliar($0, bearing: $1, now: Date()) }
+        engine.onSpeedCameraPassed = { CameraHistory().notePassed($0, bearing: $1, now: Date()) }
         engine.onRoadConditionApproaching = { snapshot in
             guard snapshot.alertClass != .iconOnly else { return }
             HapticService.shared.fire(.roadConditionAlert)

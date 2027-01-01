@@ -195,7 +195,8 @@ final class CarPlayDriveCoordinator {
             engine: engine.guidanceState, session: session.guidance, locationProblem: problem
         )
         speedWarning.update(
-            speedMph: engine.currentSpeedMph, limitMph: engine.speedLimitMph, isEstimated: engine.speedLimitIsEstimated
+            speedMph: engine.currentSpeedMph, limitMph: engine.speedLimitMph, isEstimated: engine.speedLimitIsEstimated,
+            at: engine.navPose?.fixTimestamp ?? now()
         )
         let speed = problem == nil ? CarPlaySpeed(
             mph: engine.currentSpeedMph, limitMph: engine.speedLimitMph, isEstimated: engine.speedLimitIsEstimated,

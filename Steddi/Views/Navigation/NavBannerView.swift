@@ -124,9 +124,20 @@ struct NavNextTurnView: View {
     var body: some View {
         HStack(spacing: 10) {
             Image(systemName: next.symbol)
-                .font(.system(size: screen.points(.detail), weight: .semibold))
+                .font(.system(
+                    size: next.close == nil ? screen.points(.detail) : NavLayout.closeTurnIcon(on: screen),
+                    weight: next.close == nil ? .semibold : .bold
+                ))
                 .foregroundStyle(SteddiTheme.accent)
-            Text(next.text)
+            if let close = next.close {
+                Text(close.distance)
+                    .font(SteddiTheme.mono(screen.base(.title)))
+                    .foregroundStyle(SteddiTheme.textPrimary)
+                    .legibleOverMap()
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+            Text(next.close?.action ?? next.text)
                 .font(SteddiTheme.body(screen.base(.detail), highContrast: highContrast).weight(.medium))
                 .foregroundStyle(SteddiTheme.textSecondary(highContrast: highContrast))
                 .legibleOverMap()
@@ -134,6 +145,7 @@ struct NavNextTurnView: View {
                 .minimumScaleFactor(0.8)
             Spacer(minLength: 0)
         }
+        .frame(height: next.close == nil ? nil : NavLayout.closeTurnHeight(on: screen))
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
         .mapGlassScrim(in: SteddiGlass.mediumShape)

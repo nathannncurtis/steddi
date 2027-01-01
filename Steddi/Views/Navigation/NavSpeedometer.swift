@@ -13,6 +13,7 @@ struct NavSpeedometer: View {
         let speed: Double
         let limit: Double?
         let isEstimated: Bool
+        let time: Date?
     }
 
     private var level: SpeedWarning.Level { gps.isStale ? .none : warning.level }
@@ -46,21 +47,26 @@ struct NavSpeedometer: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(speed.spoken)
         .onChange(
-            of: Input(speed: readout.speedMph, limit: readout.limitMph, isEstimated: readout.limitIsEstimated),
+            of: Input(
+                speed: readout.speedMph, limit: readout.limitMph, isEstimated: readout.limitIsEstimated,
+                time: readout.measuredAt
+            ),
             initial: true
         ) { _, input in
-            warning.update(speedMph: input.speed, limitMph: input.limit, isEstimated: input.isEstimated)
+            warning.update(
+                speedMph: input.speed, limitMph: input.limit, isEstimated: input.isEstimated, at: input.time ?? Date()
+            )
         }
     }
 
     private func dial(_ speed: NavSpeed) -> some View {
         ZStack {
             housing
-                .overlay(Circle().stroke(gaugeColor.opacity(level == .none ? 0.3 : 0.5), lineWidth: level == .none ? 2 : 3))
+                .overlay(Circle().stroke(gaugeColor.opacity(level == .none ? 0.3 : 1), lineWidth: level == .none ? 2 : 3))
             Circle()
                 .trim(from: 0, to: speed.gauge)
                 .stroke(
-                    gaugeColor.opacity(level == .none ? 0.5 : 0.7),
+                    gaugeColor.opacity(level == .none ? 0.5 : 1),
                     style: StrokeStyle(lineWidth: max(2, (level == .none ? 3 : 4) * scale), lineCap: .round)
                 )
                 .rotationEffect(.degrees(-90))
@@ -97,7 +103,7 @@ struct NavSpeedometer: View {
         let side = 28 * scale
         return Text(limit)
             .font(.system(size: 14 * scale, weight: .bold, design: .rounded))
-            .foregroundStyle(level == .none ? SteddiTheme.textPrimary : SteddiTheme.warmRedText)
+            .foregroundStyle(textColor)
             .lineLimit(1)
             .minimumScaleFactor(0.5)
             .padding(.horizontal, 2)
@@ -106,13 +112,13 @@ struct NavSpeedometer: View {
                 Circle()
                     .fill(SteddiTheme.surfacePrimary)
                     .overlay(Circle().stroke(
-                        level == .none ? SteddiTheme.textMuted(highContrast: highContrast).opacity(0.5) : SteddiTheme.warmRedText,
-                        style: StrokeStyle(lineWidth: 1.5, dash: readout.limitIsEstimated ? [3, 2] : [])
+                        level == .none ? SteddiTheme.textMuted(highContrast: highContrast).opacity(0.5) : gaugeColor,
+                        style: StrokeStyle(lineWidth: level == .none ? 1.5 : 3, dash: readout.limitIsEstimated ? [3, 2] : [])
                     ))
             )
             // Shape as well as color, for drivers who cannot tell the hues apart.
             .overlay(alignment: .topTrailing) {
-                if level != .none {
+                if level == .wellOver {
                     Image(systemName: "exclamationmark.circle.fill")
                         .font(.system(size: 11 * scale, weight: .bold))
                         .foregroundStyle(SteddiTheme.warmRedText)

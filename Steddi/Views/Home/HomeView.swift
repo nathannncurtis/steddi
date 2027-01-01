@@ -366,9 +366,7 @@ struct HomeView: View {
                 SteddiNavOverlay(
                     engine: drive.engine,
                     onEndNavigation: { _ = session.end(.userEnded) },
-                    onToggleView: { is3D in
-                        is3DNav = is3D
-                    },
+                    is3DView: $is3DNav,
                     onSwitchRoute: { routeID in
                         _ = session.switchRoute(to: routeID)
                     },

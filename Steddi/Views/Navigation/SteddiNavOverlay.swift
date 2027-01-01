@@ -7,7 +7,7 @@ import UIKit
 struct SteddiNavOverlay: View {
     let engine: NavigationEngine
     let onEndNavigation: () -> Void
-    var onToggleView: (Bool) -> Void = { _ in }
+    @Binding var is3DView: Bool
     var onSwitchRoute: ((UUID) -> Void)? = nil
     /// The heading is the one the car had when Report was opened.
     var onReportCameraHeading: ((CameraReportKind, CLLocationCoordinate2D, Double?) -> Void)? = nil
@@ -30,7 +30,6 @@ struct SteddiNavOverlay: View {
     @State private var navState = NavigationStateManager.shared
     @State private var mapState = NavDisplayState.shared
     @State private var nowPlaying = NowPlayingService.shared
-    @State var is3DView: Bool = true
     @State private var gps = NavGPS.ok
     @State private var compassSector: Int?
     @State private var emergency = DriveEmergencyScreen.shared
@@ -40,6 +39,10 @@ struct SteddiNavOverlay: View {
     @State private var toastCount = 0
     @State private var hiddenCameras: Set<String> = []
     @State private var floatingButtonsAppeared = false
+
+    @GestureState private var isTouchingMusic = false
+
+    private static let quietFadeSeconds = 0.35
 
     @Namespace private var navGlassNamespace
     @Namespace private var bannerGlassNamespace
@@ -56,6 +59,8 @@ struct SteddiNavOverlay: View {
         var hasNowPlaying: Bool
         var hasWeather: Bool
         var badges: [String]
+        /// Shortly before a turn only the turn, the speed and real warnings stay.
+        var isQuiet: Bool
         /// A trip stop is not the end of the drive.
         var isDone: Bool
 
@@ -84,6 +89,7 @@ struct SteddiNavOverlay: View {
             hasWeather: WeatherKitService.shared.getCachedCondition()?.symbol != nil,
             badges: RoutePreferences.resolve(commute: commute)
                 .labels(for: session?.drive?.plan, lacksLiveTraffic: session?.lacksLiveTraffic == true),
+            isQuiet: engine.isNearTurn,
             isDone: readout.hasArrived && tripContext == nil
         )
     }
@@ -126,6 +132,8 @@ struct SteddiNavOverlay: View {
             }
             .animation(TransitionKit.standardEntrance, value: moment.ahead?.id)
             .animation(TransitionKit.standardEntrance, value: moment.suggestion)
+            .animation(.easeInOut(duration: Self.quietFadeSeconds), value: moment.isQuiet)
+            .animation(.easeInOut(duration: Self.quietFadeSeconds), value: isTouchingMusic)
         }
         .sheet(isPresented: $showReportSheet) {
             NavReportSheet(
@@ -197,12 +205,18 @@ struct SteddiNavOverlay: View {
                     if plan.showsTrip, let tripContext { tripLeg(tripContext, screen) }
                 }
             }
-            if plan.showsStreet { street(moment.readout.roadName, screen).padding(.top, 8) }
-            if plan.showsBadge { badge(moment.badges, screen).padding(.top, 8) }
+            if plan.showsStreet {
+                street(moment.readout.roadName, screen).stepsAside(moment.isQuiet).padding(.top, 8)
+            }
+            if plan.showsBadge { badge(moment, screen).padding(.top, 8) }
             if plan.showsNowPlaying {
                 NowPlayingMiniBar(
                     service: nowPlaying, textScale: DisplayModeService.shared.textScale, highContrast: highContrast
                 )
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 0).updating($isTouchingMusic) { _, isTouching, _ in isTouching = true }
+                )
+                .stepsAside(moment.isQuiet && !isTouchingMusic)
                 .padding(.top, 8)
             }
 
@@ -266,7 +280,7 @@ struct SteddiNavOverlay: View {
                     NavNextTurnView(next: next, screen: screen, highContrast: highContrast)
                 }
                 if plan.showsTrip, let tripContext { tripLeg(tripContext, screen) }
-                if plan.showsBadge { badge(moment.badges, screen) }
+                if plan.showsBadge { badge(moment, screen) }
                 if plan.showsWeather { weather(screen) }
                 Spacer(minLength: 0)
                 if moment.isFreeLook { recenterPill(screen).padding(.trailing, 56) }
@@ -275,7 +289,9 @@ struct SteddiNavOverlay: View {
                     rerouteCard(suggestion, plan)
                 }
                 if plan.showsStreet {
-                    street(moment.readout.roadName, screen).frame(maxWidth: .infinity)
+                    street(moment.readout.roadName, screen)
+                        .stepsAside(moment.isQuiet)
+                        .frame(maxWidth: .infinity)
                 }
             }
             .frame(maxWidth: 380)
@@ -346,7 +362,16 @@ struct SteddiNavOverlay: View {
         WeatherChip(textSize: screen.base(.street), highContrast: highContrast)
     }
 
-    private func badge(_ labels: [String], _ screen: NavScreen) -> some View {
+    /// Near a turn only the missing live traffic is still worth reading.
+    private func badge(_ moment: Moment, _ screen: NavScreen) -> some View {
+        let lasting = moment.badges.filter { $0 == SteddiRoutePrefBadge.noTraffic }
+        return ZStack {
+            routeBadge(moment.badges, screen).stepsAside(moment.isQuiet && lasting != moment.badges)
+            if moment.isQuiet, lasting != moment.badges { routeBadge(lasting, screen) }
+        }
+    }
+
+    private func routeBadge(_ labels: [String], _ screen: NavScreen) -> some View {
         SteddiRoutePrefBadge(
             labels: labels,
             textScale: Double(screen.base(.street)) / NavText.street.base,
@@ -361,7 +386,8 @@ struct SteddiNavOverlay: View {
         NavAheadCardView(card: card, ahead: ahead, screen: screen, highContrast: highContrast) {
             guard case .camera(let alert) = ahead else { return }
             hiddenCameras.insert(alert.alertID)
-            if SpeedCameraService.shared.removeReport(alertID: alert.alertID) {
+            // With weak GPS the car may be at another camera than the one on the card.
+            if !engine.isGPSWeak, SpeedCameraService.shared.removeReport(alertID: alert.alertID) {
                 show(NavToast(id: nextToastID(), text: "Camera report removed", isFailure: false))
             }
         }
@@ -472,7 +498,6 @@ struct SteddiNavOverlay: View {
     private func viewButton(_ size: Double) -> some View {
         roundButton(is3DView ? "cube" : "square", tint: toggleTint(is3DView), id: "nav.view", size) {
             is3DView.toggle()
-            onToggleView(is3DView)
             HapticService.shared.fire(.uiToggle)
         }
         .accessibilityLabel("Map perspective")
@@ -669,6 +694,11 @@ extension SpeedCameraService {
 // MARK: - Legible over the map
 
 extension View {
+    /// Fades out and keeps its place, so nothing around it moves.
+    func stepsAside(_ isAside: Bool) -> some View {
+        self.opacity(isAside ? 0 : 1).allowsHitTesting(!isAside).accessibilityHidden(isAside)
+    }
+
     /// Soft shadow that separates a readout on glass from the map behind it.
     func legibleOverMap() -> some View {
         self.shadow(color: .black.opacity(0.25), radius: 1.5, y: 0.5)
