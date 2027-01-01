@@ -11,19 +11,20 @@ jobs:
     steps:
       - run: |
           mkdir out
+          set +e
           root=$(xcrun simctl list runtimes -j | jq -r '.runtimes[]|select(.identifier|endswith("iOS-27-0"))|.runtimeRoot')
-          echo "$root"
-          find "$root" \( -iname "*carplay*" -o -iname "*TemplateUIHost*" \) -maxdepth 8 2>/dev/null | grep -v -E "\.(strings|car|lproj|plist)$" | head -60 | tee out/files.txt
-          ls "$root/System/Library/Caches/com.apple.dyld" 2>/dev/null | head; ls "$root/System/Library/CoreServices" | grep -i car
-          for n in CarPlay CarPlaySupport CarPlayServices; do
-            f=$(find "$root" -path "*$n.framework/$n" -type f 2>/dev/null | head -1); [ -n "$f" ] || { echo "no $n on disk"; continue; }
-            echo "== $n $f"; ls -la "$f"
-            nm -u "$f" | grep -iE "linked|sdk|version" ; strings -a "$f" > out/$n.strings.txt
-            otool -arch arm64 -ov "$f" > out/$n.objc.txt 2>/dev/null; otool -arch arm64 -tV "$f" > out/$n.asm.txt 2>/dev/null
-          done
-          h=$(find "$root/Applications" "$root/System/Library" -name "CarPlayTemplateUIHost*" -maxdepth 4 2>/dev/null | head -1); echo "host $h"; ls -la "$h" 
-          [ -f "$h/CarPlayTemplateUIHost" ] && otool -arch arm64 -tV "$h/CarPlayTemplateUIHost" > out/host.asm.txt && nm -u "$h/CarPlayTemplateUIHost" | grep -iE "linked|sdk"
-          ls -la out; cd out; gzip -9 *.txt
+          one() {
+            echo "== $1 $(stat -f %z "$2")"
+            nm -arch arm64 -u "$2" | sed 's/^/  /' > out/$1.imports.txt
+            strings -a "$2" > out/$1.strings.txt
+            otool -arch arm64 -ov "$2" > out/$1.objc.txt 2>/dev/null
+            otool -arch arm64 -tV "$2" > out/$1.asm.txt 2>/dev/null
+          }
+          one support "$root/System/Library/PrivateFrameworks/CarPlaySupport.framework/CarPlaySupport" &
+          one host "$root/System/Library/CoreServices/CarPlayTemplateUIHost.app/CarPlayTemplateUIHost" &
+          wait
+          grep -iE "linked|sdk_at" out/*.imports.txt
+          ls -la out; gzip -9 out/*.txt; true
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
