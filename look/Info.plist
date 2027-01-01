@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>test.look</string>
+<key>CFBundleExecutable</key><string>Look</string>
+<key>CFBundleName</key><string>Look</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>1.0</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>LSRequiresIPhoneOS</key><true/>
+<key>MinimumOSVersion</key><string>27.0</string>
+<key>CFBundleSupportedPlatforms</key><array><string>iPhoneSimulator</string></array>
+<key>UIDeviceFamily</key><array><integer>1</integer></array>
+<key>UILaunchScreen</key><dict/>
+<key>UIApplicationSceneManifest</key><dict>
+<key>UIApplicationSupportsMultipleScenes</key><true/>
+<key>UISceneConfigurations</key><dict>
+<key>CPTemplateApplicationSceneSessionRoleApplication</key><array><dict>
+<key>UISceneClassName</key><string>CPTemplateApplicationScene</string>
+<key>UISceneConfigurationName</key><string>Car</string>
+<key>UISceneDelegateClassName</key><string>Look.CarDelegate</string>
+</dict></array></dict></dict>
+</dict></plist>
