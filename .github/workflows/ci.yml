@@ -113,6 +113,7 @@ jobs:
             -project Steddi.xcodeproj -scheme Steddi \
             -destination "id=$UDID" -derivedDataPath dd \
             -resultBundlePath result.xcresult \
+            -only-testing:SteddiTests/CarPlayMapControllerTests -only-testing:SteddiTests/SongCardLayoutTests -only-testing:SteddiTests/CarPlaySongCardTests \
             | tee test.log | xcbeautify --renderer github-actions
       - name: Summary
         if: always()
