@@ -27,11 +27,10 @@ struct CarPlayEstimate: Equatable {
         let arrivalMinute: Int
     }
 
-    /// `isTrip` is the distance to the destination, which the phone rounds differently from the one to a turn.
     /// The car works out the arrival by itself from the seconds, at a moment of its own. Aiming for the middle
     /// of the minute the phone shows keeps both on that minute.
     init(
-        meters: Double, seconds: TimeInterval, unit: MeasurementUnit, now: Date, isTrip: Bool = false,
+        meters: Double, seconds: TimeInterval, unit: MeasurementUnit, now: Date,
         arrival: Date? = nil
     ) {
         let meters = max(0, meters)
@@ -39,9 +38,7 @@ struct CarPlayEstimate: Equatable {
         let seconds = max(0, middle ?? seconds)
         self.meters = meters
         self.seconds = seconds
-        display = isTrip
-            ? CarPlayGuidance.tripDistance(meters: meters, unit: unit)
-            : CarPlayGuidance.displayDistance(meters: meters, unit: unit)
+        display = CarPlayGuidance.displayDistance(meters: meters, unit: unit)
         shown = Shown(
             display: display,
             minutes: arrival.map { NavigationEngine.minutesLeft(until: $0, now: now) }
@@ -98,7 +95,7 @@ enum CarPlayAlert: Equatable {
     case camera(id: String, title: String, detail: String, icon: String)
     case zone(id: UUID, name: String)
     case fasterRoute(routeID: UUID, name: String?, minutes: Int)
-    case arrived(driveID: UUID, name: String)
+    case arrived(driveID: UUID, name: String, side: ManeuverSide)
 
     /// Two alerts with the same key are one alert whose text changed.
     var key: String {
@@ -107,7 +104,7 @@ enum CarPlayAlert: Equatable {
         case .camera(let id, _, _, _): return "camera-\(id)"
         case .zone(let id, _): return "zone-\(id)"
         case .fasterRoute(let id, _, _): return "route-\(id)"
-        case .arrived(let id, _): return "arrived-\(id)"
+        case .arrived(let id, _, _): return "arrived-\(id)"
         }
     }
 }
@@ -214,28 +211,18 @@ enum CarPlayGuidance {
         return tripSeconds * min(1, meters / tripMeters)
     }
 
-    /// The same steps the phone's banner uses.
+    /// The same number as `formatNavDistance`, which the phone shows.
     static func displayDistance(meters: Double, unit: MeasurementUnit) -> Measurement<UnitLength> {
         let short = unit == .miles ? meters * 3.28084 : meters
         if short < 1000 {
             let step: Double = short < 100 ? 10 : 50
             return Measurement(value: (short / step).rounded() * step, unit: unit == .miles ? .feet : .meters)
         }
-        let long = max(meters, 160) / unit.metersPerUnit
+        let long = meters / unit.metersPerUnit
         let tenths = (long * 10).rounded() / 10
         return Measurement(
             value: tenths < 10 ? tenths : long.rounded(),
             unit: unit == .miles ? .miles : .kilometers
-        )
-    }
-
-    /// The same number as `formatTripDistance`, which the phone shows for the whole trip.
-    static func tripDistance(meters: Double, unit: MeasurementUnit) -> Measurement<UnitLength> {
-        if meters < 160 { return displayDistance(meters: meters, unit: unit) }
-        let long = meters / unit.metersPerUnit
-        let tenths = (long * 10).rounded() / 10
-        return Measurement(
-            value: tenths < 10 ? tenths : long.rounded(), unit: unit == .miles ? .miles : .kilometers
         )
     }
 
@@ -247,10 +234,12 @@ enum CarPlayGuidance {
 
     static func cameraAlert(_ camera: SpeedCameraAlert, limit: String?, unit: MeasurementUnit) -> CarPlayAlert {
         let distance = "In \(unit.formatManeuverDistance(meters: camera.distanceMeters))"
+        // A red light camera does not care about the limit.
+        let limit = camera.kind == .redLightCamera && !camera.checksSpeedAndRed ? nil : limit
         return .camera(
             id: camera.alertID,
-            title: camera.kind.displayName,
-            detail: limit.flatMap { camera.kind == .redLightCamera ? nil : "\(distance), limit \($0)" } ?? distance,
+            title: camera.name,
+            detail: limit.map { "\(distance), limit \($0)" } ?? distance,
             icon: camera.kind.icon
         )
     }

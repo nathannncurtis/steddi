@@ -49,6 +49,8 @@ struct SteddiNavigationActivity: Widget {
                             Text(arrival)
                                 .font(.system(size: 13, weight: .semibold))
                                 .foregroundStyle(.white)
+                                .lineLimit(1)
+                                .layoutPriority(1)
                         }
                     }
                 }
@@ -106,7 +108,7 @@ private struct SmallView: View {
                     .font(.system(size: 17, weight: .bold))
                     .monospacedDigit()
                     .foregroundStyle(.white)
-                Text(display.arrival ?? display.detail)
+                Text(display.isTurnNear ? display.detail : display.arrival ?? display.detail)
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(.white.opacity(0.85))
             }
@@ -155,6 +157,8 @@ private struct LockScreenView: View {
                         Text(arrival)
                             .growingFont(14, .semibold)
                             .foregroundStyle(.white)
+                            .lineLimit(1)
+                            .layoutPriority(1)
                     }
                 }
             }

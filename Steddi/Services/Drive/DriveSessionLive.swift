@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import CoreLocation
 import MapKit
@@ -85,6 +86,7 @@ final class LiveEngineWiring: DriveEngineWiring {
     private var conditions: [RoadConditionSnapshot] = []
     private var speedLimitPrefetch: Task<Void, Never>?
     private var cameraPrefetch: Task<Void, Never>?
+    private let cameraSounds = CameraSoundPlayer()
 
     init(container: ModelContainer) {
         self.container = container
@@ -101,20 +103,32 @@ final class LiveEngineWiring: DriveEngineWiring {
         engine.speedCameraProvider = { coordinate, heading in
             SpeedCameraService.shared.camerasAhead(currentCoord: coordinate, heading: heading)
         }
-        engine.onSpeedCameraApproaching = { alert in
-            guard alert.alertClass != .iconOnly else { return }
-            SpeedCameraAlertTone.shared.play()
-            HapticService.shared.fire(.speedCameraAlert)
-            if alert.alertClass == .speak {
-                VoiceGuidanceService.shared.speak("\(alert.kind.spokenName) ahead")
-            }
+        engine.onSpeedCameraApproaching = { [weak engine, cameraSounds] alert in
+            guard let engine, let car = engine.cameraCar,
+                  alert.alertClass == .speak || alert.alertClass == .tone else { return }
+            cameraSounds.play(
+                alert, car: car,
+                along: engine.guidanceState == .onRoute ? engine.navPose?.distanceAlongRoute : nil
+            )
         }
+        engine.isFamiliarCamera = { CameraHistory().isFamiliar($0, bearing: $1, now: Date()) }
+        engine.onSpeedCameraPassed = { CameraHistory().notePassed($0, bearing: $1, now: Date()) }
         engine.onRoadConditionApproaching = { snapshot in
             guard snapshot.alertClass != .iconOnly else { return }
             HapticService.shared.fire(.roadConditionAlert)
             if snapshot.alertClass == .speak {
-                VoiceGuidanceService.shared.speak("\(snapshot.kind.spokenName) ahead")
+                VoiceGuidanceService.shared.speak("\(snapshot.kind.spokenName) ahead", priority: .roadAlert)
             }
+        }
+        if let destination = engine.destinationPin ?? engine.routePolylineCoordinates.last {
+            Task { [weak engine] in
+                let zone = await PlaceTimeZones.shared.zone(at: destination)
+                engine?.destinationZone = zone
+            }
+        }
+        engine.isHeardInCar = {
+            NavigationStateManager.shared.isCarPlayActive
+                || AVAudioSession.sharedInstance().currentRoute.outputs.contains { $0.portType == .carAudio }
         }
         // Value copies: the route can be deleted under the drive.
         conditions = savedRouteID
@@ -152,6 +166,7 @@ final class LiveEngineWiring: DriveEngineWiring {
         speedLimitPrefetch = nil
         cameraPrefetch?.cancel()
         cameraPrefetch = nil
+        cameraSounds.cancel()
     }
 }
 
@@ -172,7 +187,7 @@ final class DriveRecorder: DriveRecording {
         context = container.mainContext
     }
 
-    var points: [GPSPoint] { trace.current?.points ?? [] }
+    var points: [GPSPoint] { trace.current?.kept.points ?? [] }
 
     func begin(id: UUID, commuteID: UUID?, direction: CommuteDirection?, routeID: UUID?, at date: Date) {
         trace.begin(id: id, commuteID: commuteID, direction: direction, routeID: routeID, at: date)
@@ -180,7 +195,10 @@ final class DriveRecorder: DriveRecording {
 
     func resume(id: UUID) { trace.resume(id: id) }
     func append(_ fix: CLLocation) { trace.append(fix) }
+    func setPlace(_ place: DrivePlace) { trace.setPlace(place) }
     func markArrived(at date: Date) { trace.markArrived(at: date) }
+    func trim(to date: Date) { trace.trim(to: date) }
+    func reopen() { trace.reopen() }
 
     func finish() -> UUID? {
         if storeIsTemporary {
@@ -219,7 +237,7 @@ extension DriveActivity {
                     engine: engine, isOffRoute: engine.isOffRoute, usualDeltaMinutes: usualDeltaMinutes
                 )
             },
-            hold: { LiveActivityService.shared.holdForNextLeg() },
+            hold: { LiveActivityService.shared.holdForNextLeg(nextStop: $0) },
             end: { reason in
                 switch reason {
                 case .arrived:
@@ -227,7 +245,8 @@ extension DriveActivity {
                 case .cancelled:
                     LiveActivityService.shared.endActivity(reason: .cancelled)
                 }
-            }
+            },
+            holdArrived: { LiveActivityService.shared.holdArrived(engine: $0) }
         )
     }
 }
@@ -238,12 +257,18 @@ extension DriveEffects {
             speak: { VoiceGuidanceService.shared.speak($0) },
             haptic: { HapticService.shared.fire($0) },
             keepScreenAwake: { UIApplication.shared.isIdleTimerDisabled = $0 },
-            scheduleRouteSavePrompt: { commuteName, destinationName, recordID in
+            scheduleRouteSavePrompt: { destinationName, recordID in
                 ArrivalNotificationService.shared.scheduleRoutePrompt(
-                    commuteName: commuteName, destinationName: destinationName, driveRecordID: recordID
+                    destinationName: destinationName, driveRecordID: recordID,
+                    zoneNames: RouteSaveAnswers.shared.zoneNames(driveID: recordID)
                 )
             },
             cancelRouteSavePrompt: { ArrivalNotificationService.shared.cancelPending() },
+            clearCommuteAlerts: { CommuteNotificationCenter.shared.clearAlerts(commuteId: $0) },
+            showWayBack: { commuteID, direction in
+                let service = (UIApplication.shared.delegate as? AppDelegate)?.commuteNotificationService
+                Task { await service?.showWayBack(commuteId: commuteID, after: direction) }
+            },
             reportCamera: { kind, coordinate, heading in
                 SpeedCameraService.shared
                     .reportCamera(kind: kind, coordinate: coordinate, heading: heading)
@@ -251,11 +276,14 @@ extension DriveEffects {
             },
             now: { Date() },
             sleep: { try? await Task.sleep(for: $0) },
+            remindsVoiceIsOff: { VoiceGuidanceService.shared.remindsVoiceIsOff(onSavedCommute: $0) },
             isOnScreen: {
                 UIApplication.shared.connectedScenes.contains {
                     $0.activationState == .foregroundActive || $0.activationState == .foregroundInactive
                 }
             },
+            isPhoneLocked: { !UIApplication.shared.isProtectedDataAvailable },
+            isInTunnel: { TunnelDetectionService.shared.status == .inTunnel },
             hush: { VoiceGuidanceService.shared.isHushed = $0 },
             isCharging: {
                 UIDevice.current.isBatteryMonitoringEnabled = true
@@ -274,7 +302,10 @@ extension DriveSession {
         location: LocationService,
         offline: OfflineCacheService
     ) -> DriveSession {
-        DriveSession(Dependencies(
+        NavigationStateManager.shared.isOfferInView = {
+            NavigationStateManager.shared.isCarPlayActive || UIApplication.shared.applicationState == .active
+        }
+        return DriveSession(Dependencies(
             location: location,
             fetcher: MKRouteFetcher(),
             store: SwiftDataDriveStore(container: container, offline: offline),
@@ -288,6 +319,7 @@ extension DriveSession {
             uiRoutes: .shared,
             roads: RoadAheadCache.shared,
             phoneRoutes: PhoneRouteFinder.shared,
+            liveTime: { try await AppleDriveTimes.shared.seconds(from: $0, along: $1) },
             makeEngine: { NavigationEngine() },
             network: DriveNetwork(
                 returns: { NetworkReturns.shared.count }, isConnected: { NetworkReturns.shared.isOnline }

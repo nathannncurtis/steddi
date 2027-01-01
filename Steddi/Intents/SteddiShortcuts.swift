@@ -8,7 +8,6 @@ struct SteddiShortcuts: AppShortcutsProvider {
             phrases: [
                 "Start my commute with \(.applicationName)",
                 "Start my commute in \(.applicationName)",
-                "Navigate to work with \(.applicationName)",
                 "Start \(.applicationName)",
                 "Let's go with \(.applicationName)"
             ],

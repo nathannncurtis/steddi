@@ -68,19 +68,19 @@ struct RouteChoiceTests {
         #expect(await h.session.newerPreview(than: old) == nil)
     }
 
-    @Test("Starting an old route checks the traffic at once; a new one waits its five minutes")
+    @Test("Starting an old route or a new one asks for the live time along it at the first position")
     func oldStartChecksTraffic() async throws {
         for age in [TimeInterval(10), DrivePreview.oldSeconds] {
             let h = DriveHarness()
             let preview = try await opened(h)
             h.clock.advance(age)
             h.placeFreshFix()
-            h.session.begin(plan: preview.routes[0].adhocPlan, context: preview.context, foundAt: preview.foundAt)
-            h.drive(from: 0, to: 40)
-            let before = h.fetcher.calls.count
-            h.session.housekeep()
+            h.liveSeconds = 1_200
+            h.session.begin(plan: preview.routes[0].adhocPlan, context: preview.context)
+            h.drive(from: 0, to: 0)
             await h.session.timeRefreshTask?.value
-            #expect(h.fetcher.calls.count == before + (age >= DrivePreview.oldSeconds ? 1 : 0))
+            #expect(h.liveAsks.count == 1)
+            #expect(abs(h.engine.etaSeconds - 1_200) < 5)
         }
     }
 
@@ -91,7 +91,7 @@ struct RouteChoiceTests {
             let preview = try await opened(h)
             h.clock.advance(1)
             h.location.currentLocation = DriveTestRoad.fix(east: 500, north: 300, speed: speed, at: h.clock.now)
-            h.session.begin(plan: preview.routes[0].adhocPlan, context: preview.context, foundAt: preview.foundAt)
+            h.session.begin(plan: preview.routes[0].adhocPlan, context: preview.context)
             h.drive(from: 513, to: 513 + 13 * 7, north: 300)
             #expect(h.engine.isOffRoute == (speed > 0))
         }

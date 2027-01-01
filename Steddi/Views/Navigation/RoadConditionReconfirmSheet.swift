@@ -1,7 +1,7 @@
 import SwiftUI
 import SwiftData
 
-/// Asks "still there?" about one stale condition at a time. Skip leaves it for the next drive.
+/// Asks "still there?" about one stale condition at a time. Skip leaves it for a week.
 struct RoadConditionReconfirmSheet: View {
     let conditions: [RoadCondition]
     var service: RoadConditionService = .shared
@@ -63,6 +63,7 @@ struct RoadConditionReconfirmSheet: View {
                     advance()
                 }
                 actionChip("Skip", systemImage: "arrow.right", fill: nil) {
+                    service.skipReconfirmation(condition)
                     advance()
                 }
             }

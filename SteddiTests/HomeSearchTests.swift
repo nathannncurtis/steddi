@@ -308,7 +308,7 @@ struct SettingsReturnTests {
         #expect(!outcome.didStart)
         #expect(h.session.failedStart?.failure == .noLocation)
         #expect(h.session.drive == nil)
-        #expect(h.store.loggedStarts == 0)
+        #expect(h.clearedAlerts.isEmpty)
     }
 
     @Test("Location turned on within five minutes: the drive that was asked for carries on, once")

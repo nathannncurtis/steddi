@@ -27,7 +27,7 @@ struct CarPlayCommuteRow: Equatable {
     /// The way it would start without a question.
     let known: Choice?
 
-    init(commute: Commute, location: CLLocation?, now: Date) {
+    init(commute: Commute, location: CLLocation?, now: Date, unfinished: UnfinishedDrive? = nil) {
         id = commute.id
         name = commute.name
         guard let origin = commute.origin, let destination = commute.destination else {
@@ -36,23 +36,26 @@ struct CarPlayCommuteRow: Equatable {
             known = nil
             return
         }
-        switch CommuteDirectionResolver.resolve(commute: commute, currentLocation: location, now: now) {
-        case .confident(let direction, let target):
+        switch CommuteDirectionResolver.startDirection(
+            commute: commute, currentLocation: location, now: now, unfinished: unfinished
+        ) {
+        case let direction?:
+            let target = commute.targetPlace(for: direction)?.name ?? destination.name
             let start = commute.startPlace(for: direction)?.name ?? origin.name
-            let minutes = Self.minutes(commute, direction)
+            let minutes = Self.minutes(commute, direction, now: now)
             detail = ["\(start) \u{2192} \(target)", minutes].compactMap { $0 }.joined(separator: ", ")
             tap = .start(direction)
             known = Choice(direction: direction, title: "To \(target)", detail: minutes)
-        case .ambiguous:
+        case nil:
             detail = "\(origin.name) \u{2194} \(destination.name)"
             tap = .ask([
                 Choice(
                     direction: .originToDestination, title: "To \(destination.name)",
-                    detail: Self.minutes(commute, .originToDestination)
+                    detail: Self.minutes(commute, .originToDestination, now: now)
                 ),
                 Choice(
                     direction: .destinationToOrigin, title: "To \(origin.name)",
-                    detail: Self.minutes(commute, .destinationToOrigin)
+                    detail: Self.minutes(commute, .destinationToOrigin, now: now)
                 ),
             ])
             known = nil
@@ -60,22 +63,27 @@ struct CarPlayCommuteRow: Equatable {
     }
 
     static func minutes(_ commute: Commute, _ direction: CommuteDirection, now: Date = Date()) -> String? {
-        commute.preferredRoute(for: direction)?.typicalDurationSeconds.map {
-            "about " + NavigationAttributes.ContentState.duration(minutes: NavigationAttributes.ContentState.minutes(seconds: $0))
+        commute.preferredRoute(for: direction).flatMap {
+            UsualTime.estimate(for: $0, in: commute.modelContext, now: now)?.text
         }
     }
 
     static func active(in context: ModelContext, location: CLLocation?, now: Date = Date()) -> [CarPlayCommuteRow] {
-        activeCommutes(in: context).map { CarPlayCommuteRow(commute: $0, location: location, now: now) }
+        let unfinished = UnfinishedDrive.current(now: now)
+        return activeCommutes(in: context).map {
+            CarPlayCommuteRow(commute: $0, location: location, now: now, unfinished: unfinished)
+        }
     }
 
-    /// What "Start Commute" means here and now. Nil when the driver has to pick from the list.
-    static func first(in context: ModelContext, location: CLLocation?, now: Date = Date()) -> CarPlayCommuteRow? {
-        let pick = CommuteDirectionResolver.pick(
-            from: activeCommutes(in: context), currentLocation: location, now: now
-        )
-        guard case .one(let commute)? = pick else { return nil }
-        return CarPlayCommuteRow(commute: commute, location: location, now: now)
+    /// What "Start Commute" means here and now.
+    static func first(
+        in context: ModelContext, location: CLLocation?, now: Date = Date(), log: DepartureLog = DepartureLog(),
+        defaults: UserDefaults = .standard
+    ) -> CarPlayCommuteRow? {
+        let unfinished = UnfinishedDrive.current(in: defaults, now: now)
+        return CommutePicker.pick(
+            from: activeCommutes(in: context), at: location, now: now, log: log, unfinished: unfinished
+        ).map { CarPlayCommuteRow(commute: $0, location: location, now: now, unfinished: unfinished) }
     }
 
     private static func activeCommutes(in context: ModelContext) -> [Commute] {
@@ -159,7 +167,8 @@ final class CarPlayBrowser: NSObject {
     func showCommutes() {
         guard !reopen("commutes") else { return }
         let list = CPListTemplate(title: "Commutes", sections: [])
-        sayEmpty(list, title: "No commutes", detail: "Commutes you save in Steddi show here")
+        let words = Self.emptyWords(in: container.mainContext)
+        sayEmpty(list, title: words.title, detail: words.detail)
         commutesList = list
         fillCommutes(list)
         push(list, as: "commutes")
@@ -186,6 +195,12 @@ final class CarPlayBrowser: NSObject {
             return item
         }
         list.updateSections(items.isEmpty ? [] : [CPListSection(items: Array(items))])
+    }
+
+    static func emptyWords(in context: ModelContext) -> (title: String, detail: String) {
+        Commute.areAllPaused(in: context)
+            ? ("Your commute is paused", "Turn it on in Steddi.")
+            : ("No commutes", "Commutes you save in Steddi show here")
     }
 
     func showPlaces() {
@@ -393,7 +408,7 @@ final class CarPlayBrowser: NSObject {
         if failed == nil, let failure, interfaceController.presentedTemplate === failure {
             interfaceController.dismissTemplate(animated: true) { _, _ in }
         }
-        guard let failed, failed.isUnattended, failed.request != nil else { return }
+        guard let failed, failed.isUnattended, failed.request != nil || session.isDriving else { return }
         failure = showError(Self.messages(for: failed.failure, name: nil, access: locationProblem()))
     }
 
@@ -405,6 +420,8 @@ final class CarPlayBrowser: NSObject {
             return [problem.message, problem.shortMessage]
         case .noRoute(_, .nothingFound, let place): return [failure.message, "No road to \(place)."]
         case .noRoute(_, _, let place): return [failure.message, "No route to \(place). Try again later."]
+        case .paused: return [failure.message, "Your commute is paused"]
+        case .underway: return [failure.message]
         case .notFound: return [name.map { "\($0) is no longer saved." } ?? failure.message]
         }
     }

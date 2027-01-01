@@ -39,6 +39,7 @@ struct RoadTurnBuilder {
         var along: Double
         var onto: String?
         var text: String
+        var trait: ManeuverTrait?
     }
 
     private let graph: RoadGraph
@@ -141,13 +142,19 @@ struct RoadTurnBuilder {
            let beside = mainline(into: i) {
             let onto = RoadSigns.title(of: piece(i), in: graph)
             let side: ManeuverSide = Self.signed(approach(piece(i - 1)) - approach(beside)) < 0 ? .left : .right
-            return (draft(.merge, i, side: side, degrees: degrees, onto: onto, text: "Merge" + Self.onto(onto)), i + 1)
+            var merge = draft(.merge, i, side: side, degrees: degrees, onto: onto, text: "Merge" + Self.onto(onto))
+            merge.trait = .onlyWay
+            return (merge, i + 1)
         }
         if isFreeway(piece(i - 1)) || isLink(piece(i - 1)), isFreeway(piece(i)) || isLink(piece(i)) {
             let mainlines = isFreeway(piece(i - 1)) && isFreeway(piece(i))
             let rivals = others.filter { isFreeway($0) || (!mainlines && isLink($0)) }
             let near = rivals.filter { abs(turn(piece(i - 1), $0) - degrees) <= Self.forkGapDegrees }
-            if !near.isEmpty { return (fork(i, degrees: degrees, rivals: near), i + 1) }
+            if !near.isEmpty {
+                var split = fork(i, degrees: degrees, rivals: near)
+                if isFreeway(piece(i - 1)) { split.trait = .freewaySplit }
+                return (split, i + 1)
+            }
             if abs(degrees) < Self.turnDegrees { return (nil, i + 1) }
         }
         return (street(i, degrees: degrees, others: others), i + 1)
@@ -326,19 +333,10 @@ struct RoadTurnBuilder {
             }.count
         }
         let onto = signs(out).onto
-        let text = "At the roundabout, take the \(Self.ordinal(passed + 1)) exit" + Self.onto(onto)
+        let text = "At the roundabout, take the \(ManeuverText.ordinal(passed + 1)) exit" + Self.onto(onto)
         var draft = self.draft(.roundabout, i, onto: onto, text: text)
         draft.to = out
         return (draft, out + 1)
-    }
-
-    private static func ordinal(_ number: Int) -> String {
-        switch number {
-        case 1: return "1st"
-        case 2: return "2nd"
-        case 3: return "3rd"
-        default: return "\(number)th"
-        }
     }
 
     // MARK: - Ways onward
@@ -462,7 +460,7 @@ struct RoadTurnBuilder {
 
         var maneuvers: [Maneuver] = []
         var previous = (line: 0.0, path: 0.0)
-        func add(_ kind: ManeuverKind, _ side: ManeuverSide, at along: Double, path: Double, road: String?, _ text: String) {
+        func add(_ kind: ManeuverKind, _ side: ManeuverSide, at along: Double, path: Double, road: String?, _ text: String, trait: ManeuverTrait? = nil) {
             maneuvers.append(Maneuver(
                 id: maneuvers.count,
                 along: along,
@@ -476,7 +474,8 @@ struct RoadTurnBuilder {
                 spoken: SpokenText.normalize(text),
                 symbol: ManeuverText.symbol(kind: kind, side: side),
                 leadDistance: along - previous.line,
-                plannedLeadSeconds: seconds(from: previous.path, to: path)
+                plannedLeadSeconds: seconds(from: previous.path, to: path),
+                trait: trait
             ))
             previous = (along, path)
         }
@@ -493,7 +492,7 @@ struct RoadTurnBuilder {
                 line: line, cumulative: cumulative
             )
             guard along >= 1, along <= total - 1 else { continue }
-            add(draft.kind, draft.side, at: along, path: draft.along, road: draft.onto, draft.text)
+            add(draft.kind, draft.side, at: along, path: draft.along, road: draft.onto, draft.text, trait: draft.trait)
         }
         add(.arrive, .none, at: total, path: length, road: nil, "Arrive at your destination")
         return maneuvers

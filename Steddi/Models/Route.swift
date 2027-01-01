@@ -6,6 +6,8 @@ final class Route {
     var id: UUID
     var rank: Int                    // 0 = preferred, 1 = fallback 1, etc.
     var name: String?                // Optional user label, e.g. "Back roads", "Bridge way"
+    /// Made from its roads by `RouteNames`; shown only while `name` is empty.
+    var autoName: String?
     var encodedPolyline: String      // Encoded polyline geometry from Map Matching
     var encodedSteps: String?        // JSON-encoded turn-by-turn steps (saved at planning time)
     var distanceMeters: Double?
@@ -58,6 +60,9 @@ final class Route {
     @Relationship(deleteRule: .cascade, inverse: \RoadCondition.route)
     var roadConditions: [RoadCondition]?
 
+    /// `WayAround`s as JSON: parts of this route the driver has been going around.
+    var waysAroundData: Data?
+
     /// Whether this route overrides global no-go zones
     var overridesGlobalNoGoZones: Bool = false
 
@@ -87,7 +92,7 @@ final class Route {
 struct SavedStep: Codable {
     static let currentVersion = 2
     /// Raise when the turns built from roads get better, so saved routes are rebuilt.
-    static let roadTurns = 1
+    static let roadTurns = 2
 
     let instruction: String
     let distance: Double
@@ -102,6 +107,7 @@ struct SavedStep: Codable {
     var kind: String?
     var side: String?
     var roadAfter: String?
+    var trait: String?
     /// `roadTurns` when the turns were built from the roads themselves.
     var roads: Int?
 
@@ -114,7 +120,7 @@ struct SavedStep: Codable {
             instruction: instruction, distance: distance, coordinate: coordinate,
             maneuverSymbol: maneuverSymbol, duration: duration,
             kind: kind.flatMap(ManeuverKind.init(rawValue:)), side: side.flatMap(ManeuverSide.init(rawValue:)),
-            roadAfter: roadAfter
+            roadAfter: roadAfter, trait: trait.flatMap(ManeuverTrait.init(rawValue:))
         )
     }
 
@@ -127,6 +133,7 @@ struct SavedStep: Codable {
         kind = step.kind?.rawValue
         side = step.side?.rawValue
         roadAfter = step.roadAfter
+        trait = step.trait?.rawValue
     }
 
     init(from directionsStep: DirectionsStep) {
@@ -139,6 +146,7 @@ struct SavedStep: Codable {
         self.kind = directionsStep.kind?.rawValue
         self.side = directionsStep.side?.rawValue
         self.roadAfter = directionsStep.roadAfter
+        self.trait = directionsStep.trait?.rawValue
         self.v = Self.currentVersion
     }
 
@@ -177,6 +185,10 @@ extension Route {
         encode(directionsSteps.map { SavedStep(from: $0) })
     }
 
+    static func encodeNavSteps(_ steps: [NavStep]) -> String? {
+        encode(steps.map(SavedStep.init(_:)))
+    }
+
     static func encodeRoadTurns(_ maneuvers: [Maneuver]) -> String? {
         encode(maneuvers.map {
             var step = SavedStep($0.navStep)
@@ -190,6 +202,7 @@ extension Route {
         guard let encoded = Self.encodeRoadTurns(turns) else { return }
         let previous = encodedSteps
         encodedSteps = encoded
+        if autoName == nil, let commute { RouteNames.refresh(commute, direction) }
         do {
             try modelContext?.save()
         } catch {
@@ -322,4 +335,8 @@ enum RouteSource: String, Codable {
 enum CommuteDirection: String, Codable {
     case originToDestination
     case destinationToOrigin
+
+    var opposite: CommuteDirection {
+        self == .originToDestination ? .destinationToOrigin : .originToDestination
+    }
 }

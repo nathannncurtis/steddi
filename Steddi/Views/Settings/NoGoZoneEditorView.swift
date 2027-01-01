@@ -388,7 +388,7 @@ struct NoGoZoneEditorView: View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 Image(systemName: "magnifyingglass").foregroundStyle(SteddiTheme.accent)
-                TextField("Search a location", text: $searchQuery)
+                TextField("Search for a place or address", text: $searchQuery)
                     .focused($focus, equals: .search)
                     .font(SteddiTheme.body(15))
                     .foregroundStyle(SteddiTheme.textPrimary)

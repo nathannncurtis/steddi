@@ -7,10 +7,14 @@ struct TripRoadNeeds: Sendable {
     struct Link: Sendable {
         let from: CLLocationCoordinate2D
         let to: CLLocationCoordinate2D
+        /// The toll and highway choices of the drive, since they decide which roads it takes.
+        var preferences = RoutePreferences(avoidsTolls: false, avoidsHighways: false)
 
-        var key: String {
+        var ends: String {
             String(format: "%.4f,%.4f;%.4f,%.4f", from.latitude, from.longitude, to.latitude, to.longitude)
         }
+
+        var key: String { ends + (preferences.avoidsTolls ? ";t" : "") + (preferences.avoidsHighways ? ";h" : "") }
 
         var meters: Double { RouteGeometry.haversineDistance(from: from, to: to) }
     }
@@ -29,7 +33,10 @@ struct TripRoadNeeds: Sendable {
     var isEmpty: Bool { savedRoutes.isEmpty && places.isEmpty }
 
     /// The most likely first, for both lists.
-    init(savedRoutes: [[CLLocationCoordinate2D]], places: [CLLocationCoordinate2D], links: [Link]) {
+    init(
+        savedRoutes: [[CLLocationCoordinate2D]], places: [CLLocationCoordinate2D], links: [Link],
+        preferences: RoutePreferences = RoutePreferences(avoidsTolls: false, avoidsHighways: false)
+    ) {
         self.savedRoutes = savedRoutes.filter { $0.count >= 2 }
         for place in places where self.places.count < Self.maxPlaces && !self.places.contains(where: {
             RouteGeometry.haversineDistance(from: $0, to: place) < 500
@@ -43,15 +50,16 @@ struct TripRoadNeeds: Sendable {
             self.links.append(link)
         }
         for link in links { add(link) }
+        let linked = Set(self.links.flatMap { [$0.ends, Link(from: $0.to, to: $0.from).ends] })
         let between = self.places.indices.flatMap { index -> [Link] in
             let here = self.places[index]
-            let near = self.places[..<index].map { Link(from: $0, to: here) }
+            let near = self.places[..<index].map { Link(from: $0, to: here, preferences: preferences) }
                 .filter { $0.meters <= Self.neighborMeters }
                 .sorted { $0.meters < $1.meters }
             return Array(near.prefix(Self.neighborsPerPlace))
         }
         for link in between.sorted(by: { $0.meters < $1.meters })
-        where !known.contains(Link(from: link.to, to: link.from).key) { add(link) }
+        where !linked.contains(link.ends) { add(link) }
     }
 
     @MainActor
@@ -68,22 +76,27 @@ struct TripRoadNeeds: Sendable {
                 let saved = commute.drivableRoutes(for: direction)
                 for route in saved { add(route) }
                 if saved.isEmpty {
+                    let preferences = RoutePreferences.resolve(commute: commute)
                     links.append(direction == .originToDestination
-                        ? Link(from: origin, to: destination) : Link(from: destination, to: origin))
+                        ? Link(from: origin, to: destination, preferences: preferences)
+                        : Link(from: destination, to: origin, preferences: preferences))
                 }
             }
         }
-        for trip in (try? context.fetch(FetchDescriptor<Trip>())) ?? [] where !trip.isArchived {
+        let trips = ((try? context.fetch(FetchDescriptor<Trip>())) ?? []).sorted { $0.lastUsedAt > $1.lastUsedAt }
+        for trip in trips where !trip.isArchived {
             let stops = trip.orderedStops
             places += stops.map(\.coordinate)
             for route in stops.compactMap(\.savedRoute) { add(route) }
             for (stop, next) in zip(stops, stops.dropFirst()) where next.savedRoute == nil {
-                links.append(Link(from: stop.coordinate, to: next.coordinate))
+                links.append(Link(
+                    from: stop.coordinate, to: next.coordinate, preferences: trip.routePreferences(for: next)
+                ))
             }
         }
         let pins = (try? context.fetch(FetchDescriptor<PinnedLocation>(sortBy: [SortDescriptor(\.sortOrder)]))) ?? []
         places += pins.map(\.coordinate)
-        self.init(savedRoutes: routes, places: places, links: links)
+        self.init(savedRoutes: routes, places: places, links: links, preferences: .resolve())
     }
 }
 

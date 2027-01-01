@@ -81,21 +81,21 @@ struct CarPlayGuidanceTests {
         #expect(CarPlayGuidance.displayDistance(meters: 12_400, unit: .kilometers).value == 12)
     }
 
-    @Test("The whole trip's distance is the number the phone shows", arguments: [40.0, 159, 200, 290, 5_000, 15_450, 90_000])
+    @Test("Every distance in the car is the number the phone shows", arguments: [40.0, 159, 200, 290, 5_000, 15_450, 90_000])
     func tripDistances(meters: Double) {
         for unit in [MeasurementUnit.miles, .kilometers] {
-            let car = CarPlayGuidance.tripDistance(meters: meters, unit: unit)
+            let car = CarPlayGuidance.displayDistance(meters: meters, unit: unit)
             let isShort = car.unit == UnitLength.feet || car.unit == UnitLength.meters
             let number = isShort || car.value >= 10 ? "\(Int(car.value))" : String(format: "%.1f", car.value)
-            #expect("\(number) \(car.unit.symbol)" == unit.formatTripDistance(meters: meters))
+            #expect("\(number) \(car.unit.symbol)" == unit.formatNavDistance(meters: meters))
         }
     }
 
     @Test("The last stretch to the destination counts in steps of 50 feet, then 10")
     func lastStretch() {
-        #expect(MeasurementUnit.miles.formatTripDistance(meters: 133.2) == "450 ft")
-        #expect(MeasurementUnit.miles.formatTripDistance(meters: 20) == "70 ft")
-        #expect(CarPlayGuidance.tripDistance(meters: 133.2, unit: .miles) == Measurement(value: 450, unit: .feet))
+        #expect(MeasurementUnit.miles.formatNavDistance(meters: 133.2) == "450 ft")
+        #expect(MeasurementUnit.miles.formatNavDistance(meters: 20) == "70 ft")
+        #expect(CarPlayGuidance.displayDistance(meters: 133.2, unit: .miles) == Measurement(value: 450, unit: .feet))
     }
 
     @Test("The car lands on the arrival minute the phone shows, whenever it works it out")
@@ -106,7 +106,7 @@ struct CarPlayGuidanceTests {
                 let now = minute.addingTimeInterval(second)
                 let arrival = minute.addingTimeInterval(36 * 60 + part)
                 let trip = CarPlayEstimate(
-                    meters: 50_000, seconds: arrival.timeIntervalSince(now), unit: .miles, now: now, isTrip: true,
+                    meters: 50_000, seconds: arrival.timeIntervalSince(now), unit: .miles, now: now,
                     arrival: arrival
                 )
                 for delay in [-20.0, 0, 20] {
@@ -217,7 +217,7 @@ struct CarPlayGuidanceTests {
             ))
         }
         let speed = text(.speedCamera)
-        #expect(speed.titles == ["Speed Camera ahead", "Speed Camera"])
+        #expect(speed.titles == ["Speed camera ahead", "Speed camera"])
         #expect(speed.subtitles == ["In 0.4 mi, limit 35 mph", "In 0.4 mi"])
         #expect(text(.redLightCamera).subtitles.allSatisfy { !$0.contains("limit") })
     }
@@ -251,7 +251,7 @@ struct CarPlayGuidanceTests {
     func estimateUnits() {
         let turn = CarPlayEstimate(meters: 61, seconds: 10, unit: .miles, now: Date())
         #expect(CarPlayScreen.estimates(turn).distanceRemaining == Measurement(value: 200, unit: .feet))
-        let trip = CarPlayEstimate(meters: 32_186.8, seconds: 1_800, unit: .miles, now: Date(), isTrip: true)
+        let trip = CarPlayEstimate(meters: 32_186.8, seconds: 1_800, unit: .miles, now: Date())
         #expect(CarPlayScreen.estimates(trip).distanceRemaining == Measurement(value: 20, unit: .miles))
         let speed = CarPlaySpeed(mph: 62, limitMph: 65, isEstimated: false, level: .none, unit: .miles)
         #expect(speed.display == "\(MeasurementUnit.miles.formatSpeed(mph: 62)) · limit 65")
@@ -340,14 +340,14 @@ struct CarPlayCommuteRowTests {
         #expect(CarPlayCommuteRow.first(in: context, location: location(east: 25_000))?.id == oldest.id)
     }
 
-    @Test("Two commutes from the same place: the one on its schedule starts, and with none the car asks")
-    func picksByScheduleOrAsks() throws {
-        let (container, _) = try makeCommute()
+    @Test("Two commutes from the same place: the one on its schedule starts, and with none the oldest")
+    func picksByScheduleOrAge() throws {
+        let (container, oldest) = try makeCommute()
         defer { withExtendedLifetime(container) {} }
         let gym = add("Gym", from: 0, to: 20_000, in: container)
         let context = container.mainContext
         let noon = try #require(Calendar.current.date(from: DateComponents(year: 2026, month: 6, day: 8, hour: 12)))
-        #expect(CarPlayCommuteRow.first(in: context, location: location(east: 0), now: noon) == nil)
+        #expect(CarPlayCommuteRow.first(in: context, location: location(east: 0), now: noon)?.id == oldest.id)
         gym.scheduleToDestDays = "2"
         gym.scheduleToDestStartHour = 11
         gym.scheduleToDestEndHour = 13

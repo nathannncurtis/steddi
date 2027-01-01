@@ -43,6 +43,8 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
     private var idleBar = CarPlayIdleBar()
     private var isFinding = false
     private var isPanning = false
+    private static let barSeconds = 8
+    private var barTask: Task<Void, Never>?
     private var pinchScale: CGFloat = 1
 
     init(interfaceController: CPInterfaceController, map: CarPlayMapController) {
@@ -111,6 +113,18 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
         navigation = mapTemplate.startNavigationSession(for: trip)
         map.startNavigation(routeCoords: route)
         mode = .guiding
+        applyButtons()
+    }
+
+    /// Keeps the buttons in view for a moment, so the crossed-out speaker is seen.
+    func holdBar() {
+        barTask?.cancel()
+        barTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(Self.barSeconds))
+            guard !Task.isCancelled else { return }
+            self?.barTask = nil
+            self?.applyButtons()
+        }
         applyButtons()
     }
 
@@ -189,6 +203,8 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
     }
 
     private func forgetTrip() {
+        barTask?.cancel()
+        barTask = nil
         navigation = nil
         trip = nil
         maneuvers = []
@@ -209,7 +225,7 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
 
     func showSpeedLimit(_ text: String?) {
         speedLimit = text
-        applyButtons()
+        if !Self.cardShowsLimit { applyButtons() }
     }
 
     // MARK: - Alerts
@@ -255,18 +271,18 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
             return (["No-go zone ahead"], ["Your route goes through \(name)", name])
         case .fasterRoute(_, let name, let minutes):
             return (
-                ["Save \(NavigationAttributes.ContentState.duration(minutes: minutes))"],
+                ["Save about \(NavigationAttributes.ContentState.duration(minutes: minutes))"],
                 [name.map { $0.isEmpty ? "Faster route" : "Faster route: \($0)" } ?? "Faster route"]
             )
-        case .arrived(_, let name):
-            return (["You have arrived", "Arrived"], [name])
+        case .arrived(_, let name, let side):
+            return (side.words.map { [$0] } ?? ["You have arrived", "Arrived"], [name])
         }
     }
 
     private func navigationAlert(_ alert: CarPlayAlert) -> CPNavigationAlert {
         let parts: (accept: String, decline: String?, icon: String)
         switch alert {
-        case .nextLeg: parts = ("Continue", "Pause Trip", NavigationAttributes.arrivalSymbol)
+        case .nextLeg: parts = ("Go to Next Stop", "Pause Trip", NavigationAttributes.arrivalSymbol)
         case .camera(_, _, _, let symbol): parts = ("OK", nil, symbol)
         case .zone: parts = ("OK", nil, "exclamationmark.triangle.fill")
         case .fasterRoute: parts = ("Switch", "Stay", "arrow.triangle.branch")
@@ -379,7 +395,7 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
 
     private func refreshPreview() {
         guard let preview, let previewTrip, let route = preview.selectedRoute else { return }
-        let estimate = CarPlayEstimate(meters: route.distance, seconds: 0, unit: .current, now: Date(), isTrip: true)
+        let estimate = CarPlayEstimate(meters: route.distance, seconds: 0, unit: .current, now: Date())
         // Below zero the car shows "--", which is what a time still loading should look like.
         mapTemplate.updateEstimates(CPTravelEstimates(
             distanceRemaining: estimate.display,
@@ -477,7 +493,7 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
         switch mode {
         case .idle: return idleBar.hides && !isFinding
         case .preview: return false
-        case .guiding: return !end.isArmed
+        case .guiding: return !end.isArmed && barTask == nil
         }
     }
 
@@ -523,9 +539,18 @@ final class CarPlayScreen: NSObject, CarPlaySurface {
         }
     }
 
+    /// From iOS 27 the arrival card carries the speed and the limit.
+    private static var cardShowsLimit: Bool {
+        #if compiler(>=6.4)
+        if #available(iOS 27.0, *) { return true }
+        #endif
+        return false
+    }
+
     /// The map itself may carry no overlays, so the limit sits in the bar as text that cannot be tapped.
     private func limitLabel() -> [CPBarButton] {
-        speedLimit.map { [Self.label("Limit \($0)")] } ?? []
+        guard !Self.cardShowsLimit, let speedLimit else { return [] }
+        return [Self.label("Limit \(speedLimit)")]
     }
 
     private static func label(_ text: String) -> CPBarButton {

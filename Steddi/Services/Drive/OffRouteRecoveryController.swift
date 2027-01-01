@@ -20,6 +20,8 @@ final class OffRouteRecoveryController {
         var prefersStraight = false
         /// Pulling off at the start of a drive: nothing is said or counted.
         var isStart = false
+        /// The driver chose this road just now, so earlier ways back passed up do not count against it.
+        var isAskedFor = false
         /// The way back from the roads on the phone; nil when they do not reach.
         let wayBack: () async -> WayBack?
     }
@@ -188,6 +190,22 @@ final class OffRouteRecoveryController {
         return outcome
     }
 
+    /// The same search for a drive about to start off its route: nothing is said, and no try is counted.
+    /// Nil when neither Apple nor the roads on the phone answer in time.
+    func wayIn(_ input: Input, within seconds: Double) async -> Outcome? {
+        let asked = now()
+        let live = Task { await self.liveOutcome(input) }
+        let onPhone = Task { await self.outcomeOnPhone(input) }
+        if let quick = await TimeLimit.value(within: seconds, of: { await live.value.unlessFailed }) {
+            onPhone.cancel()
+            return quick
+        }
+        let left = max(0.5, seconds - now().timeIntervalSince(asked))
+        let found = await TimeLimit.value(within: left, of: { await onPhone.value })
+        live.cancel()
+        return found
+    }
+
     private func liveOutcome(_ input: Input) async -> Outcome {
         await search(input) { origin, isFarther in
             input.plan.isOwn
@@ -229,6 +247,16 @@ final class OffRouteRecoveryController {
 
     private func missing(_ input: Input) -> Outcome {
         input.isLive() && input.isOffRoute() ? .failed : .dropped
+    }
+
+    /// The way onto another saved route, for a driver who asked for it. Nothing here counts as a
+    /// deviation, and only a way that joins that route is an answer.
+    func wayOver(_ input: Input) async -> RoutePlan? {
+        let outcome = await search(input) { origin, isFarther in
+            await self.lookForOwnRoad(input, from: origin, isFarther: isFarther)
+        }
+        guard case .spliced(let plan, _) = outcome else { return nil }
+        return plan
     }
 
     private func isLate(_ steps: [NavStep], _ polyline: [CLLocationCoordinate2D], _ input: Input) -> Bool {
@@ -283,7 +311,7 @@ final class OffRouteRecoveryController {
         func direct() async -> Look {
             await lookForDestination(input, from: origin, alternates: isFarther, as: Outcome.directToDestination)
         }
-        if hasGivenUp { return await direct() }
+        if hasGivenUp, !input.isAskedFor { return await direct() }
 
         let cumulative = RouteGeometry.cumulativeDistances(saved)
         let total = cumulative.last ?? 0
@@ -399,6 +427,13 @@ final class OffRouteRecoveryController {
     }
 
     // MARK: - The destination
+
+    /// Back to a door the car has driven past. A turn around is taken only when nothing else is found.
+    func wayToDoor(_ input: Input) async -> RoutePlan? {
+        await search(input) { origin, _ in
+            await self.lookForDestination(input, from: origin, alternates: true, as: Outcome.rerouted)
+        }.plan
+    }
 
     private func lookForDestination(
         _ input: Input, from origin: CLLocationCoordinate2D, alternates: Bool, as outcome: (RoutePlan) -> Outcome

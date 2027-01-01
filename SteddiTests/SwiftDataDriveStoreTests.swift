@@ -48,7 +48,8 @@ struct SwiftDataDriveStoreTests {
     private func makeStore(_ container: ModelContainer) -> SwiftDataDriveStore {
         SwiftDataDriveStore(
             container: container,
-            offline: OfflineCacheService(directory: temporaryDirectory(), turnFinder: { _ in nil })
+            offline: OfflineCacheService(directory: temporaryDirectory(), turnFinder: { _ in nil }),
+            answers: RouteSaveAnswers(defaults: UserDefaults(suiteName: "store.\(UUID().uuidString)") ?? .standard)
         )
     }
 
@@ -104,7 +105,7 @@ struct SwiftDataDriveStoreTests {
 
         commute.scheduleToOriginDays = "1,2,3,4,5,6,7"
         commute.scheduleToOriginStartHour = 0
-        commute.scheduleToOriginEndHour = 24
+        commute.scheduleToOriginEndHour = 23
         #expect(start()?.question == nil)
         #expect(start()?.context.direction == .destinationToOrigin)
     }
@@ -122,16 +123,16 @@ struct SwiftDataDriveStoreTests {
             offline: OfflineCacheService(directory: temporaryDirectory(), turnFinder: { _ in nil }),
             baseline: baseline
         )
-        func record(daysAgo: Int) {
+        func record(daysAgo: Int, route: UUID? = nil) {
             baseline.record(
-                seconds: 900, commuteId: commute.id, direction: .originToDestination,
+                seconds: 900, commuteId: commute.id, direction: .originToDestination, route: route,
                 from: DriveTestRoad.point(east: 0), to: DriveTestRoad.point(east: 10_000),
                 now: now.addingTimeInterval(-86_400 * Double(daysAgo))
             )
         }
-        func usual(from east: Double) -> TimeInterval? {
+        func usual(from east: Double, route: UUID? = nil) -> TimeInterval? {
             store.usualSeconds(
-                commuteID: commute.id, direction: .originToDestination,
+                commuteID: commute.id, direction: .originToDestination, routeID: route,
                 startingAt: DriveTestRoad.point(east: east), now: now
             )
         }
@@ -142,6 +143,11 @@ struct SwiftDataDriveStoreTests {
         record(daysAgo: 1)
         #expect(usual(from: 0) == 900)
         #expect(usual(from: 5_000) == nil)
+
+        let saved = UUID()
+        for day in 1...3 { record(daysAgo: day, route: saved) }
+        #expect(usual(from: 0, route: saved) == 900)
+        #expect(usual(from: 0) == nil)
     }
 
     @Test("Only a drive that went the whole way is offered as the commute's route")
@@ -153,11 +159,16 @@ struct SwiftDataDriveStoreTests {
             let points = stride(from: 0, through: end, by: 26).enumerated().map { index, east in
                 GPSPoint(from: DriveTestRoad.fix(east: east, at: now.addingTimeInterval(Double(index) * 2)))
             }
-            return store.offersRouteSave(points: points, commuteID: commute.id, direction: .originToDestination)
+            return store.offersRouteSave(
+                points: points, recordID: UUID(), commuteID: commute.id, direction: .originToDestination,
+                detour: nil, now: now
+            )
         }
         #expect(!offered(to: 3_000))
         #expect(offered(to: 10_000))
-        #expect(!store.offersRouteSave(points: [], commuteID: UUID(), direction: .originToDestination))
+        #expect(!store.offersRouteSave(
+            points: [], recordID: UUID(), commuteID: UUID(), direction: .originToDestination, detour: nil, now: now
+        ))
     }
 
     @Test("A drive gets the zones everywhere rule and its own route's zones, unless the route opts out")
@@ -214,6 +225,7 @@ struct SwiftDataDriveStoreTests {
         #expect(first?.context.leg == TripLegInfo(tripName: "Errands", legIndex: 1, totalLegs: 2))
         #expect(first?.isContinuous == false)
         #expect(first?.savedPlan == nil)
+        #expect(store.followingTripLeg(id: trip.id)?.context.destinationName == "Depot")
 
         guard case .nextLeg(let arrived, let next) = store.arriveAtTripStop(tripID: trip.id, now: now) else {
             Issue.record("expected a next leg")
@@ -222,6 +234,7 @@ struct SwiftDataDriveStoreTests {
         #expect(arrived == "Bakery")
         #expect(next.context.destinationName == "Depot")
         #expect(store.currentTripLeg(id: trip.id)?.context.leg?.legIndex == 2)
+        #expect(store.followingTripLeg(id: trip.id)?.context.destinationName == nil)
 
         guard case .completed(let last) = store.arriveAtTripStop(tripID: trip.id, now: now) else {
             Issue.record("expected the trip to complete")
@@ -234,13 +247,26 @@ struct SwiftDataDriveStoreTests {
         }
     }
 
-    @Test("Starting a commute is logged for learning")
-    func commuteStartIsLogged() throws {
+    @Test("A departure is logged at its start, and a coffee stop on the way is not a second one")
+    func departureIsLogged() throws {
         let container = try makeContainer()
         let commute = try makeCommute(in: container, savedOutbound: false)
         let store = makeStore(container)
-        store.logCommuteStart(commuteID: commute.id, direction: .destinationToOrigin)
-        let trips = try container.mainContext.fetch(FetchDescriptor<CommuteTrip>())
-        #expect(trips.count == 1)
+        func leave(_ direction: CommuteDirection, after hours: Double) {
+            store.logDeparture(
+                commuteID: commute.id, direction: direction, startedAt: now.addingTimeInterval(hours * 3600)
+            )
+        }
+        func starts() throws -> [Date] {
+            try container.mainContext.fetch(
+                FetchDescriptor<CommuteTrip>(sortBy: [SortDescriptor(\.timestamp)])
+            ).map(\.timestamp)
+        }
+        leave(.originToDestination, after: 0)
+        leave(.originToDestination, after: 0.3)
+        #expect(try starts() == [now])
+        leave(.destinationToOrigin, after: 1)
+        leave(.originToDestination, after: 3.5)
+        #expect(try starts().count == 3)
     }
 }

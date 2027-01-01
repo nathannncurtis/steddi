@@ -118,7 +118,7 @@ struct OfflineStartTests {
         await h.session.pendingStartTask?.value
         #expect(h.session.phase == .active)
         #expect(h.session.lacksLiveTraffic)
-        #expect(h.store.loggedStarts == 1)
+        #expect(h.clearedAlerts.count == 1)
     }
 
     @Test("Tapping a place with no signal still shows the route first; Start then drives it and says there is no live traffic")
@@ -444,7 +444,7 @@ struct OfflineStartTests {
         }
     }
 
-    @Test("Signal returns: Apple's time replaces the phone's, and the notice goes")
+    @Test("Signal returns: the live time replaces the phone's, and the notice goes")
     func signalReturns() async throws {
         let h = offline()
         _ = await h.session.start(toDepot())
@@ -453,6 +453,7 @@ struct OfflineStartTests {
         #expect(h.session.lacksLiveTraffic)
 
         h.fetcher.fails = false
+        h.liveSeconds = 500
         h.fetcher.respond = { origin, _ in
             let ahead = [origin] + line.filter { $0.longitude > origin.longitude }
             return [FetchedRoute(

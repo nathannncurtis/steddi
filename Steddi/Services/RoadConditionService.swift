@@ -60,6 +60,12 @@ final class RoadConditionService {
         persistMutation(of: condition)
     }
 
+    /// The driver did not want to answer now.
+    func skipReconfirmation(_ condition: RoadCondition) {
+        condition.reconfirmSkippedAt = now()
+        persistMutation(of: condition)
+    }
+
     /// Gone: stop alerting now. The row is deleted by the next sweep past its window.
     func expireCondition(_ condition: RoadCondition) {
         condition.status = .expired

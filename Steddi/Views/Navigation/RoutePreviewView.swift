@@ -224,8 +224,12 @@ struct RoutePreviewView: View {
         choices.times.seconds(for: index) ?? routes[index].expectedTravelTime
     }
 
+    /// Counted as the drive counts them, so Start does not change the number.
     private func minutes(_ index: Int) -> String {
-        NavigationAttributes.ContentState.duration(minutes: Int(ceil(seconds(index) / 60)))
+        let now = Date()
+        return NavigationAttributes.ContentState.duration(
+            minutes: NavigationEngine.minutesLeft(until: now.addingTimeInterval(seconds(index)), now: now)
+        )
     }
 
     private func lookAgain() {
@@ -291,7 +295,8 @@ struct RoutePreviewView: View {
                     }
                     Text(preview.choiceName(index))
                         .font(SteddiTheme.body(13, highContrast: highContrast))
-                        .lineLimit(1)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.center)
                 }
                 Text(minutes(index))
                     .font(SteddiTheme.mono(14))

@@ -31,6 +31,7 @@ struct DriveStartRoutes {
         zones: ZoneAvoidanceService,
         alternates: Bool,
         insteadOf usual: [CLLocationCoordinate2D]? = nil,
+        kept: DriveRouteChoice.Start? = nil,
         now: Date
     ) async -> Answer {
         let fetcher = self.fetcher
@@ -57,6 +58,11 @@ struct DriveStartRoutes {
             try? await live.value?.get()
         }) {
             return await choose(routes)
+        }
+        if var kept {
+            live.cancel()
+            kept.routes[0].phoneNotice = Self.noLiveTraffic
+            return .route(kept)
         }
 
         let trip = PhoneTrip(
@@ -85,7 +91,8 @@ struct DriveStartRoutes {
                 var fetched = zones.marked([route.fetched], insteadOf: usual)[0]
                 fetched.phoneNotice = Self.notice(for: route)
                 return .route(DriveRouteChoice.Start(
-                    routes: [fetched], warning: zones.validate(fetched.zoneCandidate).warning
+                    routes: [fetched], warning: zones.validate(fetched.zoneCandidate).warning,
+                    avoided: zones.avoided(by: fetched)
                 ))
             case .apple(.failure(let error)?):
                 trouble = AppleMapsTrouble(error, isOnline: isOnline())
@@ -100,7 +107,7 @@ struct DriveStartRoutes {
     }
 
     /// Way around a zone from Apple, unless the signal goes while it is being asked for.
-    private func choice(
+    func choice(
         _ routes: [FetchedRoute],
         insteadOf usual: [CLLocationCoordinate2D]?,
         from origin: CLLocationCoordinate2D,
@@ -121,8 +128,10 @@ struct DriveStartRoutes {
         ) ?? DriveRouteChoice.Start(routes: routes)
     }
 
+    private static let noLiveTraffic = "No live traffic"
+
     static func notice(for route: PhoneRoute) -> String {
-        let notice = "No live traffic. This route comes from the roads saved on your phone"
+        let notice = "\(noLiveTraffic). This route comes from the roads saved on your phone"
         guard route.metersShort > 300 else { return notice }
         return notice + ", and ends \(SpokenText.stretchPhrase(meters: route.metersShort)) short of your destination"
     }

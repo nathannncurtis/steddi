@@ -117,7 +117,7 @@ struct NavigationEngineFormatDistanceTests {
     @Test("Very short distance shows feet")
     func veryShortFeet() {
         let result = NavigationEngine.formatDistance(50)
-        #expect(result == "164 ft")
+        #expect(result == "150 ft")
     }
 
     @Test("Zero meters shows 0 ft")
@@ -132,10 +132,10 @@ struct NavigationEngineFormatDistanceTests {
         #expect(result.hasSuffix("ft"))
     }
 
-    @Test("At 160m switches to miles")
-    func at160mShowsMiles() {
+    @Test("Under 1,000 ft stays in feet")
+    func feetUnderAThousand() {
         let result = NavigationEngine.formatDistance(160)
-        #expect(result.hasSuffix("mi"))
+        #expect(result == "500 ft")
     }
 
     @Test("One mile shows 1.0 mi")
@@ -834,7 +834,7 @@ struct NavigationEngineAlertPreservationTests {
             SpeedCameraAlert(
                 alertID: id, kind: .speedCamera,
                 coordinate: CLLocationCoordinate2D(latitude: 34.0, longitude: -118.48 + Double(index) * 0.0005),
-                distanceMeters: 120 + Double(index) * 46
+                distanceMeters: 120 + Double(index) * 10
             )
         }
         engine.speedCameraProvider = { _, _ in cameras }

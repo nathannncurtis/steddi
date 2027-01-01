@@ -112,28 +112,34 @@ struct LiveRouteCheck: Sendable {
         return Double(near) >= 0.95 * Double(samples.count)
     }
 
-    /// The car is on it, facing along it, and any split from the current route is still far enough ahead.
     private static func isDrivable(_ option: Option, insteadOf current: Option, car: Car) -> Bool {
-        guard !option.beginsWithUTurn, option.polyline.count >= 2,
-              RouteGeometry.distance(from: car.coordinate, toPolyline: option.polyline) <= sameRoadMeters else {
-            return false
-        }
-        let cumulative = RouteGeometry.cumulativeDistances(option.polyline)
-        let position = RouteGeometry.alongDistance(
-            of: car.coordinate, polyline: option.polyline, cumulative: cumulative
-        )
-        if car.speedMPS >= 3, let course = car.courseDegrees,
-           let bearing = RouteGeometry.bearing(
-               atDistance: position, polyline: option.polyline, cumulative: cumulative
-           ) {
-            let turn = abs((bearing - course).truncatingRemainder(dividingBy: 360))
-            guard min(turn, 360 - turn) <= 60 else { return false }
-        }
-        let reach = position + car.speedMPS * reactionSeconds
+        !option.beginsWithUTurn && isDrivable(option.polyline, insteadOf: current.polyline, car: car)
+    }
+
+    /// The car is on it, facing along it, and any split from the current route is still far enough ahead.
+    static func isDrivable(
+        _ line: [CLLocationCoordinate2D], insteadOf current: [CLLocationCoordinate2D], car: Car
+    ) -> Bool {
+        guard let position = place(of: car, on: line) else { return false }
         guard let ahead = RouteGeometry.coordinate(
-            atDistance: reach, polyline: option.polyline, cumulative: cumulative
+            atDistance: position + car.speedMPS * reactionSeconds, polyline: line,
+            cumulative: RouteGeometry.cumulativeDistances(line)
         ) else { return false }
-        return RouteGeometry.distance(from: ahead, toPolyline: current.polyline) <= sameRoadMeters
+        return RouteGeometry.distance(from: ahead, toPolyline: current) <= sameRoadMeters
+    }
+
+    /// The car's distance along a line it is on and facing along, else nil.
+    static func place(of car: Car, on line: [CLLocationCoordinate2D]) -> Double? {
+        guard line.count >= 2,
+              RouteGeometry.distance(from: car.coordinate, toPolyline: line) <= sameRoadMeters else { return nil }
+        let cumulative = RouteGeometry.cumulativeDistances(line)
+        let position = RouteGeometry.alongDistance(of: car.coordinate, polyline: line, cumulative: cumulative)
+        if car.speedMPS >= 3, let course = car.courseDegrees,
+           let bearing = RouteGeometry.bearing(atDistance: position, polyline: line, cumulative: cumulative) {
+            let turn = abs((bearing - course).truncatingRemainder(dividingBy: 360))
+            guard min(turn, 360 - turn) <= 60 else { return nil }
+        }
+        return position
     }
 
     private static func sampled(_ line: [CLLocationCoordinate2D], count: Int) -> [CLLocationCoordinate2D] {

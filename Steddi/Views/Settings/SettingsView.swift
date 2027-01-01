@@ -60,7 +60,7 @@ struct SettingsView: View {
     }
 
     private static var musicFooter: String {
-        let phone = "Music gets quieter for spoken directions, and podcasts pause. Once Apple Music is on, its songs show titles, artwork and a play button."
+        let phone = "Music gets quieter and podcasts pause while directions are spoken. Once Apple Music is on, its songs show titles, artwork and a play button."
         let car = SpotifyAccount.shared.isOffered
             ? "Spotify shows its songs once connected. Other apps show a plain Now Playing bar, and nothing in CarPlay."
             : "Other apps show a plain Now Playing bar, and nothing in CarPlay."
@@ -186,11 +186,10 @@ struct SettingsView: View {
                         Label("Routing defaults", systemImage: "arrow.triangle.branch")
                     }
 
-                    Toggle("Voice guidance", isOn: $voiceGuidanceEnabled)
-                        .onChange(of: voiceGuidanceEnabled) { _, isOn in
-                            // The service also stops the sentence being spoken.
-                            VoiceGuidanceService.shared.enabled = isOn
-                        }
+                    Toggle("Voice guidance", isOn: Binding(
+                        get: { voiceGuidanceEnabled },
+                        set: { VoiceGuidanceService.shared.setInSettings($0) }
+                    ))
 
                     if voiceGuidanceEnabled {
                         VoicePicker()
@@ -255,7 +254,7 @@ struct SettingsView: View {
                     NavigationLink {
                         CommuteAnalyticsView()
                     } label: {
-                        Label("Commute analytics", systemImage: "chart.bar.fill")
+                        Label("Drive history", systemImage: "chart.bar.fill")
                     }
                 } header: {
                     Text("Commutes")
@@ -341,7 +340,7 @@ struct SettingsView: View {
                         showDeleteAllConfirmation = true
                     } label: {
                         HStack {
-                            Label(isErasing ? "Deleting" : "Delete All Data", systemImage: "trash.fill")
+                            Label(isErasing ? "Deleting…" : "Delete All Data", systemImage: "trash.fill")
                             if isErasing {
                                 Spacer()
                                 ProgressView()

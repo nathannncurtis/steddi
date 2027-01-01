@@ -75,7 +75,7 @@ struct CarPlayRoutePreviewTests {
         #expect(plain == ["5 mi"])
         preview.routes[0].zoneNote = ZoneNote(isAvoided: false, zoneIDs: [UUID()], names: "School zone")
         let marked = CarPlayScreen.details(of: preview.routes[0], labels: preview.labels(for: 0), distance: "5 mi")
-        #expect(marked == ["5 mi, Passes through School zone", "Passes through School zone"])
+        #expect(marked == ["5 mi, Goes through School zone", "Goes through School zone"])
     }
 
     @Test("The driver can pick a route and start while the minutes are still loading")

@@ -89,6 +89,111 @@ struct MapCoverTests {
         }
     }
 
+    /// A normal phone: the bar's top is 125 points up, and the card adds 190.
+    private static let offer = MapCover(bottom: 125, card: 190)
+
+    @Test("The car shows above the faster route card, straight up from where it was", arguments: [true, false])
+    func carAboveCard(is3D: Bool) throws {
+        let room = try #require(Self.offer.cardRoom(mapHeight: Self.upright.height))
+        let plain = carPoint(
+            margins: Self.offer.margins(mapSize: Self.upright, overhang: Self.overhang, isDriving: true), is3D: is3D
+        )
+        let margins = Self.offer.margins(
+            mapSize: Self.upright, overhang: Self.overhang, isDriving: true, cardRoom: room
+        )
+        let raised = carPoint(margins: margins, is3D: is3D)
+        let cardTop = Self.upright.height - 125 - 190
+        #expect(plain.y > cardTop)
+        #expect(raised.y + 22 < cardTop)
+        #expect(raised.y > cardTop - 120)
+        #expect(abs(raised.x - plain.x) < 6)
+        #expect(margins.bottom == CGFloat(125 + 190 + 10))
+    }
+
+    @Test("A card that ends below the car leaves the map's middle alone")
+    func lowCard() {
+        #expect(MapCover(bottom: 60, card: 40).cardRoom(mapHeight: 911) == MapCardRoom(top: 40, bottom: 40))
+        #expect(MapCover(bottom: 60).cardRoom(mapHeight: 911) == nil)
+    }
+
+    private static let raised = MapCardRoom(top: -30, bottom: 190)
+
+    private func slide(
+        _ slide: inout MapCardSlide, to room: MapCardRoom?, isHandled: Bool = false, metersToTurn: Double? = nil,
+        animates: Bool = true, at now: TimeInterval
+    ) -> MapCardRoom {
+        _ = slide.update(
+            wanted: room, isHandled: isHandled, metersToTurn: metersToTurn, animates: animates, at: now
+        )
+        return slide.room
+    }
+
+    @Test("The map moves up with the card in 0.8 seconds and back one second after it")
+    func slideTimes() {
+        var map = MapCardSlide()
+        let start = slide(&map, to: Self.raised, at: 0)
+        let middle = slide(&map, to: Self.raised, at: 0.4)
+        let up = slide(&map, to: Self.raised, at: 0.8)
+        #expect(start == MapCardRoom())
+        #expect(abs(middle.bottom - 95) < 0.01)
+        #expect(up == Self.raised)
+        let gone = slide(&map, to: nil, at: 10)
+        let waiting = slide(&map, to: nil, at: 10.9)
+        _ = slide(&map, to: nil, at: 11)
+        let back = slide(&map, to: nil, at: 11.9)
+        #expect(gone == Self.raised)
+        #expect(waiting == Self.raised)
+        #expect(back == MapCardRoom())
+    }
+
+    @Test("The map waits with moving back until a turn within 500 feet is done")
+    func slideWaitsForTurn() {
+        var map = MapCardSlide()
+        _ = slide(&map, to: Self.raised, at: 0)
+        _ = slide(&map, to: Self.raised, at: 1)
+        for second in 2...9 { _ = slide(&map, to: nil, metersToTurn: 100, at: Double(second)) }
+        #expect(map.room == Self.raised)
+        for now in [10.0, 11, 12] { _ = slide(&map, to: nil, metersToTurn: 900, at: now) }
+        #expect(map.room == MapCardRoom())
+    }
+
+    @Test("A map moved by hand stays where the driver left it, card or not")
+    func slideLeavesHandAlone() {
+        var map = MapCardSlide()
+        let held = slide(&map, to: Self.raised, isHandled: true, at: 5)
+        #expect(held == MapCardRoom())
+        for now in [6.0, 7] { _ = slide(&map, to: Self.raised, at: now) }
+        let left = slide(&map, to: nil, isHandled: true, at: 20)
+        #expect(left == Self.raised)
+        for now in [21.0, 22, 23] { _ = slide(&map, to: nil, at: now) }
+        #expect(map.room == MapCardRoom())
+    }
+
+    @Test("With Reduce Motion the map changes place at once")
+    func slideWithoutMotion() {
+        var map = MapCardSlide()
+        let up = slide(&map, to: Self.raised, animates: false, at: 0)
+        #expect(up == Self.raised)
+    }
+
+    @Test("The phone's map makes room for the card, and none of it is left when the drive ends")
+    func containerCard() throws {
+        let container = SteddiMapContainer()
+        container.loadViewIfNeeded()
+        container.view.frame = CGRect(x: 0, y: 0, width: 393, height: 852)
+        container.view.layoutIfNeeded()
+        let map = try #require(container.view.subviews.compactMap { $0 as? MKMapView }.first)
+        container.setCover(Self.offer, isDriving: true)
+        #expect(map.layoutMargins.bottom == 135)
+        let started = container.slideForCard(isHandled: false, metersToTurn: nil, at: 0)
+        _ = container.slideForCard(isHandled: false, metersToTurn: nil, at: 1)
+        #expect(started)
+        #expect(map.layoutMargins.bottom == 325)
+        #expect(map.layoutMargins.top < map.layoutMargins.bottom)
+        container.setCover(MapCover(bottom: 300), isDriving: false)
+        #expect(map.layoutMargins.bottom == 310)
+    }
+
     @Test("The routes fill the map above the card and stay clear of it", arguments: [CGFloat(250), 420])
     func previewFit(cardHeight: CGFloat) throws {
         let layout = RoutePreviewLayout(

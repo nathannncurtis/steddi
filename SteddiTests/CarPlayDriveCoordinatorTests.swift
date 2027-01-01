@@ -21,6 +21,7 @@ private final class RecordingSurface: CarPlaySurface {
     func beginTrip(to name: String, destination: CLLocationCoordinate2D?, route: [CLLocationCoordinate2D]) {
         log.append("begin:\(name)")
     }
+    func holdBar() { log.append("holdBar") }
     func setManeuvers(_ maneuvers: [CarPlayManeuver]) {
         self.maneuvers = maneuvers
         log.append("maneuvers")
@@ -106,6 +107,25 @@ struct CarPlayDriveCoordinatorTests {
     }
 
     // MARK: - Connecting
+
+    @Test("Voice muted on an earlier drive: the bar with the speaker stays up as the next one starts")
+    func voiceIsStillOff() async {
+        let h = DriveHarness()
+        h.useSavedCommute(lengthMeters: 10_000)
+        let car = coordinator(h)
+        car.start()
+        _ = await h.session.start(.commute(id: nil, direction: .originToDestination))
+        car.refresh()
+        #expect(surface.count("holdBar") == 0)
+        h.session.end(.userEnded)
+
+        h.voiceIsStillOff = true
+        _ = await h.session.start(.commute(id: nil, direction: .originToDestination))
+        car.refresh()
+        car.refresh()
+        #expect(surface.count("holdBar") == 1)
+        #expect(h.remindersAskedFor == [true, true])
+    }
 
     @Test("At a red light the car shows the same steady distance to the turn as the phone")
     func steadyAtALight() async {
@@ -457,7 +477,7 @@ struct CarPlayDriveCoordinatorTests {
 
     // MARK: - Ending
 
-    @Test("Arriving shows the arrival, then clears, and leaves the session to close itself")
+    @Test("Arriving shows the sign for eight seconds, and the card and the line until the car has parked")
     func arrival() async {
         let h = await started(lengthMeters: 1_000)
         h.drive(from: 0, to: 950)
@@ -467,7 +487,7 @@ struct CarPlayDriveCoordinatorTests {
         car.refresh()
         #expect(surface.pauses == [.arrived("Work")])
         #expect(!surface.log.contains("finish"))
-        guard case .arrived(_, let name)? = surface.alert else {
+        guard case .arrived(_, let name, _)? = surface.alert else {
             Issue.record("No arrival alert, got \(String(describing: surface.alert))")
             return
         }
@@ -475,10 +495,48 @@ struct CarPlayDriveCoordinatorTests {
 
         await car.arrivalTask?.value
         #expect(surface.alert == nil)
+        #expect(!surface.log.contains("finish"))
+        #expect(CarPlayDashboardDelegate.buttons(for: h.session, accent: "sage", locationProblem: nil).kind
+            == .arrived(place: "Work"))
+
+        h.stand(at: 996, seconds: 70)
+        car.refresh()
         #expect(Array(surface.log.suffix(2)) == ["finish", "idle"])
         #expect(h.session.phase == .arrived)
         car.refresh()
         #expect(surface.count("begin:Work") == 1)
+    }
+
+    @Test("The speed in the car keeps changing after the arrival")
+    func speedAfterArrival() async {
+        let h = await started(lengthMeters: 1_000)
+        h.drive(from: 0, to: 950)
+        let car = coordinator(h)
+        car.start()
+        h.arrive(lengthMeters: 1_000)
+        car.refresh()
+        h.engine.currentSpeedMph = 7
+        car.refresh()
+        #expect(surface.speed?.text == "7 mph")
+        h.engine.currentSpeedMph = 3
+        car.refresh()
+        #expect(surface.speed?.text == "3 mph")
+    }
+
+    @Test("The limit goes with a speed camera and not with a red light camera", arguments: [
+        (CameraReportKind.speedCamera, false, "In 500 ft, limit 35 mph"), (.mobileSpeedTrap, false, "In 500 ft, limit 35 mph"),
+        (.redLightCamera, false, "In 500 ft"), (.redLightCamera, true, "In 500 ft, limit 35 mph")
+    ])
+    func limitOnlyForSpeed(kind: CameraReportKind, checksBoth: Bool, detail: String) {
+        var camera = SpeedCameraAlert(
+            alertID: "osm-1", kind: kind, coordinate: DriveTestRoad.point(east: 1_000), distanceMeters: 152
+        )
+        camera.checksSpeedAndRed = checksBoth
+        guard case .camera(_, _, let found, _) = CarPlayGuidance.cameraAlert(camera, limit: "35 mph", unit: .miles) else {
+            Issue.record("expected a camera")
+            return
+        }
+        #expect(found == detail)
     }
 
     @Test("Plugged in after arriving: the car opens on the browse screen")
@@ -488,6 +546,20 @@ struct CarPlayDriveCoordinatorTests {
         h.arrive(lengthMeters: 1_000)
         coordinator(h).start()
         #expect(surface.log == ["idle"])
+    }
+
+    @Test("End on the car after arriving closes the drive with one tap")
+    func endAfterArriving() async {
+        let h = await started(lengthMeters: 1_000)
+        h.drive(from: 0, to: 950)
+        let car = coordinator(h)
+        car.start()
+        h.arrive(lengthMeters: 1_000)
+        car.refresh()
+        await car.arrivalTask?.value
+        car.endTapped()
+        #expect(h.session.phase == .idle)
+        #expect(surface.log.last == "idle")
     }
 
     @Test("End on the car ends the drive and clears the card at once")
@@ -549,6 +621,9 @@ struct CarPlayDriveCoordinatorTests {
         let car = coordinator(h)
         car.start()
         h.arrive(lengthMeters: 1_000)
+        car.refresh()
+        #expect(surface.alert == nil)
+        h.stand(at: 996, seconds: 12, every: 1)
         car.refresh()
         return (h, car)
     }
@@ -673,6 +748,7 @@ struct CarPlayDriveCoordinatorTests {
         let car = coordinator(h)
         car.start()
         let faster = UUID()
+        h.drive(from: 0, to: 65)
         h.mirror.suggestionLifetime = .milliseconds(10)
         suggest(h, faster)
         car.refresh()
@@ -727,7 +803,7 @@ struct CarPlayDriveCoordinatorTests {
         car.refresh()
         #expect(surface.limit == "~35 mph")
         #expect(surface.alert == .camera(
-            id: "osm-1", title: "Speed Camera", detail: "In 0.4 mi, limit ~35 mph", icon: "camera.fill"
+            id: "osm-1", title: "Speed camera", detail: "In 0.4 mi, limit ~35 mph", icon: "camera.fill"
         ))
 
         surface.clearLog()
@@ -834,9 +910,10 @@ struct CarPlayCameraPanelTests {
     @Test("Right at the edge of the range it does not come and go")
     func edge() {
         var panel = CarPlayCameraPanel()
-        _ = shows(&panel, camera(349), after: 0)
+        let edge = SpeedCameraTuning.alertRadiusMeters - 1
+        _ = shows(&panel, camera(edge), after: 0)
         let gone = shows(&panel, nil, after: 2)
-        let again = shows(&panel, camera(349), after: 4)
+        let again = shows(&panel, camera(edge), after: 4)
         let later = shows(&panel, nil, after: 30)
         #expect(gone && again && !later)
     }

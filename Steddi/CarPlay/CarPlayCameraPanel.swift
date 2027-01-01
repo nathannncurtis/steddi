@@ -18,7 +18,7 @@ struct CarPlayCameraPanel {
             shown = nil
             return nil
         }
-        let isOver = isOver && camera.kind != .redLightCamera
+        let isOver = isOver && (camera.kind != .redLightCamera || camera.checksSpeedAndRed)
         if timedOut.contains(camera.alertID) {
             guard isOver, cameBack.insert(camera.alertID).inserted else { return nil }
             timedOut.remove(camera.alertID)

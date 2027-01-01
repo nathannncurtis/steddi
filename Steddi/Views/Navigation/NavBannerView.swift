@@ -8,11 +8,27 @@ struct NavBannerView: View {
     let showsToward: Bool
     let highContrast: Bool
     let hasArrived: Bool
+    var change = NavSignChange.fade
 
     @Environment(\.glassRevision) private var glassRevision
     @State private var celebrating = false
 
     var body: some View {
+        ZStack(alignment: .topLeading) {
+            sign.id(banner.turnKey).transition(change.transition)
+        }
+        .padding(screen.bannerPadding)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .mapGlassScrim(in: SteddiGlass.cardShape)
+        .steddiGlass(tint: nil, interactive: false, in: SteddiGlass.cardShape)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(banner.spoken)
+        .onChange(of: hasArrived) { _, arrived in
+            if arrived { celebrate() }
+        }
+    }
+
+    private var sign: some View {
         VStack(alignment: .leading, spacing: 6) {
             if screen.isStacked {
                 HStack(spacing: 14) {
@@ -39,15 +55,7 @@ struct NavBannerView: View {
                     .minimumScaleFactor(0.7)
             }
         }
-        .padding(screen.bannerPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .mapGlassScrim(in: SteddiGlass.cardShape)
-        .steddiGlass(tint: nil, interactive: false, in: SteddiGlass.cardShape)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(banner.spoken)
-        .onChange(of: hasArrived) { _, arrived in
-            if arrived { celebrate() }
-        }
     }
 
     private var icon: some View {
@@ -65,25 +73,13 @@ struct NavBannerView: View {
     }
 
     private var headline: some View {
-        HStack(spacing: 10) {
-            Text(banner.headline)
-                .font(SteddiTheme.mono(screen.base(.distance)))
-                .foregroundStyle(SteddiTheme.textPrimary)
-                .legibleOverMap()
-                .lineLimit(1)
-                .minimumScaleFactor(0.45)
-                .opacity(banner.isDimmed ? 0.55 : 1)
-            if let exit = banner.exit {
-                Text("Exit \(exit)")
-                    .font(SteddiTheme.heading(screen.base(.detail)))
-                    .foregroundStyle(SteddiTheme.onAccent)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(SteddiTheme.accentBrand, in: RoundedRectangle(cornerRadius: 6))
-                    .lineLimit(1)
-                    .fixedSize()
-            }
-        }
+        Text(banner.headline)
+            .font(SteddiTheme.mono(screen.base(.distance)))
+            .foregroundStyle(SteddiTheme.textPrimary)
+            .legibleOverMap()
+            .lineLimit(1)
+            .minimumScaleFactor(0.45)
+            .opacity(banner.isDimmed ? 0.55 : 1)
     }
 
     @ViewBuilder private var wording: some View {
@@ -97,8 +93,8 @@ struct NavBannerView: View {
             .lineLimit(titleLines)
             .minimumScaleFactor(0.7)
         }
-        if showsToward, let toward = banner.toward {
-            Text("toward \(toward)")
+        if showsToward, let detail = banner.detail {
+            Text(detail)
                 .font(SteddiTheme.body(screen.base(.detail), highContrast: highContrast).weight(.medium))
                 .foregroundStyle(SteddiTheme.textSecondary(highContrast: highContrast))
                 .legibleOverMap()
@@ -129,9 +125,20 @@ struct NavNextTurnView: View {
         let _ = glassRevision
         HStack(spacing: 10) {
             Image(systemName: next.symbol)
-                .font(.system(size: screen.points(.detail), weight: .semibold))
+                .font(.system(
+                    size: next.close == nil ? screen.points(.detail) : NavLayout.closeTurnIcon(on: screen),
+                    weight: next.close == nil ? .semibold : .bold
+                ))
                 .foregroundStyle(PanelColors.accentOverMap)
-            Text(next.text)
+            if let close = next.close {
+                Text(close.distance)
+                    .font(SteddiTheme.mono(screen.base(.title)))
+                    .foregroundStyle(SteddiTheme.textPrimary)
+                    .legibleOverMap()
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+            Text(next.close?.action ?? next.text)
                 .font(SteddiTheme.body(screen.base(.detail), highContrast: highContrast).weight(.medium))
                 .foregroundStyle(SteddiTheme.textSecondary(highContrast: highContrast))
                 .legibleOverMap()
@@ -139,6 +146,7 @@ struct NavNextTurnView: View {
                 .minimumScaleFactor(0.8)
             Spacer(minLength: 0)
         }
+        .frame(height: next.close == nil ? nil : NavLayout.closeTurnHeight(on: screen))
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
         .mapGlassScrim(in: SteddiGlass.mediumShape)

@@ -107,6 +107,11 @@ class PhoneSceneDelegate: UIResponder, UIWindowSceneDelegate {
         handleURL(url)
     }
 
+    /// A drive that ran out while iOS had the app asleep closes before Home is seen.
+    func sceneWillEnterForeground(_ scene: UIScene) {
+        (UIApplication.shared.delegate as? AppDelegate)?.driveSession.housekeep()
+    }
+
     func sceneDidBecomeActive(_ scene: UIScene) {
         (UIApplication.shared.delegate as? AppDelegate)?.phoneSceneDidBecomeActive()
     }
@@ -240,7 +245,7 @@ class PhoneSceneDelegate: UIResponder, UIWindowSceneDelegate {
                 PendingCommuteStartStore.shared.request(.firstActive)
             }
         case .showPlaces:
-            // CarPlay dashboard "Recent Places" button — foreground on Places.
+            // CarPlay dashboard "Places" button — foreground on Places.
             MainActor.assumeIsolated {
                 PendingUIRouteStore.shared.request(.showPlaces)
             }

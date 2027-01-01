@@ -47,6 +47,27 @@ struct DriveTraceStoreTests {
         #expect(try context.fetchCount(FetchDescriptor<DriveRecord>()) == 1)
     }
 
+    @Test("The first finished drive gives a route without a time its time, and a later one leaves it")
+    func firstDriveSetsTheTime() throws {
+        let context = try inMemoryContext()
+        let commute = roadCommute(in: context)
+        let route = addRoute(road.line, to: commute, in: context)
+        try context.save()
+        func drive(to end: Double? = nil) throws {
+            let store = DriveTraceStore(directory: temporaryDirectory())
+            store.begin(id: UUID(), commuteID: commute.id, direction: .originToDestination, routeID: route.id)
+            feed(end.map { road.drive(to: $0) } ?? road.drive(), to: store)
+            _ = try store.finish(in: context)
+        }
+        try drive(to: 5000)
+        #expect(route.typicalDurationSeconds == nil)
+        try drive()
+        #expect((route.typicalDurationSeconds ?? 0) > 60)
+        route.typicalDurationSeconds = 42
+        try drive()
+        #expect(route.typicalDurationSeconds == 42)
+    }
+
     @Test("A reroute keeps the trace but no longer counts for one route")
     func rerouteKeepsTrace() throws {
         let context = try inMemoryContext()
@@ -75,6 +96,36 @@ struct DriveTraceStoreTests {
         let record = try #require(try store.finish(in: context))
         #expect(record.completed == false)
         #expect(UsualTime.Drive(record) == nil)
+    }
+
+    @Test("A drive is titled by where it went, also after the commute is gone", arguments: [true, false])
+    func titles(finishes: Bool) throws {
+        let context = try inMemoryContext()
+        let commute = roadCommute(in: context)
+        let name = try #require(commute.destination?.name)
+        try context.save()
+        let store = DriveTraceStore(directory: temporaryDirectory())
+        store.begin(id: UUID(), commuteID: commute.id, direction: .originToDestination, routeID: nil)
+        feed(finishes ? road.drive() : road.drive(to: 4000), to: store)
+        let record = try #require(try store.finish(in: context))
+        context.delete(commute)
+        try context.save()
+        #expect(record.title == (finishes ? "To \(name)" : "Toward \(name)"))
+        #expect(record.endedEarly == !finishes)
+    }
+
+    @Test("An errand keeps its place through a killed app")
+    func errandTitle() throws {
+        let context = try inMemoryContext()
+        let folder = temporaryDirectory()
+        let points = road.drive()
+        let end = try #require(points.last?.coordinate)
+        let killed = DriveTraceStore(directory: folder)
+        killed.begin(id: UUID(), commuteID: nil, direction: nil, routeID: nil)
+        killed.setPlace(DrivePlace(name: "Dentist", latitude: end.latitude, longitude: end.longitude))
+        feed(points, to: killed)
+        let record = try #require(try DriveTraceStore(directory: folder).recoverInterrupted(in: context).first)
+        #expect(record.title == "To Dentist")
     }
 
     @Test("Nothing is recorded after arrival")

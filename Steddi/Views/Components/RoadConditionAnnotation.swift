@@ -8,13 +8,18 @@ final class RoadConditionAnnotation: NSObject, MKAnnotation {
     @objc dynamic var coordinate: CLLocationCoordinate2D
     let kind: RoadConditionKind
     let createdAt: Date
+    let lastConfirmedAt: Date?
     let note: String?
 
-    init(id: UUID, coordinate: CLLocationCoordinate2D, kind: RoadConditionKind, createdAt: Date, note: String?) {
+    init(
+        id: UUID, coordinate: CLLocationCoordinate2D, kind: RoadConditionKind, createdAt: Date,
+        lastConfirmedAt: Date? = nil, note: String?
+    ) {
         self.id = id
         self.coordinate = coordinate
         self.kind = kind
         self.createdAt = createdAt
+        self.lastConfirmedAt = lastConfirmedAt
         self.note = note
         super.init()
     }
@@ -25,6 +30,7 @@ final class RoadConditionAnnotation: NSObject, MKAnnotation {
             coordinate: condition.coordinate,
             kind: condition.kind,
             createdAt: condition.createdAt,
+            lastConfirmedAt: condition.lastConfirmedAt,
             note: condition.note
         )
     }
@@ -32,12 +38,14 @@ final class RoadConditionAnnotation: NSObject, MKAnnotation {
     var title: String? { kind.spokenName }
 
     var subtitle: String? {
-        let days = Int(Date().timeIntervalSince(createdAt) / 86_400)
+        let confirmed = lastConfirmedAt.flatMap { $0 > createdAt ? $0 : nil }
+        let word = confirmed == nil ? "Reported" : "Confirmed"
+        let days = Int(Date().timeIntervalSince(confirmed ?? createdAt) / 86_400)
         let age: String
         switch days {
-        case ..<1: age = "Reported today"
-        case 1: age = "Reported 1 day ago"
-        default: age = "Reported \(days) days ago"
+        case ..<1: age = "\(word) today"
+        case 1: age = "\(word) 1 day ago"
+        default: age = "\(word) \(days) days ago"
         }
         if let note, !note.isEmpty { return "\(age) · \(note)" }
         return age

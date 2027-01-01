@@ -131,7 +131,7 @@ struct TrendInsightCard: View {
             TrendInsightCard(insight: TrendInsight(
                 id: "weekday-3",
                 message: "Tuesday drives are 8 min slower",
-                detail: "Compared with your earlier Tuesday drives in this period",
+                detail: "About 8 min longer lately. 38 min, was 30.",
                 sentiment: .worse,
                 magnitudeMinutes: 8,
                 sparkline: [30, 31, 29, 33, 36, 38, 37]
@@ -139,7 +139,7 @@ struct TrendInsightCard: View {
             TrendInsightCard(insight: TrendInsight(
                 id: "overall-steady",
                 message: "Your commute is steady",
-                detail: "No significant change across 24 drives",
+                detail: "About 30 min across 24 drives",
                 sentiment: .steady,
                 magnitudeMinutes: 0,
                 sparkline: [30, 31, 30, 29, 31, 30]

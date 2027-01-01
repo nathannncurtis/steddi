@@ -1,11 +1,7 @@
 import Foundation
 import SwiftData
 
-/// Pre-aggregated analytics bucket — one row per calendar week.
-///
-/// Analytics views read these rows instead of iterating every DriveRecord
-/// (and decoding GPS blobs) on appear. Buckets are rebuilt lazily by
-/// AnalyticsService when stale or when the underlying drive count changes.
+/// Weekly sums written by earlier versions. Nothing reads them; the type stays so stores holding them still open.
 @Model
 final class CommuteAnalyticsAggregate {
     #Index<CommuteAnalyticsAggregate>([\.weekStart])
@@ -39,8 +35,6 @@ final class CommuteAnalyticsAggregate {
     /// Per-weekday drive counts, same indexing as `weekdayDurationSums`.
     var weekdayDriveCounts: [Int]
 
-    /// When this bucket was last rebuilt. Buckets older than
-    /// `CommuteAnalyticsAggregate.staleAfter` are regenerated on next load.
     var generatedAt: Date
 
     init(
@@ -65,16 +59,5 @@ final class CommuteAnalyticsAggregate {
         self.weekdayDurationSums = weekdayDurationSums
         self.weekdayDriveCounts = weekdayDriveCounts
         self.generatedAt = generatedAt
-    }
-
-    /// Buckets older than this are rebuilt from raw records on next load.
-    static let staleAfter: TimeInterval = 7 * 24 * 3600
-
-    var isStale: Bool {
-        isStale(asOf: Date())
-    }
-
-    func isStale(asOf date: Date) -> Bool {
-        date.timeIntervalSince(generatedAt) > Self.staleAfter
     }
 }

@@ -33,7 +33,7 @@ struct AdvancedHapticsView: View {
                     Button("Cancel", role: .cancel) {}
                 }
             } footer: {
-                Text("Dynamic goes by how urgent each one is: gentle for button taps, strong for arrival.")
+                Text("Dynamic gives each event its own strength: gentle for button taps, strongest when you arrive.")
             }
         }
         .navigationTitle("Fine-tune haptics")
@@ -114,7 +114,7 @@ private extension HapticEvent {
         switch self {
         case .turnApproaching: return "arrow.turn.up.right"
         case .rerouteSuggestion: return "arrow.triangle.branch"
-        case .arrival: return "flag.fill"
+        case .arrival: return NavigationAttributes.arrivalSymbol
         case .uiToggle: return "hand.tap"
         case .roadConditionAlert: return "road.lanes"
         case .speedCameraAlert: return "camera.fill"

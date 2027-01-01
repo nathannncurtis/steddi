@@ -185,9 +185,9 @@ struct RouteValidationResult: Sendable {
     var violatedZones: [ZoneSnapshot] { violations.map(\.zone) }
     var metersInside: Double { violations.reduce(0) { $0 + $1.metersInside } }
 
-    /// "Passes through School zone", or nil when the route is clear.
+    /// "Your route goes through School zone", or nil when the route is clear.
     var warning: String? {
-        isValid ? nil : "Passes through \(Self.names(violatedZones))"
+        isValid ? nil : "Your route goes through \(Self.names(violatedZones))"
     }
 
     /// "Starts or ends inside Home block", or nil when no zone was exempt.

@@ -96,6 +96,54 @@ struct GuidanceProgressReplayTests {
         #expect(MeasurementUnit.kilometers.formatManeuverDistance(meters: 1500) == "1.5 km")
     }
 
+    /// Stands at the start for a while, then drives off. Returns how often the first line was given.
+    private func openings(parkedSeconds: Int, carAfter: Int? = nil, cutByCar: Bool = false, drivesOff: Bool = true) -> Int {
+        let line = TestGeometry.path(legs: [(0, 3000)])
+        let (engine, speech, clock) = DriveReplay.makeEngine()
+        engine.startNavigation(polyline: line, steps: [])
+        let replay = DriveReplay(polyline: line)
+        for second in 0...parkedSeconds {
+            DriveReplay.feed([replay.fix(at: 0, speed: 0, time: clock.now.addingTimeInterval(1))], to: engine, clock: clock)
+            if second == carAfter {
+                engine.carConnected()
+                if cutByCar, let key = speech.prompts.first?.key { speech.onPromptLost?(key) }
+            }
+        }
+        if drivesOff {
+            DriveReplay.feed(replay.fixes(speed: 10, to: 600, startingAt: clock.now.addingTimeInterval(1)), to: engine, clock: clock)
+        }
+        engine.stopNavigation()
+        return speech.texts.filter { $0.hasPrefix("Head") }.count
+    }
+
+    @Test("The first line is given again when the driver takes a while to get to the car, and only once")
+    func openingIsRepeated() {
+        #expect(openings(parkedSeconds: 20) == 1)
+        #expect(openings(parkedSeconds: 60) == 2)
+        #expect(openings(parkedSeconds: 60, drivesOff: false) == 1)
+        #expect(openings(parkedSeconds: 70, carAfter: 60, drivesOff: false) == 2)
+        #expect(openings(parkedSeconds: 70, carAfter: 60) == 2)
+        #expect(openings(parkedSeconds: 20, carAfter: 10) == 1)
+        #expect(openings(parkedSeconds: 20, carAfter: 10, cutByCar: true, drivesOff: false) == 2)
+    }
+
+    @Test("On the last stretch the distance left is the number on the turn card, also at a red light")
+    func oneNumberOnTheLastStretch() {
+        let line = TestGeometry.path(legs: [(0, 1000)])
+        let (engine, _, clock) = DriveReplay.makeEngine()
+        engine.startNavigation(polyline: line, steps: [])
+        let replay = DriveReplay(polyline: line)
+        DriveReplay.feed(replay.fixes(speed: 10, to: 850), to: engine, clock: clock) { _ in
+            #expect(engine.distanceRemaining == engine.stepDistance)
+        }
+        for along in [853.0, 847, 855] {
+            DriveReplay.feed([replay.fix(at: along, speed: 0, time: clock.now.addingTimeInterval(1))], to: engine, clock: clock)
+            #expect(engine.distanceRemaining == engine.stepDistance)
+            #expect(engine.distanceRemainingMeters == engine.stepDistanceRaw)
+        }
+        engine.stopNavigation()
+    }
+
     @Test("On a long stretch the banner names the road to stay on, with the maneuver as the follow-on")
     func cruiseBanner() {
         let (polyline, steps) = Routes.highwayExit
@@ -104,7 +152,8 @@ struct GuidanceProgressReplayTests {
         DriveReplay(polyline: polyline).drive(engine, clock: clock, speed: 29, to: 600)
         #expect(engine.instruction == "Continue on Highway 9")
         #expect(CarPlayGuidance.maneuvers(from: engine).map(\.instructions.first) == ["Continue on Highway 9"])
-        #expect(engine.followOnInstruction == "Take exit 12 toward Harbor Blvd")
+        #expect(engine.followOnInstruction.isEmpty)
+        #expect(engine.upcomingManeuvers.first?.display == "Take exit 12 toward Harbor Blvd")
         #expect(engine.roadName == "Highway 9")
         #expect(engine.currentManeuver?.kind == .exit)
         #expect(engine.upcomingManeuvers.count == 2)
@@ -179,6 +228,27 @@ struct GuidancePromptReplayTests {
         #expect(speech.texts == ["In 3 miles, take exit 12 toward Harbor Boulevard"])
         engine.stopNavigation()
     }
+
+    @Test("Asked for the next turn, the voice says it with the distance, unless a prompt is due")
+    func nextTurnOnRequest() {
+        let (polyline, steps) = Routes.highwayExit
+        let (engine, speech, clock) = DriveReplay.makeEngine()
+        engine.startNavigation(polyline: polyline, steps: steps)
+        let replay = DriveReplay(polyline: polyline)
+        replay.drive(engine, clock: clock, speed: 29, to: 3800)
+        speech.clear()
+        speech.onNextTurnWanted?(4)
+        #expect(speech.texts == ["In three quarters of a mile, take exit 12 toward Harbor Boulevard"])
+
+        DriveReplay.feed(replay.fixes(speed: 29, from: 3829, to: 4350, startingAt: clock.now.addingTimeInterval(1)), to: engine, clock: clock)
+        speech.clear()
+        speech.onNextTurnWanted?(20)
+        #expect(speech.texts.isEmpty)
+        #expect(speech.nextPromptDue?() != nil)
+        engine.stopNavigation()
+        #expect(speech.endings == [false])
+        #expect(speech.onNextTurnWanted == nil)
+    }
 }
 
 @Suite("GuidanceAnnouncer")
@@ -211,7 +281,7 @@ struct GuidanceAnnouncerTests {
             out += announcer.update(GuidanceAnnouncer.Input(
                 route: route, targetIndex: target,
                 distanceToTarget: max(0, route.maneuvers[target].along - along),
-                along: along, speed: speed, isRestart: isRestart
+                along: along, speed: speed, isRestart: isRestart, time: along / speed
             ))
             along += speed
         }
@@ -285,6 +355,153 @@ struct GuidanceAnnouncerTests {
         var announcer = GuidanceAnnouncer()
         let said = run(&announcer, route: route, target: 1, from: 200, to: 400, speed: 10)
         #expect(said.isEmpty)
+    }
+
+    @Test("A route that begins by staying on the road still says which way to start")
+    func departIsSpokenBeforeStayingOn() {
+        let polyline = TestGeometry.path(legs: [(0, 900)])
+        let steps = [
+            NavStep(instruction: "Continue on Main St", distance: 400, coordinate: polyline[20], maneuverSymbol: "arrow.up"),
+        ]
+        let route = GuidanceRoute(polyline: polyline, steps: steps, expectedTravelTime: nil)
+        var announcer = GuidanceAnnouncer()
+        let said = run(&announcer, route: route, target: 1, from: 0, to: 300, speed: 10)
+        #expect(said.map(\.body) == [route.maneuvers[0].spoken])
+    }
+
+    @Test("After a reroute with the next exit far off, the first line says how long to stay on")
+    func farExitAfterReroute() {
+        func first(_ depart: String) -> String? {
+            let polyline = TestGeometry.path(legs: [(0, 40_000), (40, 600)], spacing: 200)
+            let steps = [
+                NavStep(instruction: depart, distance: 0, coordinate: polyline[0], maneuverSymbol: "location.fill"),
+                NavStep(instruction: "Take exit 12", distance: 40_000, coordinate: polyline[200], maneuverSymbol: "arrow.up.right"),
+            ]
+            let route = GuidanceRoute(polyline: polyline, steps: steps, expectedTravelTime: nil)
+            var announcer = GuidanceAnnouncer()
+            let said = run(&announcer, route: route, target: 1, from: 200, to: 500, speed: 29, isRestart: true)
+            #expect(said.count == 1)
+            return said.first?.body
+        }
+        #expect(first("Head north on Highway 9") == "Continue on Highway 9 for 25 miles")
+        #expect(first("Head north") == "Continue for 25 miles")
+    }
+
+    @Test("Seconds to the next prompt of the same turn, and none while stopped or once the last is given")
+    func secondsToNextPrompt() throws {
+        let route = route()
+        var announcer = GuidanceAnnouncer()
+        func input(_ along: Double, speed: Double) -> GuidanceAnnouncer.Input {
+            GuidanceAnnouncer.Input(
+                route: route, targetIndex: 1, distanceToTarget: route.maneuvers[1].along - along,
+                along: along, speed: speed, isRestart: false
+            )
+        }
+        _ = announcer.update(input(0, speed: 10))
+        _ = announcer.update(input(385, speed: 10))
+        let due = try #require(announcer.secondsUntilNextPrompt(input(400, speed: 10)))
+        #expect(abs(due - 6) < 0.2)
+        #expect(announcer.secondsUntilNextPrompt(input(400, speed: 0)) == nil)
+        _ = announcer.update(input(470, speed: 10))
+        #expect(announcer.secondsUntilNextPrompt(input(480, speed: 10)) == nil)
+    }
+
+    @Test("In a crawl an exit is still called at 2 miles and half a mile, once more at a quarter mile, and at 200 feet")
+    func exitInSlowTraffic() {
+        let (polyline, steps) = Routes.highwayExit
+        let route = GuidanceRoute(polyline: polyline, steps: steps, expectedTravelTime: nil)
+        var steady = GuidanceAnnouncer()
+        let at15 = run(&steady, route: route, target: 1, from: 0, to: 5195, speed: 6.7).filter { $0.maneuverID == 1 }
+        #expect(at15.map(\.tier) == [.early, .near, .now])
+
+        var crawling = GuidanceAnnouncer()
+        let at9 = run(&crawling, route: route, target: 1, from: 0, to: 5195, speed: 4).filter { $0.maneuverID == 1 }
+        #expect(at9.map(\.tier) == [.early, .near, .near, .now])
+
+        let slow = GuidanceAnnouncer.thresholds(speed: 6.7, kind: .exit, leadDistance: 5200)
+        #expect(slow.early == 3200)
+        #expect(slow.near == 800)
+        #expect(slow.now == 61)
+        #expect(GuidanceAnnouncer.thresholds(speed: 6.7, kind: .fork, leadDistance: 5200).near == 120)
+        #expect(GuidanceAnnouncer.thresholds(speed: 6.7, kind: .fork, leadDistance: 5200, isFreewayChoice: true).near == 800)
+    }
+
+    @Test("Speed swinging around 25 mph before an exit does not repeat its calls")
+    func exitWithSwingingSpeed() {
+        let (polyline, steps) = Routes.highwayExit
+        let route = GuidanceRoute(polyline: polyline, steps: steps, expectedTravelTime: nil)
+        var announcer = GuidanceAnnouncer()
+        var said: [Announcement] = []
+        var along = 4300.0
+        var second = 0
+        while along < 5195 {
+            let speed = second % 10 < 5 ? 9.5 : 13.0
+            said += announcer.update(GuidanceAnnouncer.Input(
+                route: route, targetIndex: 1, distanceToTarget: 5200 - along,
+                along: along, speed: speed, isRestart: false, time: Double(second)
+            ))
+            along += speed
+            second += 1
+        }
+        #expect(said.filter { $0.tier == .near }.count <= 1)
+        #expect(said.filter { $0.tier == .now }.count == 1)
+    }
+
+    @Test("A merge with no other way to go is not spoken; eight seconds later the next exit is")
+    func joiningAFreeway() throws {
+        @MainActor func texts(exitAt: Double, trait: ManeuverTrait?) -> [RecordingSpeech.Prompt] {
+            let polyline = TestGeometry.path(legs: [(0, 400), (40, 600), (0, exitAt - 1000), (40, 400)], spacing: 50)
+            func point(_ along: Double) -> CLLocationCoordinate2D { DriveReplay(polyline: polyline).coordinate(at: along) }
+            let (engine, speech, clock) = DriveReplay.makeEngine()
+            engine.startNavigation(polyline: polyline, steps: [
+                NavStep(instruction: "Head north on Main St", distance: 0, coordinate: polyline[0], maneuverSymbol: "", kind: .depart),
+                NavStep(instruction: "Take the ramp onto I-80", distance: 400, coordinate: point(400), maneuverSymbol: "", kind: .rampOn, roadAfter: "I-80"),
+                NavStep(instruction: "Merge onto I-80", distance: 600, coordinate: point(1000), maneuverSymbol: "", kind: .merge, roadAfter: "I-80", trait: trait),
+                NavStep(instruction: "Take exit 42B", distance: exitAt - 1000, coordinate: point(exitAt), maneuverSymbol: "", kind: .exit),
+            ])
+            DriveReplay(polyline: polyline).drive(engine, clock: clock, speed: 25, to: min(exitAt - 1000, 2000))
+            engine.stopNavigation()
+            return speech.prompts
+        }
+        let near = texts(exitAt: 4200, trait: .onlyWay)
+        #expect(!near.contains { $0.text.lowercased().contains("merge") })
+        let exit = try #require(near.last)
+        #expect(exit.text == "In 2 miles, take exit 42B")
+        #expect(abs((exit.along ?? 0) - 1225) < 60)
+
+        let far = texts(exitAt: 20_000, trait: .onlyWay)
+        #expect(far.last?.text == "Continue on I 80 for 12 miles")
+        #expect(texts(exitAt: 4200, trait: nil).contains { $0.text.lowercased().contains("merge onto i 80") })
+    }
+
+    @Test("Once both signs of an exit and its split were read out, the last call is short")
+    func shortLastCall() throws {
+        let polyline = TestGeometry.path(legs: [(0, 5200), (20, 140), (0, 800)])
+        let route = GuidanceRoute(polyline: polyline, steps: [
+            NavStep(instruction: "Take exit 42B onto SR-9 toward Sample Ave", distance: 5200, coordinate: polyline[260], maneuverSymbol: "", kind: .exit),
+            NavStep(instruction: "Keep left toward Eastport", distance: 140, coordinate: polyline[267], maneuverSymbol: "", kind: .fork),
+        ], expectedTravelTime: nil)
+        @MainActor func lastCall(heard: Bool) throws -> String {
+            var announcer = GuidanceAnnouncer()
+            let first = run(&announcer, route: route, target: 1, from: 4300, to: 4700, speed: 25)
+            let near = try #require(first.last { $0.tier == .near })
+            if heard { announcer.finished(key: near.key) }
+            let later = run(&announcer, route: route, target: 1, from: 4725, to: 5190, speed: 25)
+            return try #require(later.last).body
+        }
+        #expect(try lastCall(heard: true) == "Take exit 42B, then keep left")
+        #expect(try lastCall(heard: false) == "Take exit 42B onto State Route 9 toward Sample Avenue, then keep left toward Eastport")
+    }
+
+    @Test("The arrow comes from the action, not from the road's name", arguments: [
+        ("Turn right onto Bear Creek Road", ManeuverKind.turn), ("Turn left onto North Fork Road", .turn),
+        ("Turn right onto Merge Street", .turn), ("Turn left onto Exit Road", .turn),
+        ("Continue on Rotary Way", .continueOn), ("Bear right onto Main St", .bear),
+        ("Take exit 12 toward Left Fork", .exit), ("Keep left at the fork onto I-80", .fork),
+        ("Merge onto I-80", .merge), ("Turn right onto Destination Drive", .turn), ("Head toward Main St", .depart),
+    ])
+    func kindFromAction(text: String, kind: ManeuverKind) {
+        #expect(ManeuverText.kind(of: text) == kind)
     }
 
     @Test("Stopped in traffic, nothing new is announced")

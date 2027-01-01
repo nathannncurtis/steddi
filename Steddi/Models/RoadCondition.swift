@@ -15,6 +15,8 @@ final class RoadCondition {
     var createdAt: Date
     /// Last "still there?" confirmation. Seeded to `createdAt` on creation.
     var lastConfirmedAt: Date
+    /// When the driver last skipped the question.
+    var reconfirmSkippedAt: Date?
     var statusRaw: String
 
     var route: Route?
@@ -65,7 +67,9 @@ final class RoadCondition {
     }
 
     func needsReconfirmation(now: Date = Date(), windowDays: Double = RoadConditionDecay.reconfirmWindowDays) -> Bool {
-        status == .active && now.timeIntervalSince(lastConfirmedAt) > windowDays * 86_400
+        if let reconfirmSkippedAt,
+           now.timeIntervalSince(reconfirmSkippedAt) < RoadConditionDecay.skipRestDays * 86_400 { return false }
+        return status == .active && now.timeIntervalSince(lastConfirmedAt) > windowDays * 86_400
     }
 }
 
@@ -84,7 +88,7 @@ enum RoadConditionKind: String, CaseIterable, Identifiable, Codable {
         switch self {
         case .pothole:      return "Pothole"
         case .construction: return "Construction"
-        case .roughSurface: return "Rough Surface"
+        case .roughSurface: return "Rough Road"
         case .debris:       return "Debris"
         case .other:        return "Other"
         }
@@ -138,7 +142,7 @@ enum RoadConditionKind: String, CaseIterable, Identifiable, Codable {
         case .construction: return "Construction"
         case .roughSurface: return "Rough road"
         case .debris:       return "Debris"
-        case .other:        return "Road condition"
+        case .other:        return "Road problem"
         }
     }
 
@@ -147,7 +151,7 @@ enum RoadConditionKind: String, CaseIterable, Identifiable, Codable {
         switch self {
         case .pothole:      return "a pothole"
         case .construction: return "construction"
-        case .roughSurface: return "a rough surface"
+        case .roughSurface: return "a rough road"
         case .debris:       return "debris"
         case .other:        return "a road problem"
         }
@@ -156,7 +160,7 @@ enum RoadConditionKind: String, CaseIterable, Identifiable, Codable {
     /// The route name is the driver's own label, so it is quoted: "Mine" is not a road.
     func stillTherePrompt(routeName: String?) -> String {
         let name = routeName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return "You passed \(passedPhrase)\(name.isEmpty ? "" : " on “\(name)”") — still there?"
+        return "You passed \(passedPhrase)\(name.isEmpty ? "" : " on “\(name)”"). Is it still there?"
     }
 
     /// Higher fires first when multiple conditions are in range at once.
@@ -186,4 +190,6 @@ enum RoadConditionStatus: String, CaseIterable, Codable {
 enum RoadConditionDecay {
     static let reconfirmWindowDays: Double = 14
     static let expiryWindowDays: Double = 90
+    /// Skip keeps the question away this long.
+    static let skipRestDays: Double = 7
 }

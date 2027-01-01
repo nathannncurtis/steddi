@@ -66,7 +66,8 @@ struct HomeView: View {
     @State private var heldCommuteID: UUID?
 
     private var isNavigating: Bool { session.isDriving }
-    private var isCalculatingRoute: Bool { session.isCalculatingRoute }
+    /// Between two stops the driving screen stays up while the next route is found.
+    private var isCalculatingRoute: Bool { session.isCalculatingRoute && !session.isDriving }
     private var activeCommute: Commute? {
         guard let id = session.drive?.context.commuteID else { return nil }
         return commutes.first { $0.id == id }
@@ -86,6 +87,7 @@ struct HomeView: View {
     @State private var reconfirmConditions: [RoadCondition] = []
     @State private var showRoadConditionReconfirm = false
 
+    @State private var afterDriveHold = AfterDriveHold()
     private var preview: DrivePreview? { session.openPreview?.preview }
     // Camera state
     @State private var is3DNav = true
@@ -109,7 +111,6 @@ struct HomeView: View {
     @State private var placeDeletion: DeletionRequest?
     @State private var longPressCoordinate: CLLocationCoordinate2D?
 
-    @State private var dismissedResumeBanners: Set<UUID> = []
     @State private var homeMap = HomeMapState()
     /// What the driving screen and the upright home panel cover of the map.
     @State private var driveCover = MapCover()
@@ -170,13 +171,16 @@ struct HomeView: View {
         return (MeasurementUnit(rawValue: units) ?? .miles).formatDistance(meters: meters)
     }
 
-    // Direction picker for ambiguous commutes
+    // The question after a card was tapped and no position came
     @State private var showDirectionPicker = false
     @State private var directionPickerCommute: Commute?
 
     // Post-arrival → route planner handoff
     @State private var showRoutePlanner = false
     @State private var routePlannerCommute: Commute?
+    @State private var routePlannerDirection: CommuteDirection?
+    @State private var plannerSaved = false
+    @State private var saveReturn = RouteSaveReturn()
 
     // Donation milestone prompts
     @AppStorage("appInstalledAt") private var appInstalledAt: Double = 0
@@ -211,7 +215,7 @@ struct HomeView: View {
                 // Under a part-height Emergency the map and the turn card are there to be seen, not touched.
                 .allowsHitTesting(emergency.visit?.leavesTurnInView != true)
             if showsCompanion {
-                PhoneCompanionView(onSwitchRoute: { routeID in
+                PhoneCompanionView(tripContext: session.drive.flatMap { tripNavContext(engine: $0.engine) }, onSwitchRoute: { routeID in
                     _ = session.switchRoute(to: routeID)
                 })
                 .transition(.opacity)
@@ -226,11 +230,25 @@ struct HomeView: View {
         }
     }
 
-    private var withWatchers: some View {
+    private var withDriveWatch: some View {
         screens
+        .task(id: navStateManager.isCarPlayActive && session.isDriving) { await watchCarMap() }
+        .task(id: afterDriveHold.until) {
+            guard let until = afterDriveHold.until else { return }
+            try? await Task.sleep(for: .seconds(max(0, until.timeIntervalSinceNow)))
+            if !Task.isCancelled { afterDriveHold.finish() }
+        }
+        .onChange(of: session.isDriving) { _, isDriving in
+            if !isDriving, !UIAccessibility.isVoiceOverRunning { afterDriveHold.start(at: Date()) }
+        }
+    }
+
+    private var withWatchers: some View {
+        withDriveWatch
         .onAppear {
             locationService.startUpdating()
             migrateExistingPinsToCategories()
+            CommuteEditing.updateAutomaticNames(in: modelContext)
             checkMilestoneDonation()
             syncDrivePresentation()
             consumePresentationRoute()
@@ -247,19 +265,23 @@ struct HomeView: View {
         .onChange(of: session.drive?.plan.savedRouteID) { _, _ in
             syncDrivePresentation()
         }
-        .task(id: session.tripArrival?.id) {
-            guard let notice = session.tripArrival, notice.tripCompleted else { return }
+        .task(id: session.isParked ? session.tripArrival?.id : nil) {
+            guard session.isParked, let notice = session.tripArrival, notice.tripCompleted else { return }
             try? await Task.sleep(for: .seconds(3.5))
             guard !Task.isCancelled else { return }
             withAnimation(.easeOut(duration: 0.3)) { session.dismissTripArrival() }
         }
+        .modifier(WayAroundQuestion(isHidden: {
+            isEmergencyShowing || pageIsUp || postArrivalDrive != nil || saveReturn.isPlanning
+                || !(session.phase == .idle || session.phase == .arrived)
+        }, answered: presentRoadConditionReconfirmIfNeeded))
         .modifier(FailedStartAlert(isHidden: { session.awaitingNextLeg || isEmergencyShowing || pageIsUp }) { run($0, preview: $1) })
     }
 
     private var withRouteChoice: some View {
         withWatchers
         .confirmationDialog(
-            session.directionQuestion?.commuteName ?? "",
+            "Where are you headed?",
             isPresented: afterEmergency(Binding(
                 get: { session.directionQuestion != nil },
                 set: { if !$0 { session.dismissDirectionQuestion() } }
@@ -365,7 +387,7 @@ struct HomeView: View {
                 TripArrivalPromptSheet(
                     arrivedStopName: session.tripArrival?.arrivedStopName,
                     nextStop: nextStop,
-                    legIndex: trip.currentStopIndex + 1,
+                    legIndex: trip.legNumber,
                     totalLegs: trip.orderedStops.count,
                     onNextLeg: {
                         session.continueTrip()
@@ -374,6 +396,9 @@ struct HomeView: View {
                         trip.flowMode = .continuous
                         session.continueTrip()
                     },
+                    distance: formattedDistance(to: nextStop.coordinate),
+                    stopsLeft: trip.remainingStops.count + 1,
+                    onPause: { _ = session.end(.tripPaused) },
                     onEndTrip: {
                         _ = session.end(.userEnded)
                         trip.endHere()
@@ -395,10 +420,10 @@ struct HomeView: View {
             titleVisibility: .visible
         ) {
             if let commute = directionPickerCommute {
-                Button(commute.origin?.name ?? "Origin") {
+                Button("To \(commute.origin?.name ?? "Start")") {
                     startCommute(commute, direction: .destinationToOrigin)
                 }
-                Button(commute.destination?.name ?? "Destination") {
+                Button("To \(commute.destination?.name ?? "Destination")") {
                     startCommute(commute, direction: .originToDestination)
                 }
                 Button("Cancel", role: .cancel) {}
@@ -408,15 +433,18 @@ struct HomeView: View {
 
     private var withRoutePages: some View {
         withTripPages
-        .sheet(item: itemAfterEmergency($postArrivalDrive), onDismiss: {
-            session.clearRouteSaveOffer()
-            presentRoadConditionReconfirmIfNeeded()
+        .sheet(item: itemAfterEmergency(savePageDrive), onDismiss: {
+            // Emergency only covers the sheet, and it comes back.
+            guard postArrivalDrive == nil else { return }
+            if saveReturn.isPlanning { showRoutePlanner = true } else { finishRouteSave() }
         }) { drive in
             let commute = drive.associatedCommute
-            PostArrivalSheet(drive: drive, onEditRoute: {
+            PostArrivalSheet(drive: drive, builtLine: saveReturn.line(for: drive.id), answers: .shared, onEditRoute: { line in
                 guard let commute else { return }
                 routePlannerCommute = commute
-                showRoutePlanner = true
+                routePlannerDirection = drive.direction
+                plannerSaved = false
+                saveReturn.plan(insteadOf: drive.id, line: line)
             })
             .presentationDetents([.large])
         }
@@ -424,9 +452,19 @@ struct HomeView: View {
             RoadConditionReconfirmSheet(conditions: reconfirmConditions)
                 .presentationDetents([.medium])
         }
-        .fullScreenCover(isPresented: afterEmergency($showRoutePlanner)) {
+        .fullScreenCover(isPresented: afterEmergency($showRoutePlanner), onDismiss: {
+            guard !showRoutePlanner, saveReturn.isPlanning else { return }
+            let planned = saveReturn.driveID
+            let driveID = saveReturn.plannerClosed(saved: plannerSaved, isDriving: session.drive != nil)
+            if let driveID, let drive = record(of: driveID) {
+                postArrivalDrive = drive
+            } else {
+                if let planned { RouteSaveAnswers.shared.setAside(driveID: planned) }
+                finishRouteSave()
+            }
+        }) {
             if let commute = routePlannerCommute {
-                RoutePlannerView(commute: commute)
+                RoutePlannerView(commute: commute, direction: routePlannerDirection, onSaved: { plannerSaved = true })
             }
         }
         .alert(
@@ -457,6 +495,23 @@ struct HomeView: View {
                     visit.leavesTurnInView
                         ? .enabled(upThrough: .fraction(DriveEmergencyScreen.partHeight)) : .automatic
                 )
+        }
+    }
+
+    /// Another app or a call can cover the map in the car, and then the phone shows it.
+    private func watchCarMap() async {
+        navStateManager.phoneHasMap = false
+        guard navStateManager.isCarPlayActive, session.isDriving else { return }
+        var cover = CarMapCover()
+        while !Task.isCancelled {
+            let engine = session.drive?.engine
+            let speed = (engine?.currentSpeedMph ?? 0) / 2.23694
+            let toTurn: Double? = engine.flatMap { $0.stepDistance.isEmpty || speed < 1 ? nil : $0.stepDistanceRaw / speed }
+            cover.update(isCovered: CarScreens.shared.isMapCovered, secondsToTurn: toTurn, at: Date())
+            if navStateManager.phoneHasMap != cover.isPhoneShowingMap {
+                navStateManager.phoneHasMap = cover.isPhoneShowingMap
+            }
+            try? await Task.sleep(for: .seconds(0.5))
         }
     }
 
@@ -508,7 +563,8 @@ struct HomeView: View {
 
     /// A question or an alert is waiting for an answer.
     private var isAsking: Bool {
-        session.directionQuestion != nil || session.failedStart != nil || session.awaitingNextLeg || showDirectionPicker
+        if session.wayAroundOffer != nil { return true }
+        return session.directionQuestion != nil || session.failedStart != nil || session.awaitingNextLeg || showDirectionPicker
             || problem != nil || placeDeletion != nil || tripDeletion != nil || showRoadConditionReconfirm
             || showRoutePlanner || showMilestoneDonation || emergency.visit != nil
     }
@@ -556,7 +612,7 @@ struct HomeView: View {
     }
 
     /// While CarPlay shows the map, the phone lists the turns instead.
-    private var showsCompanion: Bool { navStateManager.isCarPlayActive && session.isDriving }
+    private var showsCompanion: Bool { navStateManager.carHasMap && session.isDriving }
 
     private var mainScreen: some View {
         ZStack(alignment: .bottom) {
@@ -590,9 +646,7 @@ struct HomeView: View {
                 SteddiNavOverlay(
                     engine: drive.engine,
                     onEndNavigation: { _ = session.end(.userEnded) },
-                    onToggleView: { is3D in
-                        is3DNav = is3D
-                    },
+                    is3DView: $is3DNav,
                     onSwitchRoute: { routeID in
                         _ = session.switchRoute(to: routeID)
                     },
@@ -614,6 +668,7 @@ struct HomeView: View {
                     TripArrivalCard(
                         stopName: notice.arrivedStopName,
                         nextStopName: notice.nextStopName,
+                        isFindingRoute: session.isCalculatingRoute,
                         onTap: { tripArrivalCardTapped(notice) }
                     )
                     .frame(width: spot.width)
@@ -682,6 +737,7 @@ struct HomeView: View {
     private var isBusy: Bool {
         if session.phase != .idle || session.drive != nil || session.waitingStart != nil { return true }
         if session.tripArrival != nil || session.failedStart != nil || session.directionQuestion != nil { return true }
+        if session.wayAroundOffer != nil || saveReturn.isPlanning { return true }
         if isEmergencyShowing || pageIsUp || preview != nil || postArrivalDrive != nil { return true }
         return (locationService.currentLocation?.speed ?? 0) > 1
     }
@@ -739,8 +795,19 @@ struct HomeView: View {
         guard preview.routes.indices.contains(index) else { return }
         var context = preview.context
         context.preferences = preview.preferences
-        session.begin(
-            plan: preview.routes[index].plan(isPicked: index > 0), context: context, foundAt: preview.foundAt
+        session.begin(plan: preview.routes[index].plan(isPicked: index > 0), context: context)
+    }
+
+    /// Only the driver closes the page through this. A page already answered has no question left to count.
+    private var savePageDrive: Binding<DriveRecord?> {
+        Binding(
+            get: { postArrivalDrive },
+            set: { drive in
+                if drive == nil, !saveReturn.isPlanning, let closed = postArrivalDrive {
+                    RouteSaveAnswers.shared.swipedAway(driveID: closed.id)
+                }
+                postArrivalDrive = drive
+            }
         )
     }
 
@@ -752,7 +819,10 @@ struct HomeView: View {
             syncedDriveID = nil
             activeRoadConditions = []
             is3DNav = true
-            if Self.asksAboutRoad(phase: session.phase, saveSheetIsUp: presentRouteSave()) {
+            let saveSheetIsUp = presentRouteSave()
+            // After a drive that closed by itself, the road is asked about the next time the driver passes.
+            if !session.wasEndedByDriver { drivenSavedRouteID = nil }
+            if Self.asksAboutRoad(phase: session.phase, saveSheetIsUp: saveSheetIsUp) {
                 presentRoadConditionReconfirmIfNeeded()
             }
             return
@@ -776,16 +846,33 @@ struct HomeView: View {
         }
     }
 
-    /// The offer from the drive that just ended, or the one a tapped notification names.
+    /// The driver saved a route or wants none, so the offer is over. One tapped meanwhile comes next.
+    private func finishRouteSave() {
+        saveReturn = RouteSaveReturn()
+        if !presentRouteSave() { presentRoadConditionReconfirmIfNeeded() }
+    }
+
+    /// The offer from the drive that just ended, or the one a tapped notification names. A tap counts once.
     /// True while the save-route sheet is up or coming.
     @discardableResult
     private func presentRouteSave() -> Bool {
-        guard postArrivalDrive == nil else { return true }
-        guard session.phase == .idle || session.phase == .arrived else { return false }
+        guard !saveReturn.isPlanning else { return true }
         let tapped = PendingRouteSaveStore.shared.consume()
-        guard let id = tapped ?? session.routeSaveOffer?.recordID, let drive = record(of: id) else { return false }
-        postArrivalDrive = drive
+        guard let id = Self.routeSaveDrive(
+            tapped: tapped, offered: session.routeSaveOffer?.recordID, shown: postArrivalDrive?.id, phase: session.phase
+        ) else { return false }
+        if id != postArrivalDrive?.id {
+            guard let drive = record(of: id) else { return postArrivalDrive != nil }
+            postArrivalDrive = drive
+        }
+        session.clearRouteSaveOffer()
         return true
+    }
+
+    /// The drive the save-route sheet should be about, nil for no sheet.
+    static func routeSaveDrive(tapped: UUID?, offered: UUID?, shown: UUID?, phase: DrivePhase) -> UUID? {
+        guard phase == .idle || phase == .arrived else { return nil }
+        return tapped ?? shown ?? offered
     }
 
     private func record(of id: UUID) -> DriveRecord? {
@@ -799,7 +886,7 @@ struct HomeView: View {
 
     /// Runs when a drive ends, after the save-route sheet if there is one.
     private func presentRoadConditionReconfirmIfNeeded() {
-        guard Self.asksAboutRoad(phase: session.phase, saveSheetIsUp: false),
+        guard Self.asksAboutRoad(phase: session.phase, saveSheetIsUp: false), session.wayAroundOffer == nil,
               let routeID = drivenSavedRouteID, let driveID = lastDriveID else { return }
         drivenSavedRouteID = nil
         guard let route = NavigationStateManager.fetchLiveRoute(id: routeID, in: modelContext),
@@ -969,6 +1056,7 @@ struct HomeView: View {
                 }
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { panelHeight = $0 }
             }
+            .ignoresTouchesAfterDrive($afterDriveHold)
             .padding(.bottom, safeArea.bottom)
         }
     }
@@ -1080,6 +1168,7 @@ struct HomeView: View {
 
                     // Content — compact, crossfades between tabs.
                     tabContent
+                        .ignoresTouchesAfterDrive($afterDriveHold)
                         .frame(maxHeight: .infinity)
                 }
             }
@@ -1104,7 +1193,7 @@ struct HomeView: View {
                 }
                 waitingStartCard.frame(maxWidth: 440)
                 if !search.isOpen, let trip = resumableTrip {
-                    resumeTripBanner(trip).frame(maxWidth: 440)
+                    resumeTripBanner(trip).frame(maxWidth: 440).ignoresTouchesAfterDrive($afterDriveHold)
                 }
             }
             .padding(.trailing, NavScreen.live(size: .zero).insets.trailing)
@@ -1277,7 +1366,7 @@ struct HomeView: View {
                     VStack(spacing: 8) {
                         if savedDataIsClosed { SavedDataNotice(isDriving: isNavigating) }
                         ForEach(Array(commutes.enumerated()), id: \.element.id) { index, commute in
-                            commuteRows(commute)
+                            commuteCard(commute)
                                 .outlined(seenNewCard == .commute(commute.id))
                                 .opacity(commuteCardsAppeared ? 1 : 0)
                                 .offset(x: commuteCardsAppeared ? 0 : -24)
@@ -1364,13 +1453,6 @@ struct HomeView: View {
         }
     }
 
-    /// Produces one or two rows for a commute depending on direction resolution.
-    /// When ambiguous (not near either endpoint), shows two rows — one per direction.
-    @ViewBuilder
-    private func commuteRows(_ commute: Commute) -> some View {
-        commuteCard(commute)
-    }
-
     private func cardState(_ commute: Commute) -> CommuteCardState {
         CommuteCardState.of(
             commute, at: locationService.currentLocation, cameToFront: cameToFront,
@@ -1387,7 +1469,7 @@ struct HomeView: View {
         case .going(let direction):
             if cardTurns.isSettled(commute.id, at: Date()) { startCommute(commute, direction: direction) }
         case .ask:
-            if cardTurns.isSettled(commute.id, at: Date()) { askDirection(of: commute) }
+            break
         }
     }
 
@@ -1418,78 +1500,96 @@ struct HomeView: View {
 
     private func commuteCard(_ commute: Commute) -> some View {
         let state = cardState(commute)
-        return Button {
-            HapticService.shared.fire(.uiToggle)
-            tapCard(commute, state)
-        } label: {
-            VStack(spacing: 0) {
-                // Commute name header + ETA summary
-                HStack(spacing: 6) {
-                    Text(commute.name)
-                        .font(SteddiTheme.body(13))
-                        .foregroundStyle(SteddiTheme.textSecondary)
-                        .lineLimit(1)
-                    if !commute.isActive {
-                        Text("Paused")
-                            .font(.caption)
-                            .foregroundStyle(SteddiTheme.textMuted(highContrast: highContrast))
+        return Group {
+            if state == .ask {
+                VStack(spacing: 0) {
+                    commuteCardHeader(commute, state)
+                        .padding(.bottom, 4)
+                    CommuteWayButtons(
+                        ways: CommuteWayButtons.ways(of: commute) { formattedDistance(to: $0.coordinate) }
+                    ) { direction in
+                        if cardTurns.isSettled(commute.id, at: Date()) { startCommute(commute, direction: direction) }
                     }
-                    Spacer()
-                    if heldCommuteID == commute.id || isWorking(.commute(commute.id)) {
-                        ProgressView().controlSize(.mini)
-                    } else if state == .missingPlace {
-                        Image(systemName: "chevron.right")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(SteddiTheme.textMuted)
-                    } else {
-                        Image(systemName: "location.fill")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(SteddiTheme.accent)
-                    }
+                        .padding(.horizontal, 8)
+                        .padding(.bottom, 8)
                 }
-                .padding(.horizontal, 14)
-                .padding(.top, 12)
-                .padding(.bottom, 2)
-
-                switch state {
-                case .missingPlace:
-                    commuteDistanceRow("One of its places was removed", icon: "exclamationmark.triangle.fill")
-                        .padding(.bottom, 10)
-                case .checking:
-                    let origin = commute.origin?.name ?? "", destination = commute.destination?.name ?? ""
-                    commuteDistanceRow("\(origin) \u{2194} \(destination)", icon: nil)
-                        .accessibilityLabel("\(origin) or \(destination)")
-                        .padding(.bottom, 10)
-                case .going(let direction):
-                    let end = direction == .originToDestination ? commute.destination : commute.origin
-                    commuteDistanceRow(end?.name ?? "—", coord: end?.coordinate, time: CommuteCardTime.text(
-                        for: commute, direction, from: locationService.currentLocation,
-                        checked: .shared, now: Date()
-                    ))
-                        .padding(.bottom, 10)
-                case .ask:
-                    if let destination = commute.destination {
-                        commuteDistanceRow(destination.name, coord: destination.coordinate)
+                .background { commuteCardBackground }
+            } else {
+                Button {
+                    HapticService.shared.fire(.uiToggle)
+                    tapCard(commute, state)
+                } label: {
+                    VStack(spacing: 0) {
+                        commuteCardHeader(commute, state)
+                        commuteCardRow(commute, state)
+                            .padding(.bottom, 10)
                     }
-                    if let origin = commute.origin {
-                        commuteDistanceRow(origin.name, coord: origin.coordinate)
-                    }
-                    Spacer().frame(height: 10)
+                    .background { commuteCardBackground }
                 }
-            }
-            .background {
-                RoundedRectangle(cornerRadius: SteddiTheme.radiusMedium)
-                    .fill(SteddiTheme.surfaceSecondary.opacity(0.6))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: SteddiTheme.radiusMedium)
-                            .stroke(SteddiTheme.accent.opacity(0.06), lineWidth: 1)
-                    )
+                .buttonStyle(.steddiPress)
             }
         }
-        .buttonStyle(.steddiPress)
         .onChange(of: state) { old, new in
             cardTurns.note(commute.id, from: old, to: new, at: Date())
         }
+    }
+
+    @ViewBuilder
+    private func commuteCardRow(_ commute: Commute, _ state: CommuteCardState) -> some View {
+        switch state {
+        case .missingPlace:
+            commuteDistanceRow("One of its places was removed", icon: "exclamationmark.triangle.fill")
+        case .checking:
+            let origin = commute.origin?.name ?? "", destination = commute.destination?.name ?? ""
+            commuteDistanceRow("\(origin) \u{2194} \(destination)", icon: nil)
+                .accessibilityLabel("\(origin) or \(destination)")
+        case .going(let direction):
+            let end = commute.targetPlace(for: direction)
+            commuteDistanceRow(end?.name ?? "—", coord: end?.coordinate, time: CommuteCardTime.text(
+                for: commute, direction, from: locationService.currentLocation,
+                checked: .shared, now: Date()
+            ))
+        case .ask:
+            EmptyView()
+        }
+    }
+
+    private func commuteCardHeader(_ commute: Commute, _ state: CommuteCardState) -> some View {
+        HStack(spacing: 6) {
+            Text(commute.name)
+                .font(SteddiTheme.body(13))
+                .foregroundStyle(SteddiTheme.textSecondary)
+                .lineLimit(1)
+            if !commute.isActive {
+                Text("Paused")
+                    .font(.caption)
+                    .foregroundStyle(SteddiTheme.textMuted(highContrast: highContrast))
+            }
+            Spacer()
+            if heldCommuteID == commute.id || isWorking(.commute(commute.id)) {
+                ProgressView().controlSize(.mini)
+            } else if state == .missingPlace {
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(SteddiTheme.textMuted)
+            } else if state != .ask {
+                Image(systemName: "location.fill")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(SteddiTheme.accent)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.top, 12)
+        .padding(.bottom, 2)
+    }
+
+    private var commuteCardBackground: some View {
+        RoundedRectangle(cornerRadius: SteddiTheme.radiusMedium)
+            .fill(SteddiTheme.surfaceSecondary.opacity(0.6))
+            .overlay(
+                RoundedRectangle(cornerRadius: SteddiTheme.radiusMedium)
+                    .stroke(SteddiTheme.accent.opacity(0.06), lineWidth: 1)
+            )
     }
 
     /// Distance display row within a commute card
@@ -1687,14 +1787,15 @@ struct HomeView: View {
             if activeTrips.isEmpty, savedDataIsClosed {
                 emptyTab { SavedDataNotice(isDriving: isNavigating) }
             } else if activeTrips.isEmpty {
+                let isAllArchived = !trips.isEmpty
                 emptyTab {
                     Image(systemName: "map")
                         .font(.title2)
                         .foregroundStyle(SteddiTheme.accent)
-                    Text("No trips yet")
+                    Text(isAllArchived ? "No trips planned" : "No trips yet")
                         .font(SteddiTheme.heading(16))
                         .foregroundStyle(SteddiTheme.textPrimary)
-                    Text("Plan a multi-stop journey")
+                    Text(isAllArchived ? "All your trips are archived" : "Plan a drive with several stops")
                         .font(SteddiTheme.body(14))
                         .foregroundStyle(SteddiTheme.textSecondary)
                     Button {
@@ -1740,7 +1841,7 @@ struct HomeView: View {
     private func tripCard(_ trip: Trip) -> some View {
         TripCardView(
             trip: trip,
-            distanceToNextStop: trip.currentStop.flatMap { formattedDistance(to: $0.coordinate) },
+            distanceToNextStop: trip.nextStop.flatMap { formattedDistance(to: $0.coordinate) },
             isWorking: isWorking(.trip(trip.id)),
             onTap: { startTrip(trip) },
             onEdit: { openedList = .trip(trip.id) },
@@ -1802,10 +1903,17 @@ struct HomeView: View {
 
     /// Leg counter + trip-aware remaining summary for the nav overlay.
     private func tripNavContext(engine: NavigationEngine) -> TripNavContext? {
+        // The trip has already moved on; the screen is still about the stop just reached.
+        if engine.hasArrived, let context = session.drive?.context, let leg = context.leg {
+            return TripNavContext(
+                tripName: leg.tripName, legIndex: leg.legIndex, totalLegs: leg.totalLegs,
+                nextStopName: context.destinationName, remainingSummary: nil
+            )
+        }
         guard let trip = activeTrip, let stop = trip.currentStop else { return nil }
         return TripNavContext(
             tripName: trip.name,
-            legIndex: trip.currentStopIndex + 1,
+            legIndex: trip.legNumber,
             totalLegs: trip.orderedStops.count,
             nextStopName: stop.name,
             remainingSummary: tripRemainingSummary(trip: trip, currentStop: stop, engine: engine)
@@ -1825,7 +1933,7 @@ struct HomeView: View {
             let meters = CLLocation(latitude: previous.latitude, longitude: previous.longitude)
                 .distance(from: CLLocation(latitude: stop.latitude, longitude: stop.longitude))
             legs.append(TripProgression.LegEstimate(
-                savedDurationSeconds: stop.savedRoute?.typicalDurationSeconds,
+                savedDurationSeconds: stop.savedRoute?.typicalDurationSeconds ?? liveSeconds(from: previous, to: stop),
                 straightLineMeters: meters
             ))
             previous = stop
@@ -1835,17 +1943,25 @@ struct HomeView: View {
             currentLegSeconds: engine.etaSeconds,
             remainingLegs: legs
         )
-        typealias Time = NavigationAttributes.ContentState
-        return "\(Time.duration(minutes: Time.minutes(seconds: total))) · \(remaining.count) more"
+        let stops = remaining.count == 1 ? "1 more stop" : "\(remaining.count) more stops"
+        return "\(TripProgression.remainingText(seconds: total, legs: legs)) \u{00B7} \(stops)"
+    }
+
+    /// Apple's time for the next leg, once it has been asked for.
+    private func liveSeconds(from: TripStop, to: TripStop) -> TimeInterval? {
+        guard let leg = session.nextLeg, leg.to.latitude == to.latitude, leg.to.longitude == to.longitude,
+              RouteGeometry.haversineDistance(from: leg.from, to: from.coordinate) <= KeptLeg.usableMeters
+        else { return nil }
+        return leg.seconds
     }
 
     // MARK: - Resume Trip Banner
 
-    /// First in-progress trip not currently navigating — offered for resume
-    /// after an app death or an early End.
+    /// The trip driven last, offered for a week.
     private var resumableTrip: Trip? {
         guard !isNavigating, activeTrip == nil, session.waitingStart == nil else { return nil }
-        return trips.first { $0.isInProgress && !$0.isArchived && !dismissedResumeBanners.contains($0.id) }
+        return trips.filter { $0.offersResume() }
+            .max { ($0.lastNavigatedAt ?? .distantPast) < ($1.lastNavigatedAt ?? .distantPast) }
     }
 
     /// What the drive that was asked for is waiting on. The map stays usable around it.
@@ -1890,7 +2006,7 @@ struct HomeView: View {
                 Text(trip.name)
                     .font(SteddiTheme.heading(14))
                     .foregroundStyle(SteddiTheme.textPrimary)
-                Text("Leg \(trip.currentStopIndex + 1) of \(trip.orderedStops.count)")
+                Text("Next: stop \(trip.legNumber) of \(trip.orderedStops.count)")
                 .font(SteddiTheme.body(12, highContrast: highContrast))
                 .foregroundStyle(SteddiTheme.textSecondary(highContrast: highContrast))
             }
@@ -1918,7 +2034,8 @@ struct HomeView: View {
             .accessibilityLabel("Resume trip")
 
             Button {
-                dismissedResumeBanners.insert(trip.id)
+                trip.resumeDismissedAt = Date()
+                try? modelContext.save()
             } label: {
                 Image(systemName: "xmark")
                     .font(.caption.weight(.semibold))
@@ -1951,7 +2068,7 @@ struct HomeView: View {
         VStack(spacing: 16) {
             ProgressView()
                 .tint(SteddiTheme.accent)
-            Text("Finding your route…")
+            Text(activeTrip?.currentStop.map { "Finding the route to \($0.name)" } ?? "Finding your route…")
                 .font(SteddiTheme.heading(16))
                 .foregroundStyle(SteddiTheme.textPrimary)
             Button("Cancel") {

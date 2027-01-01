@@ -7,11 +7,19 @@ struct PostArrivalSheet: View {
     let recordedPoints: [GPSPoint]
     let commute: Commute?
     let direction: CommuteDirection?
-    let onEditRoute: () -> Void
+    /// Gets the line built so far, if there is one.
+    let onEditRoute: (MatchedRoute?) -> Void
     var drive: DriveRecord? = nil
+    /// The line from the last time this drive was looked at.
+    var builtLine: MatchedRoute? = nil
+    /// Set when Steddi brought the page up, so that closing it is an answer.
+    var answers: RouteSaveAnswers? = nil
+
+    private static let savedSeconds = 1.0
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @AppStorage("accentColor") private var accentColor = "lavender"
     @AppStorage(ThemeModeEx.defaultsKey) private var themeModeEx = ThemeModeEx.dynamic.rawValue
@@ -20,6 +28,9 @@ struct PostArrivalSheet: View {
     @State private var matcher = MapMatchingService(roads: RoadAheadCache.shared)
     @State private var saveFailed = false
     @State private var lineToConfirm: MatchedRoute?
+    @State private var zoneNames: String?
+    /// How often the driver asked to see the doubtful stretches; each time shows the next one.
+    @State private var looks = 0
     @State private var routeName = ""
     @FocusState private var isNaming: Bool
     /// Drives the staggered fade-in of the review state's rows.
@@ -37,28 +48,34 @@ struct PostArrivalSheet: View {
                 case .matching: matchingState
                 case .review(let matched): reviewState(matched)
                 case .failed(let problem): errorState(problem)
+                case .saved: savedState
                 }
             }
             .background(SteddiTheme.surfacePrimary)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Discard") { dismiss() }
-                        .foregroundStyle(SteddiTheme.textMuted)
+                if !isSaved {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Don't save") { decline() }
+                            .foregroundStyle(SteddiTheme.textMuted)
+                    }
                 }
             }
         }
         .preferredColorScheme(resolvedColorScheme)
-        .task { await matchTrace() }
+        .task {
+            zoneNames = drive.flatMap { answers?.zoneNames(driveID: $0.id) }
+            if let builtLine { phase = .review(builtLine) } else { await matchTrace() }
+        }
         .alert(
             "Is this line right?",
             isPresented: Binding(get: { lineToConfirm != nil }, set: { if !$0 { lineToConfirm = nil } }),
             presenting: lineToConfirm
         ) { matched in
             Button("Yes, use it") { saveRoute(matched, lineConfirmed: true) }
-            Button("Let me look again", role: .cancel) {}
+            Button("Let me look again", role: .cancel) { looks += 1 }
         } message: { matched in
-            Text((matched.coverageNote ?? "") + " Steddi will guide you along it on this commute.")
+            Text([matched.coverageNote, savingNote].compactMap { $0 }.joined(separator: " "))
         }
         .alert("Couldn't save the route", isPresented: $saveFailed) {
             Button("OK", role: .cancel) {}
@@ -71,6 +88,33 @@ struct PostArrivalSheet: View {
         case matching
         case review(MatchedRoute)
         case failed(RecordedRouteProblem)
+        case saved
+    }
+
+    private var isSaved: Bool {
+        if case .saved = phase { return true }
+        return false
+    }
+
+    private var savingNote: String? {
+        guard let commute, let direction else { return nil }
+        return Self.savingNote(hasSavedRoute: !commute.drivableRoutes(for: direction).isEmpty)
+    }
+
+    static func savingNote(hasSavedRoute: Bool) -> String {
+        hasSavedRoute
+            ? "This becomes your first choice. Your old route stays as the second."
+            : "You'll be guided this way on this commute."
+    }
+
+    private func decline() {
+        if let drive { answers?.declined(driveID: drive.id) }
+        dismiss()
+    }
+
+    private func plan() {
+        if case .review(let matched) = phase { onEditRoute(matched) } else { onEditRoute(nil) }
+        dismiss()
     }
 
     private var trimmedPoints: [GPSPoint] {
@@ -107,6 +151,28 @@ struct PostArrivalSheet: View {
                 .font(SteddiTheme.body(14))
                 .foregroundStyle(SteddiTheme.textMuted)
             Spacer()
+        }
+    }
+
+    // MARK: - Saved State
+
+    private var savedState: some View {
+        VStack(spacing: 12) {
+            Spacer()
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 44))
+                .foregroundStyle(SteddiTheme.accent)
+            Text("Saved")
+                .font(SteddiTheme.heading(20))
+                .foregroundStyle(SteddiTheme.textPrimary)
+            Spacer()
+        }
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .combine)
+        .task {
+            AccessibilityNotification.Announcement("Saved").post()
+            try? await Task.sleep(for: .seconds(Self.savedSeconds))
+            if !Task.isCancelled { dismiss() }
         }
     }
 
@@ -147,6 +213,11 @@ struct PostArrivalSheet: View {
                             scroller.scrollTo(Self.mapID, anchor: .top)
                         }
                     }
+                    .onChange(of: looks) {
+                        withAnimation(SteddiMotion.shouldAnimate ? .easeInOut(duration: 0.25) : nil) {
+                            scroller.scrollTo(Self.mapID, anchor: .top)
+                        }
+                    }
                 }
                 .safeAreaInset(edge: .bottom) {
                     reviewButtons {
@@ -165,6 +236,9 @@ struct PostArrivalSheet: View {
                 withTransaction(txn) { reviewAppeared = true }
             }
         }
+        .onChange(of: scenePhase, initial: true) {
+            if scenePhase == .active, let drive { answers?.seen(driveID: drive.id) }
+        }
     }
 
     private static let mapID = "map"
@@ -174,6 +248,8 @@ struct PostArrivalSheet: View {
             coordinates: matched.coordinates,
             pinnedCoordinate: selectedConditionKind == nil ? nil : pinnedConditionCoordinate,
             pinKind: selectedConditionKind,
+            doubtful: matched.doubtful,
+            looks: looks,
             onPin: { pinnedConditionCoordinate = $0 }
         )
         .overlay(alignment: .top) {
@@ -203,6 +279,15 @@ struct PostArrivalSheet: View {
 
     private func reviewDetails(_ matched: MatchedRoute) -> some View {
         VStack(spacing: 0) {
+            if let zoneNames, let place = direction.flatMap({ commute?.targetPlace(for: $0) })?.name {
+                Text(ArrivalNotificationService.zoneQuestion(around: zoneNames, to: place))
+                    .font(SteddiTheme.heading(18))
+                    .foregroundStyle(SteddiTheme.textPrimary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 20)
+                    .padding(.top, 16)
+            }
+
             HStack(spacing: 24) {
                 HStack(spacing: 6) {
                     Image(systemName: "road.lanes")
@@ -242,6 +327,15 @@ struct PostArrivalSheet: View {
                     .padding(.top, 10)
             }
 
+            if let savingNote {
+                Text(savingNote)
+                    .font(SteddiTheme.body(13))
+                    .foregroundStyle(SteddiTheme.textSecondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 20)
+                    .padding(.top, 10)
+            }
+
             TextField("Route name (optional)", text: $routeName)
                 .focused($isNaming)
                 .font(SteddiTheme.body(15))
@@ -277,7 +371,7 @@ struct PostArrivalSheet: View {
                 saveRoute(matched, lineConfirmed: false)
             }
         } label: {
-            Text("Looks good — save it")
+            Text("Looks good, save it")
                 .font(SteddiTheme.heading(16))
                 .frame(maxWidth: .infinity, minHeight: SteddiTheme.mainButtonHeight)
         }
@@ -286,13 +380,9 @@ struct PostArrivalSheet: View {
 
     private var planButton: some View {
         Button {
-            dismiss()
-            // Small delay so sheet dismisses before presenting planner
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                onEditRoute()
-            }
+            plan()
         } label: {
-            Text("Not quite — let me plan it")
+            Text("Not quite, let me plan it")
                 .font(SteddiTheme.body(15))
                 .foregroundStyle(SteddiTheme.textSecondary)
                 .frame(maxWidth: .infinity)
@@ -408,10 +498,7 @@ struct PostArrivalSheet: View {
                 }
 
                 Button {
-                    dismiss()
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                        onEditRoute()
-                    }
+                    plan()
                 } label: {
                     Text("Plan it on the map")
                         .font(SteddiTheme.body(15))
@@ -420,7 +507,7 @@ struct PostArrivalSheet: View {
                         .padding(.vertical, 12)
                 }
 
-                Button("Discard") { dismiss() }
+                Button("Don't save") { decline() }
                     .font(SteddiTheme.body(15))
                     .foregroundStyle(SteddiTheme.textMuted)
             }
@@ -484,15 +571,23 @@ struct PostArrivalSheet: View {
             try? modelContext.save()
         }
 
+        if let commute, let direction {
+            (answers ?? RouteSaveAnswers.shared).saved(
+                matched.coordinates, driveID: drive?.id, commuteID: commute.id, direction: direction
+            )
+        }
         Task { await SavedRouteTurns.live.update(route) }
-        dismiss()
+        phase = .saved
     }
 
 }
 
 extension PostArrivalSheet {
     /// Offers a drive from history as the commute's route.
-    init(drive: DriveRecord, onEditRoute: @escaping () -> Void) {
+    init(
+        drive: DriveRecord, builtLine: MatchedRoute? = nil, answers: RouteSaveAnswers? = nil,
+        onEditRoute: @escaping (MatchedRoute?) -> Void
+    ) {
         let points = drive.rawGPSPoints
         let commute = drive.associatedCommute
         self.init(
@@ -501,21 +596,69 @@ extension PostArrivalSheet {
             direction: drive.direction
                 ?? commute.flatMap { CommuteRouteCheck.likelyDirection(of: points, commute: $0) },
             onEditRoute: onEditRoute,
-            drive: drive
+            drive: drive,
+            builtLine: builtLine,
+            answers: answers
         )
     }
 }
 
 // MARK: - Route Map
 
-/// The driven line. Once a kind of condition is chosen the map can be moved, and a tap pins the condition to the line.
+/// A driven line cut where GPS was out.
+struct RoutePreviewLine {
+    struct Piece {
+        let coordinates: [CLLocationCoordinate2D]
+        let isDoubtful: Bool
+    }
+
+    let pieces: [Piece]
+    var doubtful: [Piece] { pieces.filter(\.isDoubtful) }
+
+    init(_ line: [CLLocationCoordinate2D], doubtful: [ClosedRange<Double>]) {
+        let along = RouteGeometry.cumulativeDistances(line)
+        guard line.count >= 2, let length = along.last, !doubtful.isEmpty else {
+            pieces = [Piece(coordinates: line, isDoubtful: false)]
+            return
+        }
+        func slice(_ from: Double, _ to: Double) -> [CLLocationCoordinate2D] {
+            let ends = [from, to].compactMap { RouteGeometry.coordinate(atDistance: $0, polyline: line, cumulative: along) }
+            guard ends.count == 2 else { return [] }
+            let between: [CLLocationCoordinate2D] = line.indices.filter { along[$0] > from && along[$0] < to }.map { line[$0] }
+            return [ends[0]] + between + [ends[1]]
+        }
+        var made: [Piece] = []
+        var reached = 0.0
+        for span in doubtful.sorted(by: { $0.lowerBound < $1.lowerBound }) {
+            let start = max(reached, span.lowerBound), end = min(length, span.upperBound)
+            guard end > start else { continue }
+            if start > reached { made.append(Piece(coordinates: slice(reached, start), isDoubtful: false)) }
+            made.append(Piece(coordinates: slice(start, end), isDoubtful: true))
+            reached = end
+        }
+        if reached < length { made.append(Piece(coordinates: slice(reached, length), isDoubtful: false)) }
+        pieces = made
+    }
+
+    /// The stretch to show for the given look, starting over after the last one.
+    func stretch(look: Int) -> Piece? {
+        let doubtful = self.doubtful
+        guard look > 0, !doubtful.isEmpty else { return nil }
+        return doubtful[(look - 1) % doubtful.count]
+    }
+}
+
+/// The driven line, dashed where it is a guess. It can be moved once it is zoomed in or a kind of condition is
+/// chosen; then a tap pins the condition to the line.
 private struct RoutePreviewMap: UIViewRepresentable {
     let coordinates: [CLLocationCoordinate2D]
     let pinnedCoordinate: CLLocationCoordinate2D?
     let pinKind: RoadConditionKind?
+    let doubtful: [ClosedRange<Double>]
+    let looks: Int
     let onPin: (CLLocationCoordinate2D) -> Void
 
-    func makeCoordinator() -> Coordinator { Coordinator(line: coordinates) }
+    func makeCoordinator() -> Coordinator { Coordinator(line: coordinates, doubtful: doubtful) }
 
     func makeUIView(context: Context) -> SizedMapView {
         let view = SizedMapView()
@@ -527,7 +670,7 @@ private struct RoutePreviewMap: UIViewRepresentable {
         map.showsScale = false
         map.isRotateEnabled = false
         map.isPitchEnabled = false
-        map.addOverlay(coordinator.polyline, level: .aboveRoads)
+        map.addOverlays(coordinator.overlays, level: .aboveRoads)
 
         // The map's own double tap zooms; it must not also move the pin.
         let doubleTap = UITapGestureRecognizer()
@@ -540,7 +683,7 @@ private struct RoutePreviewMap: UIViewRepresentable {
         map.addGestureRecognizer(tap)
 
         coordinator.map = map
-        view.onResize = { [weak coordinator] in coordinator?.fit(animated: false) }
+        view.onResize = { [weak coordinator] in coordinator?.refit() }
         return view
     }
 
@@ -549,6 +692,7 @@ private struct RoutePreviewMap: UIViewRepresentable {
         coordinator.onPin = onPin
         coordinator.showPin(at: pinnedCoordinate, kind: pinKind)
         coordinator.isPinning = pinKind != nil
+        coordinator.look = looks
     }
 
     final class ConditionPinAnnotation: NSObject, MKAnnotation {
@@ -564,39 +708,94 @@ private struct RoutePreviewMap: UIViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, MKMapViewDelegate, UIGestureRecognizerDelegate {
         let polyline: MKPolyline
-        weak var map: MKMapView? { didSet { applyPinning() } }
+        let overlays: [MKPolyline]
+        weak var map: MKMapView? { didSet { allowMoving() } }
+        var look = 0 {
+            didSet {
+                guard look != oldValue, let stretch = shape.stretch(look: look) else { return }
+                show(stretch, animated: true)
+            }
+        }
         var onPin: ((CLLocationCoordinate2D) -> Void)?
         var isPinning = false {
             didSet {
                 guard isPinning != oldValue else { return }
-                applyPinning()
+                allowMoving()
                 if !isPinning { fit(animated: true) }
             }
         }
         private let line: [CLLocationCoordinate2D]
+        private let shape: RoutePreviewLine
+        private let dashed: Set<ObjectIdentifier>
+        /// How much of the world the map shows with the whole route in it.
+        private var wholeWidth = 0.0
         private var pin: ConditionPinAnnotation?
 
         private let closeUpMeters = 400.0
         private let farMeters = 800.0
+        private let zoomedShare = 0.8
 
-        init(line: [CLLocationCoordinate2D]) {
+        init(line: [CLLocationCoordinate2D], doubtful: [ClosedRange<Double>]) {
             self.line = line
             polyline = MKPolyline(coordinates: line, count: line.count)
+            let shape = RoutePreviewLine(line, doubtful: doubtful)
+            var overlays: [MKPolyline] = []
+            var dashed: Set<ObjectIdentifier> = []
+            for piece in shape.pieces {
+                let overlay = MKPolyline(coordinates: piece.coordinates, count: piece.coordinates.count)
+                overlays.append(overlay)
+                if piece.isDoubtful { dashed.insert(ObjectIdentifier(overlay)) }
+            }
+            self.shape = shape
+            self.overlays = overlays
+            self.dashed = dashed
         }
 
-        private func applyPinning() {
-            map?.isScrollEnabled = isPinning
-            map?.isZoomEnabled = isPinning
+        /// On the whole route one finger scrolls the page.
+        private func allowMoving() {
+            guard let map else { return }
+            let isZoomedIn = wholeWidth > 0 && map.visibleMapRect.width < wholeWidth * zoomedShare
+            let canMove = isPinning || isZoomedIn
+            if map.isScrollEnabled != canMove { map.isScrollEnabled = canMove }
+        }
+
+        func mapViewDidChangeVisibleRegion(_ mapView: MKMapView) { allowMoving() }
+
+        func refit() {
+            if pin == nil, let stretch = shape.stretch(look: look) {
+                wholeWidth = wholeRect()?.width ?? 0
+                show(stretch, animated: false)
+            } else {
+                fit(animated: false)
+            }
+        }
+
+        private static let padding = UIEdgeInsets(top: 40, left: 40, bottom: 40, right: 40)
+
+        private func wholeRect() -> MKMapRect? {
+            guard let map, !map.bounds.isEmpty else { return nil }
+            return map.mapRectThatFits(polyline.boundingMapRect, edgePadding: Self.padding)
+        }
+
+        private func show(_ stretch: RoutePreviewLine.Piece, animated: Bool) {
+            guard let map, !map.bounds.isEmpty, let first = stretch.coordinates.first else { return }
+            let rect = MKPolyline(coordinates: stretch.coordinates, count: stretch.coordinates.count).boundingMapRect
+            let least = closeUpMeters * MKMapPointsPerMeterAtLatitude(first.latitude)
+            map.setVisibleMapRect(
+                rect.insetBy(dx: min(0, (rect.width - least) / 2), dy: min(0, (rect.height - least) / 2)),
+                edgePadding: Self.padding, animated: animated
+            )
         }
 
         func fit(animated: Bool) {
             guard let map, !map.bounds.isEmpty, !line.isEmpty else { return }
+            wholeWidth = wholeRect()?.width ?? 0
             if let pin {
                 zoom(to: pin.coordinate, animated: animated)
             } else {
                 map.setVisibleMapRect(
                     polyline.boundingMapRect,
-                    edgePadding: UIEdgeInsets(top: 40, left: 40, bottom: 40, right: 40),
+                    edgePadding: Self.padding,
                     animated: animated
                 )
             }
@@ -656,7 +855,12 @@ private struct RoutePreviewMap: UIViewRepresentable {
             let renderer = MKPolylineRenderer(polyline: polyline)
             renderer.strokeColor = RouteLook.line(onDarkMap: mapView.isDark)
             renderer.lineWidth = 6
-            renderer.lineCap = .round
+            if dashed.contains(ObjectIdentifier(polyline)) {
+                renderer.lineCap = .butt
+                renderer.lineDashPattern = [10, 8]
+            } else {
+                renderer.lineCap = .round
+            }
             renderer.lineJoin = .round
             return renderer
         }

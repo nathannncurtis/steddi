@@ -47,6 +47,12 @@ class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate {
         disconnect()
     }
 
+    func sceneWillEnterForeground(_ scene: UIScene) { CarScreens.shared.mainScreen(isInFront: true) }
+
+    func sceneDidBecomeActive(_ scene: UIScene) { CarScreens.shared.mainScreen(isInFront: true) }
+
+    func sceneDidEnterBackground(_ scene: UIScene) { CarScreens.shared.mainScreen(isInFront: false) }
+
     func contentStyleDidChange(_ contentStyle: UIUserInterfaceStyle) {
         mapController?.applyMapStyle()
     }
@@ -106,6 +112,7 @@ class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate {
 
         NavigationStateManager.shared.isCarPlayActive = true
         NowPlayingService.shared.registerCommands()
+        session.carConnected()
         session.resumeInterruptedDrive()
 
         // The root stays this one map template: replacing it crashes the iOS 26 simulator.
@@ -131,6 +138,8 @@ class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate {
         mapController = nil
         carWindow = nil
         NavigationStateManager.shared.isCarPlayActive = false
+        CarScreens.shared.mainScreen(isInFront: true)
+        DriveSession.shared?.carDisconnected()
     }
 
     // MARK: - Links

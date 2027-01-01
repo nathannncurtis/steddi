@@ -14,6 +14,7 @@ struct NavStep {
     let kind: ManeuverKind?
     let side: ManeuverSide?
     let roadAfter: String?
+    let trait: ManeuverTrait?
 
     init(
         instruction: String,
@@ -23,7 +24,8 @@ struct NavStep {
         duration: TimeInterval? = nil,
         kind: ManeuverKind? = nil,
         side: ManeuverSide? = nil,
-        roadAfter: String? = nil
+        roadAfter: String? = nil,
+        trait: ManeuverTrait? = nil
     ) {
         self.instruction = instruction
         self.distance = distance
@@ -33,19 +35,20 @@ struct NavStep {
         self.kind = kind
         self.side = side
         self.roadAfter = roadAfter
+        self.trait = trait
     }
 
     func moved(to coordinate: CLLocationCoordinate2D) -> NavStep {
         NavStep(
             instruction: instruction, distance: distance, coordinate: coordinate, maneuverSymbol: maneuverSymbol,
-            duration: duration, kind: kind, side: side, roadAfter: roadAfter
+            duration: duration, kind: kind, side: side, roadAfter: roadAfter, trait: trait
         )
     }
 
     func lengthened(by meters: Double) -> NavStep {
         NavStep(
             instruction: instruction, distance: distance + meters, coordinate: coordinate,
-            maneuverSymbol: maneuverSymbol, duration: duration, kind: kind, side: side, roadAfter: roadAfter
+            maneuverSymbol: maneuverSymbol, duration: duration, kind: kind, side: side, roadAfter: roadAfter, trait: trait
         )
     }
 }
@@ -66,8 +69,25 @@ enum ManeuverKind: String, Sendable {
     }
 }
 
+/// What the roads themselves say about a maneuver and its wording does not.
+enum ManeuverTrait: String, Sendable {
+    /// There is no other way on, so there is nothing to choose.
+    case onlyWay
+    /// The road being driven is a freeway and divides here.
+    case freewaySplit
+}
+
 enum ManeuverSide: String, Sendable {
     case left, right, none
+
+    /// Nil when the side is not known.
+    var words: String? {
+        switch self {
+        case .left: return "On the left"
+        case .right: return "On the right"
+        case .none: return nil
+        }
+    }
 }
 
 struct Maneuver {
@@ -87,24 +107,40 @@ struct Maneuver {
     /// Meters from the previous maneuver.
     let leadDistance: Double
     let plannedLeadSeconds: TimeInterval?
+    var trait: ManeuverTrait? = nil
+
+    /// Lane choices at speed: exits, and forks of a freeway itself.
+    var isFreewayChoice: Bool {
+        kind == .exit || (kind == .fork && trait == .freewaySplit)
+    }
 }
 
 /// Reads kind, side and road out of instruction text. Every producer's wording passes through here once.
 enum ManeuverText {
+
+    static func ordinal(_ number: Int) -> String {
+        switch number {
+        case 1: return "1st"
+        case 2: return "2nd"
+        case 3: return "3rd"
+        default: return "\(number)th"
+        }
+    }
 
     static func isNotice(_ instruction: String) -> Bool {
         instruction.lowercased().hasPrefix("prepare to park")
     }
 
     static func kind(of instruction: String, symbol: String = "") -> ManeuverKind {
-        let lower = instruction.lowercased()
+        let lower = action(of: instruction)
         if symbol == "flag.fill" || lower.contains("arrive") || lower.contains("destination") { return .arrive }
-        if symbol == "location.fill" || lower.hasPrefix("head ") || lower.hasPrefix("depart") || lower.hasPrefix("start") {
+        if symbol == "location.fill" || instruction.lowercased().hasPrefix("head ") || lower.hasPrefix("depart") || lower.hasPrefix("start") {
             return .depart
         }
         if lower.contains("u-turn") || lower.contains("uturn") { return .uturn }
         if lower.contains("roundabout") || lower.contains("rotary") { return .roundabout }
         if lower.contains("exit") { return .exit }
+        if lower.contains("turn left") || lower.contains("turn right") { return .turn }
         if lower.contains("merge") { return .merge }
         if lower.range(of: #"\bramp\b"#, options: .regularExpression) != nil { return .rampOn }
         if lower.contains("keep left") || lower.contains("keep right") || lower.contains("fork") { return .fork }
@@ -112,6 +148,13 @@ enum ManeuverText {
         if lower.contains("bear ") || lower.contains("slight") { return .bear }
         if side(of: instruction) != .none, !lower.hasPrefix("continue") { return .turn }
         return .continueOn
+    }
+
+    /// What to do, without the road's name: "Turn right onto Bear Creek Road" is a turn, not a bear.
+    private static func action(of instruction: String) -> String {
+        let lower = instruction.lowercased()
+        let end = [" onto ", " on ", " toward "].compactMap { lower.range(of: $0)?.lowerBound }.min()
+        return end.map { String(lower[..<$0]) } ?? lower
     }
 
     static func side(of instruction: String) -> ManeuverSide {
@@ -283,6 +326,7 @@ struct GuidanceRoute {
         var text: String
         var roadAfter: String?
         var duration: TimeInterval?
+        var trait: ManeuverTrait?
     }
 
     private static let minimumSeparation = 1.0
@@ -336,7 +380,7 @@ struct GuidanceRoute {
             let draft = Draft(
                 along: along, kind: kind, side: step.side ?? ManeuverText.side(of: text), text: text,
                 roadAfter: step.kind == nil ? ManeuverText.roadAfter(text) : step.roadAfter,
-                duration: carriedDuration
+                duration: carriedDuration, trait: step.trait
             )
             carriedDuration = 0
             // The arrival never takes the place of a turn just before it, however short the last leg.
@@ -346,7 +390,7 @@ struct GuidanceRoute {
                    draft.roadAfter != nil || last.roadAfter == nil {
                     drafts[drafts.count - 1] = Draft(
                         along: last.along, kind: kind, side: draft.side, text: text, roadAfter: draft.roadAfter,
-                        duration: (last.duration ?? 0) + (draft.duration ?? 0)
+                        duration: (last.duration ?? 0) + (draft.duration ?? 0), trait: draft.trait
                     )
                 }
                 continue
@@ -404,10 +448,16 @@ struct GuidanceRoute {
                 spoken: SpokenText.normalize(draft.text),
                 symbol: ManeuverText.symbol(kind: draft.kind, side: draft.side),
                 leadDistance: draft.along - previous,
-                plannedLeadSeconds: durationsKnown ? draft.duration : nil
+                plannedLeadSeconds: durationsKnown ? draft.duration : nil,
+                trait: draft.trait ?? (draft.kind == .fork && Self.joinsInterstate(draft.roadAfter) ? .freewaySplit : nil)
             ))
         }
         return maneuvers
+    }
+
+    /// A fork onto an interstate shield is a freeway dividing, when only its wording is known.
+    private static func joinsInterstate(_ road: String?) -> Bool {
+        road?.range(of: #"^I-\d"#, options: .regularExpression) != nil
     }
 }
 

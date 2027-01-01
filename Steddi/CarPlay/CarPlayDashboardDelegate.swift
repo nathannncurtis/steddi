@@ -11,6 +11,7 @@ class CarPlayDashboardDelegate: UIResponder, CPTemplateApplicationDashboardScene
             case shortcuts(CarPlayCommuteRow.Choice?)
             case finding
             case driving(instruction: String, eta: String, distance: String)
+            case arrived(place: String)
         }
         let kind: Kind
         let accent: String
@@ -45,6 +46,7 @@ class CarPlayDashboardDelegate: UIResponder, CPTemplateApplicationDashboardScene
         dashboardScene = templateApplicationDashboardScene
 
         needsFreshMap = !templateApplicationDashboardScene.isInForeground
+        CarScreens.shared.dashboard(isInFront: templateApplicationDashboardScene.isInForeground)
         showMap(in: window)
 
         NotificationCenter.default.addObserver(
@@ -62,6 +64,7 @@ class CarPlayDashboardDelegate: UIResponder, CPTemplateApplicationDashboardScene
     ) {
         NotificationCenter.default.removeObserver(self, name: .steddiAccentColorChanged, object: nil)
         connection += 1
+        CarScreens.shared.dashboard(isInFront: false)
         map?.stopNavigation()
         map = nil
         controller = nil
@@ -71,11 +74,19 @@ class CarPlayDashboardDelegate: UIResponder, CPTemplateApplicationDashboardScene
 
     // MARK: - Map
 
-    func sceneWillEnterForeground(_ scene: UIScene) { freshenMap() }
+    func sceneWillEnterForeground(_ scene: UIScene) { cameToFront() }
 
-    func sceneDidBecomeActive(_ scene: UIScene) { freshenMap() }
+    func sceneDidBecomeActive(_ scene: UIScene) { cameToFront() }
 
-    func sceneDidEnterBackground(_ scene: UIScene) { needsFreshMap = true }
+    func sceneDidEnterBackground(_ scene: UIScene) {
+        needsFreshMap = true
+        CarScreens.shared.dashboard(isInFront: false)
+    }
+
+    private func cameToFront() {
+        CarScreens.shared.dashboard(isInFront: true)
+        freshenMap()
+    }
 
     /// CarPlay connects the Dashboard before anyone looks at it, and a map made then stays an empty grid.
     private func freshenMap() {
@@ -133,7 +144,7 @@ class CarPlayDashboardDelegate: UIResponder, CPTemplateApplicationDashboardScene
         guard let controller, let session else { return }
         if session.phase == .active, let drive = session.drive {
             map?.startNavigation(routeCoords: drive.plan.polyline)
-        } else if session.drive == nil || session.phase == .arrived {
+        } else if session.drive == nil || session.isParked {
             map?.stopNavigation()
         }
         let next = Self.buttons(
@@ -149,6 +160,9 @@ class CarPlayDashboardDelegate: UIResponder, CPTemplateApplicationDashboardScene
         for session: DriveSession, accent: String, locationProblem: LocationProblem?,
         commute: CarPlayCommuteRow.Choice? = nil
     ) -> Buttons {
+        if let drive = session.drive, drive.engine.hasArrived, !session.isParked {
+            return Buttons(kind: .arrived(place: drive.context.destinationName), accent: accent)
+        }
         if session.phase == .routing { return Buttons(kind: .finding, accent: accent) }
         guard session.phase == .active, let engine = session.drive?.engine else {
             return Buttons(kind: .shortcuts(commute), accent: accent)
@@ -170,9 +184,13 @@ class CarPlayDashboardDelegate: UIResponder, CPTemplateApplicationDashboardScene
     private func make(_ kind: Buttons.Kind) -> [CPDashboardButton] {
         switch kind {
         case .driving(let instruction, let eta, let distance):
-            return [button("location.fill", [instruction, "Navigating"], [eta, distance]) {
+            return [button("location.fill", [instruction, "Navigating"], distance.isEmpty ? [eta] : ["\(eta), \(distance)", eta]) {
                 $0.openMainScreen(.showNavigation)
             }]
+        case .arrived(let place):
+            return [button(
+                NavigationAttributes.arrivalSymbol, ["Arrived at \(place)", "Arrived"], [place]
+            ) { $0.openMainScreen(.showNavigation) }]
         case .finding:
             return [button("car.fill", ["Finding the route", "Finding"], ["One moment"]) { _ in }, places()]
         case .shortcuts(let commute):
@@ -187,7 +205,7 @@ class CarPlayDashboardDelegate: UIResponder, CPTemplateApplicationDashboardScene
     }
 
     private func places() -> CPDashboardButton {
-        button("clock.fill", ["Places"], ["Navigate somewhere", "Saved"]) {
+        button("clock.fill", ["Places"], ["Pick a place", "Saved"]) {
             $0.openMainScreen(.showPlaces)
         }
     }

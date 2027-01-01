@@ -77,7 +77,7 @@ struct ZoneAvoidanceChoiceTests {
         let choice = service.best(of: [straight, edge])
         #expect(choice?.index == 1)
         #expect(choice?.isClear == false)
-        #expect(choice?.validation.warning == "Passes through School zone")
+        #expect(choice?.validation.warning == "Your route goes through School zone")
     }
 
     @Test("A zone around the destination is exempt, one on the way is still avoided")
@@ -207,7 +207,7 @@ struct ZoneAvoidanceDetourTests {
         let service = ZoneAvoidanceService(zones: [circle("School zone", 0, 0.05)])
         let plan = try #require(await service.plan([direct], through: trip) { _ in throw DirectionsError.noRoute })
         #expect(plan.detour == nil)
-        #expect(plan.validation.warning == "Passes through School zone")
+        #expect(plan.validation.warning == "Your route goes through School zone")
     }
 
     @Test("A detour keeps plot points in order")

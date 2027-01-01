@@ -122,9 +122,8 @@ struct ComplianceTests {
     @Test("The save-route notification carries the drive it is about")
     func routePromptCarriesDrive() throws {
         let id = UUID()
-        let content = ArrivalNotificationService.promptContent(
-            commuteName: "Work", destinationName: "Office", driveRecordID: id
-        )
+        let content = ArrivalNotificationService.promptContent(destinationName: "Office", driveRecordID: id)
+        #expect(content.body == "Steddi can guide you the same way to Office next time.")
         #expect(ArrivalNotificationService.driveRecordID(from: content.userInfo) == id)
 
         let suite = "steddi.tests.\(UUID().uuidString)"

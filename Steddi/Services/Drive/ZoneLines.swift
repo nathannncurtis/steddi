@@ -12,7 +12,7 @@ struct ZoneNote: Codable, Equatable, Sendable {
     /// How much longer than the road it replaces; nil when that road's time is unknown.
     var extraSeconds: TimeInterval?
 
-    var label: String { isAvoided ? "Avoiding \(names)" : "Passes through \(names)" }
+    var label: String { isAvoided ? "Avoiding \(names)" : "Goes through \(names)" }
 
     var extraMinutes: Int? { extraSeconds.map { Int(($0 / 60).rounded()) } }
 
@@ -43,6 +43,12 @@ extension ZoneAvoidanceService {
             )
             return route
         }
+    }
+
+    /// The zones a marked route goes around.
+    func avoided(by route: FetchedRoute) -> [ZoneSnapshot] {
+        guard let note = route.zoneNote, note.isAvoided else { return [] }
+        return zones.filter { note.zoneIDs.contains($0.id) }
     }
 }
 
@@ -179,7 +185,7 @@ struct ZoneLines {
 
     private mutating func show(_ zones: [ZoneSnapshot], until end: Double, ahead: Ahead?, now: Date) {
         shown = Shown(
-            text: "Passes through \(RouteValidationResult.names(zones))",
+            text: "Your route goes through \(RouteValidationResult.names(zones))",
             until: now.addingTimeInterval(Self.shownSeconds), end: end, ahead: ahead
         )
     }

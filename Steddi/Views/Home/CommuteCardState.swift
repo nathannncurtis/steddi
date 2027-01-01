@@ -37,7 +37,7 @@ enum CommuteCardState: Equatable {
 /// When each card last changed its mind, so that a tap meant for the old words starts nothing.
 @MainActor
 final class CommuteCardTurns {
-    static let settleSeconds: TimeInterval = 0.4
+    static let settleSeconds: TimeInterval = 0.5
 
     private var turnedAt: [UUID: Date] = [:]
 

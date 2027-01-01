@@ -112,6 +112,7 @@ class SteddiMapContainer: UIViewController, UIGestureRecognizerDelegate {
     private var currentIs3D = true
     private var cover = MapCover()
     private var coversDrive = false
+    private var cardSlide = MapCardSlide()
     private var puckCourse = PuckCourse()
     private var spot: MKPointAnnotation?
     private var mapBeforeSpot: (camera: MKMapCamera, follows: Bool)?
@@ -169,7 +170,19 @@ class SteddiMapContainer: UIViewController, UIGestureRecognizerDelegate {
         let startsDrive = isDriving && !coversDrive
         self.cover = cover
         coversDrive = isDriving
+        // Sideways the cards are beside the car.
+        if !isDriving || cover.leading > 0 { cardSlide = MapCardSlide() }
         applyMargins(keepsPicture: startsDrive)
+    }
+
+    /// True when the map has moved to or from its place above the faster route card.
+    func slideForCard(isHandled: Bool, metersToTurn: Double?, at now: TimeInterval) -> Bool {
+        guard coversDrive, let mapView, cardSlide.update(
+            wanted: cover.cardRoom(mapHeight: mapView.bounds.height), isHandled: isHandled,
+            metersToTurn: metersToTurn, animates: SteddiMotion.shouldAnimate, at: now
+        ) else { return false }
+        applyMargins()
+        return true
     }
 
     /// The margins move the map's middle. `keepsPicture` leaves the map where it is on screen all the same,
@@ -180,7 +193,8 @@ class SteddiMapContainer: UIViewController, UIGestureRecognizerDelegate {
         let margins = cover.margins(
             mapSize: mapView.bounds.size,
             overhang: UIEdgeInsets(top: insets.top, left: insets.left, bottom: 0, right: insets.right),
-            isDriving: coversDrive
+            isDriving: coversDrive,
+            cardRoom: cardSlide.room
         )
         guard mapView.layoutMargins != margins else { return }
         guard keepsPicture, let camera = mapView.camera.copy() as? MKMapCamera else {
@@ -257,10 +271,13 @@ class SteddiMapContainer: UIViewController, UIGestureRecognizerDelegate {
         follower.isVisible = { [weak self] in
             Self.isSeen(
                 sceneState: self?.view.window?.windowScene?.activationState,
-                isCarPlayActive: NavigationStateManager.shared.isCarPlayActive
+                isCarPlayActive: NavigationStateManager.shared.carHasMap
             )
         }
         follower.onNewFix = { [weak self] in self?.applyThemeStyle() }
+        follower.movesMiddle = { [weak self] isHandled, metersToTurn, now in
+            self?.slideForCard(isHandled: isHandled, metersToTurn: metersToTurn, at: now) ?? false
+        }
         self.follower = follower
     }
 
@@ -328,8 +345,8 @@ class SteddiMapContainer: UIViewController, UIGestureRecognizerDelegate {
 
         let desired = Dictionary(uniqueKeysWithValues: pendingRoadConditions.map { ($0.id, $0) })
 
-        // Remove badges no longer present.
-        let stale = roadConditionAnnotations.filter { desired[$0.key] == nil }
+        // Remove badges no longer present, or confirmed since they were drawn.
+        let stale = roadConditionAnnotations.filter { desired[$0.key]?.lastConfirmedAt != $0.value.lastConfirmedAt }
         if !stale.isEmpty {
             mapView.removeAnnotations(Array(stale.values))
             for key in stale.keys { roadConditionAnnotations[key] = nil }
@@ -429,7 +446,7 @@ extension SteddiMapContainer: MKMapViewDelegate {
     }
 
     func mapView(_ mapView: MKMapView, viewFor annotation: MKAnnotation) -> MKAnnotationView? {
-        if let puckView = follower?.puckView(for: annotation) { return puckView }
+        if let view = follower?.annotationView(for: annotation) { return view }
 
         if annotation is RoadConditionAnnotation {
             let view = mapView.dequeueReusableAnnotationView(

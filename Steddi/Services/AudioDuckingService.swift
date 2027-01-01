@@ -2,10 +2,11 @@ import AVFoundation
 import os
 
 /// The two independent classes of Steddi sound that can duck media.
-/// Voice = turn-by-turn guidance; Alert = speed traps, hazards, reroute chimes.
+/// Voice = turn-by-turn guidance; Alert = the camera chime; Spoken alert = camera and road lines.
 enum DuckingSoundClass: String, CaseIterable, Sendable {
     case voice
     case alert
+    case spokenAlert
 }
 
 /// Pure, side-effect-free ducking policy. Decides the AVAudioSession category
@@ -21,7 +22,7 @@ enum DuckingPolicy {
     static func shouldDuck(for soundClass: DuckingSoundClass, voiceEnabled: Bool, alertEnabled: Bool) -> Bool {
         switch soundClass {
         case .voice: return voiceEnabled
-        case .alert: return alertEnabled
+        case .alert, .spokenAlert: return alertEnabled
         }
     }
 
@@ -40,7 +41,7 @@ enum DuckingPolicy {
             return [.mixWithOthers]
         }
         switch soundClass {
-        case .voice:
+        case .voice, .spokenAlert:
             return [.duckOthers, .interruptSpokenAudioAndMixWithOthers]
         case .alert:
             return [.duckOthers]
@@ -77,6 +78,9 @@ enum DuckingPolicy {
 protocol AudioSessionControlling: AnyObject {
     var isOtherAudioPlaying: Bool { get }
     var outputPortTypes: [AVAudioSession.Port] { get }
+    /// What the system asks of prompts right now, for example during a phone call.
+    var promptStyle: AVAudioSession.PromptStyle { get }
+    func setPrefersNoInterruptionsFromSystemAlerts(_ inValue: Bool) throws
     func setCategory(_ category: AVAudioSession.Category, mode: AVAudioSession.Mode, options: AVAudioSession.CategoryOptions) throws
     func setActive(_ active: Bool, options: AVAudioSession.SetActiveOptions) throws
 }
@@ -129,17 +133,30 @@ final class AudioDuckingService {
 
     var isOtherAudioPlaying: Bool { session.isOtherAudioPlaying }
     var outputPorts: [AVAudioSession.Port] { session.outputPortTypes }
+    var promptStyle: AVAudioSession.PromptStyle { session.promptStyle }
+
+    /// While set, a ringing call in a banner does not cut the sound off.
+    func setRingingKeepsSound(_ on: Bool) {
+        do {
+            try session.setPrefersNoInterruptionsFromSystemAlerts(on)
+        } catch {
+            log.error("no-interruption preference failed: \(error.localizedDescription, privacy: .public)")
+        }
+    }
 
     // MARK: - Voice guidance
 
     /// Configure and activate the session for voice guidance. False when the system refused,
     /// in which case nothing should be spoken.
     @discardableResult
-    func activateForVoiceGuidance() -> Bool {
-        activate(.voice)
+    func activateForVoiceGuidance(isAlert: Bool = false) -> Bool {
+        let soundClass: DuckingSoundClass = isAlert ? .spokenAlert : .voice
+        activeClasses.remove(isAlert ? .voice : .spokenAlert)
+        return activate(soundClass)
     }
 
     func deactivateVoiceGuidance() {
+        activeClasses.remove(.spokenAlert)
         deactivate(.voice)
     }
 

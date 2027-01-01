@@ -125,7 +125,7 @@ struct OnboardingTurnByTurnView: View {
                 .font(.system(size: 30, weight: .bold))
                 .foregroundStyle(glyphAccent)
             VStack(alignment: .leading, spacing: 2) {
-                Text("400 ft")
+                Text(MeasurementUnit.current == .miles ? "400 ft" : "120 m")
                     .font(.headline.weight(.bold))
                     .foregroundStyle(SteddiTheme.onboardingTextPrimary)
                 Text("Turn right")
@@ -164,10 +164,10 @@ struct OnboardingTurnByTurnView: View {
                         style: StrokeStyle(lineWidth: 7, lineCap: .round))
                 .rotationEffect(.degrees(135))
             VStack(spacing: 0) {
-                Text("32")
+                Text("\(MeasurementUnit.current.speedValue(mph: 32))")
                     .font(.title3.weight(.bold))
                     .foregroundStyle(SteddiTheme.onboardingTextPrimary)
-                Text("mph")
+                Text(MeasurementUnit.current.speedAbbreviation)
                     .font(.caption2)
                     .foregroundStyle(SteddiTheme.onboardingTextSecondary)
             }

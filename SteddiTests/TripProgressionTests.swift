@@ -30,24 +30,22 @@ struct TripProgressionTests {
     @Test("Current index follows the stop's ordinal")
     func currentIndexFollowsOrdinal() {
         let stops = ids(4)
-        let progression = TripProgression(stopIds: stops, currentStopId: stops[2])
+        let progression = TripProgression(stopIds: stops, visited: [stops[0], stops[1]], currentStopId: stops[2])
         #expect(progression.currentIndex == 2)
         #expect(progression.remainingStopIds == [stops[3]])
-        #expect(!progression.isOnFinalLeg)
     }
 
-    @Test("Final leg detection")
+    @Test("Nothing comes after the last stop")
     func finalLegDetection() {
         let stops = ids(3)
-        let progression = TripProgression(stopIds: stops, currentStopId: stops[2])
-        #expect(progression.isOnFinalLeg)
-        #expect(progression.remainingStopIds.isEmpty)
+        let progression = TripProgression(stopIds: stops, visited: [stops[0], stops[1]], currentStopId: stops[2])
+        #expect(progression.currentIndex == 2)
+        #expect(!progression.remainingStopIds.contains(stops[2]))
     }
 
-    @Test("Empty trip is never on a final leg")
+    @Test("An empty trip has nothing to come")
     func emptyTripNoFinalLeg() {
         let progression = TripProgression(stopIds: [], currentStopId: nil)
-        #expect(!progression.isOnFinalLeg)
         #expect(progression.remainingStopIds.isEmpty)
     }
 
@@ -65,8 +63,7 @@ struct TripProgressionTests {
         #expect(progression.currentStopId == stops[2])
 
         #expect(progression.advance() == .completed)
-        // Completion leaves position unchanged — callers record completion.
-        #expect(progression.currentStopId == stops[2])
+        #expect(progression.currentStopId == nil)
     }
 
     @Test("Advance on a single-stop trip completes immediately")
@@ -104,13 +101,21 @@ struct TripProgressionTests {
         #expect(progression.currentIndex == 1)
     }
 
-    @Test("Deleting the current stop rolls back to the previous stop")
-    func deleteCurrentRollsBack() {
+    @Test("Deleting the next stop goes on to the one after it, not back to one already visited")
+    func deleteCurrentMovesOn() {
         let stops = ids(4)
-        var progression = TripProgression(stopIds: stops, currentStopId: stops[2])
+        var progression = TripProgression(stopIds: stops, visited: [stops[0], stops[1]], currentStopId: stops[2])
         progression.removeStop(id: stops[2])
-        #expect(progression.currentStopId == stops[1])
-        #expect(progression.currentIndex == 1)
+        #expect(progression.currentStopId == stops[3])
+        #expect(progression.currentIndex == 2)
+    }
+
+    @Test("Deleting the last stop left ends the trip")
+    func deleteLastLeft() {
+        let stops = ids(2)
+        var progression = TripProgression(stopIds: stops, visited: [stops[0]], currentStopId: stops[1])
+        progression.removeStop(id: stops[1])
+        #expect(progression.currentStopId == nil)
     }
 
     @Test("Deleting the current first stop clamps to the new first stop")
@@ -142,32 +147,34 @@ struct TripProgressionTests {
 
     // MARK: Reordering
 
-    @Test("Reorder keeps the current stop pinned by identity")
-    func reorderKeepsIdentity() {
+    @Test("The stop being driven to stays the target when the list is reordered")
+    func reorderWhileDriving() {
         let stops = ids(4)
-        var progression = TripProgression(stopIds: stops, currentStopId: stops[2])
-
-        // Drag stop[0] to the end: ordinals shift but identity holds.
-        let newOrder = [stops[1], stops[2], stops[3], stops[0]]
-        progression.reorder(to: newOrder)
-
+        var progression = TripProgression(stopIds: stops, visited: [stops[0], stops[1]], currentStopId: stops[2])
+        progression.reorder(to: [stops[1], stops[3], stops[2], stops[0]], isDriving: true)
         #expect(progression.currentStopId == stops[2])
-        #expect(progression.currentIndex == 1)
-        #expect(progression.remainingStopIds == [stops[3], stops[0]])
+        #expect(progression.remainingStopIds == [stops[3]])
+        #expect(progression.advance() == .nextLeg(stops[3]))
+        #expect(progression.advance() == .completed)
     }
 
-    @Test("Reorder after partial completion advances correctly from the new order")
-    func reorderThenAdvance() {
-        let stops = ids(3)
-        var progression = TripProgression(stopIds: stops, currentStopId: stops[1])
-
-        progression.reorder(to: [stops[1], stops[0], stops[2]])
-        #expect(progression.currentIndex == 0)
-
-        // Next arrival goes to the stop now AFTER the current one.
-        #expect(progression.advance() == .nextLeg(stops[0]))
+    @Test("A waiting trip goes to the first stop not visited, and a visited one moved down is not driven to again")
+    func reorderWhileWaiting() {
+        let stops = ids(4)
+        var progression = TripProgression(stopIds: stops, visited: [stops[0]], currentStopId: stops[1])
+        progression.reorder(to: [stops[3], stops[1], stops[0], stops[2]], isDriving: false)
+        #expect(progression.currentStopId == stops[3])
+        #expect(progression.advance() == .nextLeg(stops[1]))
         #expect(progression.advance() == .nextLeg(stops[2]))
         #expect(progression.advance() == .completed)
+    }
+
+    @Test("A stop moved ahead of the current one is still driven to")
+    func movedAheadIsNotDropped() {
+        let stops = ids(3)
+        var progression = TripProgression(stopIds: stops, currentStopId: stops[0])
+        progression.reorder(to: [stops[2], stops[0], stops[1]], isDriving: true)
+        #expect(progression.advance() == .nextLeg(stops[2]))
     }
 }
 
@@ -182,29 +189,41 @@ struct TripProgressionETATests {
         #expect(TripProgression.estimatedSeconds(for: leg) == 600)
     }
 
-    @Test("Missing saved duration falls back to road-inflated distance estimate")
-    func distanceFallback() {
-        let leg = TripProgression.LegEstimate(savedDurationSeconds: nil, straightLineMeters: 13_400)
-        let expected = 13_400 * TripProgression.roadFactor / TripProgression.fallbackSpeedMPS
-        #expect(abs(TripProgression.estimatedSeconds(for: leg) - expected) < 0.001)
+    private func estimate(miles: Double, saved: Double? = nil) -> TimeInterval {
+        TripProgression.estimatedSeconds(for: .init(
+            savedDurationSeconds: saved, straightLineMeters: miles * 1_609.344
+        ))
+    }
+
+    @Test("A short leg is guessed at town speed and a long one at freeway speed", arguments: [
+        (3.0, 7.8), (5.0, 13.0), (27.5, 44.0), (50.0, 60.0), (300.0, 360.0),
+    ])
+    func guess(miles: Double, minutes: Double) {
+        #expect(abs(estimate(miles: miles) / 60 - minutes) < 0.1)
     }
 
     @Test("Zero saved duration is treated as missing")
     func zeroSavedDurationFallsBack() {
-        let leg = TripProgression.LegEstimate(savedDurationSeconds: 0, straightLineMeters: 1340)
-        let expected = 1340 * TripProgression.roadFactor / TripProgression.fallbackSpeedMPS
-        #expect(abs(TripProgression.estimatedSeconds(for: leg) - expected) < 0.001)
+        #expect(estimate(miles: 3, saved: 0) == estimate(miles: 3))
     }
 
     @Test("Remaining trip seconds sums current leg plus all remaining legs")
     func remainingTripSums() {
         let legs = [
             TripProgression.LegEstimate(savedDurationSeconds: 300, straightLineMeters: 0),
-            TripProgression.LegEstimate(savedDurationSeconds: nil, straightLineMeters: 13_400)
+            TripProgression.LegEstimate(savedDurationSeconds: nil, straightLineMeters: 3 * 1_609.344)
         ]
-        let fallback = 13_400 * TripProgression.roadFactor / TripProgression.fallbackSpeedMPS
         let total = TripProgression.remainingTripSeconds(currentLegSeconds: 120, remainingLegs: legs)
-        #expect(abs(total - (120 + 300 + fallback)) < 0.001)
+        #expect(abs(total - (120 + 300 + estimate(miles: 3))) < 0.001)
+    }
+
+    @Test("A guess over an hour is given to the quarter hour, and a known time to the minute")
+    func words() {
+        let known = TripProgression.LegEstimate(savedDurationSeconds: 300, straightLineMeters: 0)
+        let guessed = TripProgression.LegEstimate(savedDurationSeconds: nil, straightLineMeters: 1_000)
+        #expect(TripProgression.remainingText(seconds: 32_200, legs: [known, guessed]) == "About 9 hr")
+        #expect(TripProgression.remainingText(seconds: 2_400, legs: [guessed]) == "About 40 min")
+        #expect(TripProgression.remainingText(seconds: 4_200, legs: [known]) == "1 hr 10 min")
     }
 
     @Test("No remaining legs returns just the current leg ETA")
@@ -295,22 +314,70 @@ struct TripModelLifecycleTests {
         #expect(!trip.isInProgress)
     }
 
-    @Test("Deleting the current stop mid-trip rolls position back and renumbers")
-    func deleteCurrentStopRollsBack() throws {
+    @Test("Deleting the next stop mid-trip goes on to the one after it and renumbers")
+    func deleteCurrentStopMovesOn() throws {
         let (_, _, trip) = try makeTrip(stopCount: 4)
         trip.start()
         trip.advanceAfterArrival()
         trip.advanceAfterArrival()
-        #expect(trip.currentStop?.name == "Stop 2")
-
         let current = try #require(trip.currentStop)
+        #expect(current.name == "Stop 2")
         trip.removeStop(current)
 
-        // Rolled back to the previous stop; orders stay contiguous.
-        #expect(trip.currentStop?.name == "Stop 1")
-        #expect(trip.currentStopIndex == 1)
+        #expect(trip.currentStop?.name == "Stop 3")
+        #expect(trip.legNumber == 3)
         #expect(trip.orderedStops.map(\.order) == [0, 1, 2])
         #expect(trip.orderedStops.map(\.name) == ["Stop 0", "Stop 1", "Stop 3"])
+
+        trip.removeStop(trip.orderedStops[2])
+        #expect(!trip.isInProgress)
+        #expect(trip.isArchived)
+    }
+
+    @Test("A trip from an earlier version counts the stops before its place as visited, once")
+    func earlierVersion() throws {
+        let (_, _, trip) = try makeTrip(stopCount: 4)
+        trip.start()
+        trip.currentStopId = trip.orderedStops[2].id
+        trip.goesByChecks = nil
+        trip.checkPassedStops()
+        #expect(trip.orderedStops.map { $0.arrivalTime != nil } == [true, true, false, false])
+        #expect(trip.legNumber == 3)
+        let result = trip.advanceAfterArrival()
+        #expect(result == .nextLeg(trip.orderedStops[3].id))
+    }
+
+    @Test("Driving a finished trip again clears the checks of the last time")
+    func againFromTheStart() throws {
+        let (_, _, trip) = try makeTrip(stopCount: 2)
+        trip.start()
+        trip.advanceAfterArrival()
+        trip.advanceAfterArrival()
+        trip.start()
+        #expect(trip.legNumber == 1)
+        #expect(trip.remainingStops.count == 1)
+    }
+
+    @Test("Resuming is offered for a week, and not after it was closed until the trip is driven again")
+    func resumeOffer() throws {
+        let (_, _, trip) = try makeTrip(stopCount: 3)
+        #expect(!trip.offersResume())
+        trip.start()
+        let driven = Date()
+        trip.lastNavigatedAt = driven
+        #expect(trip.offersResume(now: driven.addingTimeInterval(6 * 86_400)))
+        #expect(!trip.offersResume(now: driven.addingTimeInterval(8 * 86_400)))
+        trip.resumeDismissedAt = driven.addingTimeInterval(60)
+        #expect(!trip.offersResume(now: driven.addingTimeInterval(120)))
+        trip.lastNavigatedAt = driven.addingTimeInterval(3_600)
+        #expect(trip.offersResume(now: driven.addingTimeInterval(3_700)))
+    }
+
+    @Test("A trip not started yet shows its first stop")
+    func firstStopOfANewTrip() throws {
+        let (_, _, trip) = try makeTrip(stopCount: 2)
+        #expect(trip.nextStop?.name == "Stop 0")
+        #expect(trip.legNumber == 1)
     }
 
     @Test("Deleting a non-current stop keeps the navigation position")
@@ -342,11 +409,13 @@ struct TripModelLifecycleTests {
         var newOrder = trip.orderedStops
         newOrder.removeAll { $0.id == current.id }
         newOrder.insert(current, at: 0)
-        trip.reorderStops(newOrder)
+        trip.reorderStops(newOrder, isDriving: true)
 
         #expect(trip.currentStop?.id == current.id)
         #expect(trip.currentStopIndex == 0)
-        #expect(trip.remainingStops.count == 3)
+        // The two visited stops now come after it and are not driven to again.
+        #expect(trip.remainingStops.map(\.name) == ["Stop 3"])
+        #expect(trip.lastUsedAt == trip.changedAt)
     }
 
     @Test("Resume after relaunch resolves the persisted stop id")
@@ -402,31 +471,17 @@ struct TripModelLifecycleTests {
         #expect(trip.remainingStops.isEmpty)
     }
 
-    @Test("Orphaned current id clamps instead of pointing past the end")
-    func orphanedCurrentIdClampsSafely() throws {
-        let (_, context, trip) = try makeTrip(stopCount: 3)
+    @Test("When the next stop was deleted elsewhere, the trip goes to the first one not visited")
+    func orphanedCurrentId() throws {
+        let (_, context, trip) = try makeTrip(stopCount: 4)
         trip.start()
         trip.advanceAfterArrival()
-        trip.advanceAfterArrival()
-        #expect(trip.currentStopIndex == 2)
-        #expect(trip.currentStop?.name == "Stop 2")
-
-        // Externally delete the stop the position actually names — currentStopId
-        // is now orphaned (points at a stop that no longer exists) without ever
-        // going through removeStop. The position must resolve safely: index in
-        // bounds, currentStop a real existing stop, no crash, never past the end.
-        context.delete(trip.orderedStops[2])
+        context.delete(trip.orderedStops[1])
         try context.save()
 
-        #expect(trip.orderedStops.count == 2)
-        // In bounds — never negative, never past the end.
-        #expect(trip.currentStopIndex >= 0)
-        #expect(trip.currentStopIndex < trip.orderedStops.count)
-        // Resolves to a stop that actually exists in the trip.
-        let resolved = try #require(trip.currentStop)
-        #expect(trip.orderedStops.contains { $0.id == resolved.id })
-        // remainingStops never reaches past the end regardless of the orphan.
-        #expect(trip.remainingStops.count == trip.orderedStops.count - 1 - trip.currentStopIndex)
+        #expect(trip.orderedStops.count == 3)
+        #expect(trip.currentStop?.name == "Stop 2")
+        #expect(trip.remainingStops.map(\.name) == ["Stop 3"])
     }
 
     @Test("Deleting a trip cascades to its stops")

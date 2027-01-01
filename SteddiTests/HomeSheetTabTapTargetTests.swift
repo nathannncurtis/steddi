@@ -80,7 +80,7 @@ struct HomeSheetsBehindEmergencyTests {
         var drive: String?
     }
 
-    @Test("Start Next Leg waits for Emergency to close, and the trip is not taken as paused")
+    @Test("Go to Next Stop waits for Emergency to close, and the trip is not taken as paused")
     func questionWaits() {
         let screen = Screen()
         let sheet = Binding(get: { screen.asksNextLeg }, set: { screen.asksNextLeg = $0 })

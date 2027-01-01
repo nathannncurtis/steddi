@@ -6,6 +6,8 @@ struct NavEndButton: View {
     let hasArrived: Bool
     var fontSize: CGFloat = 17
     var horizontalPadding: CGFloat = 20
+    /// True while the bar beside the button asks for the second tap.
+    var isAsking: Binding<Bool> = .constant(false)
     let onEnd: () -> Void
 
     @State private var confirmation = EndConfirmation()
@@ -14,11 +16,14 @@ struct NavEndButton: View {
         Group {
             if hasArrived {
                 Button(action: tap) { label }.buttonStyle(.steddiPrimary)
-            } else {
+            } else if confirmation.armedUntil != nil {
                 Button(action: tap) { label }.buttonStyle(.steddiDestructive)
+            } else {
+                Button(action: tap) { label.foregroundStyle(SteddiTheme.warmRedText) }.buttonStyle(.steddiGlass)
             }
         }
         .accessibilityLabel(hasArrived ? "Done" : confirmation.armedUntil == nil ? "End navigation" : "Confirm end navigation")
+        .onChange(of: confirmation.armedUntil != nil && !hasArrived) { _, asks in isAsking.wrappedValue = asks }
         .task(id: confirmation.armedUntil) {
             guard let until = confirmation.armedUntil else { return }
             try? await Task.sleep(for: .seconds(max(0, until.timeIntervalSinceNow)))
@@ -41,10 +46,11 @@ struct NavEndButton: View {
 
     private func tap() {
         let window = UIAccessibility.isVoiceOverRunning ? EndConfirmation.spokenWindow : EndConfirmation.window
+        let wasAsking = confirmation.armedUntil != nil
         if confirmation.tap(at: Date(), hasArrived: hasArrived, window: window) {
             onEnd()
-        } else {
-            HapticService.shared.fire(.uiToggle)
+        } else if !wasAsking {
+            HapticService.shared.fire(.uiToggle, atLeast: 0.5)
             UIAccessibility.post(notification: .announcement, argument: "Tap again to end navigation")
         }
     }

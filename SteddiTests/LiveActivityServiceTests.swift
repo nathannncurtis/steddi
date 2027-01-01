@@ -99,6 +99,18 @@ struct LiveActivityServiceTests {
         #expect(client.log == ["request", "update", "end"])
     }
 
+    @Test("App back by itself with the phone locked: the drive goes on with the card that is still up")
+    func leftoverIsAdopted() async {
+        client.activities = [FakeActivity(client: client), FakeActivity(client: client)]
+        client.refusesRequests = true
+        service.adoptLeftover()
+        service.startActivity(destinationName: "Office", engine: engine)
+        await service.drain()
+        #expect(client.log == ["end", "update"])
+        #expect(client.existing.count == 1)
+        #expect(client.shown.last?.instruction == "Turn left onto Main St")
+    }
+
     @Test("An update submitted AFTER an end is dropped — never resurrects the activity")
     func lateUpdateAfterEndIsDropped() async {
         service.startActivity(destinationName: "Office", engine: engine)
@@ -138,7 +150,7 @@ struct LiveActivityServiceTests {
             tripContext: TripActivityContext(tripName: "Errands", legIndex: 1, totalLegs: 2)
         )
         client.refusesRequests = true
-        service.holdForNextLeg()
+        service.holdForNextLeg(nextStop: "Library")
         service.startActivity(
             destinationName: "Library", engine: engine,
             tripContext: TripActivityContext(tripName: "Errands", legIndex: 2, totalLegs: 2)
@@ -149,17 +161,15 @@ struct LiveActivityServiceTests {
         #expect(client.shown.map(\.destinationName) == ["Bakery", "Bakery", "Library"])
         #expect(client.shown[1].phase == .stopReached)
         #expect(client.shown.last?.legIndex == 2)
-    }
+        #expect(client.shown.last?.nextStopName == nil)
+        #expect(client.shown[1].display(isStale: false).detail == "Next stop: Library")
+        // Standing at a stop with nothing to update is not a fault.
+        #expect(client.shown[1].display(isStale: true).headline == "Arrived at Bakery")
 
-    @Test("A stop with no next leg closes the activity")
-    func abandonedHandoffCloses() async throws {
-        let service = LiveActivityService(client: client, legHandoffTimeout: .milliseconds(1))
-        service.startActivity(destinationName: "Bakery", engine: engine)
-        service.holdForNextLeg()
-        while !service.sessionEnded { await Task.yield() }
+        // The next leg is already loaded while the car still stands at the stop.
+        service.holdForNextLeg(nextStop: "Library")
         await service.drain()
-        #expect(client.log.last == "end")
-        #expect(client.ends.last?.state == nil)
+        #expect(client.shown.last?.display(isStale: false).headline == "Arrived at Bakery")
     }
 
     @Test("Switching routes mid-drive leaves one activity")
@@ -383,6 +393,24 @@ struct LiveActivityDisplayTests {
         #expect(NavigationAttributes.ContentState.duration(minutes: 95) == "1 hr 35 min")
     }
 
+    @Test("Off the route the card says what the driving screen says")
+    func offRouteText() {
+        var offRoute = state(.offRoute)
+        offRoute.isRerouting = true
+        offRoute.offRouteText = NavDisplay.offRouteText(.rerouting, isWrongWay: false)
+        #expect(offRoute.display(isStale: false).detail == "Finding a new way")
+        offRoute.isRerouting = false
+        offRoute.offRouteText = NavDisplay.offRouteText(.offRoute, isWrongWay: false)
+        #expect(offRoute.display(isStale: false).detail == "Follow the road for now")
+    }
+
+    @Test("At a stop of a trip the card names the stop")
+    func stopReached() {
+        let display = state(.stopReached).display(isStale: false)
+        #expect(display.headline == "Arrived at Office" && display.compact == "Arrived")
+        #expect(state(.navigating).display(isStale: true).compact == "Stopped")
+    }
+
     @Test("A stale or off-route drive shows no turn, distance or ETA", arguments: [true, false])
     func untrustedStates(isStale: Bool) {
         let display = state(isStale ? .navigating : .offRoute).display(isStale: isStale)
@@ -397,7 +425,7 @@ struct LiveActivityDisplayTests {
         var looking = state(.offRoute)
         looking.isRerouting = true
         let display = looking.display(isStale: false)
-        #expect(display.headline == "Rerouting" && display.detail.hasPrefix("Finding a new way to"))
+        #expect(display.headline == "Rerouting" && display.detail == "Finding a new way")
     }
 
     @Test("Arrival has no zero minutes or empty arrival line")

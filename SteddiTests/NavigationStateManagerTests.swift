@@ -13,7 +13,7 @@ struct FormatDistanceTests {
     func veryShortFeet() {
         // 50 meters ≈ 164 ft
         let result = NavigationStateManager.formatDistance(50)
-        #expect(result == "164 ft")
+        #expect(result == "150 ft")
     }
 
     @Test("Zero meters shows 0 ft")
@@ -28,10 +28,10 @@ struct FormatDistanceTests {
         #expect(result.hasSuffix("ft"))
     }
 
-    @Test("At 160m switches to miles")
-    func at160mShowsMiles() {
+    @Test("Under 1,000 ft stays in feet")
+    func feetUnderAThousand() {
         let result = NavigationStateManager.formatDistance(160)
-        #expect(result.hasSuffix("mi"))
+        #expect(result == "500 ft")
     }
 
     @Test("Medium distance shows one decimal mile")
@@ -98,7 +98,7 @@ struct FormatDistanceUnitTests {
     // Miles user (the prior hardcoded behavior, now via the unit parameter).
     @Test("Miles: short range is feet")
     func milesShort() {
-        #expect(NavigationStateManager.formatDistance(100, unit: .miles) == "328 ft")
+        #expect(NavigationStateManager.formatDistance(100, unit: .miles) == "350 ft")
     }
 
     @Test("Miles: sub-10 shows one decimal mile")
@@ -551,13 +551,49 @@ struct NavigationStateManagerWidgetSyncTests {
         let manager = NavigationStateManager()
         #expect(manager.isNavigating == false)
 
-        manager.updateIdleCommuteETA(commuteName: "Work", destinationName: "Office", etaMinutes: 27)
+        manager.updateIdleCommuteETA(idleETA("Work", to: "Office", minutes: 27))
 
         #expect(defaults.integer(forKey: "widget.etaMinutes") == 27)
         #expect(defaults.string(forKey: "widget.commuteName") == "Work")
         #expect(defaults.string(forKey: "widget.destinationName") == "Office")
         #expect(defaults.bool(forKey: "widget.isNavigating") == false)
         #expect(defaults.double(forKey: "widget.etaUpdatedAt") > 0)
+        #expect(defaults.bool(forKey: "widget.etaIsSaved"))
+    }
+
+    private func idleETA(_ name: String, to place: String, minutes: Int) -> IdleCommuteETA {
+        IdleCommuteETA(
+            commuteName: name, destinationName: place, etaMinutes: minutes, isLive: false,
+            leaving: DateInterval(start: .now, duration: 3600)
+        )
+    }
+
+    @Test("Deleting or pausing the last commute clears the widget")
+    func lastCommuteGoes() throws {
+        let defaults = try #require(UserDefaults(suiteName: Self.widgetSuite))
+        let manager = NavigationStateManager()
+        manager.updateIdleCommuteETA(idleETA("Work", to: "Office", minutes: 27))
+        manager.updateIdleCommuteETA(nil)
+        for key in ["widget.commuteName", "widget.destinationName", "widget.etaMinutes", "widget.leavingFrom"] {
+            #expect(defaults.object(forKey: key) == nil, "\(key) is still there")
+        }
+    }
+
+    @Test("The time of the drive back stays on the widget after the drive that arrived is closed")
+    func wayBackStays() throws {
+        let defaults = try #require(UserDefaults(suiteName: Self.widgetSuite))
+        let engine = startedEngine(etaMinutes: 1)
+        let manager = NavigationStateManager()
+        manager.startObserving(engine: engine, destinationName: "Office")
+        engine.hasArrived = true
+        manager.syncFromEngine(engine, reload: { _ in })
+        manager.hasArrived = true
+        manager.updateIdleCommuteETA(idleETA("Work", to: "Home", minutes: 31))
+        manager.syncFromEngine(engine, reload: { _ in })
+        manager.stopObserving()
+        #expect(defaults.integer(forKey: "widget.etaMinutes") == 31)
+        #expect(defaults.string(forKey: "widget.destinationName") == "Home")
+        engine.stopNavigation()
     }
 
     /// The idle push must never clobber a live ETA mid-drive.
@@ -568,7 +604,7 @@ struct NavigationStateManagerWidgetSyncTests {
         let manager = NavigationStateManager()
         manager.isNavigating = true
 
-        manager.updateIdleCommuteETA(commuteName: "X", destinationName: "Y", etaMinutes: 5)
+        manager.updateIdleCommuteETA(idleETA("X", to: "Y", minutes: 5))
 
         #expect(defaults.integer(forKey: "widget.etaMinutes") == 99)
 
@@ -583,7 +619,7 @@ struct NavigationStateManagerWidgetSyncTests {
         defaults.set(42, forKey: "widget.etaMinutes")
         let manager = NavigationStateManager()
 
-        manager.updateIdleCommuteETA(commuteName: "X", destinationName: "Y", etaMinutes: 0)
+        manager.updateIdleCommuteETA(idleETA("X", to: "Y", minutes: 0))
 
         #expect(defaults.integer(forKey: "widget.etaMinutes") == 42)
     }
@@ -1279,7 +1315,7 @@ struct NavigationStateManagerRerouteCadenceTests {
 // MARK: - Reroute Dismiss vs Auto-Dismiss Tests
 
 /// A countdown TIMEOUT is not a driver decision: it must clear the suggestion
-/// WITHOUT arming the 10-minute "Stay" suppression. A deliberate "Stay" tap
+/// WITHOUT arming the "Stay" suppression. A deliberate "Stay" tap
 /// must still arm it. These exercise the two distinct state-manager paths the
 /// reroute card now routes to (`expireRerouteSuggestion` vs `dismissRerouteSuggestion`).
 @Suite("NavigationStateManager reroute auto-dismiss")
@@ -1329,6 +1365,63 @@ struct NavigationStateManagerRerouteDismissTests {
         #expect(manager.isRerouteSuppressed(routeID: routeID, savingsSeconds: 5 * 60) == false)
     }
 
+    @Test("Parked, a faster route stays up; its time starts on driving off, unless it is old by then", arguments: [60.0, 240])
+    func offerWaitsForDrivingOff(parkedSeconds: Double) {
+        let line = TestGeometry.path(legs: [(0, 3000)])
+        let (engine, _, clock) = DriveReplay.makeEngine()
+        engine.startNavigation(polyline: line, steps: [])
+        let manager = NavigationStateManager()
+        manager.clock = { clock.now }
+        manager.startObserving(engine: engine)
+        manager.rerouteSuggestion = NavigationStateManager.RerouteSuggestionSnapshot(
+            routeID: UUID(), routeName: "Faster", savingsMinutes: 5, savingsPercentage: 0.2)
+        #expect(manager.suggestionExpiryTask == nil)
+
+        clock.now = clock.now.addingTimeInterval(parkedSeconds)
+        DriveReplay.feed([DriveReplay(polyline: line).fix(at: 5, speed: 5, time: clock.now)], to: engine, clock: clock)
+        manager.droveOff()
+        if parkedSeconds < 180 {
+            #expect(manager.rerouteSuggestion != nil)
+            #expect(manager.suggestionExpiresAt == clock.now.addingTimeInterval(RerouteCardView.displaySeconds))
+        } else {
+            #expect(manager.rerouteSuggestion == nil)
+        }
+        manager.stopObserving()
+        engine.stopNavigation()
+    }
+
+    @Test("An offer out of sight while parked keeps its age, and one too old by the drive is no answer", arguments: [60.0, 240])
+    func hiddenOfferKeepsItsAge(parkedSeconds: Double) {
+        let line = TestGeometry.path(legs: [(0, 3000)])
+        let (engine, _, clock) = DriveReplay.makeEngine()
+        engine.startNavigation(polyline: line, steps: [])
+        let manager = NavigationStateManager()
+        manager.clock = { clock.now }
+        manager.startObserving(engine: engine)
+        let faster = UUID()
+        func offer() {
+            manager.offer(NavigationStateManager.RerouteSuggestionSnapshot(
+                routeID: faster, routeName: "Faster", savingsMinutes: 5, savingsPercentage: 0.2))
+        }
+        for _ in 0..<2 {
+            manager.isOfferInView = { true }
+            offer()
+            #expect(manager.rerouteSuggestion != nil)
+            manager.isOfferInView = { false }
+            manager.tendOffer()
+            #expect(manager.rerouteSuggestion == nil)
+            clock.now = clock.now.addingTimeInterval(parkedSeconds)
+            manager.droveOff()
+            manager.isOfferInView = { true }
+            manager.tendOffer()
+            #expect((manager.rerouteSuggestion != nil) == (parkedSeconds < 180))
+            manager.withdrawOffer()
+        }
+        #expect(!manager.isRerouteSuppressed(routeID: faster, savingsSeconds: 300))
+        manager.stopObserving()
+        engine.stopNavigation()
+    }
+
     @Test("The card counts down to the moment the suggestion itself ends, however late it is first seen")
     func cardSharesTheDeadline() throws {
         let manager = NavigationStateManager()
@@ -1348,7 +1441,7 @@ struct NavigationStateManagerRerouteDismissTests {
         #expect(manager.suggestionExpiresAt == nil)
     }
 
-    @Test("Deliberate Stay clears the suggestion AND arms the 10-minute suppression")
+    @Test("Deliberate Stay clears the suggestion AND arms the suppression")
     func deliberateStaySuppresses() throws {
         let context = try makeContext()
         let route = makeRoute(in: context)
@@ -1359,7 +1452,7 @@ struct NavigationStateManagerRerouteDismissTests {
         manager.dismissRerouteSuggestion()
 
         #expect(manager.rerouteSuggestion == nil)
-        // The same route at the same savings is suppressed inside the cooldown.
+        // The same route at the same savings stays suppressed.
         #expect(manager.isRerouteSuppressed(routeID: route.id, savingsSeconds: 5 * 60) == true)
     }
 

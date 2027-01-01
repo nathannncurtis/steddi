@@ -98,7 +98,7 @@ struct TripDeletionTests {
         trip.start()
         trip.advanceAfterArrival()
         let paused = TripEditing.deletionRequest(for: trip, isDriving: false).message
-        #expect(paused.contains("paused on leg 2 of 3"))
+        #expect(paused.contains("paused on the way to stop 2 of 3"))
         #expect(!paused.contains("directions"))
         #expect(TripEditing.deletionRequest(for: trip, isDriving: true).message.contains("ends the directions"))
     }

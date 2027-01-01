@@ -10,16 +10,25 @@ final class SwiftDataDriveStore: DriveDataStore {
     private let context: ModelContext
     private let offline: OfflineCacheService
     private let baseline: CommuteETABaseline
+    private let departureLog: DepartureLog
+    private let defaults: UserDefaults
+    private let answers: RouteSaveAnswers
     let zoneLines = ZoneLineMemory()
 
     init(
         container: ModelContainer,
         offline: OfflineCacheService,
-        baseline: CommuteETABaseline = CommuteETABaseline()
+        baseline: CommuteETABaseline = CommuteETABaseline(),
+        departureLog: DepartureLog = DepartureLog(),
+        defaults: UserDefaults = .standard,
+        answers: RouteSaveAnswers? = nil
     ) {
         context = container.mainContext
         self.offline = offline
         self.baseline = baseline
+        self.departureLog = departureLog
+        self.defaults = defaults
+        self.answers = answers ?? RouteSaveAnswers.shared
     }
 
     // MARK: - Commutes
@@ -30,15 +39,20 @@ final class SwiftDataDriveStore: DriveDataStore {
         location: CLLocation?,
         now: Date
     ) -> CommuteStart? {
+        let unfinished = UnfinishedDrive.current(in: defaults, now: now)
         let found: Commute?
         if let id {
             found = commute(id: id)
         } else {
-            found = firstActiveCommute()
+            found = CommutePicker.pick(
+                from: activeCommutes(), at: location, now: now, log: departureLog, unfinished: unfinished
+            )
         }
         guard let commute = found else { return nil }
         let known = direction
-            ?? CommuteDirectionResolver.startDirection(commute: commute, currentLocation: location, now: now)
+            ?? CommuteDirectionResolver.startDirection(
+                commute: commute, currentLocation: location, now: now, unfinished: unfinished
+            )
         let resolved = known ?? .originToDestination
         let target = resolved == .originToDestination ? commute.destination : commute.origin
         let other = resolved == .originToDestination ? commute.origin : commute.destination
@@ -77,7 +91,8 @@ final class SwiftDataDriveStore: DriveDataStore {
     }
 
     func usualSeconds(
-        commuteID: UUID, direction: CommuteDirection, startingAt start: CLLocationCoordinate2D, now: Date
+        commuteID: UUID, direction: CommuteDirection, routeID: UUID?,
+        startingAt start: CLLocationCoordinate2D, now: Date
     ) -> TimeInterval? {
         guard let commute = commute(id: commuteID),
               let origin = commute.origin, let destination = commute.destination else { return nil }
@@ -86,22 +101,102 @@ final class SwiftDataDriveStore: DriveDataStore {
         let to = (isOutbound ? destination : origin).coordinate
         guard NavigationEngine.haversineDistance(from: start, to: from)
             <= CommuteNotificationService.nearStartMeters else { return nil }
-        return baseline.usualSeconds(commuteId: commuteID, direction: direction, from: from, to: to, now: now)
+        return baseline.usualSeconds(
+            commuteId: commuteID, direction: direction, route: routeID, from: from, to: to, now: now
+        )
     }
 
-    func logCommuteStart(commuteID: UUID, direction: CommuteDirection) {
+    func logDeparture(commuteID: UUID, direction: CommuteDirection, startedAt start: Date) {
         guard let commute = commute(id: commuteID) else { return }
-        context.insert(CommuteTrip(commute: commute, direction: direction))
+        departureLog.departed(commuteId: commuteID, direction: direction, at: start)
+        let isKnown = (commute.trips ?? []).contains {
+            $0.direction == direction
+                && abs($0.timestamp.timeIntervalSince(start)) < DepartureLog.sameDepartureSeconds
+        }
+        guard !isKnown else { return }
+        context.insert(CommuteTrip(commute: commute, direction: direction, startedAt: start))
         try? context.save()
     }
 
-    func offersRouteSave(points: [GPSPoint], commuteID: UUID, direction: CommuteDirection) -> Bool {
-        guard let commute = commute(id: commuteID) else { return false }
-        return CommuteRouteCheck.shouldOfferSave(points: points, commute: commute, direction: direction)
+    func offersRouteSave(
+        points: [GPSPoint], recordID: UUID, commuteID: UUID, direction: CommuteDirection, detour: ZoneDetour?, now: Date
+    ) -> Bool {
+        guard let commute = commute(id: commuteID),
+              CommuteRouteCheck.shouldOfferSave(points: points, commute: commute, direction: direction) else { return false }
+        return answers.shouldAsk(
+            about: CommuteRouteCheck.trimmed(points, target: commute.targetPlace(for: direction)?.coordinate),
+            driveID: recordID, commuteID: commuteID, direction: direction,
+            hasSavedRoute: !commute.drivableRoutes(for: direction).isEmpty, detour: detour, now: now
+        )
     }
 
-    func commuteName(id: UUID) -> String? {
-        commute(id: id)?.name
+    func commuteDriveBegan(commuteID: UUID, direction: CommuteDirection) {
+        UnfinishedDrive.began(commuteID: commuteID, direction: direction, in: defaults)
+    }
+
+    func commuteDriveEnded(_ drive: CommuteDriveEnd) { UnfinishedDrive.ended(drive, in: defaults) }
+
+    func noteWaysAround(
+        routeID: UUID, points: [GPSPoint], context drive: DriveContext, now: Date, mayAsk: Bool
+    ) -> WayAroundOffer? {
+        guard let route = NavigationStateManager.fetchLiveRoute(id: routeID, in: context) else { return nil }
+        let line = PolylineEncoder.decode(route.encodedPolyline, precision: 6)
+        let zones = zones(for: drive, routeID: routeID)
+        let cumulative = RouteGeometry.cumulativeDistances(line)
+        let trace = WayAroundTrace(
+            points: CommuteRouteCheck.trimmed(points, target: drive.destination), line: line
+        ) { from, to in
+            // A zone on the route explains the way around, and it goes when the zone does.
+            let stretch = zip(line, cumulative).filter { $0.1 >= from && $0.1 <= to }.map(\.0)
+            return stretch.count < 2 || zones.validate(ZoneCandidate(coordinates: stretch, duration: 0)).isValid
+        }
+        let ways = WayAround.updated(route.waysAround, with: trace, on: now)
+        if ways != route.waysAround {
+            route.waysAround = ways
+            try? context.save()
+        }
+        guard mayAsk, let way = ways.first(where: { !$0.wasAsked && $0.days.count >= WayAround.askAfterDays }) else {
+            return nil
+        }
+        return WayAroundOffer(routeID: routeID, wayID: way.id, destinationName: drive.destinationName)
+    }
+
+    func planAround(
+        routeID: UUID, event: OffRouteEvent, context drive: DriveContext, now: Date, except followed: Set<UUID>
+    ) -> (plan: RoutePlan, wayID: UUID)? {
+        guard let route = NavigationStateManager.fetchLiveRoute(id: routeID, in: context),
+              let saved = plan(for: route) else { return nil }
+        let today = Calendar.current.startOfDay(for: now)
+        guard let way = route.waysAround.first(where: { way in
+            !followed.contains(way.id) && way.days.contains { $0 < today } && way.isBeingDriven(event)
+        }), let new = way.splice(
+            into: saved.polyline, steps: saved.steps, seconds: saved.expectedTravelTime, from: event.coordinate
+        ) else { return nil }
+        let plan = RoutePlan(
+            kind: saved.kind, polyline: new.polyline, steps: new.steps, expectedTravelTime: new.seconds, mkRoute: nil
+        )
+        return zones(for: drive, routeID: routeID).validate(plan.zoneCandidate).isValid ? (plan, way.id) : nil
+    }
+
+    func answerWayAround(_ offer: WayAroundOffer, takesIt: Bool) {
+        guard let route = NavigationStateManager.fetchLiveRoute(id: offer.routeID, in: context),
+              let index = route.waysAround.firstIndex(where: { $0.id == offer.wayID }) else { return }
+        if takesIt, route.take(route.waysAround[index]) {
+            if offline.downloadedRouteIDs.contains(route.id) { try? offline.downloadRoute(route) }
+        } else {
+            route.waysAround[index].wasAsked = true
+        }
+        try? context.save()
+    }
+
+    func areCommutesPaused() -> Bool { Commute.areAllPaused(in: context) }
+
+    func parkingPlaces() -> [CLLocationCoordinate2D] {
+        let homes = ((try? context.fetch(FetchDescriptor<PinnedLocation>())) ?? [])
+            .filter { $0.resolvedCategory == .home }
+        let commutes = (try? context.fetch(FetchDescriptor<Commute>())) ?? []
+        let ends = commutes.compactMap(\.origin) + commutes.compactMap(\.destination)
+        return (homes + ends).map(\.coordinate)
     }
 
     func preferences(commuteID: UUID?) -> RoutePreferences {
@@ -116,7 +211,7 @@ final class SwiftDataDriveStore: DriveDataStore {
         guard drive.tripID == nil, let direction = drive.direction,
               let commute = drive.commuteID.flatMap({ commute(id: $0) }) else { return [] }
         return commute.drivableRoutes(for: direction).filter { $0.id != routeID }.map {
-            SavedLine(id: $0.id, name: $0.name, encodedPolyline: $0.encodedPolyline)
+            SavedLine(id: $0.id, name: $0.label, encodedPolyline: $0.encodedPolyline)
         }
     }
 
@@ -154,6 +249,7 @@ final class SwiftDataDriveStore: DriveDataStore {
 
     func nextTripLeg(id: UUID) -> TripLeg? {
         guard let trip = trip(id: id) else { return nil }
+        trip.checkPassedStops()
         return trip.currentStopId == nil ? trip.orderedStops.first.map { leg(of: trip, to: $0) } : leg(of: trip)
     }
 
@@ -168,11 +264,15 @@ final class SwiftDataDriveStore: DriveDataStore {
         trip(id: id).flatMap(leg(of:))
     }
 
+    func followingTripLeg(id: UUID) -> TripLeg? {
+        guard let trip = trip(id: id) else { return nil }
+        return trip.remainingStops.first.map { leg(of: trip, to: $0) }
+    }
+
     func arriveAtTripStop(tripID: UUID, now: Date) -> TripArrivalResult {
         guard let trip = trip(id: tripID), let arrived = trip.currentStop else { return .tripMissing }
-        arrived.arrivalTime = now
         let name = arrived.name
-        let result = trip.advanceAfterArrival()
+        let result = trip.advanceAfterArrival(now: now)
         try? context.save()
 
         switch result {
@@ -190,6 +290,12 @@ final class SwiftDataDriveStore: DriveDataStore {
         try? context.save()
     }
 
+    func undoTripStart(id: UUID) {
+        guard let trip = trip(id: id), trip.isInProgress, trip.legNumber == 1 else { return }
+        trip.resetProgress()
+        try? context.save()
+    }
+
     private func leg(of trip: Trip) -> TripLeg? {
         trip.currentStop.map { leg(of: trip, to: $0) }
     }
@@ -203,7 +309,7 @@ final class SwiftDataDriveStore: DriveDataStore {
                 tripID: trip.id,
                 leg: TripLegInfo(
                     tripName: trip.name,
-                    legIndex: trip.currentStopIndex + 1,
+                    legIndex: trip.legNumber,
                     totalLegs: trip.orderedStops.count
                 ),
                 destinationName: stop.name,
@@ -232,13 +338,8 @@ final class SwiftDataDriveStore: DriveDataStore {
         return (try? context.fetch(descriptor))?.first.flatMap { $0.isDeleted ? nil : $0 }
     }
 
-    private func firstActiveCommute() -> Commute? {
-        var descriptor = FetchDescriptor<Commute>(
-            predicate: #Predicate { $0.isActive },
-            sortBy: [SortDescriptor(\.createdAt)]
-        )
-        descriptor.fetchLimit = 1
-        return (try? context.fetch(descriptor))?.first
+    private func activeCommutes() -> [Commute] {
+        (try? context.fetch(FetchDescriptor<Commute>(predicate: #Predicate { $0.isActive }))) ?? []
     }
 
     private func trip(id: UUID) -> Trip? {

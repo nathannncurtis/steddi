@@ -494,7 +494,7 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
     // MARK: - MKMapViewDelegate
 
     func mapView(_ mapView: MKMapView, viewFor annotation: MKAnnotation) -> MKAnnotationView? {
-        guard annotation is MKUserLocation else { return follower?.puckView(for: annotation) }
+        guard annotation is MKUserLocation else { return follower?.annotationView(for: annotation) }
         let identifier = "SteddiPuck"
         let view = mapView.dequeueReusableAnnotationView(withIdentifier: identifier)
             ?? MKAnnotationView(annotation: annotation, reuseIdentifier: identifier)

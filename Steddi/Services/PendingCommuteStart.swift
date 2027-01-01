@@ -65,7 +65,7 @@ final class PendingCommuteStartStore {
 enum PendingUIRoute: Equatable {
 
     /// Surface the Places tab so the driver can pick a destination (CarPlay
-    /// dashboard "Recent Places").
+    /// dashboard "Places").
     case showPlaces
 
     /// Begin navigation to an arbitrary coordinate (CarPlay route-preview

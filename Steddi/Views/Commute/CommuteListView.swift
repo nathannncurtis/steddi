@@ -92,14 +92,16 @@ struct CommuteListView: View {
                 }
             }
 
-            HStack(spacing: 4) {
-                Text(commute.origin?.name ?? "Origin")
-                Image(systemName: "arrow.right")
-                    .font(.caption2)
-                Text(commute.destination?.name ?? "Destination")
+            if !commute.hasAutomaticName || commute.needsPlace {
+                HStack(spacing: 4) {
+                    Text(commute.origin?.name ?? "Start")
+                    Image(systemName: "arrow.right")
+                        .font(.caption2)
+                    Text(commute.destination?.name ?? "Destination")
+                }
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
             }
-            .font(.subheadline)
-            .foregroundStyle(.secondary)
 
             preferredRow(commute, direction: .originToDestination, end: commute.destination)
             preferredRow(commute, direction: .destinationToOrigin, end: commute.origin)
@@ -111,12 +113,12 @@ struct CommuteListView: View {
     private func preferredRow(_ commute: Commute, direction: CommuteDirection, end: PinnedLocation?) -> some View {
         if let route = commute.preferredRoute(for: direction) {
             Label {
-                Text("To \(end?.name ?? "destination"): \(route.name ?? "saved route")")
+                Text("To \(end?.name ?? "destination"): \(route.label)")
                     .foregroundStyle(.secondary)
             } icon: {
                 Image(systemName: "star.fill")
                     .foregroundStyle(SteddiTheme.amberText)
-                    .accessibilityLabel("Preferred")
+                    .accessibilityLabel("Starred")
             }
             .font(.caption)
         }
@@ -131,7 +133,7 @@ struct CommuteListView: View {
         } catch {
             deleteFailed = true
         }
-        notificationService?.scheduleBackgroundRefresh()
+        notificationService?.commutesChanged()
     }
 }
 
@@ -162,8 +164,8 @@ struct NewCommuteSheet: View {
                 }
 
                 Section {
-                    placeRow("Origin", place: origin, end: .origin)
-                    placeRow("Destination", place: destination, end: .destination)
+                    placeRow("From", place: origin, end: .origin)
+                    placeRow("To", place: destination, end: .destination)
                 } footer: {
                     if endsMatch {
                         Text("Both ends are the same place. Pick a different one.")
@@ -225,7 +227,7 @@ struct NewCommuteSheet: View {
     }
 
     private var defaultName: String {
-        CommuteEditing.defaultName(from: origin?.name, to: destination?.name)
+        Commute.automaticName(origin?.name, destination?.name)
     }
 
     private func createCommute() {
@@ -246,7 +248,7 @@ struct NewCommuteSheet: View {
             saveFailed = true
             return
         }
-        notificationService?.scheduleBackgroundRefresh()
+        notificationService?.commutesChanged()
         guard asksForAlerts, let notificationService else {
             dismiss()
             return

@@ -30,7 +30,7 @@ struct TripListView: View {
                 ContentUnavailableView(
                     "No trips yet",
                     systemImage: "map",
-                    description: Text("Plan a multi-stop journey — tap stops on the map in the order you want to visit them.")
+                    description: Text("Plan a drive with several stops. Tap them on the map in the order you'll visit them.")
                 )
             } else {
                 SteddiList {
@@ -100,7 +100,7 @@ struct TripListView: View {
                 Text(trip.name)
                     .font(.body.weight(.semibold))
                 if trip.isInProgress {
-                    Text("\(trip.currentStopIndex + 1)/\(trip.orderedStops.count)")
+                    Text("Next: stop \(trip.legNumber) of \(trip.orderedStops.count)")
                         .font(.caption2.weight(.semibold).monospaced())
                         .foregroundStyle(SteddiTheme.accent)
                 }
@@ -111,7 +111,7 @@ struct TripListView: View {
                     .font(.caption2)
                 Text("\(trip.orderedStops.count) stop\(trip.orderedStops.count == 1 ? "" : "s")")
                 Text("·")
-                Text(trip.flowMode == .continuous ? "Continuous" : "Manual")
+                Text(trip.flowMode == .continuous ? "Keep going" : "Ask at each stop")
             }
             .font(.subheadline)
             .foregroundStyle(.secondary)

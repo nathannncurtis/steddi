@@ -6,6 +6,7 @@ import Observation
 @MainActor
 protocol CarPlaySurface: AnyObject {
     func beginTrip(to name: String, destination: CLLocationCoordinate2D?, route: [CLLocationCoordinate2D])
+    func holdBar()
     func setManeuvers(_ maneuvers: [CarPlayManeuver])
     func updateManeuver(id: Int, _ estimate: CarPlayEstimate)
     func updateTrip(_ estimate: CarPlayEstimate, speed: CarPlaySpeed?)
@@ -190,15 +191,15 @@ final class CarPlayDriveCoordinator {
             if case .guiding(let id) = stage {
                 showArrival(id, at: session.drive?.context.destinationName ?? "your destination")
             }
+            if session.isParked {
+                close(cancelled: false)
+            } else if case .arrival = stage, let engine = session.drive?.engine {
+                keepSpeed(engine)
+            }
         case .betweenLegs:
             holdBetweenLegs()
         case .idle, .routing:
-            guard case .guiding(let id) = stage else { return }
-            if let notice = session.tripArrival, notice.tripCompleted {
-                showArrival(id, at: notice.arrivedStopName)
-            } else {
-                close(cancelled: true)
-            }
+            if case .arrival = stage { close(cancelled: false) } else { close(cancelled: true) }
         }
     }
 
@@ -214,6 +215,7 @@ final class CarPlayDriveCoordinator {
                 destination: drive.context.destination ?? drive.plan.destination,
                 route: drive.plan.polyline
             )
+            if drive.remindsVoiceIsOff, !drive.engine.isUnderWay { surface?.holdBar() }
         }
 
         let unit = self.unit()
@@ -238,7 +240,7 @@ final class CarPlayDriveCoordinator {
             unit: unit, now: now()
         )
         let trip = CarPlayEstimate(
-            meters: engine.distanceRemainingMeters, seconds: engine.etaSeconds, unit: unit, now: now(), isTrip: true,
+            meters: engine.distanceRemainingMeters, seconds: engine.etaSeconds, unit: unit, now: now(),
             arrival: engine.arrivalDate
         )
 
@@ -246,13 +248,7 @@ final class CarPlayDriveCoordinator {
         let reason = CarPlayGuidance.pause(
             engine: engine.guidanceState, session: session.guidance, locationProblem: problem, signal: engine.signal
         )
-        speedWarning.update(
-            speedMph: engine.knownSpeedMph ?? 0, limitMph: engine.speedLimitMph, isEstimated: engine.speedLimitIsEstimated
-        )
-        let speed = problem == nil ? CarPlaySpeed(
-            mph: engine.knownSpeedMph, limitMph: engine.speedLimitMph, isEstimated: engine.speedLimitIsEstimated,
-            level: speedWarning.level, unit: unit, signal: engine.signal
-        ) : nil
+        let speed = problem == nil ? readSpeed(engine) : nil
         if reason == nil, paused != nil {
             paused = nil
             maneuvers = next
@@ -272,6 +268,31 @@ final class CarPlayDriveCoordinator {
             surface?.updateTrip(trip, speed: speed)
         }
         if let reason { hold(reason) }
+    }
+
+    private func readSpeed(_ engine: NavigationEngine) -> CarPlaySpeed {
+        if let speed = engine.knownSpeedMph {
+            speedWarning.update(
+                speedMph: speed, limitMph: engine.speedLimitMph, isEstimated: engine.speedLimitIsEstimated,
+                at: engine.navPose?.fixTimestamp ?? now()
+            )
+        } else {
+            speedWarning = SpeedWarning()
+        }
+        return CarPlaySpeed(
+            mph: engine.knownSpeedMph, limitMph: engine.speedLimitMph, isEstimated: engine.speedLimitIsEstimated,
+            level: speedWarning.level, unit: unit(), signal: engine.signal
+        )
+    }
+
+    /// The car may still be rolling when it has arrived.
+    private func keepSpeed(_ engine: NavigationEngine) {
+        let speed = locationProblem() == nil ? readSpeed(engine) : nil
+        guard speed != speedShown else { return }
+        speedShown = speed
+        surface?.updateTrip(
+            CarPlayEstimate(meters: 0, seconds: 0, unit: unit(), now: now()), speed: speed
+        )
     }
 
     private func show(
@@ -308,6 +329,7 @@ final class CarPlayDriveCoordinator {
         surface?.pause(reason)
     }
 
+    /// The sign leaves by itself. The card, the line and "End" stay until the car has parked.
     private func showArrival(_ id: UUID, at name: String) {
         stage = .arrival(id)
         arrivedName = name
@@ -318,7 +340,6 @@ final class CarPlayDriveCoordinator {
             guard let self, !Task.isCancelled, self.stage == .arrival(id) else { return }
             self.arrivedName = nil
             self.refreshAlert()
-            self.close(cancelled: false)
         }
     }
 
@@ -364,7 +385,9 @@ final class CarPlayDriveCoordinator {
             )
         }
         if case .arrival(let id) = stage {
-            return arrivedName.map { .arrived(driveID: id, name: $0) }
+            return arrivedName.map {
+                .arrived(driveID: id, name: $0, side: session.drive?.engine.arrivalSide ?? .none)
+            }
         }
         guard case .guiding(let id) = stage, session.phase == .active, let engine = session.drive?.engine else { return nil }
         let isOver = !engine.speedLimitIsEstimated && engine.speedLimitMph.map { (engine.knownSpeedMph ?? 0) > $0 } == true
@@ -377,7 +400,7 @@ final class CarPlayDriveCoordinator {
         if let zone = session.zoneAhead, zone.id != acknowledgedZone {
             return .zone(id: zone.id, name: zone.name)
         }
-        if let suggestion = mirror.rerouteSuggestion {
+        if let suggestion = mirror.rerouteSuggestion, mirror.switchingRouteID == nil {
             return .fasterRoute(
                 routeID: suggestion.routeID, name: suggestion.routeName,
                 minutes: max(1, Int(suggestion.savingsMinutes.rounded()))
@@ -424,7 +447,6 @@ final class CarPlayDriveCoordinator {
             acknowledgedZone = id
         case .fasterRoute(let routeID, _, _):
             session.switchRoute(to: routeID)
-            mirror.rerouteSuggestion = nil
         case .arrived:
             arrivedName = nil
         }

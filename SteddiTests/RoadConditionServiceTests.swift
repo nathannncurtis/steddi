@@ -137,6 +137,23 @@ struct RoadConditionServiceLifecycleTests {
         #expect(condition.needsReconfirmation(now: clock) == false)
     }
 
+    @Test("Skip keeps the question away for a week")
+    func skipRests() throws {
+        let start = Date()
+        var clock = start
+        let (service, context) = try makeService(now: { clock })
+        let route = Route(rank: 0, encodedPolyline: "abc")
+        context.insert(route)
+        let condition = try #require(service.createCondition(kind: .pothole, coordinate: downtown, route: route))
+        condition.lastConfirmedAt = start.addingTimeInterval(-20 * day)
+        #expect(service.staleConditionsOnRoute(route).count == 1)
+        service.skipReconfirmation(condition)
+        clock = start.addingTimeInterval(6 * day)
+        #expect(service.staleConditionsOnRoute(route).isEmpty)
+        clock = start.addingTimeInterval(7 * day + 1)
+        #expect(service.staleConditionsOnRoute(route).count == 1)
+    }
+
     @Test("expireCondition soft-deletes and drops it from the active route set")
     func expireHides() throws {
         var clock = Date()
@@ -316,12 +333,12 @@ struct RoadConditionWordingTests {
 
     @Test("The still-there question reads as a sentence for every kind", arguments: [
         (RoadConditionKind.pothole, "a pothole"), (.construction, "construction"),
-        (.roughSurface, "a rough surface"), (.debris, "debris"), (.other, "a road problem")
+        (.roughSurface, "a rough road"), (.debris, "debris"), (.other, "a road problem")
     ])
     func stillThere(kind: RoadConditionKind, phrase: String) {
-        #expect(kind.stillTherePrompt(routeName: nil) == "You passed \(phrase) — still there?")
-        #expect(kind.stillTherePrompt(routeName: "  ") == "You passed \(phrase) — still there?")
-        #expect(kind.stillTherePrompt(routeName: "Mine") == "You passed \(phrase) on “Mine” — still there?")
+        #expect(kind.stillTherePrompt(routeName: nil) == "You passed \(phrase). Is it still there?")
+        #expect(kind.stillTherePrompt(routeName: "  ") == "You passed \(phrase). Is it still there?")
+        #expect(kind.stillTherePrompt(routeName: "Mine") == "You passed \(phrase) on “Mine”. Is it still there?")
     }
 
     @Test("The map callout names the condition and says when it was reported")
@@ -332,11 +349,16 @@ struct RoadConditionWordingTests {
                 createdAt: Date().addingTimeInterval(-(daysAgo + 0.5) * day), note: note
             )
         }
-        #expect(annotation(.other, daysAgo: 0).title == "Road condition")
+        #expect(annotation(.other, daysAgo: 0).title == "Road problem")
         #expect(annotation(.roughSurface, daysAgo: 0).title == "Rough road")
         #expect(annotation(.pothole, daysAgo: 0).subtitle == "Reported today")
         #expect(annotation(.pothole, daysAgo: 1).subtitle == "Reported 1 day ago")
         #expect(annotation(.pothole, daysAgo: 3, note: "Left lane").subtitle == "Reported 3 days ago · Left lane")
+        let confirmed = RoadConditionAnnotation(
+            id: UUID(), coordinate: downtown, kind: .pothole, createdAt: Date().addingTimeInterval(-20 * day),
+            lastConfirmedAt: Date().addingTimeInterval(-2.5 * day), note: nil
+        )
+        #expect(confirmed.subtitle == "Confirmed 2 days ago")
     }
 }
 

@@ -83,9 +83,12 @@ final class LocationService {
     private let refreshWeather: @MainActor (CLLocation) -> Void
     private let refreshColors: @MainActor () -> Void
     @ObservationIgnored private var sunPlace: SunPlace?
+    @ObservationIgnored private var positionSavedAt: Date?
     private let locationManager: CLLocationManager
     private let access: LocationAccess
     @ObservationIgnored private var isNavigationMode = false
+    @ObservationIgnored private var backgroundActivity: CLBackgroundActivitySession?
+    @ObservationIgnored private var liveUpdates: Task<Void, Never>?
     /// The position is being read out to someone, so outside a drive it has to be good too.
     @ObservationIgnored var wantsBestPosition = false {
         didSet { if !isNavigationMode { locationManager.desiredAccuracy = restingAccuracy } }
@@ -157,7 +160,20 @@ final class LocationService {
         isNavigationMode = true
         locationManager.desiredAccuracy = kCLLocationAccuracyBestForNavigation
         locationManager.allowsBackgroundLocationUpdates = true
+        askForRelaunch()
         Task { await askForFullAccuracy() }
+    }
+
+    /// With these two running, iOS starts the app again when it closes mid-drive. The positions
+    /// themselves still come from the location manager.
+    private func askForRelaunch() {
+        guard backgroundActivity == nil else { return }
+        backgroundActivity = CLBackgroundActivitySession()
+        liveUpdates = Task {
+            do {
+                for try await _ in CLLocationUpdate.liveUpdates(.automotiveNavigation) {}
+            } catch {}
+        }
     }
 
     /// Approximate positions are off by kilometers. One start asks once, however many steps need a position.
@@ -194,6 +210,10 @@ final class LocationService {
         isNavigationMode = false
         locationManager.desiredAccuracy = restingAccuracy
         locationManager.allowsBackgroundLocationUpdates = false
+        liveUpdates?.cancel()
+        liveUpdates = nil
+        backgroundActivity?.invalidate()
+        backgroundActivity = nil
     }
 
     // MARK: - Fix Quality
@@ -287,10 +307,18 @@ final class LocationService {
         }
 
         LastKnownLocation.update(newest.coordinate)
+        storePosition(newest)
         Self.latestFix.withLock { $0 = newest }
         if let driven = fixes.last(where: Self.showsDirection) { Self.latestDrivenFix.withLock { $0 = driven } }
         rememberForSunset(newest.coordinate)
         refreshWeather(newest)
+    }
+
+    private func storePosition(_ fix: CLLocation) {
+        if let saved = positionSavedAt,
+           abs(fix.timestamp.timeIntervalSince(saved)) < StoredPosition.saveSeconds { return }
+        positionSavedAt = fix.timestamp
+        StoredPosition(fix.coordinate, at: fix.timestamp).save()
     }
 
     /// Once per launch and again after a long way, because whole degrees are all the sun needs.

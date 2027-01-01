@@ -171,6 +171,7 @@ final class FakeLocation: DriveLocationSource {
     }
     func startUpdating() {}
     private(set) var isEased = false
+    private(set) var timesSwitchedOff = 0
     func enableNavigationMode() {
         navigationMode = true
         isEased = false
@@ -180,6 +181,7 @@ final class FakeLocation: DriveLocationSource {
         isEased = true
     }
     func disableNavigationMode() {
+        timesSwitchedOff += 1
         navigationMode = false
         isEased = false
     }
@@ -209,31 +211,63 @@ final class FakeArchive: DriveArchiving {
 final class FakeStore: DriveDataStore {
     var commute: CommuteStart?
     var commuteRequests: [(id: UUID?, direction: CommuteDirection?, location: CLLocation?)] = []
-    var loggedStarts = 0
+    private(set) var departures: [(direction: CommuteDirection, start: Date)] = []
     var wantsRoute = false
+    var isPaused = false
     var zoneList: [ZoneSnapshot] = []
     var savedPlans: [UUID: RoutePlan] = [:]
     var legs: [TripLeg] = []
     var legIndex = 0
     var pausedTrips = 0
     var usual: TimeInterval?
+    /// Usual times known for single saved routes; `usual` stands for the rest.
+    var usualByRoute: [UUID: TimeInterval] = [:]
     private(set) var usualStarts: [CLLocationCoordinate2D] = []
 
     func commuteStart(id: UUID?, direction: CommuteDirection?, location: CLLocation?, now: Date) -> CommuteStart? {
         commuteRequests.append((id, direction, location))
         return commute
     }
-    func logCommuteStart(commuteID: UUID, direction: CommuteDirection) { loggedStarts += 1 }
-    func offersRouteSave(points: [GPSPoint], commuteID: UUID, direction: CommuteDirection) -> Bool { wantsRoute }
+    func areCommutesPaused() -> Bool { isPaused }
+    var aroundPlan: RoutePlan?
+    var aroundOffer: WayAroundOffer?
+    private(set) var aroundAnswers: [Bool] = []
+    func noteWaysAround(
+        routeID: UUID, points: [GPSPoint], context: DriveContext, now: Date, mayAsk: Bool
+    ) -> WayAroundOffer? { mayAsk ? aroundOffer : nil }
+    func planAround(
+        routeID: UUID, event: OffRouteEvent, context: DriveContext, now: Date, except followed: Set<UUID>
+    ) -> (plan: RoutePlan, wayID: UUID)? {
+        guard let aroundPlan, !followed.contains(aroundWay) else { return nil }
+        return (plan: aroundPlan, wayID: aroundWay)
+    }
+    let aroundWay = UUID()
+    func answerWayAround(_ offer: WayAroundOffer, takesIt: Bool) { aroundAnswers.append(takesIt) }
+    private(set) var begun: [CommuteDirection] = []
+    private(set) var endings: [CommuteDriveEnd] = []
+    func commuteDriveBegan(commuteID: UUID, direction: CommuteDirection) { begun.append(direction) }
+    func commuteDriveEnded(_ drive: CommuteDriveEnd) { endings.append(drive) }
+    func logDeparture(commuteID: UUID, direction: CommuteDirection, startedAt start: Date) {
+        departures.append((direction, start))
+    }
+    private(set) var offeredDetours: [ZoneDetour?] = []
+    func offersRouteSave(
+        points: [GPSPoint], recordID: UUID, commuteID: UUID, direction: CommuteDirection, detour: ZoneDetour?, now: Date
+    ) -> Bool {
+        offeredDetours.append(detour)
+        return wantsRoute
+    }
     func zones(for context: DriveContext, routeID: UUID?) -> ZoneAvoidanceService {
         ZoneAvoidanceService(zones: zoneList)
     }
-    func commuteName(id: UUID) -> String? { "Work" }
+    var places: [CLLocationCoordinate2D] = []
+    func parkingPlaces() -> [CLLocationCoordinate2D] { places }
     func usualSeconds(
-        commuteID: UUID, direction: CommuteDirection, startingAt start: CLLocationCoordinate2D, now: Date
+        commuteID: UUID, direction: CommuteDirection, routeID: UUID?,
+        startingAt start: CLLocationCoordinate2D, now: Date
     ) -> TimeInterval? {
         usualStarts.append(start)
-        return usual
+        return routeID.flatMap { usualByRoute[$0] } ?? usual
     }
     func savedPlan(routeID: UUID) -> RoutePlan? { savedPlans[routeID] }
     var others: [SavedLine] = []
@@ -258,6 +292,9 @@ final class FakeStore: DriveDataStore {
     func currentTripLeg(id: UUID) -> TripLeg? {
         legIndex < legs.count ? legs[legIndex] : nil
     }
+    func followingTripLeg(id: UUID) -> TripLeg? {
+        legIndex + 1 < legs.count ? legs[legIndex + 1] : nil
+    }
     func arriveAtTripStop(tripID: UUID, now: Date) -> TripArrivalResult {
         guard legIndex < legs.count else { return .tripMissing }
         let name = legs[legIndex].context.destinationName
@@ -266,6 +303,8 @@ final class FakeStore: DriveDataStore {
         return .nextLeg(arrivedStopName: name, next: legs[legIndex])
     }
     func pauseTrip(id: UUID, now: Date) { pausedTrips += 1 }
+    private(set) var undoneTrips = 0
+    func undoTripStart(id: UUID) { undoneTrips += 1 }
     func models(for context: DriveContext) -> (commute: Commute?, trip: Trip?) { (nil, nil) }
     let zoneLines = ZoneLineMemory(defaults: UserDefaults(suiteName: "zone-lines-\(UUID().uuidString)")!)
 }
@@ -335,8 +374,14 @@ final class DriveHarness {
     let mirror = NavigationStateManager()
     let commuteStarts = PendingCommuteStartStore()
     let uiRoutes = PendingUIRouteStore()
+    var isPhoneLocked = false
+    var isInTunnel = false
     var networkReturns = 0
     var isConnected = true
+
+    /// Apple's live time along the route ahead; nil when it gives none.
+    var liveSeconds: TimeInterval?
+    private(set) var liveAsks: [(at: Date, line: [CLLocationCoordinate2D])] = []
 
     private(set) var isHushed = false
     var isCharging = true
@@ -349,6 +394,10 @@ final class DriveHarness {
     private(set) var usualDelta: Int?
     private(set) var routeSavePrompts: [UUID] = []
     private(set) var cancelledPrompts = 0
+    var voiceIsStillOff = false
+    private(set) var remindersAskedFor: [Bool] = []
+    private(set) var clearedAlerts: [UUID] = []
+    private(set) var waysBack: [CommuteDirection] = []
     private(set) var reportedCameras: [(kind: CameraReportKind, heading: Double?)] = []
 
     var isOnScreen = true
@@ -386,15 +435,18 @@ final class DriveHarness {
                     self?.activityUpdates += 1
                     self?.usualDelta = delta
                 },
-                hold: { [weak self] in self?.activity.append("hold") },
-                end: { [weak self] reason in self?.activity.append("end:\(reason)") }
+                hold: { [weak self] _ in self?.activity.append("hold") },
+                end: { [weak self] reason in self?.activity.append("end:\(reason)") },
+                holdArrived: { [weak self] _ in self?.activity.append("arrived") }
             ),
             effects: DriveEffects(
                 speak: { [weak self] in self?.spoken.append($0) },
                 haptic: { [weak self] in self?.haptics.append($0) },
                 keepScreenAwake: { [weak self] in self?.screenAwake.append($0) },
-                scheduleRouteSavePrompt: { [weak self] _, _, id in self?.routeSavePrompts.append(id) },
+                scheduleRouteSavePrompt: { [weak self] _, id in self?.routeSavePrompts.append(id) },
                 cancelRouteSavePrompt: { [weak self] in self?.cancelledPrompts += 1 },
+                clearCommuteAlerts: { [weak self] in self?.clearedAlerts.append($0) },
+                showWayBack: { [weak self] _, direction in self?.waysBack.append(direction) },
                 reportCamera: { [weak self] kind, _, heading in
                     guard let self else { return nil }
                     self.reportedCameras.append((kind, heading))
@@ -405,7 +457,13 @@ final class DriveHarness {
                     clock.advance(Double(duration.components.seconds) + Double(duration.components.attoseconds) / 1e18)
                     self?.onSleep?()
                 },
+                remindsVoiceIsOff: { [unowned self] isSavedCommute in
+                    self.remindersAskedFor.append(isSavedCommute)
+                    return self.voiceIsStillOff
+                },
                 isOnScreen: { [weak self] in self?.isOnScreen ?? true },
+                isPhoneLocked: { [weak self] in self?.isPhoneLocked ?? false },
+                isInTunnel: { [weak self] in self?.isInTunnel ?? false },
                 hush: { [weak self] in self?.isHushed = $0 },
                 isCharging: { [weak self] in self?.isCharging ?? true },
                 emergencyIsOpen: { [weak self] in self?.emergencyIsOpen ?? false }
@@ -415,6 +473,11 @@ final class DriveHarness {
             uiRoutes: uiRoutes,
             roads: roads,
             phoneRoutes: PhoneRouteFinder(directory: savedRoads),
+            liveTime: { [weak self] _, line in
+                guard let self else { return nil }
+                self.liveAsks.append((clock.now, line))
+                return self.liveSeconds
+            },
             makeEngine: { NavigationEngine(speech: guidanceSpeech, clock: { clock.now }) },
             network: DriveNetwork(
                 returns: { [weak self] in self?.networkReturns ?? 0 }, isConnected: { [weak self] in self?.isConnected ?? true }
@@ -472,6 +535,23 @@ final class DriveHarness {
             session.ingest(DriveTestRoad.fix(east: east, north: north, speed: speed, at: clock.now))
             east += speed
         }
+    }
+
+    /// Stands at one place with the app looking after the drive, as it does once a second.
+    func stand(at east: Double, north: Double = 0, seconds: Double, every step: Double = 5) {
+        var passed = 0.0
+        while passed < seconds {
+            clock.advance(step)
+            passed += step
+            session.ingest(DriveTestRoad.fix(east: east, north: north, speed: 0, at: clock.now))
+            session.housekeep()
+        }
+    }
+
+    /// Time passes without a position, as in a garage.
+    func wait(_ seconds: Double) {
+        clock.advance(seconds)
+        session.housekeep()
     }
 
     func arrive(lengthMeters: Double = 10_000) {

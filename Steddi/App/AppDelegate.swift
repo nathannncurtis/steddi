@@ -81,6 +81,16 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         ThemeModeEx.migrateLegacyIfNeeded()
         _ = ThemeEngine.shared
 
+        MainActor.assumeIsolated {
+            let context = modelContainer.mainContext
+            MeasurementUnit.chooseAtLaunch {
+                // A store that cannot be read may hold commutes, so it counts as history.
+                let commutes = (try? context.fetchCount(FetchDescriptor<Commute>())) ?? 1
+                let drives = (try? context.fetchCount(FetchDescriptor<DriveRecord>())) ?? 1
+                return commutes + drives > 0
+            }
+        }
+
         // Register media remote commands (play/pause/skip/seek) so phone nav and
         // CarPlay both route steering-wheel + Control Center input to the active
         // audio app (music-ducking spec).
@@ -94,11 +104,9 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         Task {
             // Categories are already registered synchronously above via
             // CommuteNotificationCenter.registerAllCategories(); here we only arm
-            // the first refresh if the user granted permission in a prior session.
+            // the first refresh, which the widget needs whether or not alerts are allowed.
             await commuteNotificationService.refreshAuthorizationStatus()
-            if commuteNotificationService.authorizationStatus == .authorized {
-                commuteNotificationService.scheduleBackgroundRefresh()
-            }
+            commuteNotificationService.scheduleBackgroundRefresh()
         }
 
         _ = NavigationStateManager.shared
@@ -116,14 +124,6 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
             SpeedCameraService.shared.configure(container: modelContainer)
             SpeedCameraService.shared.sweepExpiredReports()
 
-            // Reap any Live Activity left over from a prior session at launch,
-            // regardless of which scene type brings the process up. HomeView.onAppear
-            // also calls this, but a CarPlay-first cold launch never creates HomeView,
-            // so the launch-time sweep is what makes the documented guarantee true on
-            // that path. Self-guards on an empty activity set; a true cold launch has
-            // no in-memory active nav, so it can't end a legitimately-live activity.
-            LiveActivityService.shared.cleanupOrphanedActivities()
-
             // Same backstop for the home-screen widget: an OOM/watchdog kill
             // mid-drive leaves the App Group's kIsNavigating stuck true, so the
             // widget shows a phantom live nav. At launch we're not in a live
@@ -132,6 +132,10 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
             NavigationStateManager.shared.reconcileWidgetSessionAtLaunch()
 
             driveSession.attach()
+            // iOS may have brought the app back by itself after closing it mid-drive, with no screen
+            // to follow. The drive goes on with the Lock Screen card it had; any other card left is old.
+            LiveActivityService.shared.adoptLeftover()
+            if !driveSession.resumeAtLaunch() { LiveActivityService.shared.cleanupOrphanedActivities() }
             var moment = CalmMoment()
             ThemeEngine.shared.isCalm = { [driveSession] in
                 guard let engine = driveSession.drive?.engine, engine.isNavigating else { return nil }
@@ -149,6 +153,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     /// Called by the phone scene: UIKit does not call `applicationDidBecomeActive` in a scene-based app.
     func phoneSceneDidBecomeActive() {
         LiveActivityService.shared.restoreIfNeeded()
+        VoiceGuidanceService.shared.returnedToScreen()
         tripRoads.wake()
         Task {
             await commuteNotificationService.refreshIdleCommuteETA()

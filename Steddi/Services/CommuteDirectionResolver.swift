@@ -13,6 +13,10 @@ struct CommuteDirectionResolver {
     private static let proximityRadius: Double = 152
     /// Large work lots and side streets: close to one end while the other is much farther away.
     private static let nearbyRadius: Double = 600
+    /// Set hours that open this soon already count.
+    static let hoursAheadSeconds: TimeInterval = 60 * 60
+    /// This far from the usual leaving time still counts as leaving then.
+    static let habitSeconds = TimeInterval(CommuteNotificationService.learnedClusterGapMinutes * 60)
 
     static func resolve(
         commute: Commute,
@@ -21,7 +25,7 @@ struct CommuteDirectionResolver {
     ) -> Result {
         guard let origin = commute.origin, let destination = commute.destination else {
             return .ambiguous(
-                originName: commute.origin?.name ?? "Origin",
+                originName: commute.origin?.name ?? "Start",
                 destinationName: commute.destination?.name ?? "Destination"
             )
         }
@@ -35,43 +39,71 @@ struct CommuteDirectionResolver {
     }
 
     /// Direction for a start that cannot stop to ask first (Siri, CarPlay, a notification).
-    /// nil means nothing points either way, so show the direction picker.
+    /// nil means nothing points one way, so show the direction picker.
     static func startDirection(
         commute: Commute,
         currentLocation: CLLocation?,
-        now: Date = Date()
+        now: Date = Date(),
+        unfinished: UnfinishedDrive? = nil
     ) -> CommuteDirection? {
         guard !commute.needsPlace else { return nil }
-        if case .confident(let direction, _) = resolve(commute: commute, currentLocation: currentLocation, now: now) {
-            return direction
-        }
-        if let next = nextScheduledDirection(commute: commute, now: now) { return next }
-        guard let distances = currentLocation.flatMap({ endDistances(commute: commute, from: $0) }) else { return nil }
-        return distances.toDestination >= distances.toOrigin ? .originToDestination : .destinationToOrigin
+        return currentLocation.flatMap { directionLeavingNearbyEnd(commute: commute, from: $0) }
+            ?? directionAway(commute: commute, now: now, unfinished: unfinished)
     }
 
-    enum Pick {
-        case one(Commute)
-        /// Several fit equally well, so only the driver can say.
-        case several
+    /// The way to go from near neither end: on with an unfinished drive, then by the set hours, then by habit.
+    static func directionAway(commute: Commute, now: Date, unfinished: UnfinishedDrive?) -> CommuteDirection? {
+        if let unfinished, unfinished.commuteID == commute.id {
+            return unfinished.asks ? nil : unfinished.direction
+        }
+        let ways = [CommuteDirection.originToDestination, .destinationToOrigin]
+        let days = [-1, 0, 1].compactMap { Calendar.current.date(byAdding: .day, value: $0, to: now) }
+
+        let inHours = ways.filter { way in
+            let hasHours = way == .originToDestination
+                ? commute.scheduleToDestDays != nil : commute.scheduleToOriginDays != nil
+            return hasHours && days.contains { day in
+                guard let hours = CommuteNotificationService.scheduledDeparture(
+                    commute: commute, direction: way, day: day
+                ) else { return false }
+                return now >= hours.opens.addingTimeInterval(-hoursAheadSeconds) && now < hours.closes
+            }
+        }
+        if !inHours.isEmpty { return inHours.count == 1 ? inHours[0] : nil }
+
+        let trips = commute.trips ?? []
+        let byHabit = ways.filter { way in
+            days.contains { day in
+                CommuteNotificationService.learnedDepartureMinutes(
+                    commute: commute, trips: trips, direction: way, day: day
+                ).contains { minutes in
+                    let leaves = Calendar.current.startOfDay(for: day).addingTimeInterval(TimeInterval(minutes * 60))
+                    return abs(now.timeIntervalSince(leaves)) <= habitSeconds
+                }
+            }
+        }
+        return byHabit.count == 1 ? byHabit[0] : nil
     }
 
-    /// The commute a single button starts: the one with an end here, then the one whose schedule is on now, then
-    /// the first in `commutes` that can start.
-    static func pick(from commutes: [Commute], currentLocation: CLLocation?, now: Date = Date()) -> Pick? {
-        let startable = commutes.filter { !$0.needsPlace }
-        guard let first = startable.first else { return nil }
-        let here = startable.filter { commute in
-            currentLocation.flatMap { directionLeavingNearbyEnd(commute: commute, from: $0) } != nil
+    static func directionFromNearerEnd(commute: Commute, location: CLLocation) -> CommuteDirection? {
+        endDistances(commute: commute, from: location).map {
+            $0.toDestination >= $0.toOrigin ? .originToDestination : .destinationToOrigin
         }
-        if here.count == 1 { return .one(here[0]) }
-        let due = (here.isEmpty ? startable : here).filter { scheduledDirection(commute: $0, now: now) != nil }
-        if due.count == 1 { return .one(due[0]) }
-        return here.isEmpty && due.isEmpty ? .one(first) : .several
     }
 
     private static func directionLeavingNearbyEnd(commute: Commute, from location: CLLocation) -> CommuteDirection? {
-        guard let (toOrigin, toDestination) = endDistances(commute: commute, from: location) else { return nil }
+        guard let origin = commute.origin, let destination = commute.destination else { return nil }
+        return directionLeaving(from: location, origin: origin.coordinate, destination: destination.coordinate)
+    }
+
+    /// Nil when the driver is at neither end.
+    static func directionLeaving(
+        from location: CLLocation, origin: CLLocationCoordinate2D, destination: CLLocationCoordinate2D
+    ) -> CommuteDirection? {
+        let toOrigin = location.distance(from: CLLocation(latitude: origin.latitude, longitude: origin.longitude))
+        let toDestination = location.distance(
+            from: CLLocation(latitude: destination.latitude, longitude: destination.longitude)
+        )
         let near = min(toOrigin, toDestination), far = max(toOrigin, toDestination)
         guard far >= proximityRadius, near < proximityRadius || (near < nearbyRadius && far > near * 4) else { return nil }
         return toOrigin < toDestination ? .originToDestination : .destinationToOrigin
@@ -143,46 +175,5 @@ struct CommuteDirectionResolver {
             // start == end: zero-length window, never active.
             return false
         }
-    }
-
-    /// The direction of the next upcoming schedule window after `now`.
-    /// Used when no schedule window is currently active and there's no
-    /// location fix — "which way is this person going next?"
-    static func nextScheduledDirection(
-        commute: Commute,
-        now: Date = Date()
-    ) -> CommuteDirection? {
-        let cal = Calendar.current
-
-        let rules: [(days: String?, startHour: Int?, direction: CommuteDirection)] = [
-            (commute.scheduleToDestDays, commute.scheduleToDestStartHour, .originToDestination),
-            (commute.scheduleToOriginDays, commute.scheduleToOriginStartHour, .destinationToOrigin)
-        ]
-
-        var best: (start: Date, direction: CommuteDirection)?
-
-        for rule in rules {
-            guard let daysStr = rule.days, let startHour = rule.startHour else { continue }
-            let days = Set(daysStr.split(separator: ",").compactMap { Int($0) })
-            guard !days.isEmpty else { continue }
-
-            // Find this rule's next window start within the coming week.
-            for dayOffset in 0...7 {
-                guard let day = cal.date(byAdding: .day, value: dayOffset, to: now),
-                      days.contains(cal.component(.weekday, from: day)),
-                      let start = cal.date(bySettingHour: startHour, minute: 0, second: 0, of: day),
-                      start > now else { continue }
-                if let current = best {
-                    if start < current.start {
-                        best = (start, rule.direction)
-                    }
-                } else {
-                    best = (start, rule.direction)
-                }
-                break
-            }
-        }
-
-        return best?.direction
     }
 }

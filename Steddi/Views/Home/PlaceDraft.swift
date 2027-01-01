@@ -1,5 +1,4 @@
 import CoreLocation
-import MapKit
 import SwiftData
 
 /// A place being named and given an icon, before it is saved.
@@ -60,17 +59,5 @@ struct PlaceDraft {
             context.delete(place)
             throw error
         }
-    }
-}
-
-enum PlaceLookup {
-    /// What Apple calls a spot on the map. Nil without a connection.
-    @MainActor
-    static func at(_ coordinate: CLLocationCoordinate2D) async -> (name: String, address: String?)? {
-        let location = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
-        guard let request = MKReverseGeocodingRequest(location: location),
-              let item = try? await request.mapItems.first else { return nil }
-        let address = item.addressRepresentations?.fullAddress(includingRegion: false, singleLine: true)
-        return (item.name ?? "", address)
     }
 }

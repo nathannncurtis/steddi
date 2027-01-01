@@ -63,10 +63,23 @@ enum MeasurementUnit: String, CaseIterable, Identifiable {
         "\(speedValue(mph: mph)) \(speedAbbreviation)"
     }
 
+    static let defaultsKey = "steddi.units"
+
+    /// Until the driver picks a unit, it is the one the iPhone uses. Someone with commutes or
+    /// drives has been reading miles and keeps them.
+    static func chooseAtLaunch(
+        in defaults: UserDefaults = .standard, system: Locale.MeasurementSystem = Locale.current.measurementSystem,
+        hasHistory: () -> Bool
+    ) {
+        guard defaults.string(forKey: defaultsKey) == nil else { return }
+        let unit: MeasurementUnit = system == .metric && !hasHistory() ? .kilometers : .miles
+        defaults.set(unit.rawValue, forKey: defaultsKey)
+    }
+
     /// The user's persisted unit preference (AppStorage key "steddi.units"),
     /// defaulting to miles. Usable from non-SwiftUI contexts like CarPlay.
     static var current: MeasurementUnit {
-        let raw = UserDefaults.standard.string(forKey: "steddi.units") ?? MeasurementUnit.miles.rawValue
+        let raw = UserDefaults.standard.string(forKey: defaultsKey) ?? MeasurementUnit.miles.rawValue
         return MeasurementUnit(rawValue: raw) ?? .miles
     }
 
@@ -89,41 +102,17 @@ enum MeasurementUnit: String, CaseIterable, Identifiable {
         return "\(Int(whole)) \(abbreviation)"
     }
 
-    /// Distance to the next maneuver, rounded the way a driver reads it: steps of 10 then 50 in
-    /// the short range, then tenths of the unit. A steady number, not one that changes every fix.
-    func formatManeuverDistance(meters: Double) -> String {
-        let distance = max(0, meters)
-        switch self {
-        case .miles:
-            let feet = distance * 3.28084
-            if feet < 100 { return "\(Int((feet / 10).rounded() * 10)) ft" }
-            if feet < 1000 { return "\(Int((feet / 50).rounded() * 50)) ft" }
-        case .kilometers:
-            if distance < 100 { return "\(Int((distance / 10).rounded() * 10)) m" }
-            if distance < 1000 { return "\(Int((distance / 50).rounded() * 50)) m" }
-        }
-        return formatNavDistance(meters: max(distance, 160))
-    }
+    /// The distance to a turn. The same number as everywhere else.
+    func formatManeuverDistance(meters: Double) -> String { formatNavDistance(meters: meters) }
 
-    /// Distance left to the destination. At its end it counts in the steps of `formatManeuverDistance`.
-    func formatTripDistance(meters: Double) -> String {
-        meters < 160 ? formatManeuverDistance(meters: meters) : formatNavDistance(meters: meters)
-    }
-
-    /// Turn-by-turn distance string with a short-range sub-unit (feet for miles,
-    /// meters for kilometers): "350 ft" / "0.3 mi" / "11 mi" — or "150 m" /
-    /// "0.3 km" / "11 km". The single source for the nav HUD / Live Activity /
-    /// route-preview distance readouts, which previously hardcoded imperial.
-    /// Rounding bands match the prior imperial behavior exactly.
+    /// Every distance a driver reads: "50 ft", "350 ft", "0.3 mi", "11 mi", or "50 m", "350 m",
+    /// "1.5 km", "11 km". Steps of 10 under 100 and of 50 under 1,000 keep the number steady.
     func formatNavDistance(meters: Double) -> String {
-        // Short range: feet (miles) or whole meters (km). 160 m is the imperial
-        // ~500 ft hand-off the readout has always used; keep it for both so the
-        // band boundary doesn't shift for existing (mile) users.
-        if meters < 160 {
-            switch self {
-            case .miles: return "\(Int(meters * 3.281)) ft"
-            case .kilometers: return "\(Int(meters.rounded())) m"
-            }
+        let meters = max(0, meters)
+        let short = self == .miles ? meters * 3.28084 : meters
+        if short < 1000 {
+            let step: Double = short < 100 ? 10 : 50
+            return "\(Int((short / step).rounded() * step)) \(self == .miles ? "ft" : "m")"
         }
         let value = meters / metersPerUnit
         // Decide whole-vs-decimal off the value as it would RENDER at one decimal,
