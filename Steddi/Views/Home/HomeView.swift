@@ -249,8 +249,8 @@ struct HomeView: View {
             locationService.startUpdating()
             migrateExistingPinsToCategories()
             CommuteEditing.updateAutomaticNames(in: modelContext)
-            checkMilestoneDonation()
             syncDrivePresentation()
+            checkMilestoneDonation()
             consumePresentationRoute()
         }
         .onChange(of: PendingRouteSaveStore.shared.version) { _, _ in
@@ -723,7 +723,7 @@ struct HomeView: View {
 
         // Trigger if 30+ days since install or 50+ trips
         let daysSinceInstall = now - appInstalledAt
-        let startPending = session.phase != .idle
+        let startPending = isBusy
             || pendingCommuteStart.pending != nil
             || pendingUIRoute.pending != nil
         if !startPending, daysSinceInstall >= thirtyDays || commuteTrips.count >= 50 {
@@ -745,8 +745,12 @@ struct HomeView: View {
     /// Nothing may lie over a drive that starts, except a form that is half filled in.
     private func closePages() {
         search.close()
+        session.closePreview()
         showDirectionPicker = false
         showMilestoneDonation = false
+        placeDeletion = nil
+        tripDeletion = nil
+        problem = nil
         closesPagesAfterForm = forms.isOpen
         guard !closesPagesAfterForm else { return }
         showSettings = false
@@ -863,6 +867,7 @@ struct HomeView: View {
         ) else { return false }
         if id != postArrivalDrive?.id {
             guard let drive = record(of: id) else { return postArrivalDrive != nil }
+            if tapped != nil { closePages() }
             postArrivalDrive = drive
         }
         session.clearRouteSaveOffer()
@@ -1415,9 +1420,11 @@ struct HomeView: View {
         leftAt = nil
         switch route {
         case .showPlaces:
+            closePages()
             withAnimation(TransitionKit.quickFade) { sheetTab = .places }
         case .search(let query):
             guard !isNavigating else { return }
+            closePages()
             withAnimation(TransitionKit.quickFade) {
                 search.open(asking: query, near: locationService.currentLocation?.coordinate) {
                     PlaceSearch.kept(in: modelContext)
