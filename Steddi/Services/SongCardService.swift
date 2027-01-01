@@ -54,6 +54,7 @@ struct SpotifyPacing {
     static let interval: TimeInterval = 30
     static let afterEnd: TimeInterval = 1.5
     static let shortest: TimeInterval = 5
+    static let checksAfterSkip = 2
     /// Waits after answers with nothing to show. The first is short because Spotify can hear of a start late.
     static let waitsWithoutSong: [TimeInterval] = [5, 30, 60, 120]
 
@@ -61,6 +62,7 @@ struct SpotifyPacing {
     private var lastAsk: Date?
     private var blockedUntil: Date?
     private var misses = 0
+    private var quickChecks = 0
 
     func isDue(at now: Date) -> Bool {
         guard let next, now >= next else { return false }
@@ -73,14 +75,24 @@ struct SpotifyPacing {
         next = max(now, lastAsk?.addingTimeInterval(Self.shortest) ?? now)
     }
 
+    /// The driver may have changed the song while the map was away.
+    mutating func cameBack(at now: Date) {
+        guard let next else { return }
+        self.next = min(next, max(now, lastAsk?.addingTimeInterval(Self.shortest) ?? now))
+    }
+
     mutating func asked(at now: Date) {
         lastAsk = now
         next = nil
     }
 
-    mutating func found(remaining: TimeInterval, at now: Date) {
+    /// Someone who skips a song often skips the next one too.
+    mutating func found(remaining: TimeInterval, isSkip: Bool = false, at now: Date) {
         misses = 0
-        next = now.addingTimeInterval(min(Self.interval, max(Self.shortest, remaining + Self.afterEnd)))
+        if isSkip { quickChecks = Self.checksAfterSkip }
+        let interval = quickChecks > 0 ? Self.shortest : Self.interval
+        quickChecks = max(0, quickChecks - 1)
+        next = now.addingTimeInterval(min(interval, max(Self.shortest, remaining + Self.afterEnd)))
     }
 
     mutating func foundNothing(at now: Date) {
@@ -160,6 +172,7 @@ final class SongCardService {
     @ObservationIgnored private var emptyAnswers = 0
     @ObservationIgnored private var pacing = SpotifyPacing()
     @ObservationIgnored private var wasOtherAppHeard = false
+    @ObservationIgnored private var wasOnScreen = true
     @ObservationIgnored private var artworkURL: URL?
     @ObservationIgnored private var screens: [Screen: @MainActor () -> Bool] = [:]
     @ObservationIgnored private var ticking: Task<Void, Never>?
@@ -213,7 +226,7 @@ final class SongCardService {
         observeMusic(true)
         ticking = Task { [weak self] in
             while !Task.isCancelled {
-                if let self, self.screens.values.contains(where: { $0() }) { self.tick() }
+                if let self { self.beat(isOnScreen: self.screens.values.contains { $0() }) }
                 try? await Task.sleep(for: .seconds(1))
             }
         }
@@ -249,6 +262,14 @@ final class SongCardService {
     }
 
     // MARK: - Every second
+
+    func beat(isOnScreen: Bool) {
+        if isOnScreen {
+            if !wasOnScreen { pacing.cameBack(at: now()) }
+            tick()
+        }
+        wasOnScreen = isOnScreen
+    }
 
     func tick() {
         guard isWanted() else { return clear() }
@@ -375,13 +396,16 @@ final class SongCardService {
     private func show(_ playback: SpotifyPlayback, at now: Date) {
         spotifyGap = nil
         emptyAnswers = 0
+        let isSkip = song.map {
+            $0.source == .spotify && $0.title != playback.title && $0.duration - $0.elapsed(at: now) > CardSong.overrun
+        } ?? false
         let isSameArtwork = playback.artworkURL == artworkURL
         song = CardSong(
             source: .spotify, title: playback.title, artist: playback.artist,
             artwork: isSameArtwork ? song?.artwork : nil,
             duration: playback.duration, measuredElapsed: playback.elapsed, measuredAt: now
         )
-        pacing.found(remaining: playback.duration - playback.elapsed, at: now)
+        pacing.found(remaining: playback.duration - playback.elapsed, isSkip: isSkip, at: now)
         guard !isSameArtwork || song?.artwork == nil else { return }
         artworkURL = playback.artworkURL
         artworkLoad?.cancel()

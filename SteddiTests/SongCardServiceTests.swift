@@ -337,6 +337,41 @@ struct SongCardServiceTests {
         #expect(world.service.song == nil)
     }
 
+    @Test("Back on the map after skipping a song elsewhere, the new one shows at once")
+    func skipWhileAway() async {
+        world.playOtherApp()
+        world.answer = .success(playback(elapsed: 0, duration: 300))
+        await world.seconds(6)
+        #expect(world.asked == 1)
+        world.service.beat(isOnScreen: false)
+        world.answer = .success(playback("Next", elapsed: 3, duration: 300))
+        world.service.beat(isOnScreen: true)
+        await world.service.asking?.value
+        #expect(world.asked == 2)
+        #expect(world.service.song?.title == "Next")
+
+        world.service.beat(isOnScreen: false)
+        world.service.beat(isOnScreen: true)
+        await world.service.asking?.value
+        #expect(world.asked == 2)
+    }
+
+    @Test("After a skip Spotify is asked twice more, five seconds apart, then at the usual pace")
+    func afterSkip() async {
+        world.playOtherApp()
+        world.answer = .success(playback(elapsed: 0, duration: 300))
+        await world.seconds(1)
+        world.answer = .success(playback("Next", elapsed: 0, duration: 300))
+        await world.seconds(30)
+        #expect(world.asked == 2)
+        await world.seconds(5)
+        #expect(world.asked == 3)
+        await world.seconds(5)
+        #expect(world.asked == 4)
+        await world.seconds(28)
+        #expect(world.asked == 4)
+    }
+
     /// A drive of this many seconds, after which the screens are gone.
     private func drive(_ seconds: Int, then more: () async -> Void = {}) async {
         world.service.start(isOnScreen: { false })
