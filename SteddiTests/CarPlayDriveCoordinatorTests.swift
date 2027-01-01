@@ -170,7 +170,8 @@ struct CarPlayDriveCoordinatorTests {
     private func leaveRoute(_ h: DriveHarness, _ car: CarPlayDriveCoordinator) async {
         h.drive(from: 0, to: 260)
         car.start()
-        h.fetcher.onCall = { car.refresh() }
+        // The car holds the drive, and the drive holds the fetcher.
+        h.fetcher.onCall = { [weak car] in car?.refresh() }
         h.drive(from: 273, to: 520, north: 150)
         car.refresh()
         for _ in 0..<100 where h.session.recoveryTask == nil { await Task.yield() }
