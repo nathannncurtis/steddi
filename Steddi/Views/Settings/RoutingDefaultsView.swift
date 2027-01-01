@@ -5,6 +5,7 @@ import SwiftData
 struct RoutingDefaultsView: View {
     @Environment(\.modelContext) private var modelContext
     @Query(filter: #Predicate<NoGoZone> { $0.isGlobal }) private var globalNoGoZones: [NoGoZone]
+    @Query private var commutes: [Commute]
 
     @AppStorage(RerouteDefaults.thresholdKey) private var percentage = RerouteDefaults.standardPercentage
     @AppStorage(RerouteDefaults.floorKey) private var floorMinutes = RerouteDefaults.standardFloorMinutes
@@ -29,7 +30,8 @@ struct RoutingDefaultsView: View {
                 Toggle("Avoid tolls", isOn: $avoidsTolls)
                 Toggle("Avoid highways", isOn: $avoidsHighways)
             } footer: {
-                Text("A commute can choose differently on its own page.")
+                Text(["A commute can choose differently on its own page.", SavedRouteNotes.avoidance(commutes)]
+                    .compactMap { $0 }.joined(separator: " "))
             }
 
             Section {
@@ -41,6 +43,8 @@ struct RoutingDefaultsView: View {
                 }
             } header: {
                 Text("Reroute Suggestions")
+            } footer: {
+                if let note = SavedRouteNotes.suggestions(commutes) { Text(note) }
             }
 
             Section {
@@ -93,6 +97,24 @@ struct RoutingDefaultsView: View {
             ThresholdExplainerView(settings: RerouteDefaults(percentage: percentage, floorMinutes: floorMinutes))
                 .presentationDetents([.medium, .large])
         }
+    }
+}
+
+/// What the saved routes mean for these settings. Each line is there only while it is true.
+@MainActor
+enum SavedRouteNotes {
+    static func avoidance(_ commutes: [Commute]) -> String? {
+        commutes.contains { !$0.orderedRoutes.isEmpty } ? "Routes you saved are driven as saved." : nil
+    }
+
+    static func suggestions(_ commutes: [Commute]) -> String? {
+        let canSuggest = commutes.contains { commute in
+            [CommuteDirection.originToDestination, .destinationToOrigin].contains {
+                commute.drivableRoutes(for: $0).count > 1
+            }
+        }
+        return canSuggest
+            ? nil : "Only other routes you saved for the same commute are suggested. None has a second one yet."
     }
 }
 

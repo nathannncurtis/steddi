@@ -43,6 +43,8 @@ struct TripEditorView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
     @AppStorage("accentColor") private var accentColor = "lavender"
+    @AppStorage(RoutePreferenceDefaultsKey.avoidsTolls) private var defaultAvoidsTolls = false
+    @AppStorage(RoutePreferenceDefaultsKey.avoidsHighways) private var defaultAvoidsHighways = false
     @AppStorage(ThemeModeEx.defaultsKey) private var themeModeEx: String = ThemeModeEx.dynamic.rawValue
 
     @Environment(DriveSession.self) private var session: DriveSession?
@@ -95,8 +97,14 @@ struct TripEditorView: View {
             }
 
             Section("Route Preferences") {
-                AvoidancePicker(title: "Tolls", choice: $trip.avoidsTolls, inherited: "Use Settings")
-                AvoidancePicker(title: "Highways", choice: $trip.avoidsHighways, inherited: "Use Settings")
+                AvoidancePicker(
+                    title: "Tolls", choice: $trip.avoidsTolls,
+                    inherited: "Same as Settings (\(defaultAvoidsTolls ? "avoid" : "allow"))"
+                )
+                AvoidancePicker(
+                    title: "Highways", choice: $trip.avoidsHighways,
+                    inherited: "Same as Settings (\(defaultAvoidsHighways ? "avoid" : "allow"))"
+                )
             }
 
             Section {

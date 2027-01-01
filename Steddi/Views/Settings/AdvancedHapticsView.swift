@@ -2,6 +2,7 @@ import SwiftUI
 
 struct AdvancedHapticsView: View {
     @AppStorage("accentColor") private var accentColor = "lavender"
+    @State private var asksToReset = false
     @State private var intensities: [HapticEvent: Double] = Dictionary(
         uniqueKeysWithValues: HapticEvent.allCases.map { ($0, HapticService.shared.intensity(for: $0)) }
     )
@@ -14,27 +15,37 @@ struct AdvancedHapticsView: View {
                     eventRow(event)
                 }
             } header: {
-                Text("Event Intensities")
+                Text("Strength")
             } footer: {
-                Text("Adjust how strong each haptic feels. Tap the hand to try it at the current intensity.")
+                Text("Set how strong each one feels. Tap the hand to try it.")
             }
 
             Section {
                 Button {
-                    HapticService.shared.resetIntensitiesToDynamicDefaults()
-                    for event in HapticEvent.allCases {
-                        intensities[event] = event.dynamicDefault
-                    }
-                    HapticService.shared.preview(.uiToggle)
+                    asksToReset = true
                 } label: {
                     Label("Reset to Dynamic defaults", systemImage: "arrow.counterclockwise")
                 }
+                .confirmationDialog(
+                    "Reset every strength?", isPresented: $asksToReset, titleVisibility: .visible
+                ) {
+                    Button("Reset", role: .destructive, action: reset)
+                    Button("Cancel", role: .cancel) {}
+                }
             } footer: {
-                Text("Dynamic defaults scale each event by how urgent it is — gentle for UI taps, strong for arrival.")
+                Text("Dynamic goes by how urgent each one is: gentle for button taps, strong for arrival.")
             }
         }
-        .navigationTitle("Fine-tune Haptics")
+        .navigationTitle("Fine-tune haptics")
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func reset() {
+        HapticService.shared.resetIntensitiesToDynamicDefaults()
+        for event in HapticEvent.allCases {
+            intensities[event] = event.dynamicDefault
+        }
+        HapticService.shared.preview(.uiToggle)
     }
 
     private func eventRow(_ event: HapticEvent) -> some View {
@@ -77,7 +88,7 @@ struct AdvancedHapticsView: View {
                 }
             )
             .tint(SteddiTheme.accent)
-            .accessibilityLabel("\(event.displayName) intensity")
+            .accessibilityLabel("\(event.displayName) strength")
             .accessibilityValue(intensityLabel(intensity))
         }
         .padding(.vertical, 4)

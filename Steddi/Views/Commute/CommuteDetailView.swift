@@ -443,7 +443,7 @@ struct CommuteDetailView: View {
 
     private var alertsSection: some View {
         Section {
-            Toggle("Leave-early alerts", isOn: $commute.notificationsEnabled)
+            Toggle("Commute alerts", isOn: $commute.notificationsEnabled)
                 .onChange(of: commute.notificationsEnabled) { _, isOn in
                     if isOn { askForAlertsIfNeeded() }
                 }

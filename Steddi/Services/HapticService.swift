@@ -13,12 +13,12 @@ enum HapticEvent: String, CaseIterable, Identifiable {
 
     var displayName: String {
         switch self {
-        case .turnApproaching: return "Turn Approaching"
+        case .turnApproaching: return "Turn approaching"
         case .rerouteSuggestion: return "Rerouting"
         case .arrival: return "Arrival"
-        case .uiToggle: return "UI Interactions"
-        case .roadConditionAlert: return "Road Condition Alert"
-        case .speedCameraAlert: return "Speed Camera Alert"
+        case .uiToggle: return "Button taps"
+        case .roadConditionAlert: return "Road condition alert"
+        case .speedCameraAlert: return "Speed camera alert"
         }
     }
 
