@@ -8,11 +8,14 @@ struct PhoneRoute: Sendable {
     let seconds: TimeInterval
     /// From the end of the route to the place asked for, when no saved road goes nearer.
     let metersShort: Double
+    /// Where the last toll road on it ends; nil when the saved roads show none.
+    var lastTollMeters: Double?
 
     var fetched: FetchedRoute {
         FetchedRoute(
             polyline: polyline, steps: steps, expectedTravelTime: seconds,
-            distance: RouteGeometry.cumulativeDistances(polyline).last ?? 0, name: "", mkRoute: nil
+            distance: RouteGeometry.cumulativeDistances(polyline).last ?? 0, name: "", mkRoute: nil,
+            lastTollMeters: lastTollMeters
         )
     }
 }
@@ -185,7 +188,8 @@ final class PhoneRouteFinder: PhoneRouteFinding {
             polyline: synthesis.coordinates,
             steps: WayBackSearch.clearOfStart(synthesis.steps, on: synthesis.coordinates),
             seconds: synthesis.freeFlowSeconds + LegSearch.delaySeconds([found], in: graph),
-            metersShort: RouteGeometry.haversineDistance(from: end, to: trip.to)
+            metersShort: RouteGeometry.haversineDistance(from: end, to: trip.to),
+            lastTollMeters: StepSynthesizer.lastTollMeters(found, in: graph)
         )
     }
 

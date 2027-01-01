@@ -728,6 +728,35 @@ struct CameraAlertDebounceTests {
         #expect(fireCount == 1)
     }
 
+    @Test("Standing at a light, the distance to the camera holds still")
+    func distanceHoldsWhileStanding() {
+        let engine = NavigationEngine()
+        let polyline = straightRoute(segments: 20)
+        engine.startNavigation(polyline: polyline, steps: silentSteps(along: polyline))
+        let spot = CLLocationCoordinate2D(latitude: 33.005, longitude: -117.0)
+        var meters = 200.0
+        engine.speedCameraProvider = { _, _ in
+            [SpeedCameraAlert(alertID: "cam-1", kind: .speedCamera, coordinate: spot, distanceMeters: meters)]
+        }
+        func stand(from: Int, to: Int) {
+            for second in from..<to {
+                engine.updateLocation(CLLocation(
+                    coordinate: CLLocationCoordinate2D(latitude: 33.002, longitude: -117.0), altitude: 0,
+                    horizontalAccuracy: 5, verticalAccuracy: 5, course: 0, speed: 0,
+                    timestamp: Date(timeIntervalSince1970: 1_750_000_000 + Double(second))
+                ))
+            }
+        }
+        stand(from: 0, to: 5)
+        #expect(engine.approachingCamera?.distanceMeters == 200)
+        meters = 192
+        stand(from: 5, to: 7)
+        #expect(engine.approachingCamera?.distanceMeters == 200)
+        meters = 180
+        stand(from: 7, to: 8)
+        #expect(engine.approachingCamera?.distanceMeters == 180)
+    }
+
     @Test("The approaching-camera banner state tracks and clears with range")
     func bannerStateTracksRange() {
         let engine = NavigationEngine()

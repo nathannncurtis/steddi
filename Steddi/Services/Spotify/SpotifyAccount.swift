@@ -9,6 +9,17 @@ enum SpotifyProblem: Error, Equatable {
     case notAllowed
     case wait(TimeInterval)
     case unavailable
+    /// The phone had no connection, so the request never reached Spotify.
+    case offline
+
+    private static let offlineCodes: Set<URLError.Code> = [
+        .notConnectedToInternet, .cannotFindHost, .dnsLookupFailed, .cannotConnectToHost,
+        .dataNotAllowed, .internationalRoamingOff
+    ]
+
+    static func sending(_ error: Error) -> SpotifyProblem {
+        (error as? URLError).map { offlineCodes.contains($0.code) } == true ? .offline : .unavailable
+    }
 }
 
 typealias SpotifyTransport = @MainActor (URLRequest) async throws -> (Data, HTTPURLResponse)
@@ -25,6 +36,8 @@ final class SpotifyAccount {
         var access: String
         var refresh: String
         var expires: Date
+        /// When the driver signed in. Nil for a connection from before this was kept.
+        var connected: Date?
     }
 
     /// What the Keychain holds. No tokens means Spotify ended the connection.
@@ -63,6 +76,9 @@ final class SpotifyAccount {
     }()
 
     private(set) var status = Status.notConnected
+    /// Spotify ends a connection this long after the sign-in, and renewing does not extend it.
+    static let lifetime: TimeInterval = 180 * 24 * 60 * 60
+    private(set) var connectedUntil: Date?
     private(set) var isConnecting = false
     /// Why the last try to connect did not work, in words for the driver.
     private(set) var connectProblem: String?
@@ -73,7 +89,9 @@ final class SpotifyAccount {
     @ObservationIgnored private let vault: any SecretVault
     @ObservationIgnored private let transport: SpotifyTransport
     @ObservationIgnored private let now: () -> Date
-    @ObservationIgnored private var tokens: Tokens?
+    @ObservationIgnored private var tokens: Tokens? {
+        didSet { connectedUntil = tokens?.connected?.addingTimeInterval(Self.lifetime) }
+    }
     @ObservationIgnored private var hasRead = false
     @ObservationIgnored private var hasUnsavedTokens = false
     @ObservationIgnored private var renewal: Task<String, Error>?
@@ -124,7 +142,7 @@ final class SpotifyAccount {
             connection += 1
             renewal = nil
             hasRead = true
-            keep(makeTokens(from: answer, refresh: refresh))
+            keep(makeTokens(from: answer, refresh: refresh, connected: now()))
         } catch SpotifySignIn.Problem.refused {
             connectProblem = "Spotify wasn't connected."
         } catch SpotifySignIn.Problem.unexpectedCallback {
@@ -198,7 +216,7 @@ final class SpotifyAccount {
                 "grant_type": "refresh_token", "refresh_token": old.refresh, "client_id": clientID ?? ""
             ])
             guard attempt == connection else { throw SpotifyProblem.notConnected }
-            keep(makeTokens(from: answer, refresh: answer.refreshToken ?? old.refresh))
+            keep(makeTokens(from: answer, refresh: answer.refreshToken ?? old.refresh, connected: old.connected))
             return answer.accessToken
         } catch SpotifyProblem.accessLost {
             guard attempt == connection else { throw SpotifyProblem.notConnected }
@@ -212,7 +230,13 @@ final class SpotifyAccount {
         request.httpMethod = "POST"
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
         request.httpBody = Data(Self.form(fields).utf8)
-        guard let (data, response) = try? await transport(request) else { throw SpotifyProblem.unavailable }
+        let sent: (Data, HTTPURLResponse)
+        do {
+            sent = try await transport(request)
+        } catch {
+            throw SpotifyProblem.sending(error)
+        }
+        let (data, response) = sent
         tokenStatus = response.statusCode
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
@@ -235,8 +259,11 @@ final class SpotifyAccount {
             .joined(separator: "&")
     }
 
-    private func makeTokens(from answer: TokenAnswer, refresh: String) -> Tokens {
-        Tokens(access: answer.accessToken, refresh: refresh, expires: now().addingTimeInterval(answer.expiresIn))
+    private func makeTokens(from answer: TokenAnswer, refresh: String, connected: Date?) -> Tokens {
+        Tokens(
+            access: answer.accessToken, refresh: refresh, expires: now().addingTimeInterval(answer.expiresIn),
+            connected: connected
+        )
     }
 
     // MARK: - Keychain

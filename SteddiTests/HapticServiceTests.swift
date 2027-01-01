@@ -35,7 +35,6 @@ final class HapticServiceIntensityTests {
         #expect(HapticEvent.rerouteSuggestion.dynamicDefault == 0.6)
         #expect(HapticEvent.arrival.dynamicDefault == 1.0)
         #expect(HapticEvent.uiToggle.dynamicDefault == 0.2)
-        #expect(HapticEvent.alert.dynamicDefault == 0.7)
     }
 
     @Test("Dynamic defaults are all within 0...1")
@@ -72,7 +71,7 @@ final class HapticServiceIntensityTests {
 
         service.setIntensity(0.1, for: .uiToggle)
 
-        #expect(service.intensity(for: .alert) == HapticEvent.alert.dynamicDefault)
+        #expect(service.intensity(for: .speedCameraAlert) == HapticEvent.speedCameraAlert.dynamicDefault)
         #expect(service.intensity(for: .rerouteSuggestion) == HapticEvent.rerouteSuggestion.dynamicDefault)
     }
 
@@ -91,18 +90,18 @@ final class HapticServiceIntensityTests {
     func writeClampsHigh() {
         let service = HapticService(defaults: defaults)
 
-        service.setIntensity(1.7, for: .alert)
+        service.setIntensity(1.7, for: .speedCameraAlert)
 
-        #expect(service.intensity(for: .alert) == 1.0)
+        #expect(service.intensity(for: .speedCameraAlert) == 1.0)
     }
 
     @Test("Write below 0 clamps to 0")
     func writeClampsLow() {
         let service = HapticService(defaults: defaults)
 
-        service.setIntensity(-0.4, for: .alert)
+        service.setIntensity(-0.4, for: .speedCameraAlert)
 
-        #expect(service.intensity(for: .alert) == 0)
+        #expect(service.intensity(for: .speedCameraAlert) == 0)
     }
 
     @Test("Out-of-range stored value clamps on read")

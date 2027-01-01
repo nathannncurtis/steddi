@@ -128,6 +128,17 @@ struct RouteRoadTrack: Sendable {
         RouteGeometry.bearing(atDistance: along, polyline: polyline, cumulative: cumulative)
     }
 
+    /// Where the tunnel at `along` ends, nil outside one. A road cut into pieces is one tunnel.
+    func tunnelEnd(at along: Double) -> Double? {
+        guard isInTunnel(at: along) else { return nil }
+        var end = along
+        for tunnel in tunnels.sorted(by: { $0.lowerBound < $1.lowerBound })
+        where tunnel.upperBound > end && tunnel.lowerBound <= end + Self.tunnelMarginMeters {
+            end = tunnel.upperBound
+        }
+        return end
+    }
+
     func isInTunnel(at along: Double) -> Bool {
         tunnels.contains {
             along >= $0.lowerBound - Self.tunnelMarginMeters && along <= $0.upperBound + Self.tunnelMarginMeters

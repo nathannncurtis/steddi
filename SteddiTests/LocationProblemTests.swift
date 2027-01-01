@@ -28,4 +28,13 @@ struct LocationProblemTests {
         }
         #expect(LocationProblem.waiting.message == "Your location is not available yet. Try again in a moment.")
     }
+
+    @Test("On the phone itself the words leave the iPhone out")
+    func phoneWording() {
+        for problem in [LocationProblem.off, .restricted, .notAsked, .approximate, .waiting] {
+            #expect(!problem.phoneMessage.contains("iPhone"))
+            #expect(!problem.phoneMessage.isEmpty)
+        }
+        #expect(NavGPS.off.notice == "Location is off")
+    }
 }

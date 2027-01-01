@@ -5,6 +5,7 @@ struct RoutePreviewView: View {
     let preview: DrivePreview
     let onStart: (Int) -> Void
     let onCancel: () -> Void
+    let onSelect: (Int) -> Void
     /// Back after a while away: shows newer routes and says where the picked one went, or nil.
     let onReturn: (Int) async -> Int?
 
@@ -17,11 +18,12 @@ struct RoutePreviewView: View {
 
     init(
         preview: DrivePreview, onStart: @escaping (Int) -> Void, onCancel: @escaping () -> Void,
-        onReturn: @escaping (Int) async -> Int?
+        onSelect: @escaping (Int) -> Void, onReturn: @escaping (Int) async -> Int?
     ) {
         self.preview = preview
         self.onStart = onStart
         self.onCancel = onCancel
+        self.onSelect = onSelect
         self.onReturn = onReturn
         _choices = State(initialValue: RouteChoices(preview))
     }
@@ -55,6 +57,7 @@ struct RoutePreviewView: View {
             }
         }
         .preferredColorScheme(resolvedColorScheme)
+        .onChange(of: selectedIndex) { onSelect(selectedIndex) }
         .onAppear { choices.times.load() }
         .onDisappear { choices.times.cancel() }
         .onChange(of: preview.foundAt) {
@@ -241,7 +244,7 @@ struct RoutePreviewView: View {
             RoutePreviewIndicator(
                 symbol: SteddiRoutePrefBadge.symbol(for: $0),
                 label: $0,
-                tone: $0.hasPrefix("Avoiding") || $0.hasPrefix("Goes around") ? .active : .content
+                tone: $0.hasPrefix("Avoiding") ? .active : .content
             )
         }
     }
@@ -254,7 +257,7 @@ struct RoutePreviewView: View {
         let isActive = indicator.tone == .active
         return HStack(spacing: 6) {
             Image(systemName: indicator.symbol)
-                .font(.system(size: 12, weight: .semibold))
+                .font(SteddiTheme.text(12, .semibold))
             Text(indicator.label)
                 .font(SteddiTheme.body(13, highContrast: highContrast))
                 .lineLimit(1)
@@ -284,7 +287,7 @@ struct RoutePreviewView: View {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .font(.caption2)
                             .foregroundStyle(SteddiTheme.warmRedText)
-                            .accessibilityLabel("Passes through a no-go zone")
+                            .accessibilityHidden(true)
                     }
                     Text(preview.choiceName(index))
                         .font(SteddiTheme.body(13, highContrast: highContrast))
@@ -294,17 +297,23 @@ struct RoutePreviewView: View {
                     .font(SteddiTheme.mono(14))
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
+                if let note = routes[index].zoneNote {
+                    Text(note.label)
+                        .font(SteddiTheme.body(11, highContrast: highContrast))
+                        .lineLimit(1)
+                        .frame(maxWidth: 180)
+                }
             }
             .frame(minWidth: 84, maxWidth: 190)
             .foregroundStyle(isSelected ? SteddiTheme.textPrimary : SteddiTheme.textMuted(highContrast: highContrast))
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
             .background(
-                RoundedRectangle(cornerRadius: 12)
+                RoundedRectangle(cornerRadius: SteddiTheme.radiusButton)
                     .fill(isSelected ? SteddiTheme.accentSubtle : SteddiTheme.surfaceSecondary)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 12)
+                RoundedRectangle(cornerRadius: SteddiTheme.radiusButton)
                     .stroke(isSelected ? SteddiTheme.accent.opacity(0.3) : .clear, lineWidth: 1)
             )
         }
@@ -415,6 +424,7 @@ struct OneToTwoRow: Layout {
 }
 
 extension FetchedRoute {
+    /// Only Apple's own routes come with a line ready to draw.
     var line: MKPolyline { mkRoute?.polyline ?? MKPolyline(coordinates: polyline, count: polyline.count) }
 }
 
@@ -450,7 +460,7 @@ enum RoutePreviewLines {
 
 /// Holds a map and reports each time it has a new size. Fitting a line before that has no effect or a wrong one.
 final class SizedMapView: UIView {
-    let map = MKMapView()
+    let map: MKMapView = ThemedMapView(frame: .zero)
     var onResize: (() -> Void)?
     private var fittedSize = CGSize.zero
 
@@ -491,7 +501,6 @@ struct NavigationPreviewMap: UIViewRepresentable {
         view.map.showsScale = false
         view.map.insetsLayoutMarginsFromSafeArea = false
         view.map.layoutMargins = margins
-        view.map.overrideUserInterfaceStyle = SteddiTheme.currentThemeMode.mapInterfaceStyle
         view.map.addGestureRecognizer(
             UITapGestureRecognizer(target: coordinator, action: #selector(Coordinator.handleTap(_:)))
         )
@@ -529,6 +538,7 @@ struct NavigationPreviewMap: UIViewRepresentable {
         var isMoved = false
         private var lines: [MKPolyline] = []
         private var selected = 0
+        private var isDark = false
         private var puckCourse = PuckCourse()
         private var drawnFrom: CFTimeInterval?
         private var drawLink: CADisplayLink?
@@ -537,13 +547,14 @@ struct NavigationPreviewMap: UIViewRepresentable {
         func show(_ lines: [MKPolyline], selected: Int) {
             guard let map else { return }
             let isNew = !self.lines.elementsEqual(lines) { $0 === $1 }
-            guard isNew || selected != self.selected else { return }
+            guard isNew || selected != self.selected || map.isDark != isDark else { return }
             if isNew, SteddiMotion.shouldAnimate { startDrawing() }
             let isReplaced = isNew && !self.lines.isEmpty
             map.removeOverlays(map.overlays)
             // Set before adding overlays: MapKit may ask for the renderer inside addOverlay.
             self.lines = lines
             self.selected = selected
+            isDark = map.isDark
             for (index, line) in lines.enumerated() where index != selected {
                 map.addOverlay(line, level: .aboveRoads)
             }
@@ -635,17 +646,12 @@ struct NavigationPreviewMap: UIViewRepresentable {
 
         func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
             guard let polyline = overlay as? MKPolyline else { return MKOverlayRenderer(overlay: overlay) }
+            let isPicked = lines.indices.contains(selected) && polyline === lines[selected]
             let renderer = RouteDrawRenderer(polyline: polyline)
-            renderer.casingColor = .clear
             renderer.animationProgress = drawn
             renderers.add(renderer)
-            if lines.indices.contains(selected), polyline === lines[selected] {
-                renderer.strokeColor = SteddiTheme.accentUIColor
-                renderer.lineWidth = 6
-            } else {
-                renderer.strokeColor = SteddiTheme.accentUIColor.withAlphaComponent(0.5)
-                renderer.lineWidth = 5
-            }
+            renderer.strokeColor = RouteLook.line(onDarkMap: mapView.isDark, isPicked: isPicked)
+            renderer.lineWidth = isPicked ? 6 : 5
             renderer.lineCap = .round
             renderer.lineJoin = .round
             return renderer

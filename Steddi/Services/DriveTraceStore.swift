@@ -183,6 +183,13 @@ final class DriveTraceStore {
         return try store(trace, in: context)
     }
 
+    /// Ends the running drive and keeps its file, to be stored by a later launch.
+    func setAside() {
+        guard current != nil else { return }
+        motionSource?.stop()
+        close()
+    }
+
     /// Turns recordings left behind by a crash or a kill into stored drives.
     @discardableResult
     func recoverInterrupted(in context: ModelContext) throws -> [DriveRecord] {

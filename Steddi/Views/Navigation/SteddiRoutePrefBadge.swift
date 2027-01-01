@@ -18,10 +18,13 @@ extension RoutePreferences {
         return labels
     }
 
-    /// Only Apple's own routes say whether they have tolls or highways.
+    /// Only Apple's own routes say whether they have tolls or highways. One found on the phone can
+    /// name a toll road, but not promise there is none.
     func labels(for plan: RoutePlan?, lacksLiveTraffic: Bool) -> [String] {
-        (lacksLiveTraffic ? [SteddiRoutePrefBadge.noTraffic] : [])
-            + labels(hasTolls: plan?.mkRoute?.hasTolls, hasHighways: plan?.mkRoute?.hasHighways)
+        let hasTolls = plan?.mkRoute?.hasTolls ?? (plan?.lastTollMeters == nil ? nil : true)
+        return (lacksLiveTraffic ? [SteddiRoutePrefBadge.noTraffic] : [])
+            + [plan?.zoneNote].compactMap { $0 }.filter(\.isAvoided).map(\.label)
+            + labels(hasTolls: hasTolls, hasHighways: plan?.mkRoute?.hasHighways)
     }
 }
 
@@ -62,7 +65,7 @@ struct SteddiRoutePrefBadge: View {
         }
         .legibleOverMap()
         .padding(.horizontal, 12)
-        .padding(.vertical, 6)
+        .padding(.vertical, 7)
         .mapGlassScrim(in: Capsule())
         .steddiGlass(tint: nil, interactive: false, in: Capsule(), fallbackStrokeOpacity: 0.25)
         .overlay(

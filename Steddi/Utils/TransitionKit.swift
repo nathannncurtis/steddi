@@ -25,11 +25,6 @@ enum TransitionKit {
 
     // MARK: - Onboarding showpiece
 
-    /// Autoplay dwell per showcase beat, before it auto-advances. A hands-off
-    /// viewer sees the full reel; a tap on Next cancels the dwell and advances
-    /// immediately. Disabled entirely under Reduce Motion / VoiceOver.
-    static let onboardingBeatDwell: Double = 5.5
-
     /// Drives the morph of the single Liquid Glass card between beats — the
     /// glass shell springs between geometries as the inner content swaps.
     /// Reduce-Motion-aware: resolves to `nil` (instant) when motion is reduced.

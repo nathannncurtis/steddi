@@ -132,7 +132,8 @@ struct OfflineStartTests {
         #expect(h.session.phase == .idle)
         #expect(h.spoken.isEmpty)
         #expect(preview.labels(for: 0) == ["No live traffic"])
-        #expect(CarPlayRoutePreview(preview: preview).details(for: 0, unit: .miles).first?.hasSuffix("No live traffic") == true)
+        #expect(CarPlayScreen.details(of: preview.routes[0], labels: preview.labels(for: 0), distance: "5 mi")
+            == ["5 mi, No live traffic", "5 mi"])
 
         h.session.begin(plan: preview.routes[0].adhocPlan, context: preview.context)
         #expect(h.session.phase == .active)
@@ -215,6 +216,24 @@ struct OfflineStartTests {
         #expect(outcome.didStart)
         #expect(passes(h, east: 2_000, north: 750))
         #expect(!passes(h, east: 3_000, north: 0))
+    }
+
+    @Test("The only way out is a toll road: it is said once with Avoid tolls on, and shown until it is passed", arguments: [true, false])
+    func tollRoad(avoids: Bool) async throws {
+        var town = PhoneTown()
+        town.streets[0].extra = #","toll":"yes""#
+        let h = offline(town)
+        h.store.avoids = RoutePreferences(avoidsTolls: avoids, avoidsHighways: false)
+        _ = await h.session.start(toDepot())
+        func labels() -> [String] { h.store.avoids.labels(for: h.session.drive?.plan, lacksLiveTraffic: false) }
+        #expect(labels() == ["Tolls"])
+        #expect(h.spoken.filter { $0.contains(DriveSession.tollLine) }.count == (avoids ? 1 : 0))
+        let end = try #require(h.session.drive?.plan.lastTollMeters)
+        #expect(abs(end - 2_000) < 20)
+        h.drive(from: 0, to: 1_900)
+        #expect(labels() == ["Tolls"])
+        h.drive(from: 1_913, to: 2_100)
+        #expect(labels().isEmpty)
     }
 
     @Test("Speed limits come from the saved roads, and only where they are saved")

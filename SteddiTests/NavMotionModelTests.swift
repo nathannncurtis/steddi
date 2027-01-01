@@ -230,6 +230,95 @@ struct NavMotionModelTests {
         #expect(TestGrid.meters(frame.coordinate, TestGrid.at(5, 900)) < 0.1)
     }
 
+    @Test("A parked car that was driven a moment ago faces the way it stopped until it drives another")
+    func openingKeepsLastCourse() throws {
+        var model = NavMotionModel()
+        let route = [TestGrid.at(0, 0), TestGrid.at(0, 1000)]
+        model.setRoute(route, at: 0)
+        model.open(at: TestGrid.at(0, 500), courseDegrees: -1, speedMPS: 0, lastCourse: 180, now: 0)
+        var projector = RouteProjector(polyline: route)
+        func push(_ second: Int, north: Double, course: Double?, speed: Double) {
+            let point = TestGrid.at(0, north)
+            let time = Double(second)
+            let fix = NavFix(
+                coordinate: point, courseDegrees: course, speedMPS: speed, horizontalAccuracy: 5,
+                timestamp: epoch.addingTimeInterval(time), pose: pose(point, speed: speed, time: time, projector: &projector)
+            )
+            model.push(fix, at: time, wallClock: epoch.addingTimeInterval(time))
+        }
+        push(1, north: 500, course: nil, speed: 1.5)
+        let creeping = model.frame(at: 2)
+        #expect(RouteGeometry.angleBetween(creeping?.headingDegrees ?? 0, 180) < 1)
+        for second in 2..<8 { push(second, north: 500 + 10 * Double(second), course: 0, speed: 10) }
+        for frame in 0..<90 { _ = model.frame(at: 7 + Double(frame) / 30) }
+        let driving = model.frame(at: 10)
+        #expect(RouteGeometry.angleBetween(driving?.headingDegrees ?? 180, 0) < 5)
+    }
+
+    @Test("At walking pace the arrow turns with the car when the phone is sure of the course", arguments: [true, false])
+    func creepingCourse(isSure: Bool) {
+        var model = NavMotionModel()
+        model.setRoute([TestGrid.at(0, 0), TestGrid.at(0, 1000)], at: 0)
+        model.open(at: TestGrid.at(200, 500), courseDegrees: -1, speedMPS: 0, now: 0)
+        for second in 1..<6 {
+            let time = Double(second)
+            model.push(
+                NavFix(
+                    coordinate: TestGrid.at(200 + 1.5 * time, 500), courseDegrees: 90, speedMPS: 1.5,
+                    horizontalAccuracy: 5, timestamp: epoch.addingTimeInterval(time), pose: nil, isCourseSure: isSure
+                ),
+                at: time, wallClock: epoch.addingTimeInterval(time)
+            )
+            for frame in 0..<30 { _ = model.frame(at: time + Double(frame) / 30) }
+        }
+        let shown = model.frame(at: 6)
+        #expect(RouteGeometry.angleBetween(shown?.headingDegrees ?? 0, isSure ? 90 : 0) < 5)
+    }
+
+    @Test("A real position counts even when it is a little older than the guess before it")
+    func realPositionEndsGuess() {
+        var model = NavMotionModel()
+        let route = [TestGrid.at(0, 0), TestGrid.at(0, 2_000)]
+        model.setRoute(route, at: 0)
+        var projector = RouteProjector(polyline: route)
+        func push(_ north: Double, time: Double, isEstimated: Bool) -> Bool {
+            let point = TestGrid.at(0, north)
+            return model.push(
+                NavFix(
+                    coordinate: point, courseDegrees: isEstimated ? nil : 0, speedMPS: 20, horizontalAccuracy: 5,
+                    timestamp: epoch.addingTimeInterval(time),
+                    pose: pose(point, speed: 20, time: time, projector: &projector), isEstimated: isEstimated
+                ),
+                at: 10, wallClock: epoch.addingTimeInterval(10)
+            )
+        }
+        let wasSeen = push(500, time: 1, isEstimated: false)
+        let wasGuessed = push(680, time: 10, isEstimated: true)
+        let isReal = push(600, time: 9.7, isEstimated: false)
+        #expect(wasSeen && wasGuessed && isReal)
+        let shown = model.frame(at: 11)
+        #expect(abs((shown?.distanceAlongRoute ?? 0) - (600 + 1.3 * 20)) < 1)
+    }
+
+    @Test("Placed on the road beside the route, the arrow leaves the line at once")
+    func leavesLineWhenPlacedElsewhere() throws {
+        var model = NavMotionModel()
+        let route = [TestGrid.at(0, 0), TestGrid.at(0, 1000)]
+        model.setRoute(route, at: 0)
+        var projector = RouteProjector(polyline: route)
+        for second in 0..<4 {
+            let time = Double(second), point = TestGrid.at(second == 3 ? 12 : 0, 100 + 20 * time)
+            let fix = NavFix(
+                coordinate: point, courseDegrees: 0, speedMPS: 20, horizontalAccuracy: 10,
+                timestamp: epoch.addingTimeInterval(time),
+                pose: pose(point, speed: 20, time: time, projector: &projector), isPlacedElsewhere: second == 3
+            )
+            model.push(fix, at: time, wallClock: epoch.addingTimeInterval(time))
+            let shown = model.frame(at: time + 0.01)
+            #expect((shown?.distanceAlongRoute == nil) == (second == 3))
+        }
+    }
+
     @Test("A pose measured on the old route never places the car on the new one")
     func stalePoseAfterRouteSwap() throws {
         let car = TestGrid.at(0, 2000)

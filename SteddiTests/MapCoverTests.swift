@@ -70,7 +70,7 @@ struct MapCoverTests {
         let frame = NavDisplayFrame(
             coordinate: TestGrid.at(0, 0), headingDegrees: 0, speedMPS: 20, distanceAlongRoute: 0
         )
-        let state = rig.camera(for: frame, distanceToTurn: nil, at: 0)
+        let state = rig.camera(for: frame, at: 0)
         map.setCamera(MKMapCamera(
             lookingAtCenter: state.center, fromDistance: state.distance,
             pitch: CGFloat(state.pitch), heading: state.heading

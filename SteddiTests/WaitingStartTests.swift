@@ -82,7 +82,7 @@ struct WaitingStartTests {
     func noSignal() async {
         let h = DriveHarness()
         h.placeFreshFix()
-        h.isOnline = false
+        h.isConnected = false
         h.fetcher.fails = true
         h.fetcher.error = URLError(.notConnectedToInternet)
         let start = h.clock.now
@@ -91,7 +91,7 @@ struct WaitingStartTests {
             h.placeFreshFix()
             message = h.session.waitingStart?.message
             if seconds(h, since: start) == 30 {
-                h.isOnline = true
+                h.isConnected = true
                 h.fetcher.fails = false
             }
         }

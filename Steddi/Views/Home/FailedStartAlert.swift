@@ -35,7 +35,7 @@ struct FailedStartAlert: ViewModifier {
                 Button("OK", role: .cancel) {}
             }
         } message: { failed in
-            Text(failed.failure.message)
+            Text(failed.failure.phoneMessage)
         }
     }
 }

@@ -261,6 +261,16 @@ struct VoiceGuidanceOrderingTests {
         #expect(rig.output.texts == ["Turn left onto Main Street", "Rerouting"])
     }
 
+    @Test("A turn that is near waits for 'Rerouting' to end; one that is here does not")
+    func reroutingIsHeard() {
+        for (priority, count) in [(SpeechPriority.maneuverNear, 1), (.maneuverNow, 2)] {
+            let rig = VoiceRig()
+            rig.service.speak("Rerouting")
+            rig.service.announce(rig.turn(priority, key: "1-2"))
+            #expect(rig.output.texts.count == count)
+        }
+    }
+
     @Test("After 'Rerouting', the first instruction of the new route is spoken in full")
     func rerouteThenFirstInstruction() {
         let rig = VoiceRig()
@@ -341,6 +351,24 @@ struct VoiceGuidanceSessionTests {
         #expect(rig.lost.resumed == 1)
         rig.service.announce(rig.turn())
         #expect(rig.output.texts == ["Turn left onto Main Street"])
+    }
+
+    @Test("With Apple Maps open nothing is spoken, a turn cut off is reported, and prompts come back after")
+    func silentWhileHushed() {
+        let rig = VoiceRig()
+        rig.service.announce(rig.turn())
+        rig.service.isHushed = true
+        #expect(rig.output.active == nil)
+        #expect(rig.lost.keys == ["1-2"])
+        rig.service.announce(rig.turn(key: "1-3"))
+        #expect(rig.output.texts.count == 1)
+        #expect(rig.lost.keys == ["1-2", "1-3"])
+        #expect(rig.lost.resumed == 0)
+
+        rig.service.isHushed = false
+        #expect(rig.lost.resumed == 1)
+        rig.service.announce(rig.turn(key: "1-3"))
+        #expect(rig.output.texts.count == 2)
     }
 
     @Test("A prompt cut off by an interruption is reported, and speech resumes when it ends")

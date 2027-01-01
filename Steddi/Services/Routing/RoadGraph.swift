@@ -25,6 +25,7 @@ struct EdgeAttributes: OptionSet, Sendable, Hashable, Codable {
     static let destinationOnly = EdgeAttributes(rawValue: 1 << 10)  // access=destination
     static let dedicatedLeftLane = EdgeAttributes(rawValue: 1 << 11)
     static let isolated        = EdgeAttributes(rawValue: 1 << 12)  // not in the largest connected network
+    static let highwayRamp     = EdgeAttributes(rawValue: 1 << 13)  // motorway_link or trunk_link
 
     static let limitedAccess: EdgeAttributes = [.privateAccess, .destinationOnly]
 }

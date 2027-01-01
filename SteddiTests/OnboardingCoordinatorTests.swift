@@ -1,5 +1,6 @@
-import Testing
+import CoreLocation
 import Foundation
+import Testing
 @testable import Steddi
 
 // MARK: - OnboardingCoordinator (beat flow + selection state)
@@ -85,17 +86,124 @@ struct OnboardingCoordinatorTests {
 
     // MARK: - Autoplay gating
 
-    @Test("Only the showcase beats auto-advance")
-    func autoAdvanceGating() {
-        // The showcase reel (routeRules, turnByTurn) plays itself; the hero waits
-        // on its draw-on and the ask/delight beats want a deliberate user choice.
-        #expect(OnboardingCoordinator.OnboardingBeat.hero.autoAdvances == false)
-        #expect(OnboardingCoordinator.OnboardingBeat.routeRules.autoAdvances)
-        #expect(OnboardingCoordinator.OnboardingBeat.turnByTurn.autoAdvances)
-        #expect(OnboardingCoordinator.OnboardingBeat.theme.autoAdvances == false)
-        #expect(OnboardingCoordinator.OnboardingBeat.permissions.autoAdvances == false)
-        #expect(OnboardingCoordinator.OnboardingBeat.music.autoAdvances == false)
-        #expect(OnboardingCoordinator.OnboardingBeat.emergency.autoAdvances == false)
+    @Test("Only the two showcase pages turn by themselves, page 2 after 8 seconds and page 3 after 6")
+    func pagesThatTurn() {
+        for beat in OnboardingCoordinator.OnboardingBeat.allCases {
+            switch beat {
+            case .routeRules: #expect(beat.dwell == 8)
+            case .turnByTurn: #expect(beat.dwell == 6)
+            default: #expect(beat.dwell == nil)
+            }
+        }
+    }
+
+    @Test("The clock counts only time with the app in front, and a touch stops it for good")
+    func clock() {
+        let c = OnboardingCoordinator(offersSpotify: true)
+        c.startClock(canAutoplay: true)
+        #expect(c.autoplayProgress == nil)
+        c.advance()
+        c.startClock(canAutoplay: true)
+        #expect(!c.tick(by: 4))
+        c.isAppActive = false
+        #expect(!c.tick(by: 60))
+        #expect(c.autoplayProgress == 0.5)
+        c.isAppActive = true
+        #expect(!c.tick(by: 3))
+        #expect(c.tick(by: 1))
+
+        c.startClock(canAutoplay: true)
+        c.stopClock()
+        #expect(!c.tick(by: 60))
+        #expect(c.autoplayProgress == nil)
+        c.startClock(canAutoplay: false)
+        #expect(!c.tick(by: 60))
+    }
+
+    @Test("After a page turns by itself, the bottom button waits 0.7 seconds")
+    func bottomButtonWaits() {
+        let c = OnboardingCoordinator(offersSpotify: true)
+        let now = Date()
+        #expect(c.bottomButtonWorks(at: now))
+        c.pageTurnedItself(at: now)
+        #expect(!c.bottomButtonWorks(at: now.addingTimeInterval(0.6)))
+        #expect(c.bottomButtonWorks(at: now.addingTimeInterval(0.7)))
+    }
+
+    @Test("A swipe back shows the page before, and stays on the first one")
+    func goingBack() {
+        let c = OnboardingCoordinator(offersSpotify: false)
+        #expect(!c.goBack())
+        #expect(c.currentBeat == .hero)
+        c.advance()
+        c.advance()
+        #expect(c.goBack())
+        #expect(c.currentBeat == .routeRules)
+    }
+
+    // MARK: - Done
+
+    @Test("Closing the app after Skip or Get Started does not start setup over")
+    func interruptedAfterTheTap() throws {
+        let name = "setup-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+
+        OnboardingCoordinator.completeInterruptedSetup(in: defaults)
+        #expect(!defaults.bool(forKey: "hasCompletedOnboarding"))
+        OnboardingCoordinator.markFinished(in: defaults)
+        #expect(!defaults.bool(forKey: "hasCompletedOnboarding"), "The tip page is still on screen")
+        OnboardingCoordinator.completeInterruptedSetup(in: defaults)
+        #expect(defaults.bool(forKey: "hasCompletedOnboarding"))
+
+        defaults.set(false, forKey: "hasCompletedOnboarding")
+        OnboardingCoordinator.completeInterruptedSetup(in: defaults)
+        #expect(!defaults.bool(forKey: "hasCompletedOnboarding"), "A reset still starts setup over")
+    }
+
+    @Test("Setup's last animation ends on Home's search field")
+    func landsOnTheSearchField() {
+        #expect(HomeTopBar.top(below: 59) == 59)
+        #expect(HomeTopBar.top(below: 0) == 20)
+        #expect(HomeTopBar.buttonsWidth == 112)
+    }
+
+    // MARK: - Location
+
+    private func onLocationPage() -> OnboardingCoordinator {
+        let c = OnboardingCoordinator(offersSpotify: false)
+        while c.currentBeat != .permissions { c.advance() }
+        return c
+    }
+
+    @Test("The location page waits for iOS's answer and moves on by itself only after a yes")
+    func locationYes() {
+        let c = onLocationPage()
+        #expect(c.primaryLabel == "Continue")
+        #expect(!c.continueFromLocation(.notDetermined))
+        #expect(c.locationStep == .waiting)
+        #expect(!c.locationAnswered(.notDetermined))
+        #expect(c.locationAnswered(.authorizedWhenInUse))
+    }
+
+    @Test("After a no, the location page stays and offers Next")
+    func locationNo() {
+        let c = onLocationPage()
+        #expect(!c.continueFromLocation(.notDetermined))
+        #expect(!c.locationAnswered(.denied))
+        #expect(c.locationStep == .refused)
+        #expect(c.primaryLabel == "Next")
+        #expect(c.continueFromLocation(.denied))
+        #expect(c.locationAnswered(.authorizedWhenInUse), "Allowed in Settings after all")
+    }
+
+    @Test("With an answer from before, Continue just moves on", arguments: [
+        CLAuthorizationStatus.denied, .restricted, .authorizedWhenInUse, .authorizedAlways
+    ])
+    func locationAlreadyAnswered(_ status: CLAuthorizationStatus) {
+        let c = onLocationPage()
+        #expect(!c.locationAnswered(status))
+        #expect(c.continueFromLocation(status))
     }
 
     // MARK: - Primary button label
@@ -109,28 +217,6 @@ struct OnboardingCoordinatorTests {
         #expect(OnboardingCoordinator.OnboardingBeat.permissions.primaryLabel == "Next")
         #expect(OnboardingCoordinator.OnboardingBeat.music.primaryLabel == "Next")
         #expect(OnboardingCoordinator.OnboardingBeat.emergency.primaryLabel == "Get Started")
-    }
-
-    // MARK: - Emergency contact
-
-    @Test("Setting a contact stores the trimmed number")
-    func setContactStores() {
-        let c = OnboardingCoordinator(offersSpotify: true)
-        #expect(c.emergencyContact == nil)
-        c.setEmergencyContact("  555-1234  ")
-        #expect(c.emergencyContact == "555-1234")
-    }
-
-    @Test("Setting an empty or whitespace contact clears it")
-    func setEmptyContactClears() {
-        let c = OnboardingCoordinator(offersSpotify: true)
-        c.setEmergencyContact("555-1234")
-        #expect(c.emergencyContact == "555-1234")
-        c.setEmergencyContact("   ")
-        #expect(c.emergencyContact == nil)
-        c.setEmergencyContact("555-1234")
-        c.setEmergencyContact(nil)
-        #expect(c.emergencyContact == nil)
     }
 
     // MARK: - Selection defaults
@@ -173,34 +259,5 @@ struct OnboardingCoordinatorTests {
         c.skipToCompletion()
         c.skipToCompletion()
         #expect(c.currentBeat == .emergency)
-    }
-
-    @Test("Contact trimming preserves internal whitespace")
-    func contactPreservesInternalWhitespace() {
-        let c = OnboardingCoordinator(offersSpotify: true)
-        c.setEmergencyContact("  +1 (555) 867 5309  ")
-        // Only the leading/trailing whitespace is stripped; the number's own
-        // spacing survives so it round-trips to the dialer untouched.
-        #expect(c.emergencyContact == "+1 (555) 867 5309")
-    }
-
-    @Test("Tab/newline-only contact input clears")
-    func contactTabNewlineClears() {
-        let c = OnboardingCoordinator(offersSpotify: true)
-        c.setEmergencyContact("555-1234")
-        c.setEmergencyContact("\t\n  \n")
-        #expect(c.emergencyContact == nil)
-    }
-
-    @Test("Re-clearing after a valid value still clears")
-    func contactReClearAfterValid() {
-        let c = OnboardingCoordinator(offersSpotify: true)
-        c.setEmergencyContact("555-1234")
-        #expect(c.emergencyContact == "555-1234")
-        c.setEmergencyContact("")
-        #expect(c.emergencyContact == nil)
-        // And a fresh valid value sets cleanly after the clear.
-        c.setEmergencyContact("555-9999")
-        #expect(c.emergencyContact == "555-9999")
     }
 }

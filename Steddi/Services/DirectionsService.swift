@@ -67,7 +67,13 @@ final class DirectionsService {
 
         await AppleRequestBudget.shared.count()
         let directions = MKDirections(request: request)
-        let response = try await directions.calculate()
+        let response: MKDirections.Response
+        do {
+            response = try await directions.calculate()
+        } catch {
+            await AppleRequestBudget.shared.rest(after: error)
+            throw error
+        }
 
         guard let mkRoute = response.routes.first else {
             throw DirectionsError.noRoute

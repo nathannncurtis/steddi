@@ -30,6 +30,7 @@ struct DriveStartRoutes {
         preferences: RoutePreferences,
         zones: ZoneAvoidanceService,
         alternates: Bool,
+        insteadOf usual: [CLLocationCoordinate2D]? = nil,
         now: Date
     ) async -> Answer {
         let fetcher = self.fetcher
@@ -48,7 +49,9 @@ struct DriveStartRoutes {
             }
         }
         func choose(_ routes: [FetchedRoute]) async -> Answer {
-            .route(await choice(routes, from: origin, to: destination, preferences: preferences, zones: zones))
+            .route(await choice(
+                routes, insteadOf: usual, from: origin, to: destination, preferences: preferences, zones: zones
+            ))
         }
         if let routes = await TimeLimit.value(within: OffRouteRecoveryController.liveAnswerSeconds, of: {
             try? await live.value?.get()
@@ -79,7 +82,7 @@ struct DriveStartRoutes {
             case .apple(.success(let routes)?):
                 return await choose(routes)
             case .phone(.found(let route)):
-                var fetched = route.fetched
+                var fetched = zones.marked([route.fetched], insteadOf: usual)[0]
                 fetched.phoneNotice = Self.notice(for: route)
                 return .route(DriveRouteChoice.Start(
                     routes: [fetched], warning: zones.validate(fetched.zoneCandidate).warning
@@ -99,6 +102,7 @@ struct DriveStartRoutes {
     /// Way around a zone from Apple, unless the signal goes while it is being asked for.
     private func choice(
         _ routes: [FetchedRoute],
+        insteadOf usual: [CLLocationCoordinate2D]?,
         from origin: CLLocationCoordinate2D,
         to destination: CLLocationCoordinate2D,
         preferences: RoutePreferences,
@@ -107,12 +111,13 @@ struct DriveStartRoutes {
         let fetcher = self.fetcher
         if let start = await TimeLimit.value(within: Self.detourSeconds, of: {
             await DriveRouteChoice.forStart(
-                routes, zones: zones, from: origin, to: destination,
+                routes, insteadOf: usual, zones: zones, from: origin, to: destination,
                 detour: { @MainActor points in try await fetcher.route(through: points, preferences: preferences) }
             )
         }) { return start }
         return await DriveRouteChoice.forStart(
-            routes, zones: zones, from: origin, to: destination, detour: { _ in throw CancellationError() }
+            routes, insteadOf: usual, zones: zones, from: origin, to: destination,
+            detour: { _ in throw CancellationError() }
         ) ?? DriveRouteChoice.Start(routes: routes)
     }
 

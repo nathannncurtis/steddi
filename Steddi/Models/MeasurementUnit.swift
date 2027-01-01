@@ -105,6 +105,11 @@ enum MeasurementUnit: String, CaseIterable, Identifiable {
         return formatNavDistance(meters: max(distance, 160))
     }
 
+    /// Distance left to the destination. At its end it counts in the steps of `formatManeuverDistance`.
+    func formatTripDistance(meters: Double) -> String {
+        meters < 160 ? formatManeuverDistance(meters: meters) : formatNavDistance(meters: meters)
+    }
+
     /// Turn-by-turn distance string with a short-range sub-unit (feet for miles,
     /// meters for kilometers): "350 ft" / "0.3 mi" / "11 mi" — or "150 m" /
     /// "0.3 km" / "11 km". The single source for the nav HUD / Live Activity /
