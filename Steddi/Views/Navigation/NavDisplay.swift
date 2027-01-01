@@ -392,12 +392,14 @@ enum NavDisplay {
 
     // MARK: - Cameras and road conditions
 
-    /// One card at a time. A camera goes first when both are close.
+    /// One card at a time. A camera goes first when both are close. Cameras still chime while the car rolls
+    /// on after arriving, so their card stays until it parks.
     static func ahead(
-        camera: SpeedCameraAlert?, condition: RoadConditionSnapshot?, position: CLLocationCoordinate2D?
+        camera: SpeedCameraAlert?, condition: RoadConditionSnapshot?, position: CLLocationCoordinate2D?,
+        hasArrived: Bool = false, isParked: Bool = false
     ) -> NavAhead? {
-        if let camera { return .camera(camera) }
-        guard let condition, let position else { return nil }
+        if let camera, !isParked { return .camera(camera) }
+        guard !hasArrived, let condition, let position else { return nil }
         return .condition(
             condition, meters: RouteGeometry.haversineDistance(from: position, to: condition.coordinate)
         )
@@ -442,9 +444,9 @@ enum NavDisplay {
 
     static func upcomingRows(
         _ maneuvers: [Maneuver], instruction: String, stepDistance: String,
-        guidance: GuidanceState, unit: MeasurementUnit = .current
+        guidance: GuidanceState, hasArrived: Bool = false, unit: MeasurementUnit = .current
     ) -> [NavUpcomingRow] {
-        guard guidance == .onRoute, let first = maneuvers.first else { return [] }
+        guard guidance == .onRoute, !hasArrived, let first = maneuvers.first else { return [] }
         // On a long stretch the banner says which road to stay on, so the turn itself heads the list.
         let bannerShowsFirst = first.display == instruction
         return maneuvers.dropFirst(bannerShowsFirst ? 1 : 0).map { maneuver in

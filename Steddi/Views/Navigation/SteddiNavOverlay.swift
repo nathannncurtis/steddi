@@ -75,8 +75,9 @@ struct SteddiNavOverlay: View {
                 zoneWarning: session?.zoneWarning,
                 simplified: DisplayModeService.shared.useSimplifiedInstructions
             ),
-            ahead: readout.hasArrived ? nil : NavDisplay.ahead(
-                camera: camera, condition: engine.approachingRoadCondition, position: engine.currentCoordinate
+            ahead: NavDisplay.ahead(
+                camera: camera, condition: engine.approachingRoadCondition, position: engine.currentCoordinate,
+                hasArrived: readout.hasArrived, isParked: session?.isParked == true
             ),
             suggestion: readout.hasArrived ? nil : navState.rerouteSuggestion,
             isFreeLook: mapState.isFreeLook,
@@ -540,6 +541,8 @@ struct SteddiNavOverlay: View {
                         .legibleOverMap()
                         .lineLimit(2)
                         .minimumScaleFactor(0.7)
+                } else if moment.readout.hasArrived {
+                    Color.clear.frame(height: 1)
                 } else {
                     tripSummary(NavDisplay.trip(moment.readout), screen)
                 }

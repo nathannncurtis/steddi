@@ -103,7 +103,7 @@ private extension HapticEvent {
         switch self {
         case .turnApproaching: return "arrow.turn.up.right"
         case .rerouteSuggestion: return "arrow.triangle.branch"
-        case .arrival: return "flag.fill"
+        case .arrival: return NavigationAttributes.arrivalSymbol
         case .uiToggle: return "hand.tap"
         case .alert: return "exclamationmark.triangle.fill"
         case .roadConditionAlert: return "road.lanes"

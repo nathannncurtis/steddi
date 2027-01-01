@@ -292,6 +292,15 @@ struct NavControlsDisplayTests {
         #expect(NavDisplay.trip(readout).spoken == "12 min left. 6.0 mi. Arriving at 8:42 AM")
     }
 
+    @Test("A camera that chimes while the car rolls on after arriving has its card until the car parks")
+    func cameraAfterArrival() {
+        let camera = alert("osm-42", meters: 120)
+        let rolling = NavDisplay.ahead(camera: camera, condition: nil, position: nil, hasArrived: true)
+        let parked = NavDisplay.ahead(camera: camera, condition: nil, position: nil, hasArrived: true, isParked: true)
+        #expect(rolling?.id == camera.alertID)
+        #expect(parked?.id == nil)
+    }
+
     @Test("Only the driver's own camera reports offer Not there")
     func notThere() {
         let id = UUID()
@@ -458,6 +467,14 @@ struct NavUpcomingRowsTests {
         let all = Array(maneuvers.dropFirst())
         let rows = NavDisplay.upcomingRows(all, instruction: "Continue on Elm St", stepDistance: "3.1 mi", guidance: .onRoute)
         #expect(rows.first?.id == all[0].id && rows.first?.distance == "3.1 mi")
+    }
+
+    @Test("After arriving no turn is left in the list")
+    func arrived() {
+        let rows = NavDisplay.upcomingRows(
+            Array(maneuvers.suffix(1)), instruction: "You have arrived", stepDistance: "", guidance: .onRoute, hasArrived: true
+        )
+        #expect(rows.isEmpty)
     }
 
     @Test("Turns of a route the car has left are not listed")

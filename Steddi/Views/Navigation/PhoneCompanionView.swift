@@ -29,7 +29,7 @@ struct PhoneCompanionView: View {
         let readout = self.readout
         let rows = NavDisplay.upcomingRows(
             engine?.upcomingManeuvers ?? [], instruction: readout.instruction,
-            stepDistance: readout.stepDistance, guidance: readout.guidance
+            stepDistance: readout.stepDistance, guidance: readout.guidance, hasArrived: readout.hasArrived
         )
         GeometryReader { space in
             let screen = NavScreen.live(size: space.size)
@@ -42,7 +42,7 @@ struct PhoneCompanionView: View {
                             header(readout, screen)
                             tripLeg(screen)
                             Spacer(minLength: 0)
-                            overview(readout, screen)
+                            if !readout.hasArrived { overview(readout, screen) }
                             bottomBar(readout, screen)
                         }
                         turnList(rows, readout, screen)
@@ -54,7 +54,7 @@ struct PhoneCompanionView: View {
                         header(readout, screen)
                         tripLeg(screen)
                         turnList(rows, readout, screen)
-                        overview(readout, screen)
+                        if !readout.hasArrived { overview(readout, screen) }
                         bottomBar(readout, screen)
                     }
                     .padding(.horizontal, 16)
@@ -62,7 +62,7 @@ struct PhoneCompanionView: View {
                 }
 
                 VStack(spacing: 8) {
-                    if !readout.hasArrived, let alert = engine?.approachingCamera {
+                    if session?.isParked != true, let alert = engine?.approachingCamera {
                         NavAheadCardView(
                             card: companionCard(alert), ahead: .camera(alert), screen: screen,
                             highContrast: highContrast, onNotThere: {}
@@ -188,7 +188,6 @@ struct PhoneCompanionView: View {
                 divider
                 stat(trip.arrival, label: "arrival", isStrong: true, screen)
             }
-            .opacity(readout.hasArrived ? 0.4 : 1)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(trip.spoken)
             if !readout.roadName.isEmpty {
