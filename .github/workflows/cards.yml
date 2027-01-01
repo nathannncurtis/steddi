@@ -20,7 +20,7 @@ jobs:
       - name: Build
         run: |
           set -o pipefail
-          ls SteddiTests | grep -v -E '^CarPlayCardsTests.swift$|Info.plist' | sed 's|^|SteddiTests/|' | grep -E 'Tests.swift$' | xargs rm -f
+          find SteddiTests -name '*.swift' ! -name CarPlayCardsTests.swift -delete
           xcodegen generate
           xcodebuild build-for-testing -project Steddi.xcodeproj -scheme Steddi \
             -destination "id=$UDID" -derivedDataPath dd \
