@@ -2206,6 +2206,7 @@ final class DriveSession {
         if !wasPassed { tripStop = nil }
         tripArrival = nil
         setQuiet(false)
+        if !isCarConnected, parking?.isCarConnected == true { _ = parking?.carLeft(at: effects.now()) }
         parking?.forgetDriving()
         if isResting { wakeScreen() }
         if let drive {
