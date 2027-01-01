@@ -43,7 +43,7 @@ struct CheckCommuteETAIntent: AppIntent {
         // Models are tied to this context's thread, so everything is copied out before the first await.
         let snapshots = commutes.compactMap { CommuteETASnapshot(commute: $0) }
         guard let snapshot = Self.nextCommute(in: snapshots) else {
-            return respond("Your commute isn't fully set up yet. Open Steddi to add its locations.")
+            return respond("Your commute isn't fully set up yet. Open Steddi and pick both places.")
         }
 
         let problem = await MainActor.run { LocationProblem.access() }
@@ -80,9 +80,9 @@ struct CheckCommuteETAIntent: AppIntent {
             // Live traffic unavailable — fall back to the route's typical time.
             if let typical = endpoints.typicalDurationSeconds, typical > 0 {
                 let minutes = NavigationAttributes.ContentState.minutes(seconds: typical)
-                return respond("I couldn't get live traffic, but your drive to \(endpoints.destinationName) is typically about \(Self.spokenDuration(minutes: minutes)).")
+                return respond("I couldn't get live traffic, but your drive to \(endpoints.destinationName) usually takes about \(Self.spokenDuration(minutes: minutes)).")
             }
-            return respond("I couldn't calculate your commute ETA right now. Open Steddi for details.")
+            return respond("I couldn't get a drive time right now. Try again in a minute.")
         }
     }
 

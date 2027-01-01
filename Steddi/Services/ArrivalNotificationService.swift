@@ -79,7 +79,7 @@ final class ArrivalNotificationService {
     /// read-modify-write is unsafe.
     var category: UNNotificationCategory {
         let saveAction = UNNotificationAction(identifier: "SAVE", title: "Save Route", options: .foreground)
-        let dismissAction = UNNotificationAction(identifier: "DISMISS", title: "Not Now", options: .destructive)
+        let dismissAction = UNNotificationAction(identifier: "DISMISS", title: "Not Now", options: [])
         return UNNotificationCategory(
             identifier: Self.categoryIdentifier,
             actions: [saveAction, dismissAction],

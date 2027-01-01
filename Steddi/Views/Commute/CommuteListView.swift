@@ -92,7 +92,7 @@ struct CommuteListView: View {
             }
 
             HStack(spacing: 4) {
-                Text(commute.origin?.name ?? "Origin")
+                Text(commute.origin?.name ?? "Start")
                 Image(systemName: "arrow.right")
                     .font(.caption2)
                 Text(commute.destination?.name ?? "Destination")
@@ -115,7 +115,7 @@ struct CommuteListView: View {
             } icon: {
                 Image(systemName: "star.fill")
                     .foregroundStyle(SteddiTheme.amberText)
-                    .accessibilityLabel("Preferred")
+                    .accessibilityLabel("Starred")
             }
             .font(.caption)
         }
@@ -160,8 +160,8 @@ struct NewCommuteSheet: View {
                 }
 
                 Section {
-                    placeRow("Origin", place: origin, end: .origin)
-                    placeRow("Destination", place: destination, end: .destination)
+                    placeRow("From", place: origin, end: .origin)
+                    placeRow("To", place: destination, end: .destination)
                 } footer: {
                     if endsMatch {
                         Text("Both ends are the same place. Pick a different one.")

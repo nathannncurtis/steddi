@@ -297,7 +297,7 @@ struct DecisionEngineWeatherTests {
             Issue.record("expected notify"); return
         }
         #expect(action == .harshWeather)
-        #expect(msg.contains("Snow"))
+        #expect(msg.hasPrefix("Snow expected on your way to "))
     }
 
     @Test("Harsh weather but ETA shows no slowdown skips")
@@ -372,12 +372,13 @@ struct DecisionEngineCombinedTests {
 
     @Test("A long lead still gives advice sized to the delay")
     func combinedLongLead() throws {
-        let weather = WeatherCondition(severity: .harsh, summary: "Snow", available: true)
+        let weather = WeatherCondition(severity: .harsh, summary: "Snow expected", available: true)
         let input = baseInput(leadMinutes: 120, currentETA: 60 * 60, weather: weather, now: try at(hour: 4, minute: 30))
-        guard case .notify(_, _, let lead) = CommuteNotificationDecisionEngine.evaluate(input) else {
+        guard case .notify(let message, _, let lead) = CommuteNotificationDecisionEngine.evaluate(input) else {
             Issue.record("expected notify"); return
         }
         #expect(lead == 40)
+        #expect(message.hasPrefix("Snow and about 40 min slower than usual to "))
     }
 }
 

@@ -101,7 +101,7 @@ final class CommuteNotificationCenter {
         let dismiss = UNNotificationAction(
             identifier: Self.dismissActionIdentifier,
             title: "Dismiss",
-            options: [.destructive]
+            options: []
         )
         return UNNotificationCategory(
             identifier: Self.categoryIdentifier,

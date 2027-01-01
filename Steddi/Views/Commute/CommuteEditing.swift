@@ -7,7 +7,7 @@ enum CommuteEnd: String, Identifiable {
     case origin, destination
 
     var id: String { rawValue }
-    var pickerTitle: String { self == .origin ? "Pick Origin" : "Pick Destination" }
+    var pickerTitle: String { self == .origin ? "From" : "To" }
     var other: CommuteEnd { self == .origin ? .destination : .origin }
 
     static func start(of direction: CommuteDirection) -> CommuteEnd {

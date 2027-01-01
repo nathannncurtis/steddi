@@ -196,7 +196,7 @@ struct RoutePlannerView: View {
                         HStack(spacing: 4) {
                             Image(systemName: "mappin.and.ellipse")
                                 .font(.caption2)
-                            Text("\(model.waypoints.count) waypoint\(model.waypoints.count == 1 ? "" : "s")")
+                            Text("\(model.waypoints.count) point\(model.waypoints.count == 1 ? "" : "s")")
                                 .font(SteddiTheme.body(12))
                         }
                         .foregroundStyle(SteddiTheme.textMuted)
@@ -228,7 +228,7 @@ struct RoutePlannerView: View {
             }
 
             if model.waypoints.isEmpty && model.route != nil {
-                Text("Tap the map to add waypoints and shape your route")
+                Text("Tap the map to add points and shape your route")
                     .font(SteddiTheme.body(13))
                     .foregroundStyle(SteddiTheme.textMuted)
             }
@@ -242,7 +242,7 @@ struct RoutePlannerView: View {
                         .background(SteddiTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 10))
 
                     HStack {
-                        Text("Set as preferred")
+                        Text("Make this the starred route")
                             .font(SteddiTheme.body(15))
                             .foregroundStyle(SteddiTheme.textPrimary)
                         Spacer()

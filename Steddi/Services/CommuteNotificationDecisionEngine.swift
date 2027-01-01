@@ -170,7 +170,8 @@ struct CommuteNotificationDecisionEngine {
 
         switch (trafficTriggered, weatherTriggered) {
         case (true, true):
-            let phrase = input.weather.summary.isEmpty ? "Rough weather" : input.weather.summary
+            let phrase = input.weather.summary.isEmpty
+                ? "Rough weather" : input.weather.summary.replacingOccurrences(of: " expected", with: "")
             return .notify(
                 message: "\(phrase) and about \(delayText) slower than usual to \(input.destinationName).\(advice)",
                 actionType: .combinedDelay,

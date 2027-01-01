@@ -136,13 +136,13 @@ struct SettingsView: View {
                         Toggle("Weather response", isOn: $dynamicComponents.weatherResponse)
                         Toggle("Temperature tinting", isOn: $dynamicComponents.temperatureTinting)
                         Toggle("Tunnel detection", isOn: $dynamicComponents.tunnelDetection)
-                        Toggle("Grey mode", isOn: $dynamicComponents.greyMode)
+                        Toggle("Gray mode", isOn: $dynamicComponents.greyMode)
                     }
                 } header: {
                     Text("Appearance")
                 } footer: {
                     if themeModeEx == ThemeModeEx.dynamic.rawValue {
-                        Text("Dynamic theming shifts colors with sunrise and sunset, weather, temperature, and tunnels. Grey mode blends through a neutral grey between dark and light.")
+                        Text("Dynamic theming shifts colors with sunrise and sunset, weather, temperature, and tunnels. Gray mode blends through a neutral gray between dark and light.")
                     }
                 }
                 .onChange(of: dynamicComponents) {
@@ -297,7 +297,7 @@ struct SettingsView: View {
                         showDeleteAllConfirmation = true
                     } label: {
                         HStack {
-                            Label(isErasing ? "Deleting" : "Delete All Data", systemImage: "trash.fill")
+                            Label(isErasing ? "Deleting…" : "Delete All Data", systemImage: "trash.fill")
                             if isErasing {
                                 Spacer()
                                 ProgressView()

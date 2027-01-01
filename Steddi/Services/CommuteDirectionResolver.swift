@@ -21,7 +21,7 @@ struct CommuteDirectionResolver {
     ) -> Result {
         guard let origin = commute.origin, let destination = commute.destination else {
             return .ambiguous(
-                originName: commute.origin?.name ?? "Origin",
+                originName: commute.origin?.name ?? "Start",
                 destinationName: commute.destination?.name ?? "Destination"
             )
         }

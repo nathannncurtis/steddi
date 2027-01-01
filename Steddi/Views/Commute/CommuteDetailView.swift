@@ -114,8 +114,8 @@ struct CommuteDetailView: View {
     private var placesSection: some View {
         Section {
             TextField("Name", text: $commute.name)
-            placeRow("Origin", place: commute.origin, endpoint: .origin)
-            placeRow("Destination", place: commute.destination, endpoint: .destination)
+            placeRow("From", place: commute.origin, endpoint: .origin)
+            placeRow("To", place: commute.destination, endpoint: .destination)
         } footer: {
             if commute.origin == nil || commute.destination == nil {
                 Text("Pick both places to start this commute.")
@@ -168,7 +168,7 @@ struct CommuteDetailView: View {
     private func placeName(for direction: CommuteDirection) -> String {
         direction == .originToDestination
             ? commute.destination?.name ?? "Destination"
-            : commute.origin?.name ?? "Origin"
+            : commute.origin?.name ?? "Start"
     }
 
     // MARK: - Routes
@@ -222,7 +222,7 @@ struct CommuteDetailView: View {
                 if position == 0 {
                     Image(systemName: "star.fill")
                         .foregroundStyle(SteddiTheme.amberText)
-                        .accessibilityLabel("Preferred")
+                        .accessibilityLabel("Starred")
                 } else {
                     Text("#\(position + 1)")
                         .foregroundStyle(.secondary)
@@ -443,7 +443,7 @@ struct CommuteDetailView: View {
 
     private var alertsSection: some View {
         Section {
-            Toggle("Leave-early alerts", isOn: $commute.notificationsEnabled)
+            Toggle("Commute alerts", isOn: $commute.notificationsEnabled)
                 .onChange(of: commute.notificationsEnabled) { _, isOn in
                     if isOn { askForAlertsIfNeeded() }
                 }

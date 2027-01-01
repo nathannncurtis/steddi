@@ -52,7 +52,7 @@ struct CommuteNotificationsSettingsView: View {
                 }
             }
         } header: {
-            Text("Commute Notifications")
+            Text("Commute alerts")
         } footer: {
             Text("Alerts you to leave early when traffic builds or harsh weather is on the way. Steddi asks Apple for the traffic and weather on your commute, and nothing goes to a Steddi server.")
         }
@@ -80,10 +80,10 @@ struct CommuteNotificationsSettingsView: View {
 
     private var permissionDeniedRow: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Label("Notifications disabled", systemImage: "bell.slash")
+            Label("Notifications are off", systemImage: "bell.slash")
                 .font(.body.weight(.medium))
                 .foregroundStyle(SteddiTheme.warmRedText)
-            Text("Enable notifications for Steddi in the Settings app to get commute alerts.")
+            Text("Allow notifications for Steddi in the Settings app to get commute alerts.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
             Button("Open Settings") {
@@ -130,7 +130,7 @@ struct CommuteNotificationsSettingsView: View {
                     showPermissionExplainer = false
                 }
             } label: {
-                Text("Enable Notifications")
+                Text("Allow Notifications")
                     .font(.body.weight(.semibold))
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 14)
