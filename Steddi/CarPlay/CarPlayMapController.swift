@@ -55,7 +55,8 @@ class CarPlayMapController: UIViewController, MKMapViewDelegate {
 
     /// False while another app fills the car's screen.
     var isOnScreen: @MainActor () -> Bool = { true }
-    lazy var screen: @MainActor () -> UIScreen? = { [weak self] in self?.view.window?.windowScene?.screen }
+    /// A CarPlay window has no `windowScene`; only the window itself knows the car's screen.
+    lazy var screen: @MainActor () -> UIScreen? = { [weak self] in self?.view.window?.screen }
     /// Called with true when the driver looks away from the car, false when the map follows it again.
     var onFreeLookChanged: (@MainActor (Bool) -> Void)?
     /// Every position while no drive runs.
