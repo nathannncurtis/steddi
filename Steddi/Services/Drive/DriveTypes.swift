@@ -169,6 +169,13 @@ enum DriveStartFailure: Equatable {
     }
 }
 
+extension DriveStartFailure {
+    @MainActor
+    var phoneMessage: String {
+        self == .noLocation ? LocationProblem.current().phoneMessage : message
+    }
+}
+
 /// A start that failed, kept until the driver has seen why.
 struct FailedStart {
     let failure: DriveStartFailure

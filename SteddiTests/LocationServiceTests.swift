@@ -17,6 +17,15 @@ private func fix(
 @MainActor
 struct LocationServiceTests {
     private let service = LocationService(refreshWeather: { _ in })
+
+    @Test("Outside a drive, Emergency gets the phone's best position, and only while it is open")
+    func emergencyAccuracy() {
+        #expect(service.desiredAccuracy == kCLLocationAccuracyHundredMeters)
+        service.wantsBestPosition = true
+        #expect(service.desiredAccuracy == kCLLocationAccuracyBest)
+        service.wantsBestPosition = false
+        #expect(service.desiredAccuracy == kCLLocationAccuracyHundredMeters)
+    }
     private let now = Date()
 
     @Test("Every fix of a batch arrives in order")

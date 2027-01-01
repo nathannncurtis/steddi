@@ -97,6 +97,29 @@ struct DriveRoadsTests {
         #expect(h.roads.stops == 1)
     }
 
+    @Test("The road the car is surely on can be told to a dispatcher; a parking lot's lane cannot", arguments: [
+        ("secondary", "Prairie Road"), ("service", nil)
+    ])
+    func roadForHelp(kind: String, expected: String?) async throws {
+        let ends = [RoadFixture.at(0, 0), RoadFixture.at(3000, 0)]
+        let nodes = ends.enumerated().map { index, place in
+            #"{"type":"node","id":\#(index + 1),"lat":\#(place.latitude),"lon":\#(place.longitude)}"#
+        }
+        let way = #"{"type":"way","id":1,"nodes":[1,2],"tags":{"highway":"\#(kind)","name":"Prairie Road"}}"#
+        let json = #"{"elements":[\#((nodes + [way]).joined(separator: ","))]}"#
+        let roads = try JSONDecoder().decode(OverpassGraphResponse.self, from: Data(json.utf8))
+        let h = DriveHarness()
+        try await h.startSaved([(0, 0), (3000, 0)], on: RoadGraphBuilder.buildGraph(from: roads))
+        await h.replay([(0, 0), (600, 0)], speed: 15)
+        #expect(h.session.roads.sighting?.name == expected)
+        if expected != nil {
+            let heading = try #require(h.session.roads.sighting?.heading)
+            #expect(abs(heading - 90) < 2)
+        }
+        h.session.end(.userEnded)
+        #expect(h.session.roads.sighting == nil)
+    }
+
     @Test("A wrong exit onto the road beside the freeway is caught within 30 seconds, with signal")
     func wrongExitWithSignal() async throws {
         let h = DriveHarness()

@@ -141,6 +141,8 @@ struct HomeView: View {
         let _ = accentColor // force SwiftUI re-render on accent change
         ZStack {
             mainScreen
+                // Under a part-height Emergency the map and the turn card are there to be seen, not touched.
+                .allowsHitTesting(emergency.visit?.leavesTurnInView != true)
             if showsCompanion {
                 PhoneCompanionView(onSwitchRoute: { routeID in
                     _ = session.switchRoute(to: routeID)
@@ -331,9 +333,16 @@ struct HomeView: View {
         .sheet(
             item: Binding(get: { emergency.visit }, set: { if $0 == nil { emergency.close() } }),
             onDismiss: { emergencyIsOnScreen = false }
-        ) { _ in
+        ) { visit in
             EmergencyView()
                 .onAppear { emergencyIsOnScreen = true }
+                .presentationDetents([
+                    visit.leavesTurnInView ? .fraction(DriveEmergencyScreen.partHeight) : .large
+                ])
+                .presentationBackgroundInteraction(
+                    visit.leavesTurnInView
+                        ? .enabled(upThrough: .fraction(DriveEmergencyScreen.partHeight)) : .automatic
+                )
         }
     }
 
@@ -2102,7 +2111,7 @@ struct HomeProblem: Equatable {
 
     static func noPosition(_ cause: LocationProblem) -> HomeProblem {
         HomeProblem(
-            title: "Couldn’t Use Your Location", message: cause.message,
+            title: "Couldn’t Use Your Location", message: cause.phoneMessage,
             isFixedInSettings: cause == .off || cause == .approximate
         )
     }

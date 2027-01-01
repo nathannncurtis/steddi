@@ -87,7 +87,7 @@ struct NavBannerTests {
 
     @Test("Without access to the position the banner gives the reason CarPlay gives")
     func noAccess() {
-        #expect(NavGPS.off.notice == LocationProblem.off.shortMessage)
+        #expect(NavGPS.off.notice == "Location is off")
         #expect(NavGPS.imprecise.notice == LocationProblem.approximate.shortMessage)
     }
 

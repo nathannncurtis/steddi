@@ -120,6 +120,9 @@ struct CarPlayGuidanceTests {
         #expect(text(.off) == LocationProblem.off.message)
         #expect(text(.notAsked) == LocationProblem.notAsked.message)
         #expect(text(nil) == LocationProblem.waiting.message)
+        let noRoute = CarPlayBrowser.messages(for: .noRoute(.noRoadsHere, to: "Library"), name: "Work", access: nil)
+        #expect(noRoute.last == "No route to Library. Try again later.")
+        #expect(noRoute.count == 2)
     }
 
     @Test("A position from before the last stop does not pick the direction")

@@ -279,7 +279,7 @@ final class CarPlayBrowser {
         case .noLocation:
             let problem = access ?? .waiting
             return [problem.message, problem.shortMessage]
-        case .noRoute: return [failure.message]
+        case .noRoute(_, let place): return [failure.message, "No route to \(place). Try again later."]
         case .notFound: return [name.map { "\($0) is no longer saved." } ?? failure.message]
         }
     }
