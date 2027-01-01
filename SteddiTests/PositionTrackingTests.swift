@@ -121,6 +121,58 @@ struct EnginePositionTrackingTests {
         engine.stopNavigation()
     }
 
+    /// Weak fixes one a second, from 300 m along, each so far to the side of the route.
+    private func feedWeak(
+        _ engine: NavigationEngine, _ clock: ReplayClock, offsets: [Double], accuracy: Double = 90, speed: Double = 13
+    ) {
+        let replay = DriveReplay(polyline: straight)
+        for (index, offset) in offsets.enumerated() {
+            let fix = replay.fix(
+                at: 300 + Double(index + 1) * 13, speed: speed, time: clock.now.addingTimeInterval(1),
+                offset: offset, accuracy: accuracy
+            )
+            DriveReplay.feed([fix], to: engine, clock: clock)
+        }
+    }
+
+    @Test("Weak fixes that all lie clearly off the route, on one side, count as leaving it")
+    func weakFixesAgree() {
+        let (engine, _, clock) = DriveReplay.makeEngine()
+        defer { engine.stopNavigation() }
+        engine.startNavigation(polyline: straight, steps: [])
+        let events = countEvents(engine)
+        DriveReplay.feed(DriveReplay(polyline: straight).fixes(speed: 13, to: 300), to: engine, clock: clock)
+        feedWeak(engine, clock, offsets: [150, 165])
+        #expect(events().isEmpty)
+        feedWeak(engine, clock, offsets: [180])
+        #expect(events().count == 1)
+        #expect(engine.guidanceState == .rerouting)
+    }
+
+    @Test("Weak fixes that jump from side to side, or one wild one, change nothing", arguments: [
+        [150.0, -150, 150, -150, 150, -150], [160, 20, 160, 20, 160, 20]
+    ])
+    func weakFixesDisagree(offsets: [Double]) {
+        let (engine, _, clock) = DriveReplay.makeEngine()
+        defer { engine.stopNavigation() }
+        engine.startNavigation(polyline: straight, steps: [])
+        let events = countEvents(engine)
+        DriveReplay.feed(DriveReplay(polyline: straight).fixes(speed: 13, to: 300), to: engine, clock: clock)
+        feedWeak(engine, clock, offsets: offsets)
+        #expect(events().isEmpty && engine.guidanceState == .onRoute)
+    }
+
+    @Test("Guessing along the route ends after 30 seconds, also when a speed is still reported")
+    func guessingEnds() {
+        let (engine, _, clock) = DriveReplay.makeEngine()
+        defer { engine.stopNavigation() }
+        engine.startNavigation(polyline: straight, steps: [])
+        DriveReplay.feed(DriveReplay(polyline: straight).fixes(speed: 13, to: 300), to: engine, clock: clock)
+        feedWeak(engine, clock, offsets: Array(repeating: 600, count: 90), accuracy: 500)
+        let guessed = (engine.navPose?.distanceAlongRoute ?? 0) - 300
+        #expect(guessed > 28 * 13 && guessed < 32 * 13)
+    }
+
     @Test("A long stretch of poor fixes keeps the car moving near where it is", arguments: [true, false])
     func longPoorStretch(reportsSpeed: Bool) {
         let (engine, _, clock) = DriveReplay.makeEngine()

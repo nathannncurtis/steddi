@@ -152,6 +152,10 @@ final class NavigationEngine {
     nonisolated static let weakFixPull = 0.2
     /// A fix less precise than this says nothing about where the car is.
     nonisolated static let roughAccuracyMeters = 200.0
+    /// A weak fix lies clearly off the route beyond this many times its accuracy.
+    nonisolated static let clearlyOffPerAccuracy = 1.5
+    /// One wild fix proves nothing; this many in a row on the same side do.
+    nonisolated static let weakFixesOffRoute = 3
     /// Alerts and heading stop trusting the matched position this far off the line.
     private let offRouteDistance: CLLocationDistance = 80
     private let headingSmoothingSeconds: Double = 2.3
@@ -179,6 +183,10 @@ final class NavigationEngine {
     @ObservationIgnored private var lastSignalAt: Date?
     @ObservationIgnored private var lastSpeedAt: Date?
     @ObservationIgnored private var waitingSince: Date?
+    /// Weak fixes in a row clearly off the route, negative on its left.
+    @ObservationIgnored private var weakFixesOffSide = 0
+    /// When a fix last put the car on the route. Guessing along it ends a while after that.
+    @ObservationIgnored private var lastSeenOnRouteAt: Date?
     @ObservationIgnored private var etaAtLastFix: TimeInterval = 0
     @ObservationIgnored private var lastAlong: Double?
     @ObservationIgnored private var lastGood: (along: Double, speed: Double, time: Date)?
@@ -292,6 +300,8 @@ final class NavigationEngine {
         lastFixReceivedAt = nil
         lastAlong = nil
         lastGood = nil
+        weakFixesOffSide = 0
+        lastSeenOnRouteAt = nil
         offRouteSeconds = nil
         wrongWaySeconds = 0
         leavingSeconds = 0
@@ -573,6 +583,7 @@ final class NavigationEngine {
             lastSpeedAt = now
         }
         isGPSWeak = verdict == .weak
+        if verdict == .good { weakFixesOffSide = 0 }
         lastSignalAt = now
         updateSignal(now: now)
 
@@ -644,6 +655,7 @@ final class NavigationEngine {
         }
 
         lastGood = (along, speedMPS, fixTime)
+        lastSeenOnRouteAt = fixTime
         lastAlong = along
 
         // A whole-route rescan that leapt ahead waits for the next fix to confirm it.
@@ -718,13 +730,24 @@ final class NavigationEngine {
         let reportedSpeed = Self.reportedSpeed(of: location)
         let expected = last.along + last.speed * elapsed
         let seen = roughPosition(of: location, road: road, near: last.along, expected: expected)
-        if seen != nil || reportedSpeed != nil {
+        if seen != nil { lastSeenOnRouteAt = time }
+        if hasLeftRoute(location, isSeen: seen != nil, expected: expected) {
+            currentCoordinate = location.coordinate
+            report(
+                location, course: location.course >= 0 ? location.course : nil, speed: reportedSpeed ?? last.speed,
+                along: last.along, isWrongWay: false
+            )
+            publishBanner()
+            return
+        }
+        let guessing = lastSeenOnRouteAt.map { time.timeIntervalSince($0) } ?? 0
+        if seen != nil || (reportedSpeed != nil && guessing <= Self.coastSeconds) {
             let pull = reportedSpeed.map { $0 < Self.courseMinimumSpeedMPS } == true ? 0 : Self.weakFixPull
             let along = expected + pull * ((seen ?? expected) - expected)
             let farthest = last.along + 2 * last.speed * elapsed + 10
             lastGood = (min(max(last.along, along), farthest), reportedSpeed ?? last.speed, time)
         }
-        guard let last = lastGood, time.timeIntervalSince(last.time) <= Self.coastSeconds,
+        guard let last = lastGood, guessing <= Self.coastSeconds,
               let projection = projector?.projection(atDistance: last.along + last.speed * time.timeIntervalSince(last.time))
         else { return }
         publishPose(projection, speed: last.speed, time: time, course: nil, accuracy: location.horizontalAccuracy)
@@ -745,6 +768,29 @@ final class NavigationEngine {
             stepDistance = MeasurementUnit.current.formatManeuverDistance(meters: stepDistanceRaw)
         }
         publishDistanceAndETA(along: along, eta: tripETA.remaining(along: along))
+    }
+
+    /// Among tall buildings every fix may be weak, and together they still show that the car turned off.
+    private func hasLeftRoute(_ location: CLLocation, isSeen: Bool, expected: Double) -> Bool {
+        let accuracy = location.horizontalAccuracy
+        let along = min(max(0, expected), totalRouteDistance)
+        let inGrace = firstFixTime.map {
+            location.timestamp.timeIntervalSince($0) < offRouteGrace - timeEpsilon
+        } ?? true
+        guard !isSeen, !inGrace, accuracy <= Self.roughAccuracyMeters, !isNearDestination(location.coordinate),
+              roadDetector?.track.isInTunnel(at: along) != true,
+              RouteGeometry.distance(from: location.coordinate, toPolyline: route.polyline)
+                > Self.clearlyOffPerAccuracy * accuracy,
+              let here = projector?.projection(atDistance: along)?.snappedCoordinate,
+              let bearing = projector?.bearing(atDistance: along) else {
+            weakFixesOffSide = 0
+            return false
+        }
+        // Standing still off the line is parking or scatter, as with good fixes.
+        if let speed = Self.reportedSpeed(of: location), speed < 2 { return false }
+        let side = sin((RouteGeometry.bearing(from: here, to: location.coordinate) - bearing) * .pi / 180) < 0 ? -1 : 1
+        weakFixesOffSide = weakFixesOffSide.signum() == side ? weakFixesOffSide + side : side
+        return abs(weakFixesOffSide) >= Self.weakFixesOffRoute
     }
 
     private func coastOffRoute(on location: CLLocation, road: RoadReading, dt: Double) {
