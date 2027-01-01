@@ -1916,6 +1916,8 @@ final class DriveSession {
     private func apply(_ outcome: OffRouteRecoveryController.Outcome, to engine: NavigationEngine, token: UUID) {
         guard isLive(engine, token: token) else { return }
         if let plan = outcome.plan {
+            pullOff = nil
+            startMiss = nil
             restart(engine, on: plan, saying: notice(for: plan))
             detour = Detour(
                 firstTurn: engine.upcomingManeuvers.first { ![.depart, .continueOn, .arrive].contains($0.kind) }?.id,
