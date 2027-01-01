@@ -248,7 +248,7 @@ final class CarProcess {
     }
 
     func connect(_ interface: CPInterfaceController) {
-        guard let endpoint = instance.value(forKey: "endpoint") else { return print("CARDS no endpoint") }
+        guard let endpoint = (instance.value(forKey: "interfaceControllerListener") as? NSXPCListener)?.endpoint else { return print("CARDS no endpoint") }
         print("CARDS connecting")
         let fault = Catching { _ = interface.perform(NSSelectorFromString("_connectToListenerEndpoint:"), with: endpoint) }
         print("CARDS connected \(String(describing: fault)) selectors=\((CarPlayCardHost.value("templateProviderSupportedSelectors", of: interface) as? NSSet)?.count ?? -1)")

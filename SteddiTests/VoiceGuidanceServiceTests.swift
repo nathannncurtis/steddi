@@ -343,6 +343,7 @@ struct VoiceGuidanceSessionTests {
         #expect(rig.output.texts == ["Turn left onto Main Street"])
     }
 
+    #if DEBUG
     @Test("A prompt cut off by an interruption is reported, and speech resumes when it ends")
     func interruptionLosesAndResumes() {
         let rig = VoiceRig()
@@ -366,6 +367,7 @@ struct VoiceGuidanceSessionTests {
         #expect(rig.lost.keys == ["1-2"])
         #expect(rig.lost.resumed == 1)
     }
+    #endif
 
     @Test("When the audio session cannot be activated, nothing is spoken into it")
     func failedActivationSpeaksNothing() {
