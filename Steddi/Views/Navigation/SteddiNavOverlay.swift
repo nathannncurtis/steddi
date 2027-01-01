@@ -502,6 +502,7 @@ struct SteddiNavOverlay: View {
                 .legibleOverMap()
                 .frame(width: size, height: size)
                 .contentShape(Circle())
+                .mapGlassScrim(in: .circle)
                 .steddiGlass(tint: nil, interactive: true, in: .circle)
         }
         .buttonStyle(.steddiPress)
