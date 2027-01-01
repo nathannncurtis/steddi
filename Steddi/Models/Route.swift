@@ -60,6 +60,9 @@ final class Route {
     @Relationship(deleteRule: .cascade, inverse: \RoadCondition.route)
     var roadConditions: [RoadCondition]?
 
+    /// `WayAround`s as JSON: parts of this route the driver has been going around.
+    var waysAroundData: Data?
+
     /// Whether this route overrides global no-go zones
     var overridesGlobalNoGoZones: Bool = false
 
@@ -177,6 +180,10 @@ extension Route {
     /// Encode steps as JSON for storage.
     static func encodeSteps(_ directionsSteps: [DirectionsStep]) -> String? {
         encode(directionsSteps.map { SavedStep(from: $0) })
+    }
+
+    static func encodeNavSteps(_ steps: [NavStep]) -> String? {
+        encode(steps.map(SavedStep.init(_:)))
     }
 
     static func encodeRoadTurns(_ maneuvers: [Maneuver]) -> String? {

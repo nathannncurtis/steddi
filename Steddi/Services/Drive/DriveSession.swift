@@ -51,6 +51,7 @@ final class DriveSession {
     private(set) var awaitingNextLeg = false
     private(set) var activeTripID: UUID?
     private(set) var routeSaveOffer: EndedDrive?
+    private(set) var wayAroundOffer: WayAroundOffer?
     private(set) var failedStart: FailedStart?
     /// The time on screen has no live traffic in it: a saved one, or one from speed limits alone.
     private(set) var lacksLiveTraffic = false
@@ -81,6 +82,9 @@ final class DriveSession {
     @ObservationIgnored private var savedDrive: EndedDrive?
     @ObservationIgnored private var lastTouchAt: Date?
     @ObservationIgnored private var liveTime = LiveTimeSchedule()
+    /// The saved route this drive is on, kept when a way back leaves it; nil once the driver picked another.
+    @ObservationIgnored private var ownRouteID: UUID?
+    @ObservationIgnored private var waysFollowed: Set<UUID> = []
     /// Changes with every new route, so a fetch started for the old one is dropped.
     @ObservationIgnored private var routeToken = UUID()
     @ObservationIgnored private var lastFix: CLLocation?
@@ -468,6 +472,9 @@ final class DriveSession {
         }
         savedDrive = nil
         zoneWarning = nil
+        wayAroundOffer = nil
+        ownRouteID = plan.savedRouteID
+        waysFollowed = []
         drive = ActiveDrive(
             id: id, engine: engine, plan: plan, context: context,
             zones: store.zones(for: context, routeID: plan.savedRouteID), startedAt: startedAt
@@ -755,6 +762,7 @@ final class DriveSession {
         case .switchTo(let index):
             let savedRouteID = drive.plan.savedRouteID
             restart(engine, on: routes[index].adhocPlan, saying: "Rerouting")
+            ownRouteID = nil
             mirror.suppressRerouteAfterRecovery(abandonedRouteID: savedRouteID, at: effects.now())
         }
     }
@@ -763,12 +771,32 @@ final class DriveSession {
 
     func offRouteFired(_ event: OffRouteEvent, engine: NavigationEngine) {
         guard let drive, drive.engine === engine, phase == .active else { return }
+        if followUsualWayAround(event, engine: engine) { return }
         recovery.eventFired(event)
         if recovery.isAttemptDue {
             launchRecovery(event, engine: engine)
         } else if !recovery.isInFlight {
             engine.clearOffRouteRecovery()
         }
+    }
+
+    /// Redraws the line the way the driver went around here on an earlier day, with no word and no buzz.
+    private func followUsualWayAround(_ event: OffRouteEvent, engine: NavigationEngine) -> Bool {
+        guard let drive, let routeID = ownRouteID, drive.plan.savedRouteID == routeID,
+              let around = store.planAround(
+                  routeID: routeID, event: event, context: drive.context, now: effects.now(), except: waysFollowed
+              ) else { return false }
+        waysFollowed.insert(around.wayID)
+        recovery.returnedToRoute()
+        put(engine, on: around.plan)
+        persistSnapshot()
+        return true
+    }
+
+    func answerWayAround(_ takesIt: Bool) {
+        guard let offer = wayAroundOffer else { return }
+        wayAroundOffer = nil
+        store.answerWayAround(offer, takesIt: takesIt)
     }
 
     private func launchRecovery(_ event: OffRouteEvent, engine: NavigationEngine) {
@@ -845,12 +873,16 @@ final class DriveSession {
         }
     }
 
-    private func restart(_ engine: NavigationEngine, on plan: RoutePlan, saying line: String) {
+    private func put(_ engine: NavigationEngine, on plan: RoutePlan) {
         drive?.plan = plan
         recordRoute()
         guide(engine, on: plan, isNewDrive: false)
         mirror.activeRouteCoords = plan.polyline
         wiring.rewarm(engine)
+    }
+
+    private func restart(_ engine: NavigationEngine, on plan: RoutePlan, saying line: String) {
+        put(engine, on: plan)
         effects.haptic(.rerouteSuggestion)
         engine.announceRerouting(line)
         warnOfZones(on: plan)
@@ -1013,6 +1045,7 @@ final class DriveSession {
             return false
         }
         recovery.reset(keepingBudget: false)
+        ownRouteID = nil
         self.drive?.plan = plan
         self.drive?.zones = store.zones(for: drive.context, routeID: routeID)
         guide(drive.engine, on: plan, isNewDrive: false)
@@ -1123,6 +1156,12 @@ final class DriveSession {
             ended.offersRouteSave = true
             routeSaveOffer = ended
             effects.scheduleRouteSavePrompt(drive.context.destinationName, recordID)
+        }
+        if completed, let ownRouteID {
+            wayAroundOffer = store.noteWaysAround(
+                routeID: ownRouteID, points: points, context: drive.context, now: effects.now(),
+                mayAsk: !ended.offersRouteSave
+            )
         }
         savedDrive = ended
         return ended

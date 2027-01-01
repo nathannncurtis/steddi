@@ -177,6 +177,10 @@ struct HomeView: View {
             guard !Task.isCancelled else { return }
             withAnimation(.easeOut(duration: 0.3)) { session.dismissTripArrival() }
         }
+        .modifier(WayAroundQuestion(isHidden: {
+            isEmergencyShowing || postArrivalDrive != nil || saveReturn.isPlanning
+                || !(session.phase == .idle || session.phase == .arrived)
+        }, answered: presentRoadConditionReconfirmIfNeeded))
         .modifier(FailedStartAlert(isHidden: { session.awaitingNextLeg || isEmergencyShowing }) { run($0, preview: $1) })
         .confirmationDialog(
             session.directionQuestion?.commuteName ?? "",
@@ -555,7 +559,7 @@ struct HomeView: View {
 
     /// Runs when a drive ends, after the save-route sheet if there is one.
     private func presentRoadConditionReconfirmIfNeeded() {
-        guard Self.asksAboutRoad(phase: session.phase, saveSheetIsUp: false),
+        guard Self.asksAboutRoad(phase: session.phase, saveSheetIsUp: false), session.wayAroundOffer == nil,
               let routeID = drivenSavedRouteID, let driveID = lastDriveID else { return }
         drivenSavedRouteID = nil
         guard let route = NavigationStateManager.fetchLiveRoute(id: routeID, in: modelContext),

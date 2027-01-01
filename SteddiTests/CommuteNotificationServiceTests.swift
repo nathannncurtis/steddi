@@ -817,9 +817,9 @@ struct ServiceIdleETAExtractionTests {
         // 2) Values the snapshot extracts before any await: the resolved direction
         //    is originToDestination (scheduled window), so the preferred route's
         //    typical duration and the destination name are what flow to the widget.
-        let direction = CommuteDirectionResolver.scheduledDirection(commute: commute, now: monday)
-            ?? CommuteDirectionResolver.nextScheduledDirection(commute: commute, now: monday)
-            ?? .originToDestination
+        let direction = try #require(CommuteNotificationService.upcomingDeparture(
+            of: commute, trips: trips, now: monday
+        )).direction
         #expect(direction == .originToDestination)
         #expect(commute.preferredRoute(for: direction)?.typicalDurationSeconds == 1500)
         #expect(commute.destination?.name == "Office")

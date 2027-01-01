@@ -125,6 +125,59 @@ final class SwiftDataDriveStore: DriveDataStore {
 
     func commuteDriveEnded(_ drive: CommuteDriveEnd) { UnfinishedDrive.ended(drive, in: defaults) }
 
+    func noteWaysAround(
+        routeID: UUID, points: [GPSPoint], context drive: DriveContext, now: Date, mayAsk: Bool
+    ) -> WayAroundOffer? {
+        guard let route = NavigationStateManager.fetchLiveRoute(id: routeID, in: context) else { return nil }
+        let line = PolylineEncoder.decode(route.encodedPolyline, precision: 6)
+        let zones = zones(for: drive, routeID: routeID)
+        let cumulative = RouteGeometry.cumulativeDistances(line)
+        let trace = WayAroundTrace(
+            points: CommuteRouteCheck.trimmed(points, target: drive.destination), line: line
+        ) { from, to in
+            // A zone on the route explains the way around, and it goes when the zone does.
+            let stretch = zip(line, cumulative).filter { $0.1 >= from && $0.1 <= to }.map(\.0)
+            return stretch.count < 2 || zones.validate(ZoneCandidate(coordinates: stretch, duration: 0)).isValid
+        }
+        let ways = WayAround.updated(route.waysAround, with: trace, on: now)
+        if ways != route.waysAround {
+            route.waysAround = ways
+            try? context.save()
+        }
+        guard mayAsk, let way = ways.first(where: { !$0.wasAsked && $0.days.count >= WayAround.askAfterDays }) else {
+            return nil
+        }
+        return WayAroundOffer(routeID: routeID, wayID: way.id, destinationName: drive.destinationName)
+    }
+
+    func planAround(
+        routeID: UUID, event: OffRouteEvent, context drive: DriveContext, now: Date, except followed: Set<UUID>
+    ) -> (plan: RoutePlan, wayID: UUID)? {
+        guard let route = NavigationStateManager.fetchLiveRoute(id: routeID, in: context),
+              let saved = plan(for: route) else { return nil }
+        let today = Calendar.current.startOfDay(for: now)
+        guard let way = route.waysAround.first(where: { way in
+            !followed.contains(way.id) && way.days.contains { $0 < today } && way.isBeingDriven(event)
+        }), let new = way.splice(
+            into: saved.polyline, steps: saved.steps, seconds: saved.expectedTravelTime, from: event.coordinate
+        ) else { return nil }
+        let plan = RoutePlan(
+            kind: saved.kind, polyline: new.polyline, steps: new.steps, expectedTravelTime: new.seconds, mkRoute: nil
+        )
+        return zones(for: drive, routeID: routeID).validate(plan.zoneCandidate).isValid ? (plan, way.id) : nil
+    }
+
+    func answerWayAround(_ offer: WayAroundOffer, takesIt: Bool) {
+        guard let route = NavigationStateManager.fetchLiveRoute(id: offer.routeID, in: context),
+              let index = route.waysAround.firstIndex(where: { $0.id == offer.wayID }) else { return }
+        if takesIt, route.take(route.waysAround[index]) {
+            if offline.downloadedRouteIDs.contains(route.id) { try? offline.downloadRoute(route) }
+        } else {
+            route.waysAround[index].wasAsked = true
+        }
+        try? context.save()
+    }
+
     func areCommutesPaused() -> Bool { Commute.areAllPaused(in: context) }
 
     func preferences(commuteID: UUID?) -> RoutePreferences {

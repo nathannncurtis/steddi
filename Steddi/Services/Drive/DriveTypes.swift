@@ -355,6 +355,15 @@ protocol DriveDataStore: AnyObject {
     func zones(for context: DriveContext, routeID: UUID?) -> ZoneAvoidanceService
     func commuteDriveBegan(commuteID: UUID, direction: CommuteDirection)
     func commuteDriveEnded(_ drive: CommuteDriveEnd)
+    /// Counts the parts of a saved route that a finished drive went around. Returns the one to ask about.
+    func noteWaysAround(
+        routeID: UUID, points: [GPSPoint], context: DriveContext, now: Date, mayAsk: Bool
+    ) -> WayAroundOffer?
+    /// The rest of the drive by the way the driver went last time, when they are going that way again.
+    func planAround(
+        routeID: UUID, event: OffRouteEvent, context: DriveContext, now: Date, except followed: Set<UUID>
+    ) -> (plan: RoutePlan, wayID: UUID)?
+    func answerWayAround(_ offer: WayAroundOffer, takesIt: Bool)
     /// True when there are commutes and none of them is on.
     func areCommutesPaused() -> Bool
     /// Nil until enough days are known, and for a drive that did not begin near its usual start.

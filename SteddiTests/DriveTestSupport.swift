@@ -208,6 +208,20 @@ final class FakeStore: DriveDataStore {
         return commute
     }
     func areCommutesPaused() -> Bool { isPaused }
+    var aroundPlan: RoutePlan?
+    var aroundOffer: WayAroundOffer?
+    private(set) var aroundAnswers: [Bool] = []
+    func noteWaysAround(
+        routeID: UUID, points: [GPSPoint], context: DriveContext, now: Date, mayAsk: Bool
+    ) -> WayAroundOffer? { mayAsk ? aroundOffer : nil }
+    func planAround(
+        routeID: UUID, event: OffRouteEvent, context: DriveContext, now: Date, except followed: Set<UUID>
+    ) -> (plan: RoutePlan, wayID: UUID)? {
+        guard let aroundPlan, !followed.contains(aroundWay) else { return nil }
+        return (plan: aroundPlan, wayID: aroundWay)
+    }
+    let aroundWay = UUID()
+    func answerWayAround(_ offer: WayAroundOffer, takesIt: Bool) { aroundAnswers.append(takesIt) }
     private(set) var begun: [CommuteDirection] = []
     private(set) var endings: [CommuteDriveEnd] = []
     func commuteDriveBegan(commuteID: UUID, direction: CommuteDirection) { begun.append(direction) }
