@@ -278,6 +278,22 @@ struct FasterRouteDriveTests {
         #expect(!h.guidanceSpeech.texts.contains { $0.contains("Rerouting") || $0.contains("Off route") })
     }
 
+    @Test("Leaving the old road while the way over is looked up starts no search of its own and does not buzz")
+    func leavesWhileSwitching() async {
+        let h = await started()
+        saveDetour(h)
+        h.drive(from: 0, to: 2_509)
+        h.mirror.rerouteSuggestion = suggestion(h: h)
+        h.fetcher.delay = .seconds(5)
+        #expect(h.session.switchRoute(to: faster))
+        h.drive(from: 2_522, to: 2_652, north: 150)
+        #expect(h.engine.isOffRoute)
+        #expect(h.mirror.switchingRouteID == faster)
+        #expect(h.session.recoveryTask == nil)
+        #expect(h.haptics.isEmpty)
+        h.session.end(.userEnded)
+    }
+
     @Test("With no way over in time, or none that still saves enough, the driver stays and is told", arguments: [true, false])
     func staysWithoutAWayOver(isLate: Bool) async {
         let h = await started()

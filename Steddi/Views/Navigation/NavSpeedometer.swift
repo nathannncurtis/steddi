@@ -9,10 +9,11 @@ struct NavSpeedometer: View {
     /// The driving screen shows a posted limit large. A guess stays small, so its size tells how sure it is.
     var hasLargeLimit = false
 
+    @Environment(\.glassRevision) private var glassRevision
     @State private var warning = SpeedWarning()
 
     private struct Input: Equatable {
-        let speed: Double
+        let speed: Double?
         let limit: Double?
         let isEstimated: Bool
         let time: Date?
@@ -36,10 +37,20 @@ struct NavSpeedometer: View {
     private var textColor: Color {
         switch level {
         case .none: return SteddiTheme.textPrimary
-        case .over: return SteddiTheme.amberText
-        case .wellOver: return SteddiTheme.warmRedText
+        case .over: return panel?.legible(SteddiTheme.warningAmberRGB).color ?? SteddiTheme.amberText
+        case .wellOver: return red
         }
     }
+
+    private var panel: PanelColors? {
+        _ = glassRevision
+        return PanelColors.overMap
+    }
+
+    private var red: Color { panel?.legible(SteddiTheme.warmRedRGB).color ?? SteddiTheme.warmRedText }
+    private var solidSurface: Color { panel?.surface.color ?? SteddiTheme.surfacePrimary }
+    private var unitText: Color { SteddiTheme.textSecondary(highContrast: highContrast) }
+    private var limitRing: Color { SteddiTheme.textMuted(highContrast: highContrast) }
 
     var body: some View {
         let speed = NavSpeed.display(readout, gps: gps, level: level)
@@ -61,8 +72,12 @@ struct NavSpeedometer: View {
             ),
             initial: true
         ) { _, input in
+            guard let speed = input.speed else {
+                warning = SpeedWarning()
+                return
+            }
             warning.update(
-                speedMph: input.speed, limitMph: input.limit, isEstimated: input.isEstimated, at: input.time ?? Date()
+                speedMph: speed, limitMph: input.limit, isEstimated: input.isEstimated, at: input.time ?? Date()
             )
         }
     }
@@ -86,7 +101,7 @@ struct NavSpeedometer: View {
                     .legibleOverMap()
                 Text(speed.unit)
                     .font(.system(size: max(11, 11 * scale), weight: highContrast ? .semibold : .regular))
-                    .foregroundStyle(SteddiTheme.textSecondary(highContrast: highContrast))
+                    .foregroundStyle(unitText)
                     .legibleOverMap()
             }
             .lineLimit(1)
@@ -98,7 +113,7 @@ struct NavSpeedometer: View {
     @ViewBuilder private var housing: some View {
         if level == .wellOver {
             // Solid, so the warning never loses contrast to the map behind it.
-            Circle().fill(SteddiTheme.surfacePrimary)
+            Circle().fill(solidSurface)
                 .overlay(Circle().fill(SteddiTheme.warmRedSubtle))
         } else {
             Circle().fill(.clear)
@@ -118,9 +133,9 @@ struct NavSpeedometer: View {
             .frame(width: side, height: side)
             .background(
                 Circle()
-                    .fill(SteddiTheme.surfacePrimary)
+                    .fill(solidSurface)
                     .overlay(Circle().stroke(
-                        level == .none ? SteddiTheme.textMuted(highContrast: highContrast).opacity(0.5) : gaugeColor,
+                        level == .none ? limitRing.opacity(0.5) : gaugeColor,
                         style: StrokeStyle(lineWidth: level == .none ? 1.5 : 3, dash: readout.limitIsEstimated ? [3, 2] : [])
                     ))
             )
@@ -129,8 +144,8 @@ struct NavSpeedometer: View {
                 if level == .wellOver {
                     Image(systemName: "exclamationmark.circle.fill")
                         .font(.system(size: 11 * scale, weight: .bold))
-                        .foregroundStyle(SteddiTheme.warmRedText)
-                        .background(Circle().fill(SteddiTheme.surfacePrimary).padding(1))
+                        .foregroundStyle(red)
+                        .background(Circle().fill(solidSurface).padding(1))
                         .offset(x: 4 * scale, y: -4 * scale)
                 }
             }

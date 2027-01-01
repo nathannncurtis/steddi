@@ -391,6 +391,30 @@ struct WeakGPSRoadTests {
         h.session.housekeep()
         #expect(h.engine.speedLimitMph == nil)
     }
+
+    @Test("While the car is moved on along the route the limit stays, and it goes when the guess ends")
+    func keptWhileGuessing() async {
+        let h = DriveHarness()
+        h.useSavedCommute()
+        _ = await h.session.start(.commute(id: nil, direction: .originToDestination))
+        h.engine.speedLimitProvider = { coordinate, _, _ in
+            (mph: coordinate.longitude < DriveTestRoad.point(east: 300).longitude ? 45 : 25, isEstimated: false)
+        }
+        h.drive(from: 0, to: 260)
+        #expect(h.engine.speedLimitMph == 45)
+        h.location.state = .lost
+        func wait(_ seconds: Int) {
+            for _ in 0..<seconds {
+                h.clock.advance(1)
+                h.engine.tick()
+                h.session.housekeep()
+            }
+        }
+        wait(8)
+        #expect(h.engine.speedLimitMph == 25)
+        wait(30)
+        #expect(h.engine.speedLimitMph == nil)
+    }
 }
 
 @Suite("The phone beside the car's screen, and after the drive")

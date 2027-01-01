@@ -14,8 +14,9 @@ struct WeatherChip: View {
         }
     }
 
+    /// One line, as tall as the street name.
     private func chip(_ weather: WeatherConditionSnapshot, symbol: String) -> some View {
-        VStack(spacing: 1) {
+        HStack(spacing: 7) {
             HStack(spacing: 5) {
                 Image(systemName: symbol)
                     .symbolVariant(.fill)
@@ -32,9 +33,9 @@ struct WeatherChip: View {
         .lineLimit(1)
         .fixedSize()
         .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .mapGlassScrim(in: SteddiGlass.mediumShape)
-        .steddiGlass(tint: nil, interactive: false, in: SteddiGlass.mediumShape)
+        .padding(.vertical, 7)
+        .mapGlassScrim(in: Capsule())
+        .steddiGlass(tint: nil, interactive: false, in: Capsule())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel([weather.summary, weather.temperatureText()].compactMap { $0 }.joined(separator: ", "))
         .accessibilityHint("From Apple Weather")

@@ -98,13 +98,12 @@ enum CameraReportKind: String, CaseIterable, Identifiable, Codable {
         }
     }
 
-    /// Theme color for map badge / alert chip. Pulls from the dynamic
-    /// SteddiTheme facade so badges track the user's accent and light/dark mode.
+    /// Theme color for map badge / alert chip. A warning never takes the driver's own color.
     var color: Color {
         switch self {
         case .speedCamera:     return SteddiTheme.warningAmber
         case .redLightCamera:  return SteddiTheme.warmRed
-        case .mobileSpeedTrap: return SteddiTheme.accent
+        case .mobileSpeedTrap: return SteddiTheme.warningAmber
         }
     }
 
@@ -113,7 +112,7 @@ enum CameraReportKind: String, CaseIterable, Identifiable, Codable {
         switch self {
         case .speedCamera:     return SteddiTheme.amberText
         case .redLightCamera:  return SteddiTheme.warmRedText
-        case .mobileSpeedTrap: return SteddiTheme.accent
+        case .mobileSpeedTrap: return SteddiTheme.amberText
         }
     }
 
@@ -122,7 +121,7 @@ enum CameraReportKind: String, CaseIterable, Identifiable, Codable {
         switch self {
         case .speedCamera:     return SteddiTheme.warningAmberRGB
         case .redLightCamera:  return SteddiTheme.warmRedRGB
-        case .mobileSpeedTrap: return SteddiTheme.currentAccentOption.rgb
+        case .mobileSpeedTrap: return SteddiTheme.warningAmberRGB
         }
     }
 

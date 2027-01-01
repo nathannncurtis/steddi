@@ -6,7 +6,6 @@ enum HapticEvent: String, CaseIterable, Identifiable {
     case rerouteSuggestion
     case arrival
     case uiToggle
-    case alert
     case roadConditionAlert
     case speedCameraAlert
 
@@ -14,13 +13,12 @@ enum HapticEvent: String, CaseIterable, Identifiable {
 
     var displayName: String {
         switch self {
-        case .turnApproaching: return "Turn Approaching"
-        case .rerouteSuggestion: return "Reroute Suggestion"
+        case .turnApproaching: return "Turn approaching"
+        case .rerouteSuggestion: return "Rerouting"
         case .arrival: return "Arrival"
-        case .uiToggle: return "UI Interactions"
-        case .alert: return "Alerts"
-        case .roadConditionAlert: return "Road Condition Alert"
-        case .speedCameraAlert: return "Speed Camera Alert"
+        case .uiToggle: return "Button taps"
+        case .roadConditionAlert: return "Road condition alert"
+        case .speedCameraAlert: return "Speed camera alert"
         }
     }
 
@@ -31,7 +29,6 @@ enum HapticEvent: String, CaseIterable, Identifiable {
         case .rerouteSuggestion: return 0.6
         case .arrival: return 1.0
         case .uiToggle: return 0.2
-        case .alert: return 0.7
         case .roadConditionAlert: return 0.5  // subtle but attention-getting
         case .speedCameraAlert: return 0.5    // clean nudge, not a Waze klaxon
         }

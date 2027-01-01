@@ -29,11 +29,21 @@ final class DriveEmergencyScreen {
 
     struct Visit: Identifiable, Equatable {
         let id = UUID()
+        /// Opened while driving, so the turn card stays in view above it.
+        var leavesTurnInView = false
     }
+
+    /// Above this the car is moving, not rolling up to a stop.
+    static let movingMPS = 2.24
+    static let partHeight = 0.66
 
     private(set) var visit: Visit?
 
-    func open() { visit = Visit() }
+    /// `speed` is nil where no turn card is on this screen. The height is settled once, here.
+    func open(speed: Double? = nil) {
+        visit = Visit(leavesTurnInView: (speed ?? 0) > Self.movingMPS)
+    }
+
     func close() { visit = nil }
 }
 
@@ -44,20 +54,24 @@ struct EmergencyView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     @Environment(LocationService.self) private var locationService: LocationService?
+    @Environment(DriveSession.self) private var session: DriveSession?
     @AppStorage(ThemeModeEx.defaultsKey) private var themeModeEx = ThemeModeEx.dynamic.rawValue
 
     @State private var showContactSetup = false
     @State private var failedAction: FailedAction?
     @State private var acceptsTouches = false
+    @State private var held: EmergencyPosition?
 
     private struct FailedAction {
         let message: String
     }
 
     private let contactStore = EmergencyContactStore.shared
-    private var emergencyContact: String { contactStore.phone }
-    private var location: CLLocation? { locationService?.currentLocation }
-    private var coordinate: CLLocationCoordinate2D? { location?.coordinate ?? LastKnownLocation.current }
+    /// A number too short to dial counts as none.
+    private var emergencyContact: String {
+        EmergencyActions.isComplete(contactStore.phone) ? contactStore.phone : ""
+    }
+    private var coordinate: CLLocationCoordinate2D? { held?.coordinate ?? LastKnownLocation.current }
     private var notice: EmergencyLocationNotice? {
         EmergencyLocationNotice.current(
             status: locationService?.authorizationStatus,
@@ -67,8 +81,12 @@ struct EmergencyView: View {
     }
     private func helpMessage(now: Date) -> String {
         EmergencyActions.helpMessage(
-            coordinate: coordinate, measuredAt: location?.timestamp, accuracy: location?.horizontalAccuracy, now: now
+            coordinate: coordinate, measuredAt: held?.measuredAt, accuracy: held?.accuracy,
+            road: roadLine(now: now), now: now
         )
+    }
+    private func roadLine(now: Date) -> String? {
+        EmergencyActions.roadLine(session?.roads.sighting, at: held?.coordinate, now: now)
     }
     private var servicesNumber: String {
         EmergencyActions.servicesNumber(region: Locale.current.region?.identifier)
@@ -84,8 +102,8 @@ struct EmergencyView: View {
                         locationCard(now: context.date)
                     }
                     contactSection
+                    if EmergencyActions.offersRoadside(region: Locale.current.region?.identifier) { roadsideButton }
                     nearbyServicesCard
-                    roadsideButton
                 }
                 .padding()
                 .allowsHitTesting(acceptsTouches)
@@ -112,10 +130,24 @@ struct EmergencyView: View {
                 Text(action.message)
             }
         }
-        .onAppear { contactStore.reload() }
+        .onAppear {
+            contactStore.reload()
+            locationService?.wantsBestPosition = true
+        }
+        .onDisappear {
+            locationService?.wantsBestPosition = false
+            session?.endHush()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            session?.endHush()
+        }
         .task {
             try? await Task.sleep(for: Self.settleTime)
             acceptsTouches = true
+        }
+        .onChange(of: locationService?.currentLocation, initial: true) { _, fix in
+            guard let fix else { return }
+            if held == nil { held = EmergencyPosition(fix) } else { held?.take(fix) }
         }
         .onChange(of: isLocationAllowed, initial: true) { _, isAllowed in
             if isAllowed { locationService?.startUpdating() }
@@ -142,8 +174,14 @@ struct EmergencyView: View {
         VStack(spacing: 14) {
             if let coordinate {
                 VStack(spacing: 6) {
+                    if let road = roadLine(now: now) {
+                        Text(road)
+                            .font(SteddiTheme.heading(20))
+                            .foregroundStyle(SteddiTheme.textPrimary)
+                            .multilineTextAlignment(.center)
+                    }
                     Text(EmergencyActions.positionTitle(
-                        measuredAt: location?.timestamp, accuracy: location?.horizontalAccuracy, now: now
+                        measuredAt: held?.measuredAt, accuracy: held?.accuracy, now: now
                     ))
                         .font(SteddiTheme.heading(16))
                         .foregroundStyle(SteddiTheme.textPrimary)
@@ -151,8 +189,11 @@ struct EmergencyView: View {
                         .font(SteddiTheme.mono(17))
                         .foregroundStyle(SteddiTheme.textPrimary)
                         .textSelection(.enabled)
-                    if let measuredAt = location?.timestamp {
-                        Text("Measured at \(measuredAt.formatted(date: .omitted, time: .shortened))")
+                    if let held {
+                        Text(EmergencyActions.closeness(held.accuracy))
+                            .font(SteddiTheme.body(15))
+                            .foregroundStyle(SteddiTheme.textPrimary)
+                        Text("Measured at \(held.measuredAt.formatted(date: .omitted, time: .shortened))")
                             .font(SteddiTheme.body(13))
                             .foregroundStyle(SteddiTheme.textSecondary)
                     }
@@ -204,9 +245,10 @@ struct EmergencyView: View {
     private var textTitle: String {
         switch (coordinate == nil, emergencyContact.isEmpty) {
         case (true, true): return "Text for Help"
-        case (true, false): return "Text Contact for Help"
+        case (true, false): return "Text \(contactStore.contact.name ?? "Contact") for Help"
         case (false, true): return "Text My Location"
-        case (false, false): return "Text My Location to Contact"
+        case (false, false):
+            return contactStore.contact.name.map { "Text \($0) My Location" } ?? "Text My Location to Contact"
         }
     }
 
@@ -240,17 +282,25 @@ struct EmergencyView: View {
             Button {
                 showContactSetup = true
             } label: {
-                secondaryLabel("Add Emergency Contact", icon: "person.crop.circle.badge.plus")
+                Label("Add Emergency Contact", systemImage: "person.crop.circle.badge.plus")
+                    .font(.body)
+                    .foregroundStyle(SteddiTheme.accent)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .contentShape(Rectangle())
             }
-            .buttonStyle(.steddiPress)
+            .buttonStyle(.plain)
         } else {
-            HStack(spacing: 8) {
+            HStack(spacing: 20) {
                 Button {
                     call(emergencyContact)
                 } label: {
-                    secondaryLabel("Call \(emergencyContact)", icon: "phone.fill")
+                    secondaryLabel(
+                        "Call \(contactStore.contact.name ?? emergencyContact)", icon: "phone.fill",
+                        detail: contactStore.contact.detail
+                    )
                 }
-                .accessibilityLabel("Call your emergency contact")
+                .accessibilityLabel("Call \(contactStore.contact.name ?? "your emergency contact")")
+                .accessibilityValue(contactStore.contact.detail ?? "")
 
                 Button {
                     showContactSetup = true
@@ -258,7 +308,7 @@ struct EmergencyView: View {
                     Image(systemName: "pencil")
                         .foregroundStyle(SteddiTheme.accent)
                         .frame(width: 52, height: 60)
-                        .background(SteddiTheme.surfaceSecondary, in: RoundedRectangle(cornerRadius: 14))
+                        .background(SteddiTheme.surfaceSecondary, in: RoundedRectangle(cornerRadius: SteddiTheme.radiusButton))
                 }
                 .accessibilityLabel("Change emergency contact")
             }
@@ -296,6 +346,7 @@ struct EmergencyView: View {
 
     private func nearbyRow(icon: String, label: String, query: String) -> some View {
         Button {
+            session?.hushForMaps()
             open(
                 EmergencyActions.nearbyURL(query, coordinate: coordinate),
                 orSay: "Steddi couldn't open Apple Maps."
@@ -341,13 +392,24 @@ struct EmergencyView: View {
             .padding(.vertical, 16)
     }
 
-    private func secondaryLabel(_ title: String, icon: String) -> some View {
-        Label(title, systemImage: icon)
+    private func secondaryLabel(_ title: String, icon: String, detail: String? = nil) -> some View {
+        Label {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                if let detail {
+                    Text(detail)
+                        .font(.footnote)
+                        .foregroundStyle(SteddiTheme.textSecondary)
+                }
+            }
+        } icon: {
+            Image(systemName: icon)
+        }
             .font(.body.weight(.medium))
             .foregroundStyle(SteddiTheme.textPrimary)
             .frame(maxWidth: .infinity, minHeight: 28)
             .padding(.vertical, 16)
-            .background(SteddiTheme.surfaceSecondary, in: RoundedRectangle(cornerRadius: 14))
+            .background(SteddiTheme.surfaceSecondary, in: RoundedRectangle(cornerRadius: SteddiTheme.radiusButton))
     }
 
     // MARK: - Actions
@@ -382,7 +444,9 @@ struct EmergencyView: View {
         }
         HapticService.shared.notify(.warning)
         openURL(url) { accepted in
-            if !accepted { failedAction = FailedAction(message: message) }
+            guard !accepted else { return }
+            session?.endHush()
+            failedAction = FailedAction(message: message)
         }
     }
 }
@@ -395,9 +459,16 @@ struct EmergencyContactView: View {
     private var emergencyContact: String { contactStore.phone }
 
     var body: some View {
-        Form {
+        SteddiForm {
             Section {
-                TextField("Phone number", text: Binding(get: { contactStore.phone }, set: { contactStore.save($0) }))
+                if let name = contactStore.contact.name {
+                    LabeledContent(name, value: contactStore.contact.label ?? "")
+                }
+                TextField("Phone number", text: Binding(
+                    get: { contactStore.phone },
+                    // The field also reports the number it already shows, which must not drop the name.
+                    set: { if $0 != contactStore.phone { contactStore.save($0) } }
+                ))
                     .keyboardType(.phonePad)
                     .textContentType(.telephoneNumber)
                 Button {
@@ -408,8 +479,8 @@ struct EmergencyContactView: View {
             } footer: {
                 if contactStore.hasUnsavedChange {
                     Text("Steddi couldn't save this change yet. It tries again when you open this screen.")
-                } else if !emergencyContact.isEmpty, EmergencyActions.dialable(emergencyContact) == nil {
-                    Text("Enter a phone number that can be dialed.")
+                } else if !emergencyContact.isEmpty, !EmergencyActions.isComplete(emergencyContact) {
+                    Text("This number is too short to call. Enter at least \(EmergencyActions.leastDigits) digits.")
                 } else {
                     Text("Steddi calls or texts this number only when you tap it, and sends it to no one.")
                 }
@@ -418,6 +489,7 @@ struct EmergencyContactView: View {
             if !emergencyContact.isEmpty {
                 Section {
                     Button("Remove Contact", role: .destructive) { contactStore.save("") }
+                        .foregroundStyle(SteddiTheme.warmRedText)
                 }
             }
         }
@@ -425,9 +497,9 @@ struct EmergencyContactView: View {
         .navigationTitle("Emergency Contact")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showPicker) {
-            OnboardingContactPicker { phone in
+            OnboardingContactPicker { contact in
                 showPicker = false
-                if let phone { contactStore.save(phone) }
+                if let contact { contactStore.save(contact) }
             }
             .ignoresSafeArea()
         }

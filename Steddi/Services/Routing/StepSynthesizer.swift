@@ -65,6 +65,17 @@ enum StepSynthesizer {
         return seconds
     }
 
+    /// How far along the route its last toll road ends, nil when no road on it has a toll.
+    static func lastTollMeters(_ result: SearchResult, in graph: RoadGraph) -> Double? {
+        var along = 0.0
+        var last: Double?
+        for i in result.edgePath.indices {
+            along += edgeLength(at: i, result: result, in: graph)
+            if graph.edges[Int(result.edgePath[i])].attrs.contains(.toll) { last = along }
+        }
+        return last
+    }
+
     /// Concatenate every edge's geometry into one polyline, trimming the leading
     /// edge to `startFraction` and the trailing edge to `endFraction` for a
     /// mid-edge start/end, and de-duplicating the shared node vertex between

@@ -48,9 +48,9 @@ enum WeatherSensitivity: String, CaseIterable, Codable {
 
     var displayName: String {
         switch self {
-        case .minimal: return "Minimal"
-        case .moderate: return "Moderate"
-        case .harsh: return "Harsh"
+        case .minimal: return "Any rain or wind"
+        case .moderate: return "Steady rain and up"
+        case .harsh: return "Severe weather only"
         }
     }
 }

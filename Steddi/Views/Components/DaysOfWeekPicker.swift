@@ -35,9 +35,9 @@ struct DaysOfWeekPicker: View {
                         // visually compact but the hit area meets the HIG floor,
                         // matching the IconPickerView convention.
                         .frame(height: 44)
-                        .contentShape(RoundedRectangle(cornerRadius: 10))
+                        .contentShape(RoundedRectangle(cornerRadius: SteddiTheme.radiusSmall))
                         .background(
-                            RoundedRectangle(cornerRadius: 10)
+                            RoundedRectangle(cornerRadius: SteddiTheme.radiusSmall)
                                 .fill(isOn ? SteddiTheme.accentBrand : SteddiTheme.surfaceElevated)
                         )
                 }

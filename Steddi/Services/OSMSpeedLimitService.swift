@@ -239,6 +239,12 @@ final class OSMSpeedLimitService {
         return nearestRoad(to: coordinate, heading: heading).map { ($0.mph, $0.isEstimated) }
     }
 
+    /// The limit of the road the car was matched to, and no other's.
+    func speedLimit(of position: RoadPosition) -> (mph: Double, isEstimated: Bool)? {
+        nearbyRoads(to: position.coordinate, heading: position.bearing, directionAware: false)[Int(position.wayID)]
+            .map { ($0.limit.mph, $0.limit.isEstimated) }
+    }
+
     private func limit(atRouteDistance distance: Double) -> (mph: Double, isEstimated: Bool)? {
         limits.first { distance >= $0.start && distance <= $0.end }
             .map { ($0.limit.mph, $0.limit.isEstimated) }

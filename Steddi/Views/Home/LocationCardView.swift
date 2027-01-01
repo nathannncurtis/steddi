@@ -44,7 +44,7 @@ struct LocationCardView<Menu: View>: View {
                     .font(.body.weight(.semibold))
                     .foregroundStyle(SteddiTheme.accent)
                     .frame(width: 36, height: 36)
-                    .background(SteddiTheme.accentSubtle, in: RoundedRectangle(cornerRadius: 10))
+                    .background(SteddiTheme.accentSubtle, in: RoundedRectangle(cornerRadius: SteddiTheme.radiusSmall))
 
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {

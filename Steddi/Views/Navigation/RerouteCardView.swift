@@ -36,6 +36,8 @@ struct RerouteCardView: View {
 
     /// Contrasts with the tinted card itself; the surface text tokens wash out on it.
     private var onCard: Color { SteddiTheme.rerouteCardForeground(glassAvailable: glassAvailable) }
+    /// By day the whole card is the accent, so Switch takes the opposite pairing to stand out from it.
+    private var wearsAccent: Bool { glassAvailable && !SteddiTheme.prefersDarkChrome }
     private var highContrast: Bool { DisplayModeService.shared.useHighContrast }
 
     private var secondsRemaining: Int {
@@ -76,7 +78,7 @@ struct RerouteCardView: View {
     private var card: some View {
         let screen = NavScreen.live(size: .zero)
         return VStack(spacing: 10) {
-            SteadyLine(color: SteddiTheme.accent, height: 2)
+            SteadyLine(color: SteddiTheme.accent, height: 2, comesToRest: true)
                 .scaleEffect(x: CGFloat(Double(secondsRemaining) / Self.displaySeconds), anchor: .leading)
                 .accessibilityHidden(true)
             words(screen)
@@ -102,14 +104,16 @@ struct RerouteCardView: View {
                 } label: {
                     buttonLabel(isSwitching ? "Switching" : "Switch", screen: screen)
                 }
-                .buttonStyle(.steddiPrimary)
+                .buttonStyle(wearsAccent
+                    ? SteddiPrimaryButtonStyle(tint: onCard, label: SteddiTheme.accentBrand)
+                    : SteddiPrimaryButtonStyle())
                 .disabled(isSwitching)
             }
         }
         .padding(14)
         .mapGlassScrim(in: SteddiGlass.cardShape)
         .steddiGlass(
-            tint: SteddiTheme.prefersDarkChrome ? nil : SteddiTheme.accentBrand,
+            tint: wearsAccent ? SteddiTheme.accentBrand : nil,
             interactive: false,
             in: SteddiGlass.cardShape
         )

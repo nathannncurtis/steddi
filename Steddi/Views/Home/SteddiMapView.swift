@@ -30,12 +30,15 @@ struct SteddiMapView: UIViewControllerRepresentable {
     /// Active conditions for the displayed route, rendered as map badges.
     var roadConditions: [RoadCondition] = []
     var home: HomeMapState?
+    /// Where the map is when it first appears. Without it, the map flies in once there is a position.
+    var opensAt: CLLocationCoordinate2D?
     let onLongPress: (CLLocationCoordinate2D) -> Void
 
     func makeUIViewController(context: Context) -> SteddiMapContainer {
         let vc = SteddiMapContainer()
         vc.onLongPress = onLongPress
         vc.home = home
+        vc.opensAt = opensAt
         home?.onRecenter = { [weak vc] in vc?.recenter() }
         vc.view.insetsLayoutMarginsFromSafeArea = false
         return vc
@@ -75,6 +78,7 @@ class SteddiMapContainer: UIViewController, UIGestureRecognizerDelegate {
 
     private var mapView: MKMapView!
     var home: HomeMapState?
+    var opensAt: CLLocationCoordinate2D?
     private(set) var follower: NavMapFollower?
     var isInNavigation: Bool { follower?.isActive ?? false }
     private var currentIs3D = true
@@ -91,14 +95,19 @@ class SteddiMapContainer: UIViewController, UIGestureRecognizerDelegate {
     var onLongPress: ((CLLocationCoordinate2D) -> Void)?
 
     /// The car's position: an arrow with a notched tail, pointing up.
-    static func makePuckImage() -> UIImage {
+    /// The arrow, or a plain dot while nobody knows which way the car faces.
+    static func makePuckImage(showsDirection: Bool = true) -> UIImage {
         UIGraphicsImageRenderer(size: CGSize(width: 44, height: 44)).image { _ in
             let path = UIBezierPath()
-            path.move(to: CGPoint(x: 22, y: 5))
-            path.addLine(to: CGPoint(x: 37, y: 38))
-            path.addLine(to: CGPoint(x: 22, y: 30))
-            path.addLine(to: CGPoint(x: 7, y: 38))
-            path.close()
+            if showsDirection {
+                path.move(to: CGPoint(x: 22, y: 5))
+                path.addLine(to: CGPoint(x: 37, y: 38))
+                path.addLine(to: CGPoint(x: 22, y: 30))
+                path.addLine(to: CGPoint(x: 7, y: 38))
+                path.close()
+            } else {
+                path.append(UIBezierPath(ovalIn: CGRect(x: 12, y: 12, width: 20, height: 20)))
+            }
             path.lineJoinStyle = .round
             path.lineWidth = 3
             UIColor.white.setStroke()
@@ -134,18 +143,14 @@ class SteddiMapContainer: UIViewController, UIGestureRecognizerDelegate {
 
         // Show user location with custom puck (handled in delegate)
         mapView.showsUserLocation = true
+        mapView.tintColor = .systemBlue
 
         // Hide ornaments that clash with Steddi UI
         mapView.showsCompass = false
         mapView.showsScale = false
 
         // Match the bottom sheet color so there's no visible gap below the sheet
-        let sheetColor = UIColor { traits in
-            traits.userInterfaceStyle == .dark
-                ? UIColor(red: 0.11, green: 0.10, blue: 0.09, alpha: 1)
-                : UIColor(red: 0.98, green: 0.97, blue: 0.96, alpha: 1)
-        }
-        view.backgroundColor = sheetColor
+        view.backgroundColor = UIColor(SteddiTheme.surfacePrimary)
 
         view.addSubview(mapView)
 
@@ -174,6 +179,11 @@ class SteddiMapContainer: UIViewController, UIGestureRecognizerDelegate {
         NotificationCenter.default.addObserver(self, selector: #selector(appDidEnterBackground), name: UIApplication.didEnterBackgroundNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(appWillEnterForeground), name: UIApplication.willEnterForegroundNotification, object: nil)
 
+        if let opensAt {
+            mapView.setRegion(
+                MKCoordinateRegion(center: opensAt, latitudinalMeters: 1500, longitudinalMeters: 1500), animated: false
+            )
+        }
         mapView.setUserTrackingMode(.follow, animated: false)
 
         let follower = NavMapFollower(map: mapView, tracesRoute: true, publishesState: true)
@@ -185,7 +195,6 @@ class SteddiMapContainer: UIViewController, UIGestureRecognizerDelegate {
                 isCarPlayActive: NavigationStateManager.shared.carHasMap
             )
         }
-        follower.onFollowingChanged = { [weak self] in self?.followingChanged() }
         follower.onNewFix = { [weak self] in self?.applyThemeStyle() }
         self.follower = follower
     }
@@ -238,10 +247,6 @@ class SteddiMapContainer: UIViewController, UIGestureRecognizerDelegate {
         }
     }
 
-    private func followingChanged() {
-        syncRoadConditionAnnotations()
-    }
-
     // MARK: - Road Condition Badges
 
     /// Update the route-scoped condition badges shown on the map. Diffs against
@@ -253,18 +258,8 @@ class SteddiMapContainer: UIViewController, UIGestureRecognizerDelegate {
     }
 
     /// Reconcile on-map condition annotations with `pendingRoadConditions`.
-    /// Suppressed entirely while the user is free-looking so badges don't pop in
-    /// and out as they pan; restored on recenter.
     private func syncRoadConditionAnnotations() {
         guard mapView != nil else { return }
-
-        if follower?.isFreeLook == true {
-            if !roadConditionAnnotations.isEmpty {
-                mapView.removeAnnotations(Array(roadConditionAnnotations.values))
-                roadConditionAnnotations.removeAll()
-            }
-            return
-        }
 
         let desired = Dictionary(uniqueKeysWithValues: pendingRoadConditions.map { ($0.id, $0) })
 

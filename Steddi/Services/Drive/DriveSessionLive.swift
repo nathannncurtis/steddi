@@ -7,8 +7,18 @@ import UIKit
 @MainActor
 final class MKRouteFetcher: RouteFetching {
 
+    typealias Ask = @MainActor (MKDirections.Request) async throws -> [MKRoute]
+
     /// A request in a dead zone can hang; past this it counts as failed.
     static let timeout: Duration = .seconds(8)
+
+    private let budget: AppleRequestBudget
+    private let ask: Ask
+
+    init(budget: AppleRequestBudget = .shared, ask: @escaping Ask = MKRouteFetcher.askApple) {
+        self.budget = budget
+        self.ask = ask
+    }
 
     func routes(
         from origin: CLLocationCoordinate2D,
@@ -27,6 +37,16 @@ final class MKRouteFetcher: RouteFetching {
         request.requestsAlternateRoutes = alternates
         preferences.apply(to: request)
 
+        await budget.count()
+        do {
+            return try await ask(request).map(Self.fetched)
+        } catch {
+            await budget.rest(after: error)
+            throw error
+        }
+    }
+
+    static func askApple(_ request: MKDirections.Request) async throws -> [MKRoute] {
         let directions = MKDirections(request: request)
         let watchdog = Task { @MainActor in
             try? await Task.sleep(for: Self.timeout)
@@ -34,8 +54,7 @@ final class MKRouteFetcher: RouteFetching {
         }
         defer { watchdog.cancel() }
 
-        let response = try await directions.calculate()
-        return response.routes.map(Self.fetched)
+        return try await directions.calculate().routes
     }
 
     func route(
@@ -78,6 +97,8 @@ final class LiveEngineWiring: DriveEngineWiring {
                 at: coordinate, heading: heading, directionAware: directionAware
             )
         }
+        engine.roadLimitProvider = { OSMSpeedLimitService.shared.speedLimit(of: $0) }
+        if engine.motionSource == nil { engine.motionSource = DriveMotionRecorder() }
         engine.speedCameraProvider = { coordinate, heading in
             SpeedCameraService.shared.camerasAhead(currentCoord: coordinate, heading: heading)
         }
@@ -146,9 +167,12 @@ final class DriveRecorder: DriveRecording {
 
     private let trace: DriveTraceStore
     private let context: ModelContext
+    private let storeIsTemporary: Bool
 
-    init(trace: DriveTraceStore, container: ModelContainer) {
+    /// With a temporary store the recordings stay on disk, for a launch that opens the saved data.
+    init(trace: DriveTraceStore, container: ModelContainer, storeIsTemporary: Bool) {
         self.trace = trace
+        self.storeIsTemporary = storeIsTemporary
         context = container.mainContext
     }
 
@@ -163,6 +187,10 @@ final class DriveRecorder: DriveRecording {
     func markArrived(at date: Date) { trace.markArrived(at: date) }
 
     func finish() -> UUID? {
+        if storeIsTemporary {
+            trace.setAside()
+            return nil
+        }
         do {
             return try trace.finish(in: context)?.id
         } catch {
@@ -173,6 +201,7 @@ final class DriveRecorder: DriveRecording {
     }
 
     func recoverInterrupted() {
+        guard !storeIsTemporary else { return }
         do {
             try trace.recoverInterrupted(in: context)
         } catch {
@@ -225,7 +254,14 @@ extension DriveEffects {
                     .map { "report-\($0.id.uuidString)" }
             },
             now: { Date() },
-            sleep: { try? await Task.sleep(for: $0) }
+            sleep: { try? await Task.sleep(for: $0) },
+            hush: { VoiceGuidanceService.shared.isHushed = $0 },
+            isCharging: {
+                UIDevice.current.isBatteryMonitoringEnabled = true
+                // Right after turning monitoring on the state is unknown, which counts as plugged in.
+                return UIDevice.current.batteryState != .unplugged
+            },
+            emergencyIsOpen: { DriveEmergencyScreen.shared.visit != nil }
         )
     }
 }
@@ -233,6 +269,7 @@ extension DriveEffects {
 extension DriveSession {
     static func live(
         container: ModelContainer,
+        storeIsTemporary: Bool,
         location: LocationService,
         offline: OfflineCacheService
     ) -> DriveSession {
@@ -245,7 +282,7 @@ extension DriveSession {
             store: SwiftDataDriveStore(container: container, offline: offline),
             wiring: LiveEngineWiring(container: container),
             archive: FileDriveArchive(),
-            recorder: DriveRecorder(trace: .shared, container: container),
+            recorder: DriveRecorder(trace: .shared, container: container, storeIsTemporary: storeIsTemporary),
             activity: .live,
             effects: .live,
             mirror: .shared,
@@ -253,7 +290,10 @@ extension DriveSession {
             uiRoutes: .shared,
             roads: RoadAheadCache.shared,
             phoneRoutes: PhoneRouteFinder.shared,
-            makeEngine: { NavigationEngine() }
+            makeEngine: { NavigationEngine() },
+            network: DriveNetwork(
+                returns: { NetworkReturns.shared.count }, isConnected: { NetworkReturns.shared.isOnline }
+            )
         ))
     }
 

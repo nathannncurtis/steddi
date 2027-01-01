@@ -2,39 +2,50 @@ import SwiftUI
 
 struct AdvancedHapticsView: View {
     @AppStorage("accentColor") private var accentColor = "lavender"
+    @State private var asksToReset = false
     @State private var intensities: [HapticEvent: Double] = Dictionary(
         uniqueKeysWithValues: HapticEvent.allCases.map { ($0, HapticService.shared.intensity(for: $0)) }
     )
 
     var body: some View {
         let _ = accentColor // force SwiftUI re-render on accent change
-        List {
+        SteddiList {
             Section {
                 ForEach(HapticEvent.allCases) { event in
                     eventRow(event)
                 }
             } header: {
-                Text("Event Intensities")
+                Text("Strength")
             } footer: {
-                Text("Adjust how strong each haptic feels. Tap the hand to try it at the current intensity.")
+                Text("Set how strong each one feels. Tap the hand to try it.")
             }
 
             Section {
                 Button {
-                    HapticService.shared.resetIntensitiesToDynamicDefaults()
-                    for event in HapticEvent.allCases {
-                        intensities[event] = event.dynamicDefault
-                    }
-                    HapticService.shared.preview(.uiToggle)
+                    asksToReset = true
                 } label: {
                     Label("Reset to Dynamic defaults", systemImage: "arrow.counterclockwise")
                 }
+                .confirmationDialog(
+                    "Reset every strength?", isPresented: $asksToReset, titleVisibility: .visible
+                ) {
+                    Button("Reset", role: .destructive, action: reset)
+                    Button("Cancel", role: .cancel) {}
+                }
             } footer: {
-                Text("Dynamic gives each event its own strength: gentle for taps on the screen, strongest when you arrive.")
+                Text("Dynamic gives each event its own strength: gentle for button taps, strongest when you arrive.")
             }
         }
-        .navigationTitle("Fine-tune Haptics")
+        .navigationTitle("Fine-tune haptics")
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func reset() {
+        HapticService.shared.resetIntensitiesToDynamicDefaults()
+        for event in HapticEvent.allCases {
+            intensities[event] = event.dynamicDefault
+        }
+        HapticService.shared.preview(.uiToggle)
     }
 
     private func eventRow(_ event: HapticEvent) -> some View {
@@ -77,7 +88,7 @@ struct AdvancedHapticsView: View {
                 }
             )
             .tint(SteddiTheme.accent)
-            .accessibilityLabel("\(event.displayName) intensity")
+            .accessibilityLabel("\(event.displayName) strength")
             .accessibilityValue(intensityLabel(intensity))
         }
         .padding(.vertical, 4)
@@ -105,7 +116,6 @@ private extension HapticEvent {
         case .rerouteSuggestion: return "arrow.triangle.branch"
         case .arrival: return "flag.fill"
         case .uiToggle: return "hand.tap"
-        case .alert: return "exclamationmark.triangle.fill"
         case .roadConditionAlert: return "road.lanes"
         case .speedCameraAlert: return "camera.fill"
         }

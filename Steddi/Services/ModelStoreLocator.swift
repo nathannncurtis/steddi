@@ -179,8 +179,8 @@ enum ModelStoreLocator {
 
     struct ContainerResult {
         let container: ModelContainer
-        /// Non-nil when running on an in-memory store — data won't persist.
-        let warning: String?
+        /// True on an in-memory store, which stands in until the saved data opens again.
+        let isTemporary: Bool
     }
 
     /// Build the app's main container.
@@ -248,7 +248,7 @@ enum ModelStoreLocator {
                     defaults.set(true, forKey: groupStoreEstablishedKey)
                     adoptRerouteDefaults(in: container, defaults: defaults)
                     storeLog.info("Opened SwiftData store in app group container: \(url.path)")
-                    return ContainerResult(container: container, warning: nil)
+                    return ContainerResult(container: container, isTemporary: false)
                 } catch {
                     storeLog.error("Failed to open group store at \(url.path) (attempt \(attempt)/2): \(error.localizedDescription)")
                 }
@@ -314,7 +314,7 @@ enum ModelStoreLocator {
             )
             adoptRerouteDefaults(in: container, defaults: defaults)
             storeLog.info("Opened SwiftData store at legacy location: \(legacyURL.path)")
-            return ContainerResult(container: container, warning: nil)
+            return ContainerResult(container: container, isTemporary: false)
         } catch {
             storeLog.fault("Failed to open legacy store (\(error.localizedDescription)) — using in-memory store")
         }
@@ -404,10 +404,7 @@ enum ModelStoreLocator {
                 for: schema,
                 configurations: [ModelConfiguration(isStoredInMemoryOnly: true)]
             )
-            return ContainerResult(
-                container: container,
-                warning: "Steddi couldn't open its saved data. Changes made now won't be saved."
-            )
+            return ContainerResult(container: container, isTemporary: true)
         } catch {
             // Creating an in-memory container from the schema alone should
             // never fail; if it does there is nothing left to run with.

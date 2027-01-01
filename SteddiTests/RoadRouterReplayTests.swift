@@ -260,18 +260,25 @@ struct ControlReplayTests {
         #expect(g.edges[Int(try g.edge(2, 1))].controls == .stopAtEnd)
     }
 
-    @Test("A left off a six-lane arterial costs more than the left back onto it")
+    @Test("At a light, a left off a six-lane arterial costs more than the left back onto it; without one, the lanes crossed and joined count")
     func arterialLeft() throws {
-        let g = graph([
-            node(1, 0, 0), node(2, 0, 0.002), node(3, 0, 0.004), node(4, 0.002, 0.002),
-            way(10, [1, 2, 3], ["highway": "primary", "lanes": "6"]), way(11, [2, 4])
-        ])
-        func cost(_ a: Int64, _ b: Int64, _ c: Int64) throws -> Double {
+        func cost(_ a: Int64, _ b: Int64, _ c: Int64, light: Bool) throws -> Double {
+            let g = graph([
+                node(1, 0, 0), node(2, 0, 0.002, light ? ["highway": "traffic_signals"] : nil),
+                node(3, 0, 0.004), node(4, 0.002, 0.002),
+                way(10, [1, 2, 3], ["highway": "primary", "lanes": "6"]), way(11, [2, 4])
+            ])
             let incoming = g.edges[Int(try g.edge(a, b))]
             let outgoing = g.edges[Int(try g.edge(b, c))]
             return DefaultCostModel().turnCost(from: incoming, to: outgoing, at: g.nodes[Int(incoming.to)], in: g)
         }
-        #expect(try cost(1, 2, 4) > cost(4, 2, 3))
+        #expect(try cost(1, 2, 4, light: true) > cost(4, 2, 3, light: true))
+
+        let weights = CostWeights.default
+        let off = try cost(1, 2, 4, light: false) - cost(1, 2, 4, light: true)
+        let onto = try cost(4, 2, 3, light: false) - cost(4, 2, 3, light: true)
+        #expect(abs(off + weights.trafficSignalPenalty) < 1e-9)
+        #expect(abs(onto - (4 * weights.biggerRoadPerLane - weights.trafficSignalPenalty)) < 1e-9)
     }
 
     @Test("A left across a divided road counts the opposing half's lanes")

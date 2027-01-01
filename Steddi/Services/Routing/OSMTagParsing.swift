@@ -256,6 +256,10 @@ enum OSMTagParsing {
         }
     }
 
+    static func isHighwayRamp(_ highway: String?) -> Bool {
+        ["motorway_link", "trunk_link"].contains(highway?.trimmingCharacters(in: .whitespaces).lowercased())
+    }
+
     static func parseRoadClass(_ highway: String?) -> RoadClass {
         guard let highway = highway?.trimmingCharacters(in: .whitespaces).lowercased(), !highway.isEmpty else {
             return .unknown

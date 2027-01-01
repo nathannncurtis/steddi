@@ -160,10 +160,10 @@ struct PhoneCompanionView: View {
     private func turnRow(_ row: NavUpcomingRow, isFirst: Bool, isShaded: Bool, _ screen: NavScreen) -> some View {
         HStack(spacing: 12) {
             Image(systemName: row.symbol)
-                .font(.system(size: 18, weight: .semibold))
+                .font(SteddiTheme.text(18, .semibold))
                 .foregroundStyle(row.isArrival ? SteddiTheme.textPrimary : isFirst ? SteddiTheme.accent : SteddiTheme.textSecondary)
                 .frame(width: 36, height: 36)
-                .background(isFirst ? SteddiTheme.accentSubtle : SteddiTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 10))
+                .background(isFirst ? SteddiTheme.accentSubtle : SteddiTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: SteddiTheme.radiusSmall))
             Text(row.distance)
                 .font(SteddiTheme.mono(screen.base(.detail)))
                 .lineLimit(1)
@@ -197,7 +197,7 @@ struct PhoneCompanionView: View {
                 divider
                 stat(trip.arrival, label: "arrival", isStrong: true, screen)
             }
-            .opacity(isAskingToEnd ? 0 : readout.hasArrived ? 0.4 : 1)
+            .opacity(isAskingToEnd ? 0 : readout.hasArrived ? 0.4 : readout.isTimeOld ? 0.6 : 1)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(trip.spoken)
             .overlay {

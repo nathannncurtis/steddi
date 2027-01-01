@@ -130,7 +130,7 @@ struct CommuteAnalyticsView: View {
     private func trendGateCard(_ message: String) -> some View {
         HStack(spacing: 12) {
             Image(systemName: "chart.line.uptrend.xyaxis")
-                .font(.system(size: 20))
+                .font(SteddiTheme.text(20))
                 .foregroundStyle(SteddiTheme.accent)
             Text(message)
                 .font(SteddiTheme.body(14))

@@ -5,22 +5,22 @@ import SwiftUI
 enum NavGPS: Equatable {
     case ok, waiting, weak, lost, off, imprecise
 
-    static func state(health: LocationHealth?, hasFix: Bool, isWeak: Bool) -> NavGPS {
-        switch health {
-        case .denied: return .off
-        case .lost: return hasFix ? .lost : .waiting
-        case .reduced: return .imprecise
-        case .weak: return hasFix ? .weak : .waiting
-        case .ok, nil:
-            guard hasFix else { return .waiting }
-            return isWeak ? .weak : .ok
+    /// What iOS allows comes first; the signal says the rest.
+    static func state(health: LocationHealth?, signal: GPSSignal) -> NavGPS {
+        if health == .denied { return .off }
+        if health == .reduced { return .imprecise }
+        switch signal {
+        case .waiting: return .waiting
+        case .good: return .ok
+        case .weak: return .weak
+        case .lost: return .lost
         }
     }
 
     @MainActor
     static func current(engine: NavigationEngine, location: LocationService?) -> NavGPS {
         guard !engine.hasArrived else { return .ok }
-        return state(health: location?.health(), hasFix: engine.currentCoordinate != nil, isWeak: engine.isGPSWeak)
+        return state(health: location?.health(), signal: engine.signal)
     }
 
     var notice: String? {
@@ -28,7 +28,7 @@ enum NavGPS: Equatable {
         case .ok, .waiting: return nil
         case .weak: return "Weak GPS signal"
         case .lost: return "GPS signal lost"
-        case .off: return LocationProblem.off.shortMessage
+        case .off: return "Location is off"
         case .imprecise: return LocationProblem.approximate.shortMessage
         }
     }
@@ -84,10 +84,13 @@ struct NavReadout {
     var hasArrived = false
     var arrivalSide = ManeuverSide.none
     var etaMinutes = 0
+    /// The time left is for a route the car is driving away from.
+    var isTimeOld = false
     var distanceRemaining = ""
     var arrivalTime = ""
     var roadName = ""
-    var speedMph: Double = 0
+    /// Nil when the speed is not known.
+    var speedMph: Double?
     var limitMph: Double?
     var limitIsEstimated = false
     /// When the speed was measured.
@@ -112,10 +115,11 @@ struct NavReadout {
         hasArrived = engine.hasArrived
         if engine.hasArrived { arrivalSide = engine.upcomingManeuvers.last?.side ?? .none }
         etaMinutes = engine.etaMinutes
+        isTimeOld = engine.isTripTimeOld
         distanceRemaining = engine.distanceRemaining
         arrivalTime = engine.arrivalTime
         roadName = engine.hasArrived ? "" : engine.roadName
-        speedMph = engine.currentSpeedMph
+        speedMph = engine.knownSpeedMph
         limitMph = engine.hasArrived ? nil : engine.speedLimitMph
         limitIsEstimated = engine.speedLimitIsEstimated
         measuredAt = engine.navPose?.fixTimestamp
@@ -229,8 +233,7 @@ enum NavAhead {
         case .condition(let condition, _):
             switch condition.kind {
             case .pothole: return SteddiTheme.warmRedRGB
-            case .construction, .debris: return SteddiTheme.warningAmberRGB
-            case .roughSurface, .other: return SteddiTheme.currentAccentOption.rgb
+            case .construction, .debris, .roughSurface, .other: return SteddiTheme.warningAmberRGB
             }
         }
     }
@@ -270,7 +273,7 @@ enum NavSignChange: Equatable {
     static func to(
         _ readout: NavReadout, lastFollowOn: String, allowsMotion: Bool = SteddiMotion.shouldAnimate
     ) -> NavSignChange {
-        let speed = readout.speedMph / 2.23694
+        let speed = (readout.speedMph ?? 0) / 2.23694
         if let meters = readout.stepMeters, meters < speed * closeTurnSeconds { return .instant }
         return allowsMotion && !lastFollowOn.isEmpty && readout.instruction == lastFollowOn ? .rise : .fade
     }
@@ -358,8 +361,8 @@ enum NavDisplay {
         }
         banner.next = nextTurn(readout, simplified: simplified, unit: unit)
         banner.spoken = spoken([
-            banner.notice, gps == .waiting ? "Waiting for GPS" : readout.stepDistance.isEmpty ? nil : banner.headline,
-            readout.instruction
+            gps.notice, gps == .waiting ? "Waiting for GPS" : readout.stepDistance.isEmpty ? nil : banner.headline,
+            readout.instruction, gps.notice == nil ? zoneWarning : nil
         ])
         return banner
     }
@@ -690,15 +693,17 @@ struct NavSpeed: Equatable {
         _ readout: NavReadout, gps: NavGPS, level: SpeedWarning.Level, unit: MeasurementUnit = .current
     ) -> NavSpeed {
         let unitName = unit.spokenName.plural + " per hour"
-        let limitValue = readout.limitMph.map { unit.speedValue(mph: $0) }
-        let speed = gps.isStale ? nil : unit.speedValue(mph: readout.speedMph)
+        let isLost = gps == .lost
+        let limitValue = isLost ? nil : readout.limitMph.map { unit.speedValue(mph: $0) }
+        let known = gps.isStale ? nil : readout.speedMph
+        let speed = known.map { unit.speedValue(mph: $0) }
         return NavSpeed(
-            value: speed.map { "\($0)" } ?? "--",
-            unit: unit.speedAbbreviation,
+            value: isLost ? "No" : speed.map { "\($0)" } ?? "--",
+            unit: isLost ? "GPS" : unit.speedAbbreviation,
             limit: limitValue.map { readout.limitIsEstimated ? "~\($0)" : "\($0)" },
-            gauge: gps.isStale ? 0 : readout.limitMph.map { min(1, max(0, readout.speedMph) / max(1, $0 * 1.3)) } ?? 0,
+            gauge: known.flatMap { speed in readout.limitMph.map { min(1, max(0, speed) / max(1, $0 * 1.3)) } } ?? 0,
             spoken: NavDisplay.spoken([
-                speed.map { "Current speed \($0) \(unitName)" } ?? "Current speed not known",
+                isLost ? "No GPS" : speed.map { "Current speed \($0) \(unitName)" } ?? "Current speed not known",
                 limitValue.map { "\(readout.limitIsEstimated ? "Estimated speed limit" : "Speed limit") \($0)" },
                 level == .none ? nil : level == .over ? "Over the limit" : "Well over the limit"
             ])

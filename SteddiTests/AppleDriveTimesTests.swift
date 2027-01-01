@@ -213,6 +213,39 @@ struct AppleRequestBudgetTests {
         await #expect(throws: AppleRequestBudget.Spent.self) { try await budget.spend() }
     }
 
+    @Test("Starts and reroutes count, and when Apple refuses one the drive times wait while the next reroute still goes out")
+    @MainActor
+    func startsAndReroutes() async throws {
+        let clock = Clock()
+        let budget = AppleRequestBudget(now: { clock.now })
+        var asked = 0
+        var refusal: Error?
+        let fetcher = MKRouteFetcher(budget: budget) { _ in
+            asked += 1
+            if let refusal { throw refusal }
+            return []
+        }
+        func fetch() async throws {
+            _ = try await fetcher.routes(
+                from: start, to: Ways.end, preferences: .anyRoad, alternates: false
+            )
+        }
+        for _ in 1..<AppleRequestBudget.limit { try await fetch() }
+        try await budget.spend()
+        await #expect(throws: AppleRequestBudget.Spent.self) { try await budget.spend() }
+
+        clock.advance(AppleRequestBudget.window)
+        refusal = URLError(.notConnectedToInternet)
+        try? await fetch()
+        try await budget.spend()
+        refusal = MKError(.loadingThrottled)
+        try? await fetch()
+        await #expect(throws: AppleRequestBudget.Spent.self) { try await budget.spend() }
+        refusal = nil
+        try await fetch()
+        #expect(asked == AppleRequestBudget.limit + 2)
+    }
+
     @Test("After Apple refuses, nothing is asked for a minute")
     func refusal() async throws {
         let apple = FakeApple()
